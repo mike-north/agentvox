@@ -2,4 +2,4 @@
 "@agtvox/plugin": patch
 ---
 
-Prevent delayed conversation context from being added after the bridge rebinds to the same terminal session.
+Before saving delayed conversation context, the terminal plugin checks whether the bridge is still on the same binding. If it detects a rebind, it leaves the old context out.

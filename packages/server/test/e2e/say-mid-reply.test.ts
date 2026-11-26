@@ -50,7 +50,11 @@ describe("say-mid-reply verdict", () => {
 
   it("passes when the second reply is spoken and the first ends after the second commentary", () => {
     const firstEnd = event(5, "voice.said", { text: "Thirteen, fourteen, fifteen." });
-    const timeline = [...overlap, speech(", six, seven, eight, nine, ten, eleven, twelve, thirteen, fourteen, fifteen.", 520, 920)];
+    const timeline = [
+      ...overlap,
+      speech(", six, seven, eight, nine, ten, eleven, twelve, thirteen, fourteen, fifteen.", 520, 920),
+      speech(" And that is the second reply.", 930, 1100),
+    ];
     const { checks } = evaluateSayMidReply([first, firstSpeech, second, firstEnd, secondSpeech], first, second, timeline);
     expect(scenarioOutcome(null, checks)).toBe("PASS");
   });
@@ -62,13 +66,21 @@ describe("say-mid-reply verdict", () => {
 
   it("recognizes the second reply when the transcript joins it to an unfinished count", () => {
     const joined = event(5, "voice.said", { text: "Eleven, twelve, and that is the second reply." });
-    const { checks } = evaluateSayMidReply([first, firstSpeech, second, joined], first, second, overlap);
+    const timeline = [...overlap, speech(", and that is the second", 520, 620), speech(" reply.", 620, 700)];
+    const { checks } = evaluateSayMidReply([first, firstSpeech, second, joined], first, second, timeline);
     expect(scenarioOutcome(null, checks)).toBe("PASS");
   });
 
   it("fails when the model mentions the second reply without speaking it", () => {
     const mention = event(5, "voice.said", { text: "I'm still waiting for the second reply." });
     const { checks } = evaluateSayMidReply([first, firstSpeech, second, mention], first, second, overlap);
+    expect(scenarioOutcome(null, checks)).toBe("FAIL");
+  });
+
+  it("fails when pre-acceptance speech is logged after the second commentary", () => {
+    const earlySpeech = speech(" And that is the second reply.", 200, 290);
+    const timeline = [...overlap, earlySpeech];
+    const { checks } = evaluateSayMidReply([first, firstSpeech, second, secondSpeech], first, second, timeline);
     expect(scenarioOutcome(null, checks)).toBe("FAIL");
   });
 

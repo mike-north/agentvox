@@ -235,6 +235,31 @@ describe("OpenAI's error text never reaches a surface or a log (401 echo of a ma
     }
   });
 
+  it("keeps an unrecognized session close reason out of diagnostics and still ends the call", async () => {
+    refuseKey = false;
+    page = await PageSocket.open(wsUrl);
+    page.send({ type: "command", id: "start-1", name: "call.start", args: { sdpOffer: "v=0 offer" } });
+    const { rev: startRev } = await page.until((frame) => frame.type === "ack");
+
+    sideband.emit({
+      type: "session.closed",
+      event_id: "e-close",
+      reason: `Refused ${API_KEY} for ${PROJECT_ID}`,
+    } as unknown as ConnectServerEvent);
+    const ended = await page.until((frame) =>
+      frame.type === "state" && typeof frame["rev"] === "number" && typeof startRev === "number" && frame["rev"] > startRev,
+    );
+    expect(ended).toMatchObject({ state: { call: { phase: "idle" } } });
+    await log.flush();
+
+    const file = await eventFiles();
+    expect(file).toContain('"reason":"unknown"');
+    expect(file.includes(API_KEY)).toBe(false);
+    expect(file.includes(PROJECT_ID)).toBe(false);
+    expect(terminal.some((line) => line.includes(API_KEY))).toBe(false);
+    expect(terminal.some((line) => line.includes(PROJECT_ID))).toBe(false);
+  });
+
   it("redacts configured credentials from the sideband's close reason before logging it", async () => {
     refuseKey = false;
     page = await PageSocket.open(wsUrl);

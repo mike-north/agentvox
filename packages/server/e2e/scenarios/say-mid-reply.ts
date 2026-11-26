@@ -36,13 +36,17 @@ function at(e: LoggedEvent): number {
   return Date.parse(e.ts);
 }
 
-/** Only speech after the second commentary can show that the model spoke that reply. */
-function isSecondSpeech(e: LoggedEvent, commentarySeq: number): boolean {
-  return e.kind === "voice.said" && e.seq > commentarySeq && SECOND.test(textOf(e));
+/** Finds the scripted words in timed speech that began after the commentary was accepted. */
+function confirmedSecondSpeech(timeline: readonly VoiceTimelineEvent[], acceptedAt: number): boolean {
+  const text = timeline.flatMap((event) =>
+    event.type === "session.output_transcript.delta" && acceptedAt <= event.start_ms &&
+    event.start_ms < event.end_ms && Number.isFinite(event.end_ms) ? [event.delta] : [],
+  ).join("");
+  return SECOND.test(text);
 }
 
 /** Acknowledgments and transcript fragments use the same session-relative clock. */
-function overlapCheck(timeline: readonly VoiceTimelineEvent[]): Check {
+function overlapCheck(timeline: readonly VoiceTimelineEvent[]): Check & { readonly secondAcceptedAt?: number } {
   const name = "the second reply landed while the first was being spoken (the situation under test)";
   const commands = timeline.filter((e) => e.type === "session.commentary.append");
   const acknowledgments = timeline.filter((e) => e.type === "session.commentary.appended");
@@ -57,6 +61,7 @@ function overlapCheck(timeline: readonly VoiceTimelineEvent[]): Check {
     return { name, ok: false, noVerdict: "confounded", evidence: "the two scripted commentaries could not be timed from their acknowledgments" };
   }
 
+  const secondAcceptedAt = secondAt.end_ms;
   // Rejoin deltas in delivery order, tracking which audio range supplied each piece of text.
   // Appended context can appear in zero-duration transcript events and is not speech.
   let text = "";
@@ -70,7 +75,7 @@ function overlapCheck(timeline: readonly VoiceTimelineEvent[]): Check {
   const words = [...text.matchAll(/[\p{L}\p{N}]+/gu)];
   const start = words.findIndex((_, i) => COUNT_START.every((word, j) => words[i + j]?.[0].toLowerCase() === word));
   if (start < 0) {
-    return { name, ok: false, noVerdict: "confounded", evidence: "the timed transcript did not identify the first reply's count" };
+    return { name, ok: false, noVerdict: "confounded", secondAcceptedAt, evidence: "the timed transcript did not identify the first reply's count" };
   }
   let countLength = COUNT_START.length;
   while (countLength < COUNT.length && words[start + countLength]?.[0].toLowerCase() === COUNT[countLength]) countLength++;
@@ -80,7 +85,7 @@ function overlapCheck(timeline: readonly VoiceTimelineEvent[]): Check {
   const wordEnd = lastWord === undefined ? countEnd : lastWord.index + lastWord[0].length;
   const lastFragment = fragments.find((f) => f.from < wordEnd && wordEnd <= f.to);
   if (countLength === COUNT.length && lastFragment !== undefined && lastFragment.endMs <= secondAt.start_ms) {
-    return { name, ok: false, noVerdict: "not exercised", evidence: "the spoken count finished before the second commentary was accepted" };
+    return { name, ok: false, noVerdict: "not exercised", secondAcceptedAt, evidence: "the spoken count finished before the second commentary was accepted" };
   }
 
   // Both sides of acceptance must fall within a fragment attributable to the first count.
@@ -89,9 +94,9 @@ function overlapCheck(timeline: readonly VoiceTimelineEvent[]): Check {
     WORD_CHAR.test(text.slice(Math.max(f.from, countStart), Math.min(f.to, wordEnd))) &&
     !WORD_CHAR.test(text.slice(f.from, Math.min(f.to, countStart)) + text.slice(Math.max(f.from, wordEnd), f.to)));
   if (witness !== undefined) {
-    return { name, ok: true, evidence: `count fragment ${String(witness.startMs)}–${String(witness.endMs)} ms spans second commentary at ${String(secondAt.start_ms)} ms on the session timeline` };
+    return { name, ok: true, secondAcceptedAt, evidence: `count fragment ${String(witness.startMs)}–${String(witness.endMs)} ms spans second commentary at ${String(secondAt.start_ms)} ms on the session timeline` };
   }
-  return { name, ok: false, noVerdict: "confounded", evidence: "no timed fragment of the first count spans the second commentary" };
+  return { name, ok: false, noVerdict: "confounded", secondAcceptedAt, evidence: "no timed fragment of the first count spans the second commentary" };
 }
 
 /**
@@ -107,7 +112,7 @@ export function evaluateSayMidReply(
 ): { checks: readonly Check[]; notes: readonly string[] } {
   const said = events.filter((e) => e.kind === "voice.said" && e.seq > first.seq);
   const firstEnd = said.find((e) => FIRST_END.test(textOf(e)));
-  const secondSaid = second === null ? undefined : said.find((e) => isSecondSpeech(e, second.seq));
+  let secondSaid = false;
   const checks: Check[] = [{
     name: "a second reply was sent after the first",
     ok: second !== null,
@@ -115,13 +120,14 @@ export function evaluateSayMidReply(
   }];
 
   if (second !== null) {
-    const overlap = overlapCheck(timeline);
+    const { secondAcceptedAt, ...overlap } = overlapCheck(timeline);
     checks.push(overlap);
+    secondSaid = secondAcceptedAt !== undefined && confirmedSecondSpeech(timeline, secondAcceptedAt);
     if (overlap.ok) {
       checks.push({
         name: "the model spoke the second reply after its commentary",
-        ok: secondSaid !== undefined,
-        evidence: secondSaid === undefined ? "no matching speech after the second commentary" : `"${textOf(secondSaid)}" at ${secondSaid.ts}`,
+        ok: secondSaid,
+        evidence: secondSaid ? "the timed transcript contains the scripted words after acceptance" : "no matching timed speech after acceptance",
       });
     }
   }
@@ -130,7 +136,7 @@ export function evaluateSayMidReply(
     checks,
     notes: [
       `the model's speech from the first reply's arrival: ${said.map((e) => `+${String(at(e) - at(first))} ms "${textOf(e)}"`).join(" ") || "nothing"}`,
-      `first reply's end marker: ${firstEnd === undefined ? "not observed" : "spoken"}; second reply: ${secondSaid === undefined ? "not observed" : "spoken"}`,
+      `first reply's end marker: ${firstEnd === undefined ? "not observed" : "spoken"}; second reply: ${secondSaid ? "spoken" : "not observed"}`,
     ],
   };
 }
@@ -153,7 +159,12 @@ const scenario: Scenario = {
     const first = await ctx.waitForEvent("the first reply sent", isReply, 60_000);
     const second = await ctx.waitForEvent("the second reply sent", (e) => isReply(e) && e.seq > first.seq, 30_000).catch(() => null);
     if (second !== null) {
-      await ctx.waitForEvent("the second reply spoken", (e) => isSecondSpeech(e, second.seq), 40_000).catch(() => null);
+      await ctx.waitForEvent("the second reply spoken", (event) => {
+        if (event.kind !== "voice.said" || event.seq <= second.seq || !SECOND.test(textOf(event))) return false;
+        const timeline = ctx.bridge.voiceTimeline;
+        const { secondAcceptedAt } = overlapCheck(timeline);
+        return secondAcceptedAt !== undefined && confirmedSecondSpeech(timeline, secondAcceptedAt);
+      }, 40_000).catch(() => null);
     }
     await new Promise((r) => setTimeout(r, 3_000));
     const { checks, notes } = evaluateSayMidReply(ctx.bridge.events, first, second, ctx.bridge.voiceTimeline);

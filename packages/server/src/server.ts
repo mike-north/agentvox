@@ -1194,8 +1194,14 @@ export class AgentVoxServer {
       ended("close-timeout");
     });
     live.on("closed", (event) => {
+      // The protocol defines a fixed set of reasons. Unexpected text stays out of diagnostics.
       const reportedReason: unknown = event.reason;
-      const reason = typeof reportedReason === "string" ? reportedReason : "unknown";
+      const reason =
+        reportedReason === "close_requested" || reportedReason === "expired" ||
+        reportedReason === "content" || reportedReason === "remote_hangup" ||
+        reportedReason === "connection_lost"
+          ? reportedReason
+          : "unknown";
       this.#emit({
         level: "info",
         src: "voice",
