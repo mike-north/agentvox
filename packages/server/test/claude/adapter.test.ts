@@ -558,6 +558,28 @@ describe("ClaudeCodeAdapter", () => {
   });
 
   describe("permissions", () => {
+    it.each([false, true])("keeps permission evidence in its session across a clear (already released: %s)", (released) => {
+      const h = harness();
+      const previous: PermissionDecision[] = [];
+      const current: PermissionDecision[] = [];
+      h.adapter.acceptHookEvent(permissionRequest("previous", previous));
+      if (released) h.adapter.answerPermission("previous", { behavior: "passthrough" });
+      h.adapter.retireSession();
+      h.adapter.followClearedSession({ ...SESSION, sessionId: OTHER });
+      h.adapter.acceptHookEvent(permissionRequest("current", current, OTHER));
+
+      h.adapter.acceptHookEvent({
+        kind: "tool_used", sessionId: OTHER, toolName: "Bash", summary: "ran a command",
+        callKey: PNPM_TEST_CALL, bySubagent: false,
+      });
+
+      expect(current).toEqual([{ behavior: "passthrough" }]);
+      expect(previous).toEqual([{ behavior: "passthrough" }]);
+      expect(h.logged.filter((e) => e.kind === "permission.terminal-outcome")).toMatchObject([
+        { ids: { permission: "current" }, data: { outcome: "approved" } },
+      ]);
+    });
+
     it("records a terminal tool completion after withdrawal without its input", () => {
       const h = harness();
       h.adapter.acceptHookEvent(permissionRequest("abcde", []));

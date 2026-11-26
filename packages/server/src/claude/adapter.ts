@@ -471,6 +471,11 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     this.#confirmationRequested = null;
     this.#invalidateContext();
     for (const id of this.#messages.keys()) this.#finishMessage(id, "The session changed before the message was confirmed.");
+    // The successor's hooks cannot settle permission records from the retired conversation.
+    if (this.#session.sessionId !== session.sessionId) {
+      for (const id of this.#holds.keys()) this.#releaseHold(id);
+      this.#terminalPermissions.clear();
+    }
     this.#session = session;
     this.deliveryRequiresTimelyClaim = true;
     this.#confirmed = true;
