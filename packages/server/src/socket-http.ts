@@ -13,6 +13,12 @@ import { request } from "node:http";
 import { homedir } from "node:os";
 import { bridgeSocketPath } from "@agtvox/contracts";
 
+export const HEALTH_PATH = "/api/health";
+
+/** Health carries small metadata whether read for listener status or for build identity. */
+const MAX_HEALTH_RESPONSE_BYTES = 64 * 1024;
+const HEALTH_RESPONSE_TOO_LARGE = `Health response exceeds ${String(MAX_HEALTH_RESPONSE_BYTES)} bytes`;
+
 /** A fetch-compatible bridge client whose only transport is the selected private socket. */
 export function socketFetch(port: number, home = homedir()): typeof fetch {
   const socketPath = bridgeSocketPath(home, port);
@@ -22,9 +28,21 @@ export function socketFetch(port: number, home = homedir()): typeof fetch {
     headers.set("host", "127.0.0.1");
     const req = request({ socketPath, path: `${url.pathname}${url.search}`, method: init?.method ?? "GET", headers: Object.fromEntries(headers) }, (res) => {
       const chunks: Buffer[] = [];
-      res.on("data", (chunk: Buffer) => { chunks.push(chunk); });
+      const limit = url.pathname === HEALTH_PATH ? MAX_HEALTH_RESPONSE_BYTES : Infinity;
+      let bytes = 0;
+      res.on("data", (chunk: Buffer) => {
+        if (bytes > limit) return;
+        bytes += chunk.length;
+        if (bytes > limit) {
+          reject(new Error(HEALTH_RESPONSE_TOO_LARGE));
+          req.destroy();
+          return;
+        }
+        chunks.push(chunk);
+      });
       res.on("error", reject);
       res.on("end", () => {
+        if (bytes > limit) return;
         const status = res.statusCode ?? 500;
         const responseHeaders = new Headers();
         for (const [name, value] of Object.entries(res.headers)) {
@@ -63,9 +81,6 @@ export type SocketAnswer =
   /** Any other failure, with the system's wording. */
   | { readonly kind: "failed"; readonly message: string };
 
-/** The health payload is small metadata. Bound buffering even when the local peer is faulty. */
-const MAX_HEALTH_RESPONSE_BYTES = 64 * 1024;
-
 /** GETs a diagnostic response within `timeoutMs`, buffering at most 64 KiB of body data. */
 export function getOverSocket(socketPath: string, path: string, timeoutMs: number): Promise<SocketAnswer> {
   return new Promise((resolve) => {
@@ -84,7 +99,7 @@ export function getOverSocket(socketPath: string, path: string, timeoutMs: numbe
         if (settled) return;
         bytes += chunk.length;
         if (bytes > MAX_HEALTH_RESPONSE_BYTES) {
-          settle({ kind: "failed", message: `Health response exceeds ${String(MAX_HEALTH_RESPONSE_BYTES)} bytes` });
+          settle({ kind: "failed", message: HEALTH_RESPONSE_TOO_LARGE });
           req.destroy();
           return;
         }

@@ -253,6 +253,7 @@ describe("doctor when the bridge's version is unavailable", () => {
     ["/api/health fails", { status: 500, body: { error: "boom" } }],
     ["/api/health is missing", { status: 404, body: { error: "not found" } }],
     ["/api/health has no version", { status: 200, body: { ok: true } }],
+    ["/api/health exceeds 64 KiB", { status: 200, body: { version: THIS_VOX, padding: " ".repeat(64 * 1024) } }],
     ["/api/health's version is not a string", { status: 200, body: { ok: true, version: 9 } }],
   ])("says the version is unknown, not an error, when %s", async (_what, answer) => {
     health = answer;

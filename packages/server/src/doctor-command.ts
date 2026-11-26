@@ -68,7 +68,7 @@ import { bucketReportLines, type BucketSettings } from "./mailbox/bucket-report.
 import type { S3StoreOptions } from "./mailbox/s3-store.js";
 import { grantsOthersAccess } from "./private-files.js";
 import { privateSocketSupported } from "./private-socket.js";
-import { getOverSocket, socketFetch, type SocketAnswer } from "./socket-http.js";
+import { getOverSocket, HEALTH_PATH, socketFetch, type SocketAnswer } from "./socket-http.js";
 import { SURFACE_SNAPSHOT_PATH } from "./http/surface-polling.js";
 import { readPackageVersion } from "./package-version.js";
 
@@ -77,9 +77,6 @@ const DOCTOR_TIMEOUT_MS = 5_000;
 
 /** How many unknown field names a note lists before it says how many more there are. */
 const MAX_NAMED_UNKNOWN_FIELDS = 10;
-
-/** Where the bridge reports its version. */
-const HEALTH_PATH = "/api/health";
 
 /** `vox doctor --help`. */
 export const DOCTOR_HELP = `Usage:
