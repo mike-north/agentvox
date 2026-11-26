@@ -235,14 +235,18 @@ describe("OpenAI's error text never reaches a surface or a log (401 echo of a ma
     }
   });
 
-  it("reports an unknown service closure without logging its unrecognized reason", async () => {
+  it("ends the call without exposing its unrecognized service close reason", async () => {
     refuseKey = false;
     page = await PageSocket.open(wsUrl);
     page.send({ type: "command", id: "start-1", name: "call.start", args: { sdpOffer: "v=0 offer" } });
-    await page.until((frame) => frame.type === "ack");
+    const { rev: startRev } = await page.until((frame) => frame.type === "ack");
 
-    const close = { type: "session.closed", reason: `Refused ${API_KEY} for ${PROJECT_ID}` };
+    const close = { type: "session.closed", event_id: "e-close", reason: `Refused ${API_KEY} for ${PROJECT_ID}` };
     sideband.emit(close as unknown as ConnectServerEvent);
+    const ended = await page.until((frame) =>
+      frame.type === "state" && typeof frame["rev"] === "number" && typeof startRev === "number" && frame["rev"] > startRev,
+    );
+    expect(ended).toMatchObject({ state: { call: { phase: "idle" } } });
     await log.flush();
 
     const file = await eventFiles();
