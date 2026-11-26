@@ -31,7 +31,8 @@ function speech(delta: string, start_ms: number, end_ms: number): VoiceTimelineE
 
 const completeCount = "One, two, three, four, five, six, seven, eight, nine, ten, eleven, twelve, thirteen, fourteen, fifteen.";
 const countStarts = speech("One, two, thr", 300, 450);
-const overlap = [firstCommand, firstAck, countStarts, secondCommand, secondAck, speech("ee, four, five", 450, 520)];
+const countOverlaps = speech("ee, four, five", 450, 520);
+const overlap = [firstCommand, firstAck, countStarts, secondCommand, secondAck, countOverlaps];
 
 describe("say-mid-reply verdict", () => {
   it("does not count a finished reply whose sentence was logged after the second commentary", () => {
@@ -50,7 +51,8 @@ describe("say-mid-reply verdict", () => {
 
   it("passes when the second reply is spoken and the first ends after the second commentary", () => {
     const firstEnd = event(5, "voice.said", { text: "Thirteen, fourteen, fifteen." });
-    const timeline = [...overlap, speech(", six, seven, eight, nine, ten, eleven, twelve, thirteen, fourteen, fifteen.", 520, 920)];
+    const timeline = [...overlap, speech(", six, seven, eight, nine, ten, eleven, twelve, thirteen, fourteen, fifteen.", 520, 920),
+      speech(" And that is the second reply.", 950, 1100)];
     const { checks } = evaluateSayMidReply([first, firstSpeech, second, firstEnd, secondSpeech], first, second, timeline);
     expect(scenarioOutcome(null, checks)).toBe("PASS");
   });
@@ -61,20 +63,32 @@ describe("say-mid-reply verdict", () => {
   });
 
   it("recognizes the second reply when the transcript joins it to an unfinished count", () => {
-    const joined = event(5, "voice.said", { text: "Eleven, twelve, and that is the second reply." });
-    const { checks } = evaluateSayMidReply([first, firstSpeech, second, joined], first, second, overlap);
+    const joined = event(5, "voice.said", { text: "One, two, three, four, five, six, and that is the second reply." });
+    const timeline = [...overlap, speech(", six, and that is the sec", 520, 580), speech("ond reply.", 580, 610)];
+    const { checks } = evaluateSayMidReply([first, firstSpeech, second, joined], first, second, timeline);
     expect(scenarioOutcome(null, checks)).toBe("PASS");
   });
 
   it("fails when the model mentions the second reply without speaking it", () => {
     const mention = event(5, "voice.said", { text: "I'm still waiting for the second reply." });
-    const { checks } = evaluateSayMidReply([first, firstSpeech, second, mention], first, second, overlap);
+    const timeline = [...overlap, speech(". I'm still waiting for the second reply.", 530, 650)];
+    const { checks } = evaluateSayMidReply([first, firstSpeech, second, mention], first, second, timeline);
     expect(scenarioOutcome(null, checks)).toBe("FAIL");
   });
 
   it("fails when the second reply marker is spoken only before its commentary", () => {
     const prematureMarker = event(3, "voice.said", { text: "And that is the second reply." });
     const { checks } = evaluateSayMidReply([first, firstSpeech, prematureMarker, second], first, second, overlap);
+    expect(scenarioOutcome(null, checks)).toBe("FAIL");
+  });
+
+  it("fails when the second marker was spoken before acceptance but logged after sending", () => {
+    const timeline = [
+      firstCommand, firstAck,
+      speech("And that is the second reply. ", 150, 290),
+      countStarts, secondCommand, secondAck, countOverlaps,
+    ];
+    const { checks } = evaluateSayMidReply([first, firstSpeech, second, secondSpeech], first, second, timeline);
     expect(scenarioOutcome(null, checks)).toBe("FAIL");
   });
 

@@ -1579,7 +1579,13 @@ export class AgentVoxServer {
     });
     live.on("closed", (event) => {
       const reportedReason: unknown = event.reason;
-      const reason = typeof reportedReason === "string" ? reportedReason : "unknown";
+      // Only documented closure reasons belong in diagnostics.
+      const reason =
+        reportedReason === "close_requested" || reportedReason === "expired" ||
+        reportedReason === "content" || reportedReason === "remote_hangup" ||
+        reportedReason === "connection_lost"
+          ? reportedReason
+          : "unknown";
       this.#emit({
         level: "info",
         src: "voice",

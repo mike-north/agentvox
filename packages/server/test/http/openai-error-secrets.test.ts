@@ -432,6 +432,25 @@ describe("OpenAI call-start diagnostics", () => {
     }
   });
 
+  it("reports an unknown service closure without logging its unrecognized reason", async () => {
+    refuseKey = false;
+    page = await PageSocket.open(wsUrl);
+    page.send({ type: "command", id: "start-1", name: "call.start", args: { sdpOffer: "v=0 offer" } });
+    await page.until((frame) => frame.type === "ack");
+
+    const close = { type: "session.closed", reason: `Refused ${API_KEY} for ${PROJECT_ID}` };
+    sideband.emit(close as unknown as ConnectServerEvent);
+    await log.flush();
+
+    const file = await eventFiles();
+    expect(file).toContain('"kind":"voice.closed"');
+    expect(file).toContain('"data":{"reason":"unknown"}');
+    for (const text of [file, terminal.join("\n"), page.raw.join("\n")]) {
+      expect(text).not.toContain(API_KEY);
+      expect(text).not.toContain(PROJECT_ID);
+    }
+  });
+
   it("redacts configured credentials from the sideband's close reason before logging it", async () => {
     refusal = null;
     page = await PageSocket.open(wsUrl);
