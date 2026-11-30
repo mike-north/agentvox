@@ -27,7 +27,11 @@ function fakeRun(
       const app = args.length === 5 ? (args[2] ?? "") : "Safari";
       const target = args.at(-2);
       if (target === undefined) return Promise.reject(new Error("no target"));
-      const tab = tabsByBrowser[app]?.find((url) => url.startsWith(target));
+      const checksPagePath = args[1]?.includes("if my isCompanionPage(") === true;
+      const tab = tabsByBrowser[app]?.find((url) => {
+        if (!url.startsWith(target)) return false;
+        return !checksPagePath || ["/", "/index.html"].includes(new URL(url).pathname);
+      });
       if (tab === undefined) return Promise.reject(new Error("no tab"));
       focusedTabs.push(tab);
       return Promise.resolve("focused\n");
@@ -56,6 +60,13 @@ describe("focusPage", () => {
   it.each(["Google Chrome", "Safari"])("skips a tab on a different bridge with a shared port prefix in %s", async (app) => {
     const companionTab = `${PAGE_URL}?user=Ada`;
     const { run, focusedTabs } = fakeRun([app], { [app]: ["http://127.0.0.1:47001/", companionTab] });
+    expect(await focusPage(ORIGIN, run, "darwin")).toBe(true);
+    expect(focusedTabs).toEqual([companionTab]);
+  });
+
+  it.each(["Google Chrome", "Safari"])("skips other paths on the same bridge in %s", async (app) => {
+    const companionTab = `${PAGE_URL}index.html?user=Ada#call`;
+    const { run, focusedTabs } = fakeRun([app], { [app]: [`${PAGE_URL}api/surface/snapshot`, companionTab] });
     expect(await focusPage(ORIGIN, run, "darwin")).toBe(true);
     expect(focusedTabs).toEqual([companionTab]);
   });

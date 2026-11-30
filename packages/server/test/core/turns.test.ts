@@ -319,6 +319,18 @@ describe("takeRequest: the user's words", () => {
     expect(later.repeats).toEqual([]);
   });
 
+  it("recognizes a repeated delegation even when a distant future turn has already arrived", () => {
+    const a = new TranscriptAssembler();
+    feedUser(a, [["fix the parser", 1000, 1800]]);
+    expect(take(a, 1700, "d_a")).toBe("fix the parser");
+    feedUser(a, [["later words", 3500, 3650]]);
+
+    const repeat = a.takeRequest(2200, "d_b");
+    expect(userWords(repeat.turns)).toBe("fix the parser");
+    expect(repeat.repeats).toEqual(["d_a"]);
+    expect(take(a, 3700, "d_c")).toBe("later words");
+  });
+
   it("never claims a fragment twice", () => {
     const a = new TranscriptAssembler();
     feedUser(a, [["one", 1000, 1500], [" two", 1600, 2000]]);

@@ -15,7 +15,7 @@ import type { ConnectClientEvent, ConnectServerEvent } from "openai/resources/li
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONFIG } from "../src/config.js";
 import type { SidebandEvents, SidebandLike } from "../src/openai/live-session.js";
-import { AgentVoxServer } from "../src/server.js";
+import { AgentVoxServer, CallSetupCancelledError } from "../src/server.js";
 import { postSocketJson, requireSocket } from "./http/helpers.js";
 import { privateHome } from "./support/private-home.js";
 
@@ -145,6 +145,23 @@ describe("bridge shutdown", () => {
       reason: "not-allowed-now",
       message: "The bridge is stopping.",
     });
+    expect(voiceSessionsCreated).toBe(1);
+  });
+
+  it("does not open a replacement whose predecessor was still closing when shutdown began", async () => {
+    sideband.holdClose = true;
+    const starting = server.createVoiceSession({ sdpOffer: "v=0 replacement", clientId: "replacement-tab", userName: null });
+    const cancelled = expect(starting).rejects.toThrow(CallSetupCancelledError);
+    let closing: Promise<void> | undefined;
+    try {
+      await vi.waitFor(() => { expect(sideband.closeRequested).toBe(true); });
+      closing = server.close();
+    } finally {
+      sideband.holdClose = false;
+      sideband.close();
+      await Promise.all([closing, cancelled]);
+    }
+
     expect(voiceSessionsCreated).toBe(1);
   });
 

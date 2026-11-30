@@ -254,7 +254,11 @@ export class ClaudeCodeAdapter implements AgentAdapter {
    * Held PermissionRequest responses by permission id, each answerable once, with the call key of
    * the tool call each is for.
    */
-  readonly #holds = new Map<string, { readonly resolve: (decision: PermissionDecision) => void; readonly callKey: string }>();
+  readonly #holds = new Map<string, {
+    readonly resolve: (decision: PermissionDecision) => void;
+    readonly callKey: string;
+    readonly sessionId: string;
+  }>();
   /** Tool keys stay in memory only, to associate a terminal outcome with its permission. */
   readonly #terminalPermissions = new Map<string, string>();
   /** Stops watching the inbox socket the session is reached through now. */
@@ -467,6 +471,11 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     this.#confirmationRequested = null;
     this.#invalidateContext();
     for (const id of this.#messages.keys()) this.#finishMessage(id, "The session changed before the message was confirmed.");
+    // The successor's hooks cannot settle permission records from the retired conversation.
+    if (this.#session.sessionId !== session.sessionId) {
+      for (const id of this.#holds.keys()) this.#releaseHold(id);
+      this.#terminalPermissions.clear();
+    }
     this.#session = session;
     this.deliveryRequiresTimelyClaim = true;
     this.#confirmed = true;
@@ -589,9 +598,17 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     return matches;
   }
 
-  /** Translates a normalized hook event from the bound session; any other session's is ignored. */
+  /** Translates current-session hooks and settles withdrawals for previously accepted holds. */
   acceptHookEvent(event: ClaudeEvent): void {
-    if (this.#closed || !this.#confirmed || event.sessionId !== this.#session.sessionId) return;
+    if (this.#closed) return;
+    // A withdrawal settles an already accepted hold, even after its session stops being current.
+    if (event.kind === "permission_withdrawn") {
+      if (this.#holds.get(event.requestId)?.sessionId !== event.sessionId) return;
+      this.#holds.delete(event.requestId);
+      this.#publish({ kind: "permission.withdrawn", id: event.requestId });
+      return;
+    }
+    if (!this.#confirmed || event.sessionId !== this.#session.sessionId) return;
     switch (event.kind) {
       case "stop":
         // Nothing asked in the turn still waits for an answer once it is over.
@@ -616,17 +633,13 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         // Held before it is announced, so a listener may answer it while it is being emitted.
         this.#terminalPermissions.set(event.requestId, event.callKey);
         this.#emit({ level: "debug", src: "hooks", kind: "permission.observed", msg: "session permission observed", ids: { permission: event.requestId }, data: {} });
-        this.#holds.set(event.requestId, { resolve: event.resolve, callKey: event.callKey });
+        this.#holds.set(event.requestId, { resolve: event.resolve, callKey: event.callKey, sessionId: event.sessionId });
         this.#publish({
           kind: "permission.requested",
           id: event.requestId,
           toolName: event.toolName,
           description: event.description,
         });
-        return;
-      case "permission_withdrawn":
-        if (!this.#holds.delete(event.requestId)) return;
-        this.#publish({ kind: "permission.withdrawn", id: event.requestId });
         return;
       case "notification":
         this.#onNotification(event.notificationType, event.message);

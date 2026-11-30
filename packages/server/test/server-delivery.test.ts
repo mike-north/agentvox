@@ -52,8 +52,9 @@ class ScriptedSideband implements SidebandLike {
     for (const l of this.#onClose.splice(0)) l();
   }
 
-  emit(event: ConnectServerEvent): void {
-    for (const l of this.#onEvent) l(event);
+  /** The SDK parses JSON before delivering an event, without validating nested fields. */
+  emit(event: unknown): void {
+    for (const l of this.#onEvent) l(event as ConnectServerEvent);
   }
 }
 
@@ -235,6 +236,31 @@ async function runTurn(prompt: string): Promise<void> {
 }
 
 describe("spoken-request delivery through the assembled bridge", () => {
+  it.each([
+    ["omitted", {}],
+    ["explicit", { type: "delegation" }],
+  ] as const)("regression: a client delegation with %s object type reaches the request router", async (_form, objectType) => {
+    expect(await claim()).toBeNull();
+    const start = Date.now() - callStartedAt + 100;
+    sideband.emit({
+      type: "session.input_transcript.delta",
+      event_id: "in_branch",
+      delta: "what branch are we on?",
+      start_ms: start,
+      end_ms: start + 500,
+    });
+    sideband.emit({
+      type: "session.delegation.created",
+      event_id: "ev_branch",
+      offset_ms: start + 600,
+      delegation: { id: "d_branch", target: "client", ...objectType },
+    });
+
+    const request = await eventually(async () => (await claim()) ?? undefined);
+    expect(request.id).toBe("d_branch");
+    expect(request.text).toContain('"what branch are we on?"');
+  });
+
   it("hands the request to a polling plugin, not the inbox socket, and ends the delegation at its Stop", async () => {
     expect(await claim()).toBeNull(); // the plugin's first poll attaches it
 

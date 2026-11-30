@@ -286,7 +286,7 @@ describe("doctor on both agent surfaces", () => {
         expect(cli.stdout).toBe(`${mcp}\n`);
         for (const output of [cli.stdout, mcp]) {
           expect(output).toContain(
-            "Note: ~/.agentvox/.env can be read by other users; the bridge narrows it to your account when it starts",
+            "Note: ~/.agentvox/.env can be read by other users. Restrict access and treat its keys as seen.",
           );
           expect(output).toContain("Note: phone link bucket checks use this process's AWS configuration and credentials.");
           expect(output.split("\n").filter((line) => line.startsWith("Phone link bucket"))).toEqual([

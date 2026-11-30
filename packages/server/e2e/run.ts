@@ -522,6 +522,7 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, opt
         liveSessionDeps: owned.standIn?.deps ?? null,
         ...(scenario.voiceInstructions === undefined ? {} : { voiceInstructions: scenario.voiceInstructions }),
         ...(scenario.logTranscript === undefined ? {} : { logTranscript: scenario.logTranscript }),
+        ...(scenario.recordVoiceTimeline === true ? { recordVoiceTimeline: true } : {}),
         ...(mailbox === null ? {} : { mailbox: { config: mailbox.config, store: mailbox.store } }),
       }),
     );

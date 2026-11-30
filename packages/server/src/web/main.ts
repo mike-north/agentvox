@@ -23,7 +23,7 @@
  * {@link MuteControl} acts on the mic at once in both directions, syncs the press to the bridge in
  * the background until it is recorded (the button shows a syncing cue meanwhile), never reverts
  * it, and applies a mute set from another surface that arrives in the bridge's state. A confirmed
- * mute received during media setup is applied as soon as that media becomes live. The phone does
+ * mute received during media setup silences the captured track before the session starts. The phone does
  * the same over its call connection, where the sync lasts about one mailbox poll.
  *
  * Everything the page shows is derived by {@link deriveCallView} from one {@link CallFacts}
@@ -591,9 +591,10 @@ function followMuteControl(): void {
   if (syncing !== facts.muteSyncing) update({ muteSyncing: syncing });
 }
 
-/** Retains accepted bridge mute state and applies it whenever this attempt already has live media. */
+/** Applies confirmed mute to capture during setup and through the mute control once live. */
 function onConfirmedMute(muted: boolean, rev: number): void {
   latestAttemptMute = { muted, rev };
+  if (facts.voice === "connecting") voice.setMuted(muted);
   if (facts.voice !== "live" || muteControl === null) return;
   muteControl.onConfirmedState(muted, rev);
   followMuteControl();
@@ -619,8 +620,10 @@ function onBridgeEvent(event: ReceivedSurfaceEventBody): void {
   switch (event.kind) {
     case "caption":
       // While this page holds the call it already receives timed fragments over the data
-      // channel; the bridge's untimed copy is only for a page that is just watching.
-      if (facts.voice === "idle") renderTranscriptChange(transcript.addText(event.role, event.text));
+      // channel. Bridge captions are for watchers and may arrive after this tab's media closes.
+      if (facts.voice === "idle" && facts.page !== "ended") {
+        renderTranscriptChange(transcript.addText(event.role, event.text));
+      }
       break;
     case "log":
       if (event.level !== "info") console.warn(event.message);
