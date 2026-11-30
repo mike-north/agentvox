@@ -182,6 +182,10 @@ describe("vox start settings", { timeout: 30_000 }, () => {
 
   // Existing readable state directories are allowed; their sensitive files remain owner-only.
   it("preserves a safe state directory and narrows events and the user's file", async () => {
+    // A fixed-date fixture eventually disappears because bridge startup prunes files outside its keep window.
+    const previousDay = new Date();
+    previousDay.setUTCDate(previousDay.getUTCDate() - 1);
+    const existingName = `bridge-${previousDay.toISOString().slice(0, 10)}.jsonl`;
     const state = join(home, ".agentvox");
     const events = join(state, "events");
     mkdirSync(events, { recursive: true });
@@ -189,13 +193,13 @@ describe("vox start settings", { timeout: 30_000 }, () => {
     chmodSync(events, 0o755);
     writeFileSync(join(state, ".env"), "OPENAI_API_KEY=sk-fake-home\n", { mode: 0o644 });
     chmodSync(join(state, ".env"), 0o644);
-    const old = join(events, "bridge-2026-11-09.jsonl");
+    const old = join(events, existingName);
     writeFileSync(old, "", { mode: 0o644 });
     chmodSync(old, 0o644);
     await startBridge();
     for (
       let i = 0;
-      i < 50 && !readdirSync(events).some((n) => n !== "bridge-2026-11-09.jsonl");
+      i < 50 && !readdirSync(events).some((n) => n !== existingName);
       i += 1
     )
       await new Promise((r) => setTimeout(r, 100));
@@ -203,7 +207,7 @@ describe("vox start settings", { timeout: 30_000 }, () => {
     expect(mode(events)).toBe(0o700);
     expect(mode(join(state, ".env"))).toBe(0o600);
     expect(mode(old)).toBe(0o600);
-    const fresh = readdirSync(events).filter((n) => n !== "bridge-2026-11-09.jsonl");
+    const fresh = readdirSync(events).filter((n) => n !== existingName);
     expect(fresh.length).toBeGreaterThan(0);
     for (const name of fresh) expect(mode(join(events, name))).toBe(0o600);
     expect(output).toMatch(/warn .*narrowed/);
