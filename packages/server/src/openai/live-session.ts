@@ -171,8 +171,12 @@ export type LiveSessionError =
       readonly error: Error;
     };
 
-/** True when a value satisfies the complete Live delegation event contract used by the bridge. */
-function isDelegationCreatedEvent(event: unknown): event is DelegationCreatedEvent {
+/**
+ * Validates the Live delegation payload. For client delegations, a missing object type uses
+ * the API's default discriminator.
+ * @see https://developers.openai.com/api/reference/resources/live#delegation-created-event
+ */
+function hasDelegationFields(event: unknown): boolean {
   if (!isRecord(event) || !isRecord(event["delegation"])) return false;
   const delegation = event["delegation"];
   return (
@@ -185,7 +189,8 @@ function isDelegationCreatedEvent(event: unknown): event is DelegationCreatedEve
     (delegation["target"] === "client" ||
       delegation["target"] === "responses" ||
       delegation["target"] === "decisions") &&
-    delegation["type"] === "delegation" &&
+    (delegation["type"] === "delegation" ||
+      (delegation["target"] === "client" && delegation["type"] === undefined)) &&
     (delegation["response_id"] === undefined || typeof delegation["response_id"] === "string")
   );
 }
@@ -472,11 +477,14 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
         this.emit("started", event);
         break;
       case "session.delegation.created":
-        if (!isDelegationCreatedEvent(event)) {
+        if (!hasDelegationFields(event)) {
           this.#malformedEvent("session.delegation.created");
           break;
         }
-        this.emit("delegation", event);
+        this.emit("delegation", {
+          ...event,
+          delegation: { ...event.delegation, type: "delegation" },
+        });
         break;
       case "session.input_transcript.delta":
         if (hasTranscriptFields(event)) this.emit("inputTranscript", event);
