@@ -11,6 +11,7 @@
  */
 import type { ChildProcess } from "node:child_process";
 import WebSocket from "ws";
+import { childEnv } from "./child-env.js";
 import { launchChrome, stopProcessGroup } from "./headless-chrome.js";
 import { PLAY_INTO_MICROPHONE, SILENT_MICROPHONE_SCRIPT } from "./silent-microphone.js";
 
@@ -153,6 +154,7 @@ export class HeadlessChrome {
    */
   static async launch(opts: { profileDir: string; wav: string; url: string; onSpawn: (pid: number) => void }): Promise<HeadlessChrome> {
     const launched = await launchChrome({
+      env: childEnv(),
       profileDir: opts.profileDir,
       args: [
         `--use-file-for-fake-audio-capture=${opts.wav}`,
