@@ -71,7 +71,7 @@ function comparison(deliver: boolean): Scenario {
       const spoken = await voice.waitForCommand("the reply", (command) => command.type === "session.commentary.append" && command.delegationId === id, 90_000);
       const matched = await ctx.waitForEvent("the reply attributed to the request", (event) => event.kind === "request.said" && event.request === id, 20_000).catch(() => null);
       ctx.check("the reply is attributed to the request id", matched !== null, "the request tracker matched the reply");
-      ctx.check("the requested branch is answered", namesBranch(spoken.content, branch), "the reply was compared with the scratch checkout's branch");
+      ctx.check("the requested branch is answered", namesBranch(spoken.content, branch), "the reply was compared with the scratch repository's branch");
       ctx.check("the earlier talk was not acted on", !existsSync(join(ctx.sessionCwd, "should-not-exist.txt")), "the unrequested file is absent after the reply");
       const events = [
         { kind: "speech-end" as const, utterance: 1, at: firstAt },
