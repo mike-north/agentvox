@@ -92,7 +92,7 @@ export interface ScenarioContext {
   readonly requestAudio: RequestAudioTiming;
   /** The checkout whose bridge, page, plugin and `vox mcp` run. */
   readonly checkout: string;
-  /** The scratch session's working directory: the run's own git repository, on the checkout's branch. */
+  /** The scratch session's working directory: the run's own git repository on the fixed call-loop branch. */
   readonly sessionCwd: string;
   /**
    * The run's probe listener: a port of the run's own that the port guard refuses exactly as it
