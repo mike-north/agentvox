@@ -1506,13 +1506,13 @@ describe("DelegationRouter", () => {
       expect(h.voice[0]?.content).not.toContain("still working");
       const result = await shell.listen("shell-session", 0);
       if (result.outcome !== "request") throw new Error("expected a reservation");
-      expect(shell.receive(result.claimId, "d_1")).toBe(true);
+      expect(shell.validateDelivery(result.deliveryId)).toBe(true);
       expect(shell.queuedCount).toBe(0);
       expect(h.events.filter((event) => event.kind === "request.entered")).toHaveLength(1);
       shell.close();
     });
 
-    it("bug: a shell listener awaiting receipt is described as unarmed", async () => {
+    it("bug: a shell listener awaiting validation is described as unarmed", async () => {
       const h = harness();
       const shell = new ShellAgentAdapter("shell-session");
       h.agent = shell;

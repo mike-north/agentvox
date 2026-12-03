@@ -13,18 +13,24 @@ import { DEFAULT_LISTEN_TIMEOUT, listenInputSchema, shellSessionIdSchema, userNa
 import { isConnectionFailure, parseBridgePort } from "../bridge-port.js";
 import { companionPageUrl } from "../page-url.js";
 import { agentToolEnvironment, PHONE_LINK_REFUSAL } from "../link-command.js";
-import { bridgeReady, listenRequest, receiveRequest, shellPost, type ListenRequest, type ListenResult } from "./listen-client.js";
+import { bridgeReady, listenRequest, shellPost, type ListenRequest, type ListenResult } from "./listen-client.js";
 
 function problem(message: string, code = 2): number {
   process.stderr.write(`vox: ${message}\n`);
   return code;
 }
 
-function writeOutput(text: string): Promise<void> {
+function writeOutput(text: string, budget?: { ms: number; exit: () => number }): Promise<void> {
   return new Promise((resolve, reject) => {
-    function failed(error: Error): void { reject(error); }
+    // A blocked pipe can keep the process alive even after its stream is destroyed.
+    const deadline = budget === undefined ? undefined : setTimeout(() => { process.exit(budget.exit()); }, budget.ms);
+    function failed(error: Error): void {
+      clearTimeout(deadline);
+      reject(error);
+    }
     process.stdout.once("error", failed);
     process.stdout.write(text, (error) => {
+      clearTimeout(deadline);
       if (error) reject(error);
       else {
         process.stdout.off("error", failed);
@@ -37,7 +43,8 @@ function writeOutput(text: string): Promise<void> {
 const LISTEN_HELP = `Usage: vox listen [--session id] [--timeout seconds] [--claim id] [--follow] [--json]
 
 Wait for one spoken request (default wait: 45 seconds). VOX_SESSION supplies the session ID.
-Reuse --claim with the same UUID to recover a reservation before receipt.
+Delivery is at least once. Skip a request ID you already handled.
+Reuse --claim with the same UUID to recover a request before its lease expires.
 With --follow, print one flushed line per request until stopped. With --json, each line
 is a listen result JSON object.
 Follow mode is equivalent to calling the MCP listen tool repeatedly. Reply with vox say
@@ -45,7 +52,8 @@ using the printed request ID to finish each turn. Follow retries busy and idle p
 Ctrl-C or SIGTERM lets the current bounded poll and any resulting output finish.
 
 Exit codes: 0 request (one-shot), 3 timeout (one-shot), 4 no bridge, 5 wrong or ended
-session, 6 listener busy or cancelled (including stopping follow mode).
+session, 6 listener busy or cancelled (including stopping follow mode), 7 delivery
+expired or superseded, 8 output timed out.
 `;
 
 function formatRequest(result: ListenRequest, json: boolean, follow: boolean): string {
@@ -63,6 +71,7 @@ function listenExit(result: ListenResult): number {
     case "timeout": return 3;
     case "bridge-unavailable": return problem("bridge is not running or did not respond", 4);
     case "wrong-session": return problem("wrong or ended shell session", 5);
+    case "delivery-expired": return problem("listen delivery expired or was superseded", 7);
     case "cancelled":
     case "already-listening": return problem(result.outcome, 6);
   }
@@ -81,16 +90,17 @@ async function runListen(port: number, sessionId: string, timeout: number, json:
     while (!isStopping()) {
       const result = await listenRequest(port, sessionId, pollTimeout, claimId ?? randomUUID(), AbortSignal.timeout((pollTimeout + 2) * 1000));
       if (result.outcome === "request") {
-        await writeOutput(`${formatRequest(result, json, follow)}\n`);
-        const received = await receiveRequest(port, sessionId, result, AbortSignal.timeout(2000)).catch(() => null);
-        if (received === null) return problem("bridge connection closed during receipt", 4);
-        if (!received) return problem("listen reservation expired or the session ended", 5);
+        await writeOutput(`${formatRequest(result, json, follow)}\n`, {
+          ms: Math.min(2000, result.expiresAt - Date.now()),
+          exit: () => isStopping() ? 6 : Date.now() >= result.expiresAt ? 7 : 8,
+        });
         if (!follow) return 0;
+      } else if (isStopping()) {
+        return 6;
       } else if (follow && (result.outcome === "timeout" || result.outcome === "already-listening")) {
         if (result.outcome === "already-listening" || pollTimeout === 0) await delay(250);
       } else {
-        if (result.outcome === "bridge-unavailable" && isStopping()) return 6;
-        if (json && !follow) await writeOutput(`${JSON.stringify(result)}\n`);
+        if (json && !follow) await writeOutput(`${JSON.stringify(result)}\n`, { ms: 2000, exit: () => 8 });
         return listenExit(result);
       }
     }
@@ -101,8 +111,8 @@ async function runListen(port: number, sessionId: string, timeout: number, json:
   }
 }
 
-async function lifecyclePost(port: number, action: "start" | "end", sessionId: string, signal: AbortSignal): Promise<Response> {
-  const send = (): Promise<Response> => shellPost(port, `/api/shell/${action}`, { sessionId }, signal);
+async function lifecyclePost(port: number, action: "start" | "end", sessionId: string, signal: AbortSignal, user?: string | null): Promise<Response> {
+  const send = (): Promise<Response> => shellPost(port, `/api/shell/${action}`, { sessionId, ...(user === undefined ? {} : { user }) }, signal);
   try {
     return await send();
   } catch (err) {
@@ -125,17 +135,16 @@ async function startShell(port: number, user: string | null, voice: string | und
   process.on("SIGTERM", stop);
   process.on("SIGHUP", stop);
   let child: ReturnType<typeof spawn> | undefined;
-  let attemptedBind = false;
   let committed = false;
   try {
     const alreadyRunning = await bridgeReady(port);
     if (alreadyRunning && agentToolEnvironment(process.env)) return problem(PHONE_LINK_REFUSAL, 1);
     if (alreadyRunning && voice !== undefined) return problem("--voice applies when starting a new bridge; the bridge on this port is already running");
     if (isStopping()) return 6;
+    let response: Response;
     if (alreadyRunning) {
-      attemptedBind = true;
-      const response = await lifecyclePost(port, "start", id, AbortSignal.any([stopping.signal, AbortSignal.timeout(5000)]));
-      if (!response.ok) return problem(`cannot bind shell session: ${await response.text()}`, 5);
+      response = await lifecyclePost(port, "start", id, AbortSignal.any([stopping.signal, AbortSignal.timeout(20_000)]), user);
+      if (response.status === 409) return problem(`cannot bind shell session: ${await response.text()}`, 5);
     } else {
       child = spawn(process.execPath, [process.argv[1] ?? "", "start", "--shell-id", id, "--port", String(port), "--no-open", ...(voice === undefined ? [] : ["--voice", voice])], {
         detached: true, stdio: ["ignore", "ignore", "ignore", "ipc"], env: { ...process.env, VOX_PORT: String(port) },
@@ -166,8 +175,8 @@ async function startShell(port: number, user: string | null, voice: string | und
         if (agentToolEnvironment(process.env) && await bridgeReady(port)) return problem(PHONE_LINK_REFUSAL, 1);
         return problem("owned bridge did not start with the requested shell session", 4);
       }
+      response = await shellPost(port, "/api/shell/invitation", { sessionId: id, user }, AbortSignal.any([stopping.signal, AbortSignal.timeout(20_000)]));
     }
-    const response = await shellPost(port, "/api/shell/invitation", { sessionId: id, user }, AbortSignal.any([stopping.signal, AbortSignal.timeout(20_000)]));
     if (!response.ok) return problem(`cannot make shell join link: ${await response.text()}`, 1);
     const link = invitation.parse(await response.json()).link ?? companionPageUrl(port, user);
     if (isStopping()) return 6;
@@ -184,10 +193,6 @@ async function startShell(port: number, user: string | null, voice: string | und
     return isStopping() ? 6 : problem(err instanceof Error ? err.message : String(err), 1);
   } finally {
     if (!committed && child?.connected === true) child.disconnect();
-    // For a reused bridge, retire only this invocation's binding on failure.
-    if (!committed && attemptedBind) {
-      await shellPost(port, "/api/shell/end", { sessionId: id }, AbortSignal.timeout(2000)).catch(() => undefined);
-    }
     child?.unref();
     process.off("SIGINT", stop);
     process.off("SIGTERM", stop);

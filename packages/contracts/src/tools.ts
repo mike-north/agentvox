@@ -100,7 +100,7 @@ export const listenInputSchema = z.strictObject({
 
 /** Response shared by the CLI and MCP listener, preserving each speaker's words. */
 export const listenResultSchema = z.discriminatedUnion("outcome", [
-  z.object({ outcome: z.literal("request"), claimId: z.uuidv4(), request: z.object({
+  z.object({ outcome: z.literal("request"), deliveryId: z.uuidv4(), expiresAt: z.number().int(), request: z.object({
     id: z.string(),
     exchange: z.array(z.object({ speaker: z.enum(["user", "voice"]), text: z.string() })),
   }) }),
@@ -108,6 +108,7 @@ export const listenResultSchema = z.discriminatedUnion("outcome", [
   z.object({ outcome: z.literal("wrong-session") }),
   z.object({ outcome: z.literal("already-listening") }),
   z.object({ outcome: z.literal("cancelled") }),
+  z.object({ outcome: z.literal("delivery-expired") }),
   z.object({ outcome: z.literal("bridge-unavailable") }),
 ]);
 

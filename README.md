@@ -285,20 +285,23 @@ wait $!
 vox say --request "<request ID from listen>" "A short spoken reply."
 ```
 
-Re-arm `vox listen` after each reply. It returns an already queued request immediately. Its exit
-codes are 0 for a request, 3 for timeout, 4 for no bridge, 5 for a wrong or ended session, and 6
-for a listener already waiting or cancelled.
+Re-arm `vox listen` after each reply. Delivery is at least once. A request can appear again with
+the same request ID after a cancellation, crash, retry, or lease expiry. Skip work for request
+IDs you have already handled. If you lost the reply result, retry `say` with the same ID.
+Listen exits with 0 for a request, 3 for timeout, 4 for transport loss, 5 for a wrong or ended
+session, 6 for busy or cancelled, 7 for an expired or superseded delivery, and 8 if CLI output
+could not flush in time.
 
 If your agent can read a running command's output line by line, run `vox listen --follow`.
-It prints one flushed line per request. Add `--json` for one JSON object per line in the
+It prints one flushed line per delivery. Act only on complete lines. Add `--json` for one JSON object per line in the
 same format as one-shot `vox listen --json`. Follow mode is equivalent to calling the MCP
 `listen` tool repeatedly. Reply with `vox say` to finish each turn and let the next request
 through. Follow mode keeps waiting through idle timeouts and busy turns. Ctrl-C or SIGTERM
-lets the current poll finish and prints any request it claimed before exiting with code 6.
-Each poll waits up to one second for a request. Codes 4 and 5 still indicate a lost bridge
-and a wrong or ended session, respectively.
+lets the current bounded poll and output finish before exiting with code 6. Each poll waits
+up to one second for a request, and output has up to two seconds to flush.
 
-`vox session end` closes the session queue and lets any active call finish. `VOX_SESSION` supplies the session ID to listen, say,
+`vox session end` closes the session queue and lets its active call finish. A phone link minted
+before a session switch no longer works after it. `VOX_SESSION` supplies the session ID to listen, say,
 and end, or each command accepts `--session`.
 
 For a cloud container, provide `OPENAI_API_KEY`, `OPENAI_PROJECT_ID`, `VOX_MAILBOX_BUCKET`,

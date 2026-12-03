@@ -307,10 +307,15 @@ cmd_say() {
         ;;
       --request)
         [ $# -ge 2 ] || say_usage_error "say: --request needs the request id"
+        [ -n "$2" ] || say_usage_error "say: --request needs the request id"
         request_id=$2
         shift 2
         ;;
-      --request=*) request_id=${1#--request=}; shift ;;
+      --request=*)
+        request_id=${1#--request=}
+        [ -n "$request_id" ] || say_usage_error "say: --request needs the request id"
+        shift
+        ;;
       --reply-token)
         [ $# -ge 2 ] || say_usage_error "say: --reply-token needs the token"
         reply_token=$2

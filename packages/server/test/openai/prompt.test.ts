@@ -120,6 +120,13 @@ describe("buildInstructions", () => {
     expect(instructions).toContain("Claude's project");
   });
 
+  it("bug: shell instructions assume a phone caller can see and type in the terminal", () => {
+    const instructions = buildInstructions({ userName: "Robin", sessionLabel: "Shell agent", cwd: null, platform: "shell" });
+    expect(instructions).toContain("only point to the terminal when the caller can access it");
+    expect(instructions).not.toContain("can also see and type into");
+    expect(instructions).not.toContain("say the detail is on screen");
+  });
+
   it("describes a shell session without claiming host interrupt support", () => {
     const instructions = buildInstructions({ userName: null, sessionLabel: "Shell agent", cwd: null, platform: "shell" });
     expect(instructions).toContain("the shell agent");

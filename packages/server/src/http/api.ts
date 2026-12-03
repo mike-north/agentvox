@@ -37,9 +37,9 @@ export class VoiceUnavailableError extends Error {
 }
 
 /**
- * A `say` tool call (MCP server or shell command): the text to speak and the Claude Code session
- * asking. Its own type, not an agent or hook event, so the only way to speak is the server's `say`
- * path, which checks the call's reply token.
+ * A `say` tool call (MCP server or shell command): the text to speak and the asking agent session.
+ * Claude Code replies carry a call reply token. Shell replies carry the session and request IDs,
+ * and the bridge routes them to the call that delegated the request.
  */
 export interface SayCall {
   /** The asking session, null when the caller could not identify it. */

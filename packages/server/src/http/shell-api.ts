@@ -6,6 +6,7 @@
  */
 import { z } from "zod";
 import { listenInputSchema, shellSessionIdSchema, userNameSchema } from "@agtvox/contracts";
+import { CommandRefusal } from "../bridge/commands.js";
 import type { Router } from "./router.js";
 import { sendJson } from "./router.js";
 import { disconnectSignal, parseBody, registerLocalPost } from "./api.js";
@@ -14,29 +15,33 @@ import type { ListenResult } from "../shell/adapter.js";
 const sessionInput = z.strictObject({ sessionId: shellSessionIdSchema });
 const listenInput = sessionInput.extend({ timeout: listenInputSchema.shape.timeout, claimId: listenInputSchema.shape.claimId.unwrap() });
 
-const receiptInput = sessionInput.extend({ claimId: listenInput.shape.claimId, requestId: z.string().min(1) });
+const deliveryInput = sessionInput.extend({ deliveryId: z.uuidv4() });
 const mintInput = sessionInput.extend({ user: userNameSchema.nullable() });
+const startInput = mintInput.extend({ user: mintInput.shape.user.default(null) });
 
 export interface ShellRouteDeps {
-  readonly start: (id: string, signal: AbortSignal) => boolean | Promise<boolean>;
+  readonly start: (id: string, user: string | null, signal: AbortSignal) => Promise<{ link: string | null } | null>;
   readonly end: (id: string, signal: AbortSignal) => boolean | Promise<boolean>;
   readonly listen: (id: string, timeoutMs: number, signal: AbortSignal, claimId: string) => Promise<ListenResult>;
-  readonly receipt: (id: string, claimId: string, requestId: string) => boolean;
+  readonly validateDelivery: (id: string, deliveryId: string) => "current" | "wrong-session" | "delivery-expired";
   readonly mint: (id: string, user: string | null, signal: AbortSignal) => Promise<{ link: string } | "unconfigured" | null>;
   readonly status: () => { readonly id: string; readonly waiting: boolean; readonly queued: number } | null;
 }
 
 export function registerShellRoutes(router: Router, deps: ShellRouteDeps): void {
   registerLocalPost(router, "/api/shell/start", async (res, ctx) => {
-    const parsed = await parseBody(sessionInput, res, ctx);
+    const parsed = await parseBody(startInput, res, ctx);
     if (!parsed.ok) return;
-    const started = await deps.start(parsed.value.sessionId, disconnectSignal(res));
-    if (res.destroyed) return;
-    if (!started) {
-      sendJson(res, 409, { error: "A call is active or starting; hang it up before binding another session." });
-      return;
+    const { sessionId, user } = parsed.value;
+    try {
+      const started = await deps.start(sessionId, user, disconnectSignal(res));
+      if (res.destroyed) return;
+      if (started === null) sendJson(res, 409, { error: "A call is active or starting, or this session ID was retired." });
+      else sendJson(res, 200, { sessionId, ...started });
+    } catch (err) {
+      if (!res.destroyed) sendJson(res, err instanceof CommandRefusal && err.reason === "not-allowed-now" ? 409 : 502,
+        { error: err instanceof Error ? err.message : "Could not mint a session invitation" });
     }
-    sendJson(res, 200, { sessionId: parsed.value.sessionId });
   }, { socketOnly: true });
 
   registerLocalPost(router, "/api/shell/end", async (res, ctx) => {
@@ -61,12 +66,12 @@ export function registerShellRoutes(router: Router, deps: ShellRouteDeps): void 
     sendJson(res, result.outcome === "wrong-session" ? 409 : 200, result);
   }, { socketOnly: true });
 
-  registerLocalPost(router, "/api/tools/listen/receipt", async (res, ctx) => {
-    const parsed = await parseBody(receiptInput, res, ctx);
+  registerLocalPost(router, "/api/tools/listen/validate", async (res, ctx) => {
+    const parsed = await parseBody(deliveryInput, res, ctx);
     if (!parsed.ok || res.destroyed) return;
-    const { sessionId, claimId, requestId } = parsed.value;
-    const ok = deps.receipt(sessionId, claimId, requestId);
-    sendJson(res, ok ? 200 : 409, { ok });
+    const { sessionId, deliveryId } = parsed.value;
+    const outcome = deps.validateDelivery(sessionId, deliveryId);
+    sendJson(res, outcome === "current" ? 200 : outcome === "wrong-session" ? 409 : 410, { outcome });
   }, { socketOnly: true });
 
   registerLocalPost(router, "/api/shell/invitation", async (res, ctx) => {

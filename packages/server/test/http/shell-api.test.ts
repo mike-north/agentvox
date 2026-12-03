@@ -24,7 +24,7 @@ describe("shell routes", () => {
     let reserved = (): void => undefined;
     const blocked = new Promise<void>((resolve) => { reserved = resolve; });
     registerShellRoutes(router, {
-      start: (sessionId) => { adapter = new ShellAgentAdapter(sessionId); return true; },
+      start: (sessionId) => { adapter = new ShellAgentAdapter(sessionId); return Promise.resolve({ link: null }); },
       end: (sessionId) => {
         if (adapter?.matches(sessionId) !== true) return false;
         adapter.close();
@@ -38,7 +38,7 @@ describe("shell routes", () => {
         }
         return result;
       },
-      receipt: (sessionId, claimId, requestId) => adapter?.matches(sessionId) === true && adapter.receive(claimId, requestId),
+      validateDelivery: (session, deliveryId) => adapter?.matches(session) !== true ? "wrong-session" : adapter.validateDelivery(deliveryId) ? "current" : "delivery-expired",
       mint: () => Promise.resolve("unconfigured"),
       status: () => adapter === null ? null : { id: adapter.id, waiting: adapter.waiting, queued: adapter.queuedCount },
     });
@@ -64,8 +64,7 @@ describe("shell routes", () => {
       holdResponse = false;
       const replacement = randomUUID();
       await expect.poll(async () => (await postSocketJson(socket.path, "/api/tools/listen", { sessionId: id, timeout: 0, claimId: replacement })).body)
-        .toMatchObject({ outcome: "request", claimId: replacement, request: { id: "request-1" } });
-      expect((await postSocketJson(socket.path, "/api/tools/listen/receipt", { sessionId: id, claimId: replacement, requestId: "request-1" })).status).toBe(200);
+        .toMatchObject({ outcome: "request", deliveryId: expect.any(String) as unknown, request: { id: "request-1" } });
       expect((await postSocketJson(socket.path, "/api/shell/end", { sessionId: id })).status).toBe(200);
       expect((await postSocketJson(socket.path, "/api/tools/listen", { sessionId: id, timeout: 0, claimId })).status).toBe(409);
     } finally {

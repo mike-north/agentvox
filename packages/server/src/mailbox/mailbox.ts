@@ -160,15 +160,10 @@ export interface MailboxServiceOptions {
   readonly reserveCall: (call: PhoneCallRequest) => ReservedPhoneCall;
   /**
    * Who holds the live call. A laptop call is handed to the phone whose offer arrives
-   * ({@link handOver}); a call a phone already holds is never taken over, so minting is refused
+   * ({@link ReservedPhoneCall.handOver}); a call a phone already holds is never taken over, so minting is refused
    * and a second phone is answered busy.
    */
   readonly liveCall: () => LiveCall;
-  /**
-   * Ends the laptop's call so a phone can take it over, telling the laptop page the call moved.
-   * Resolves once the laptop's session is closed.
-   */
-  readonly handOver: () => Promise<void>;
   /**
    * Whether the bridge has agreed to stop and takes no new call. An offer that arrives then is
    * refused (`stopping`) without touching the laptop's call: handing it over would tell the laptop
@@ -229,6 +224,8 @@ export type PhoneCallRequest = VoiceCallRequest & { readonly clientId: string };
  * @internal
  */
 export interface ReservedPhoneCall {
+  /** Moves the laptop call this invitation reserved, when one is still up. */
+  readonly handOver: () => Promise<void>;
   /** Opens this reserved call, yielding its SDP answer; refuses after cancellation. */
   readonly answerOffer: () => Promise<string>;
   /** Whether a hang-up or release invalidated this offer's still-pending work. */
@@ -387,7 +384,7 @@ export class MailboxService {
   readonly #timings: MailboxTimings;
   #pending: PendingMailbox | null = null;
   /** Accepted offers preparing their channel or opening their voice session: already starting calls. */
-  readonly #preparing = new Set<ReservedPhoneCall>();
+  readonly #preparing = new Map<ReservedPhoneCall, (() => boolean) | null>();
   /**
    * The mailbox whose accepted voice call is still current, even while its answer upload
    * waits. Retirement clears this identity so an old upload cannot reinstall its channel
@@ -415,13 +412,15 @@ export class MailboxService {
    * Creates a new mailbox, replacing any pending one, and starts polling it for an offer. When
    * `userName` is given (the minting page's user), the page copy carries it sealed, so the phone's
    * call addresses the same person. Rejects with {@link MailboxBusyError} while a phone holds the call, and with an Error when the AWS
-   * credential has already expired (the presigned URLs would be dead on arrival).
+   * credential has already expired (the presigned URLs would be dead on arrival). A binding
+   * transaction keeps the prior invitation until its synchronous commit can install the new one.
    */
-  async mint(userName: string | null = null, current: () => boolean = () => true, signal?: AbortSignal): Promise<MintedLink> {
+  async mint(userName: string | null = null, current: () => boolean = () => true, signal?: AbortSignal, commitBinding?: () => void): Promise<MintedLink> {
     if (this.#opts.liveCall() === "phone") throw new MailboxBusyError();
     signal?.throwIfAborted();
+    if (this.#opts.stopping()) throw new Error("The bridge is stopping.");
     const generation = ++this.#generation;
-    this.#close(this.#pending);
+    if (commitBinding === undefined) this.#close(this.#pending);
 
     const { store } = this.#opts;
     const ttlMs = await this.#effectiveTtl();
@@ -448,7 +447,7 @@ export class MailboxService {
     }
 
     signal?.throwIfAborted();
-    if (!current()) throw new Error("The shell session changed while minting its invitation");
+    if (this.#opts.stopping()) throw new Error("The bridge is stopping.");
     const link = encodeLink(pageUrl, ticket);
     const expiresAt = new Date(this.#now() + ttlMs).toISOString();
     const pending: PendingMailbox = {
@@ -463,6 +462,9 @@ export class MailboxService {
       warnedRead: false,
       warnedOffer: false,
     };
+    commitBinding?.();
+    if (!current()) throw new Error("The binding changed while minting its invitation");
+    this.#close(this.#pending, false);
     pending.poll = setInterval(() => void this.#tick(pending), this.#timings.offerPollMs);
     pending.poll.unref();
     // One poll past the URLs' expiry: an offer PUT in their last second lands after the final
@@ -550,7 +552,7 @@ export class MailboxService {
    */
   stop(): Promise<void> {
     this.#stopped = true;
-    for (const preparation of this.#preparing) preparation.release();
+    for (const preparation of this.#preparing.keys()) preparation.release();
     this.#preparing.clear();
     this.#answeredMailboxId = null;
     this.#generation++;
@@ -944,26 +946,30 @@ export class MailboxService {
         return;
       }
       // Cancelled preparations may still await storage, but no longer own the starting call.
-      if ([...this.#preparing].some((preparation) => !preparation.isCancelled()) || this.#opts.liveCall() === "phone") {
+      if ([...this.#preparing.keys()].some((preparation) => !preparation.isCancelled()) || this.#opts.liveCall() === "phone") {
         await this.#refuseBusy(p, offer);
         return;
       }
       // Acceptance already owns the bound session. Reserving synchronously lets the shared
       // Call/bind guard protect it while storage yields, without opening a billed voice session.
       reservation = this.#opts.reserveCall(call);
-      this.#preparing.add(reservation);
+      this.#preparing.set(reservation, p.current);
       expiry = setTimeout(reservation.release, Math.max(0, Date.parse(p.expiresAt) + this.#timings.offerPollMs - this.#now()));
       expiry.unref();
       // Storage must still succeed before an existing laptop call is handed over.
       const routes = await this.#callRoutes(p);
-      if (!p.current()) return;
-      if (reservation.isCancelled()) throw new Error("The phone call was cancelled while preparing its channel.");
       // Again after the presign: a `--hang-up` stop agreed meanwhile is still ending the laptop's
       // call, and handing that call over would tell the laptop page it moved to this phone.
       if (this.#opts.stopping()) {
         await this.#refuseStopping(p, offer);
         return;
       }
+      if (!p.current()) throw new Error("The binding changed while preparing the phone call.");
+      if (reservation.isCancelled()) throw new Error("The phone call was cancelled while preparing its channel.");
+      // Storage is ready. From here the reservation may move the existing call and must finish
+      // that continuation even if the issuing session ends during the close.
+      this.#preparing.set(reservation, null);
+      clearTimeout(expiry);
       if (this.#opts.liveCall() === "laptop") {
         this.#emit({
           level: "info",
@@ -972,7 +978,7 @@ export class MailboxService {
           ids: { mailbox: p.id },
           data: {},
         });
-        await this.#opts.handOver();
+        await reservation.handOver();
       }
       // Checked again after the hand-over: a phone may have taken the call meanwhile. A laptop
       // session still closing is fine, since opening the phone's session replaces it.
@@ -981,9 +987,6 @@ export class MailboxService {
         return;
       }
       if (reservation.isCancelled()) throw new Error("The phone call was cancelled while preparing its channel.");
-      // A verified hand-over may already have closed the laptop. The reservation pins its
-      // binding until the phone takes over, even if the shell ends during that hand-over.
-      clearTimeout(expiry);
       const answerSdp = await reservation.answerOffer();
       this.#preparing.delete(reservation);
       // The session is up from here on, whether or not the phone ever receives the answer.
@@ -1090,9 +1093,15 @@ export class MailboxService {
     await this.#opts.store.putObject(answerKey(p.id), body, "application/octet-stream");
   }
 
-  /** Retires an unused invitation whose issuing binding ended. */
+  /** Retires invitations and releases uncommitted offers whose issuing binding ended. */
   retireInvalidInvitation(): void {
     if (this.#pending !== null && !this.#pending.current()) this.#close(this.#pending);
+    for (const [reservation, current] of this.#preparing) {
+      if (current !== null && !current()) {
+        this.#preparing.delete(reservation);
+        reservation.release();
+      }
+    }
   }
 
   /**
@@ -1100,14 +1109,14 @@ export class MailboxService {
    * the UI never keeps showing a link nothing polls any more (e.g. when a re-mint then fails).
    * Idempotent.
    */
-  #close(p: PendingMailbox | null): void {
+  #close(p: PendingMailbox | null, notify = true): void {
     if (!p) return;
     p.closed = true;
     clearInterval(p.poll);
     clearTimeout(p.expiry);
     if (this.#pending === p) {
       this.#pending = null;
-      this.#changed();
+      if (notify) this.#changed();
     }
   }
 

@@ -26,7 +26,7 @@ export interface AgentEventSource {
 
 /** The bridge's live handle on one bound agent session. */
 export interface AgentAdapter {
-  /** A queued request remains deliverable until this adapter closes or a listener claims it. */
+  /** A queued request remains deliverable while waiting for a listener. */
   readonly deliveryWaitsForListener?: boolean;
   /** Whether a shell listener is ready to receive a request now. */
   readonly readyForRequest?: boolean;
@@ -37,10 +37,11 @@ export interface AgentAdapter {
   /**
    * Offers a spoken request to the session: the user's words with the voice model's lines that
    * give them context, which the adapter words for its agent so the two speakers stay distinct.
+   * A shell request carries its originating call identity for reply routing.
    * Resolves when one of the adapter's paths accepted it, not when the agent's turn on it began:
    * `turn.started` and `request.taken-up` report that.
    */
-  post(request: DelegatedRequest): Promise<void>;
+  post(request: DelegatedRequest, call?: symbol): Promise<void>;
   /**
    * Sends an unattributed plain user message, such as the queued stop request used when the agent
    * cannot be interrupted directly. It never carries a spoken-request envelope, so no request id

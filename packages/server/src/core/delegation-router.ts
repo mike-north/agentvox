@@ -1019,7 +1019,7 @@ export class DelegationRouter {
    * that falls inside the user's turn first waits for that turn's last fragments
    * ({@link SpeechSettleTimings}), so the request ends where the user stopped.
    */
-  async onDelegation(event: DelegationCreatedEvent): Promise<void> {
+  async onDelegation(event: DelegationCreatedEvent, call?: symbol): Promise<void> {
     if (this.#isClosed()) return;
     if (event.delegation.target !== "client") return;
     const id = event.delegation.id;
@@ -1070,7 +1070,7 @@ export class DelegationRouter {
         ids: { request: id },
         data: {},
       });
-      this.#voiceAbout(id, "commentary", reboundTell(this.#user().name));
+      if (call === undefined) this.#voiceAbout(id, "commentary", reboundTell(this.#user().name));
       return;
     }
     const { cut, contextRows, intendedRows, completeContext, stored } = prepared;
@@ -1142,7 +1142,7 @@ export class DelegationRouter {
     try {
       const agent = this.#deps.agent();
       if (agent === null) throw new Error(NO_SESSION_BOUND);
-      await agent.post({ id, exchange, ...(context === undefined ? {} : { context }) });
+      await agent.post({ id, exchange, ...(context === undefined ? {} : { context }) }, call);
       if (this.#isClosed()) return;
       const handoverMs = this.#now() - startedAt;
       // Quotes the user's words only, and only while the transcript is logged; the voice lines
@@ -1170,10 +1170,10 @@ export class DelegationRouter {
       const queued = (shell || behind || this.#sessionBusy) && record.state !== "taken-up";
       let note = queued ? QUEUED_ACK : HANDED_OVER_ACK;
       if (shell) {
-        if (!queued) note = "The shell agent received the request and is working on it in the terminal.";
-        else if (this.#sessionBusy) note = "The request is queued behind the shell agent's current work. Tell the user it will be picked up after that work.";
+        if (!queued) note = "The request was offered to the shell agent. A reply is still pending.";
+        else if (this.#sessionBusy) note = "The request is queued behind an earlier request awaiting its shell reply.";
         else if (behind) note = "The request is queued until the shell agent listens. Tell the user the agent has not picked it up yet.";
-        else note = "The request is reaching the waiting shell agent. It will be picked up when delivery is confirmed.";
+        else note = "The request is reaching the waiting shell agent. Wait for its reply.";
       }
       if (this.#voiceAbout(id, "thinking", note) && queued) this.#toldQueued.add(id);
     } catch (err) {
@@ -1624,6 +1624,32 @@ export class DelegationRouter {
     this.#voice({ kind: "instructions", delegationId: null, content: "The Claude Code session was cleared. Do not speak as if earlier work is still in this session. Do not announce the clear unless asked." });
   }
 
+  /** Settles shell work and tells the model what remains possible in the same call. */
+  onShellSessionEnded(adapter: AgentAdapter): void {
+    if (this.#isClosed()) return;
+    this.#bindings += 1;
+    this.#sessionBusy = false;
+    this.#forgetTurn();
+    this.#movedFrom = null;
+    this.#releaseLeftByDrop("conversation-ended");
+    for (const record of this.#ledger.inFlight()) {
+      if (record.state === "taken-up") {
+        this.#stopFollowing(record, false, "shell-session-ended");
+      } else {
+        adapter.withdraw(record.id);
+        this.#undeliver(record.id, { reason: "shell-session-ended", why: "the shell session ended and the request was withdrawn", withdraw: false, tell: null });
+      }
+    }
+    this.tellShellSessionEnded();
+    this.#statusChanged();
+  }
+
+  /** Brings a connecting call or handover up to date if its shell session ended in flight. */
+  tellShellSessionEnded(): void {
+    this.#voice({ kind: "commentary", delegationId: null, content:
+      "The shell session ended. Queued work was withdrawn, and this call remains open. Tell the user. Do not delegate, offer to resend requests, or promise more agent work in this call." });
+  }
+
   onSessionBound(binding: { readonly sameSession: boolean; readonly previous: EndingBinding | null; readonly preservePending?: boolean }): void {
     if (this.#isClosed()) return;
     const observingGap = this.#gap !== null;
@@ -1978,7 +2004,7 @@ export class DelegationRouter {
    * session, and the bridge no longer follows it. Nothing is withdrawn, and the voice model is
    * told silently, in words true for a re-bind to `sameSession` or to another one.
    */
-  #stopFollowing(record: RequestRecord, sameSession: boolean): void {
+  #stopFollowing(record: RequestRecord, sameSession: boolean, reason: "re-bound" | "shell-session-ended" = "re-bound"): void {
     const sinceHandoverMs = this.#msSinceHandover(record);
     const turn = record.turn;
     if (!this.#ledger.stopFollowing(record.id)) return;
@@ -1987,10 +2013,10 @@ export class DelegationRouter {
       kind: "request.stopped-following",
       msg: `${turn === null ? "handed over and not yet started" : `taken up in turn ${String(turn)}`}; no longer followed after a re-bind, and still with Claude in that session`,
       ids: { request: record.id },
-      data: { reason: "re-bound", turn, sinceHandoverMs },
+      data: { reason, turn, sinceHandoverMs },
       durMs: sinceHandoverMs,
     });
-    this.#voiceAbout(record.id, "thinking", stoppedFollowingNote(this.#user().name, turn !== null, sameSession));
+    if (reason === "re-bound") this.#voiceAbout(record.id, "thinking", stoppedFollowingNote(this.#user().name, turn !== null, sameSession));
     this.#outlivedCall.delete(record.id);
   }
 
@@ -2081,7 +2107,7 @@ export class DelegationRouter {
     this.#ledger.takenUp(requestId, this.#openTurnIfNone(this.#recapRequests.has(requestId)));
     if (this.#recapRequests.has(requestId)) this.#recapTurn = true;
     if (this.#toldQueued.delete(requestId)) this.#voiceAbout(requestId, "thinking", this.#deps.agent()?.describe().platform === "shell"
-      ? "Background only, nothing to say now. The shell agent has taken up the queued request and is working on it. Mention this only if asked."
+      ? "Background only, nothing to say now. The queued request was offered to the shell agent. A reply is still pending. Mention this only if asked."
       : STARTED_NOTE);
     this.#emit({
       level: "info",

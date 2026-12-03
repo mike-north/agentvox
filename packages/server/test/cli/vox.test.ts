@@ -46,6 +46,7 @@ import { ShellAgentAdapter } from "../../src/shell/adapter.js";
 import { socketFetch } from "../../src/socket-http.js";
 import { registerBridgeRoutes } from "../../src/http/bridge-api.js";
 import { registerCommandRoutes } from "../../src/http/commands-api.js";
+import { startCall } from "../http/helpers.js";
 import { Router, sendJson } from "../../src/http/router.js";
 import {
   listenResultSchema,
@@ -98,6 +99,11 @@ const SCRIPT = fileURLToPath(new URL("../../bin/vox", import.meta.url));
 let shellAdapter: ShellAgentAdapter | null = null;
 
 describe("shell session CLI", () => {
+  it.each([{ flag: ["--request", ""] }, { flag: ["--request="] }])("bug: legacy say silently drops an explicitly empty request ID ($flag)", async ({ flag }) => {
+    expect((await run(["say", ...flag, "Done."])).code).toBe(2);
+    expect(events).toEqual([]);
+  });
+
   it("starts, listens to the oldest request, and ends by exact ID", async () => {
     const started = await run(["session", "start", "--json"]);
     expect(started.code).toBe(0);
@@ -122,7 +128,7 @@ describe("shell session CLI", () => {
     expect(mints).toEqual([]);
   });
 
-  function ownedStartup(bridgePort: number, directory: string, name: string, extraEnv: NodeJS.ProcessEnv = {}) {
+  function ownedStartup(bridgePort: number, directory: string, name: string, extraEnv: NodeJS.ProcessEnv = {}, childPreload = "") {
     const pidFile = join(directory, `${name}.pid`);
     const preload = join(directory, "startup.mjs");
     const release = join(directory, "release");
@@ -131,6 +137,7 @@ describe("shell session CLI", () => {
 import { existsSync, writeFileSync } from "node:fs";
 import { setTimeout } from "node:timers/promises";
 if (process.argv.includes("--shell-id")) {
+  ${childPreload}
   writeFileSync(process.env.SHELL_TEST_PID, String(process.pid));
   for (let i = 0; i < 400 && !existsSync(${JSON.stringify(release)}); i++) await setTimeout(10);
 }
@@ -182,6 +189,40 @@ if (process.argv.includes("--shell-id")) {
     await expect(socketFetch(bridgePort, TEST_HOME)(`http://127.0.0.1:${String(bridgePort)}/api/health`)).rejects.toThrow();
   }, 15_000);
 
+  it("bug: detached startup survives a failed call after the parent disconnects", async () => {
+    const bridgePort = await freePort();
+    const directory = mkdtempSync(join(tmpdir(), "vox-start-failed-call-"));
+    const voiceEntered = join(directory, "voice-entered");
+    const voiceRelease = join(directory, "voice-release");
+    const startup = ownedStartup(bridgePort, directory, "failed-call", { OPENAI_API_KEY: "synthetic-key" },
+      `globalThis.fetch = async () => {
+        writeFileSync(${JSON.stringify(voiceEntered)}, "");
+        for (let i = 0; i < 600 && !existsSync(${JSON.stringify(voiceRelease)}); i++) await setTimeout(10);
+        return new Response('{"error":{"message":"synthetic voice failure"}}', { status: 400 });
+      };`);
+    await expect.poll(() => existsSync(startup.pidFile), { timeout: 4000 }).toBe(true);
+    const pid = Number(readFileSync(startup.pidFile, "utf8"));
+    const base = `http://127.0.0.1:${String(bridgePort)}`;
+    const local = socketFetch(bridgePort, TEST_HOME);
+    expect(startup.child.kill("SIGSTOP")).toBe(true);
+    try {
+      writeFileSync(startup.release, "");
+      await expect.poll(async () => (await local(base + "/api/health").catch(() => null))?.ok, { timeout: 5000 }).toBe(true);
+      const call = startCall(base, { clientId: "startup-test" });
+      void call.catch(() => undefined);
+      await expect.poll(() => existsSync(voiceEntered), { timeout: 5000 }).toBe(true);
+      expect(startup.child.kill("SIGKILL")).toBe(true);
+      expect((await startup.result).stdout).toBe("");
+      expect(isRunning(pid)).toBe(true);
+      writeFileSync(voiceRelease, "");
+      await expect.poll(() => isRunning(pid), { timeout: 5000 }).toBe(false);
+      await expect(local(base + "/api/health")).rejects.toThrow();
+    } finally {
+      startup.child.kill("SIGCONT");
+      writeFileSync(voiceRelease, "");
+    }
+  }, 20_000);
+
   it("bug: failed mailbox mint leaves the newly spawned idle bridge detached", async () => {
     const bridgePort = await freePort();
     const directory = mkdtempSync(join(tmpdir(), "vox-mint-failed-start-"));
@@ -211,7 +252,7 @@ if (process.argv.includes("--shell-id")) {
     await expect.poll(() => shellAdapter?.waiting, { timeout: 10_000 }).toBe(true);
     await shellAdapter.post({ id: "new", exchange: [{ speaker: "voice", text: "Context" }, { speaker: "user", text: "Now" }] });
     expect(await waiting).toMatchObject({ code: 0, stdout: "Request: new\nVoice model: Context\nUser: Now\n" });
-    await shellAdapter.reply("new", () => "sent");
+    shellAdapter.reply("new", () => "sent");
     expect((await run(["listen", "--session", id, "--timeout", "0"])).code).toBe(3);
     const unused = await freePort();
     expect((await run(["listen", "--session", id], { env: { VOX_PORT: String(unused) } })).code).toBe(4);
@@ -267,14 +308,14 @@ describe("vox listen --follow", () => {
     const expected: unknown[] = [];
     const lines = (): unknown[] => stream.output().split("\n").slice(0, -1).map((line) => JSON.parse(line) as unknown);
     for (const entry of requests) {
-      expected.push({ outcome: "request", claimId: expect.any(String) as unknown, request: entry });
+      expected.push({ outcome: "request", deliveryId: expect.any(String) as unknown, expiresAt: expect.any(Number) as unknown, request: entry });
       await expect.poll(lines, poll).toMatchObject(expected);
       // Wait for a poll to hit the actual busy gate before simulating completion via say.
       const pollsBeforeReply = claims.mock.calls.length;
       await expect.poll(() => claims.mock.calls.length, poll).toBeGreaterThan(pollsBeforeReply);
       expect(lines()).toMatchObject(expected);
       expect(adapter.queuedCount).toBe(requests.length - expected.length);
-      await adapter.reply(entry.id, () => "sent");
+      adapter.reply(entry.id, () => "sent");
     }
     await expect.poll(() => adapter.waiting, poll).toBe(true);
     expect((await run(["session", "end", "--session", id])).code).toBe(0);
@@ -372,6 +413,61 @@ describe("vox listen --follow", () => {
       code: 0, stdout: "Request: next\nUser: Next request\n",
     });
   }, 20_000);
+
+  it.each(["SIGINT", "SIGTERM"] as const)("bug: %s cannot stop follow with a backpressured stdout pipe", async (signal) => {
+    const adapter = shellAdapter = new ShellAgentAdapter(id);
+    await adapter.post({ id: "backpressured", exchange: [{ speaker: "user", text: "x".repeat(2_000_000) }] });
+    const child = own(spawn(installFixture({ built: true }), ["listen", "--follow", "--json"], {
+      cwd: SCRATCH_CWD, env: { ...NODE_SUBCOMMAND_ENV, VOX_PORT: String(port), VOX_SESSION: id },
+      stdio: ["ignore", "pipe", "ignore"],
+    }));
+    const exited = new Promise<number | null>((resolve) => { child.once("exit", resolve); });
+    await new Promise<void>((resolve) => { child.stdout.once("readable", () => { resolve(); }); });
+    expect(child.kill(signal)).toBe(true);
+    expect(await exited).toBe(6);
+  }, 10_000);
+
+  it.each([[410, 7, "delivery-expired"], [409, 5, "wrong-session"], [0, 4, "bridge-unavailable"]] as const)(
+    "bug: validation HTTP %s emits a successful CLI request before failure",
+    async (status, code, outcome) => {
+      const router = new Router();
+      router.on("POST", "/api/tools/listen", (_req, res) => {
+        sendJson(res, 200, { outcome: "request", deliveryId: id, expiresAt: Date.now() + 10_000,
+          request: { id: "do-not-print", exchange: [] } });
+      });
+      router.on("POST", "/api/tools/listen/validate", (_req, res) => {
+        if (status === 0) res.destroy();
+        else sendJson(res, status, { outcome });
+      });
+      const bridgePort = await freePort();
+      const socket = await listenPrivately(router, TEST_HOME, bridgePort);
+      try {
+        const result = await run(["listen", "--session", id, "--timeout", "0", "--json"], { env: { VOX_PORT: String(bridgePort) } });
+        expect(result.code).toBe(code);
+        expect(result.stdout).toBe(JSON.stringify({ outcome }) + "\n");
+      } finally {
+        await socket.close();
+      }
+    },
+  );
+
+  it("bug: a suspended CLI prints a request after the delivery lease expires", async () => {
+    const adapter = shellAdapter = new ShellAgentAdapter(id);
+    const stream = startFollowing(["--json"]);
+    await expect.poll(() => adapter.waiting, poll).toBe(true);
+    expect(stream.child.kill("SIGSTOP")).toBe(true);
+    let clock: { mockRestore(): void } | undefined;
+    try {
+      await adapter.post(request);
+      clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 10_001);
+      expect(stream.child.kill("SIGCONT")).toBe(true);
+      expect(await stream.exited).toMatchObject({ code: 7, stdout: "" });
+    } finally {
+      clock?.mockRestore();
+      stream.child.kill("SIGCONT");
+    }
+    expect(await run(["listen", "--session", id, "--timeout", "0"])).toMatchObject({ code: 0, stdout: "Request: next\nUser: Next request\n" });
+  }, 10_000);
 
   it("prints a claim racing with SIGTERM exactly once before exit", async () => {
     const adapter = shellAdapter = new ShellAgentAdapter(id);
@@ -534,10 +630,10 @@ beforeEach(async () => {
     run: "run-test-1",
   });
   registerShellRoutes(router, {
-    start: (id) => { shellAdapter?.close(); shellAdapter = new ShellAgentAdapter(id); return true; },
+    start: (id) => { shellAdapter?.close(); shellAdapter = new ShellAgentAdapter(id); return Promise.resolve({ link: null }); },
     end: (id) => { if (shellAdapter?.matches(id) !== true) return false; shellAdapter.close(); return true; },
     listen: (id, timeoutMs, signal, claimId) => shellAdapter?.listen(id, timeoutMs, signal, claimId) ?? Promise.resolve({ outcome: "wrong-session" }),
-    receipt: (id, claimId, requestId) => shellAdapter?.matches(id) === true && shellAdapter.receive(claimId, requestId),
+    validateDelivery: (id, deliveryId) => shellAdapter?.matches(id) !== true ? "wrong-session" : shellAdapter.validateDelivery(deliveryId) ? "current" : "delivery-expired",
     mint: () => Promise.resolve("unconfigured"),
     status: () => shellAdapter === null ? null : { id: shellAdapter.id, waiting: shellAdapter.waiting, queued: shellAdapter.queuedCount },
   });

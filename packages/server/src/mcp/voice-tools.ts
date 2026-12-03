@@ -24,7 +24,7 @@ import { readPackageVersion } from "../package-version.js";
 import { doctorInputSchema, listenInputSchema, shellSessionIdSchema, SAY_RESULT_TEXT, sayInputSchema, sayResultSchema, sayTokenRefusalSchema } from "@agtvox/contracts";
 import { inspectBridge } from "../doctor-command.js";
 import { socketFetch } from "../socket-http.js";
-import { listenRequest, receiveRequest, type ListenResult } from "../shell/listen-client.js";
+import { listenRequest, type ListenResult } from "../shell/listen-client.js";
 
 /** How long to wait for the local server before giving up on a tool call. */
 const REQUEST_TIMEOUT_MS = 5000;
@@ -143,7 +143,7 @@ export function createVoiceToolsServer(target: BridgeTarget, fetchImpl: typeof f
     "listen",
     {
       title: "Wait for a spoken request",
-      description: "Wait for the next spoken request in a shell session and return its request ID and distinct user and voice model lines. Set the host tool deadline above the requested timeout plus seven seconds when using a longer wait.",
+      description: "Wait for the next spoken request in a shell session and return its request ID and distinct user and voice model lines. Delivery is at least once. Skip a request ID you already handled. Set the host tool deadline above the requested timeout plus seven seconds when using a longer wait.",
       inputSchema: listenInputSchema,
     },
     async ({ session, timeout, claimId }, { signal }) => {
@@ -155,8 +155,6 @@ export function createVoiceToolsServer(target: BridgeTarget, fetchImpl: typeof f
         const result = await listenRequest(target.port, parsedSession.data, timeout, claimId ?? randomUUID(), deadline, fetchImpl);
         if (result.outcome === "request") {
           signal.throwIfAborted();
-          const received = await receiveRequest(target.port, parsedSession.data, result, deadline, fetchImpl);
-          if (!received) return listenToolResult({ outcome: "wrong-session" }, "listen reservation expired or the session ended", true);
           const lines = result.request.exchange.map((line) => `${line.speaker === "user" ? "User" : "Voice model"}: ${line.text}`);
           return listenToolResult(result, `Request: ${result.request.id}\n${lines.join("\n")}`);
         }
@@ -193,7 +191,9 @@ export function createVoiceToolsServer(target: BridgeTarget, fetchImpl: typeof f
 /** Runs the server over stdio until the host closes the pipe. */
 export async function main(): Promise<void> {
   const server = createVoiceToolsServer(bridgeTargetFromEnv(process.env));
-  await server.connect(new StdioServerTransport());
+  const transport = new StdioServerTransport();
+  process.stdin.once("end", () => { void transport.close(); });
+  await server.connect(transport);
 }
 
 /** True when this module is the process entry point (also through the pnpm/npm bin symlink). */

@@ -145,6 +145,7 @@ function harness(overrides: { fake?: FakeStore; store?: MailboxStore } = {}): Ha
     let cancelled = false;
     let opened = false;
     return {
+      handOver,
       answerOffer: async () => {
         const result = await answerOffer(request);
         opened = true;
@@ -159,7 +160,6 @@ function harness(overrides: { fake?: FakeStore; store?: MailboxStore } = {}): Ha
     pageHtml: () => Promise.resolve(PAGE),
     reserveCall,
     liveCall: () => call.live,
-    handOver,
     stopping: () => stop.stopping,
     abortCall,
     state: () => bridge.change,

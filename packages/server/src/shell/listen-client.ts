@@ -1,6 +1,6 @@
 /**
- * Shared listen transport and outcomes for the CLI and MCP. Delivery commits separately so each
- * caller can acknowledge at its own output boundary.
+ * Shared listen transport and outcomes for the CLI and MCP. Check the lease before exposing
+ * the request to an agent. The queue retains the request until say completes the turn.
  */
 import { listenResultSchema } from "@agtvox/contracts";
 import type { z } from "zod";
@@ -27,23 +27,25 @@ export async function bridgeReady(port: number, fetchImpl = socketFetch(port)): 
 export async function listenRequest(
   port: number, sessionId: string, timeout: number, claimId: string, signal: AbortSignal, fetchImpl = socketFetch(port),
 ): Promise<ListenResult> {
-  let response: Response;
-  try {
-    response = await shellPost(port, "/api/tools/listen", { sessionId, timeout, claimId }, signal, fetchImpl);
-  } catch {
+  const transportFailure = (): ListenResult => {
     const reason: unknown = signal.reason;
     return { outcome: signal.aborted && !(reason instanceof DOMException && reason.name === "TimeoutError") ? "cancelled" : "bridge-unavailable" };
+  };
+  try {
+    const response = await shellPost(port, "/api/tools/listen", { sessionId, timeout, claimId }, signal, fetchImpl);
+    if (!response.ok && response.status !== 409) throw new Error("listen failed (HTTP " + String(response.status) + ")");
+    const result = listenResultSchema.parse(await response.json());
+    if (result.outcome === "wrong-session" && !await bridgeReady(port, fetchImpl)) return { outcome: "bridge-unavailable" };
+    if (result.outcome !== "request") return result;
+    const check = await shellPost(port, "/api/tools/listen/validate", { sessionId, deliveryId: result.deliveryId },
+      AbortSignal.any([signal, AbortSignal.timeout(2000)]), fetchImpl);
+    if (signal.aborted) return transportFailure();
+    if (check.status === 409) return { outcome: "wrong-session" };
+    if (check.status === 410) return { outcome: "delivery-expired" };
+    if (!check.ok) throw new Error("listen validation failed (HTTP " + String(check.status) + ")");
+    return Date.now() >= result.expiresAt ? { outcome: "delivery-expired" } : result;
+  } catch (err) {
+    if (signal.aborted || err instanceof TypeError || (err instanceof DOMException && err.name === "TimeoutError")) return transportFailure();
+    throw err;
   }
-  if (response.status === 409) {
-    return { outcome: await bridgeReady(port, fetchImpl) ? "wrong-session" : "bridge-unavailable" };
-  }
-  if (!response.ok) throw new Error(`listen failed (HTTP ${String(response.status)})`);
-  return listenResultSchema.parse(await response.json());
-}
-
-export async function receiveRequest(
-  port: number, sessionId: string, result: ListenRequest, signal: AbortSignal, fetchImpl = socketFetch(port),
-): Promise<boolean> {
-  const receipt = { sessionId, claimId: result.claimId, requestId: result.request.id };
-  return (await shellPost(port, "/api/tools/listen/receipt", receipt, signal, fetchImpl)).ok;
 }

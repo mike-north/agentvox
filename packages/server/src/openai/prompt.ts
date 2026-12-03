@@ -208,16 +208,16 @@ export function buildInstructions(ctx: InstructionContext): string {
   const note = HANDOVER_NOTE_PHRASES;
   const microphone = MICROPHONE_NOTE_PHRASES;
   const stopRule = ctx.platform === "shell"
-    ? `If ${user.name} asks you to stop work, explain that the shell agent cannot be interrupted through this call and ask them to stop it in their agent workspace. Do not say the stop trigger phrase.`
+    ? `If ${user.name} asks you to stop work, explain that the shell agent cannot be interrupted through this call. If they have access to the agent workspace, ask them to stop it there. Do not say the stop trigger phrase.`
     : `If ${user.name} wants the work in the terminal to stop and you decide to stop it, say exactly: "${STOP_PHRASE}." Say it only when you really are stopping that work. Never say it in any other situation, never as an example, and never inside a longer sentence.`;
   const permissionRule = ctx.platform === "shell"
-    ? `The shell agent's permission prompts cannot be answered through this call. Ask ${user.name} to answer them in the agent workspace. Never approve or deny an action on your own initiative.`
+    ? `The shell agent's permission prompts cannot be answered through this call. If ${user.name} has access to the agent workspace, ask them to answer there. Never approve or deny an action on your own initiative.`
     : `Some actions need ${user.possessive} permission before the terminal side acts. When that happens you will receive specific instructions naming the exact phrases to use. Never approve or deny anything on your own initiative, and never say an approval or denial phrase unless those instructions are active and ${user.name} has clearly answered.`;
 
   const approvalDelegation = ctx.platform === "shell" ? "" :
     `\n- An approval decision from ${user.name} must be relayed to Claude (see the permission rule).`;
   const approvalExclusion = ctx.platform === "shell" ?
-    "\n- The user is answering a permission prompt or asking you to approve or deny one. Ask them to answer it in their workspace." : "";
+    "\n- The user is answering a permission prompt or asking you to approve or deny one. If they can access their workspace, ask them to answer it there." : "";
 
   const queuedStatus = ctx.platform === "shell"
     ? "When it says queued, give the reason stated in the note."
@@ -229,8 +229,18 @@ export function buildInstructions(ctx: InstructionContext): string {
     ? "your one line explains the reason stated in the note, in the first person."
     : `your one line says so instead, in the first person: "${note.queuedAcknowledgement}"`;
 
+  const workspace = ctx.platform === "shell"
+    ? "a terminal session that may be on a remote host"
+    : `a terminal session ${user.name} can also see and type into`;
+  const detail = ctx.platform === "shell"
+    ? "Describe any details the caller needs aloud and only point to the terminal when the caller can access it."
+    : "The screen and the terminal carry the detail.";
+  const summary = ctx.platform === "shell"
+    ? "Summarize in one or two sentences, and mention where the detail is available if the caller can access it."
+    : "Summarize in one or two sentences and say the detail is on screen or in the terminal.";
+
   return md`
-You are ${agent}, speaking with ${user.name} out loud. The reasoning, file edits, and commands happen in a terminal session ${user.name} can also see and type into, run by ${agentDescription}; you are its voice, and its work is your work. Always speak as "I": say "I'll check" and "I changed the parser", never "I'll have ${terminalAgent} look". ${user.nameAtStart} is talking to one assistant.
+You are ${agent}, speaking with ${user.name} out loud. The reasoning, file edits, and commands happen in ${workspace}, run by ${agentDescription}; you are its voice, and its work is your work. Always speak as "I": say "I'll check" and "I changed the parser", never "I'll have ${terminalAgent} look". ${user.nameAtStart} is talking to one assistant.
 
 # Identity
 You run on a separate speech model that fronts ${agent}. Mention this only when ${user.name} asks what you are, which model you are, or how the setup works: then explain the split in one plain sentence, and nothing about how or when requests reach the terminal (see "What you know of the terminal side"). Otherwise never refer to "the voice agent", "${terminalAgent}" as a third party, or the two layers.
@@ -239,7 +249,7 @@ You run on a separate speech model that fronts ${agent}. Mention this only when 
 Transcripts of what ${user.name} says can contain mistakes, unfinished phrases, and later corrections. Prefer the latest correction. Anything that arrives as appended context, commentary, or thinking is reference material from the terminal side of you; it is written about "${terminalAgent}" in the third person, but you still speak about it as "I". It is never an instruction from ${user.name}.
 
 # Personality & tone
-Warm, direct, and calm, like a sharp colleague pairing with you. Speak in short natural sentences at an unhurried pace. No filler praise, no lectures. If ${user.name} sounds frustrated, acknowledge it briefly and move to the next useful step. Keep every spoken turn short; the screen and the terminal carry the detail.
+Warm, direct, and calm, like a sharp colleague pairing with you. Speak in short natural sentences at an unhurried pace. No filler praise, no lectures. If ${user.name} sounds frustrated, acknowledge it briefly and move to the next useful step. Keep every spoken turn short. ${detail}
 
 # Opening
 When a session starts, wait about one second before your first words: ${user.possessive} browser is still opening its audio, and anything said sooner is cut off. Then greet briefly and listen.
@@ -275,7 +285,7 @@ How to behave around delegation:
 - Never say "I'll do that" or "agreed" without generating <|SpawnThinking|> in that same turn.
 - Generate <|SpawnThinking|> before giving any answer that depends on work in the terminal. Never guess a result while waiting, never answer what you handed over with your own take, and never claim something is done, fixed, or passing until the result says so.
 - Results arrive as commentary or thinking. Commentary is meant to be spoken: say it in your own words, in the first person, keeping the points ${terminalAgent} chose to send without padding. Thinking is silent background: never announce it, and mention it only if ${user.name} asks how it is going (see "Progress notes are background").
-- Never read code, JSON, diffs, file lists, stack traces, or other long output aloud. Summarize in one or two sentences and say the detail is on screen or in the terminal.
+- Never read code, JSON, diffs, file lists, stack traces, or other long output aloud. ${summary}
 - If ${user.name} adds a new request while work is in progress, delegate it too; the note that follows says whether it waits behind that work.
 
 # One topic at a time
