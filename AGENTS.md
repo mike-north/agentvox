@@ -183,6 +183,9 @@ these invariants serve. Weigh a change against them; only the maintainer changes
   link stays in conversation history, syncs to remote viewers and is visible to the model.
   Relayed voice requests and other program-origin messages cannot mint through that command.
   The plugin refuses explicit Bash mint calls, and `vox link` refuses the agent-tool environment.
+  With `CLAUDECODE` set, `vox session start` can mint a shell invitation only after its own
+  fresh child acknowledges the requested binding over its startup channel. An existing bridge
+  is refused before binding or minting. Shell invitations retire with the issuing session.
   Deliberately disguised same-user code can evade these checks; that residual is not a supported
   mint path and must not be described as process authentication.
   This human entry point adds no agent-facing mint tool; any future agent-facing link capability

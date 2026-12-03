@@ -4,6 +4,8 @@
  *
  * @see ../../../../docs/superpowers/specs/2026-12-02-shell-agent-sessions.md
  */
+import { request } from "node:http";
+import { randomUUID } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,10 +16,13 @@ import { ShellAgentAdapter } from "../../src/shell/adapter.js";
 import { listen, listenPrivately, postSocketJson } from "./helpers.js";
 
 describe("shell routes", () => {
-  it("binds, claims once, ends, and refuses a stale session", async () => {
+  it("bug: a real socket disconnect after reservation loses the oldest request", async () => {
     const id = "10000000-0000-4000-8000-000000000001";
     let adapter: ShellAgentAdapter | null = null;
     const router = new Router();
+    let holdResponse = false;
+    let reserved = (): void => undefined;
+    const blocked = new Promise<void>((resolve) => { reserved = resolve; });
     registerShellRoutes(router, {
       start: (sessionId) => { adapter = new ShellAgentAdapter(sessionId); return true; },
       end: (sessionId) => {
@@ -25,7 +30,16 @@ describe("shell routes", () => {
         adapter.close();
         return true;
       },
-      listen: (sessionId, timeoutMs, signal) => adapter?.listen(sessionId, timeoutMs, signal) ?? Promise.resolve({ outcome: "wrong-session" }),
+      listen: async (sessionId, timeoutMs, signal, claimId) => {
+        const result = await adapter?.listen(sessionId, timeoutMs, signal, claimId) ?? { outcome: "wrong-session" };
+        if (holdResponse) {
+          reserved();
+          await new Promise<void>((resolve) => { signal.addEventListener("abort", () => { resolve(); }, { once: true }); });
+        }
+        return result;
+      },
+      receipt: (sessionId, claimId, requestId) => adapter?.matches(sessionId) === true && adapter.receive(claimId, requestId),
+      mint: () => Promise.resolve("unconfigured"),
       status: () => adapter === null ? null : { id: adapter.id, waiting: adapter.waiting, queued: adapter.queuedCount },
     });
     const home = mkdtempSync(join(tmpdir(), "vox-shell-route-"));
@@ -37,9 +51,23 @@ describe("shell routes", () => {
       const current = adapter as ShellAgentAdapter | null;
       if (current === null) throw new Error("shell session not bound");
       await current.post({ id: "request-1", exchange: [{ speaker: "user", text: "Please explain this" }] });
-      expect((await postSocketJson(socket.path, "/api/tools/listen", { sessionId: id, timeout: 0 })).body).toMatchObject({ outcome: "request", request: { id: "request-1" } });
+      holdResponse = true;
+      const claimId = randomUUID();
+      const client = request({ socketPath: socket.path, path: "/api/tools/listen", method: "POST",
+        headers: { host: "127.0.0.1", "content-type": "application/json" } });
+      client.on("error", () => undefined);
+      client.end(JSON.stringify({ sessionId: id, timeout: 0, claimId }));
+      await blocked;
+      const released = new Promise<void>((resolve) => client.once("close", () => { resolve(); }));
+      client.destroy();
+      await released;
+      holdResponse = false;
+      const replacement = randomUUID();
+      await expect.poll(async () => (await postSocketJson(socket.path, "/api/tools/listen", { sessionId: id, timeout: 0, claimId: replacement })).body)
+        .toMatchObject({ outcome: "request", claimId: replacement, request: { id: "request-1" } });
+      expect((await postSocketJson(socket.path, "/api/tools/listen/receipt", { sessionId: id, claimId: replacement, requestId: "request-1" })).status).toBe(200);
       expect((await postSocketJson(socket.path, "/api/shell/end", { sessionId: id })).status).toBe(200);
-      expect((await postSocketJson(socket.path, "/api/tools/listen", { sessionId: id, timeout: 0 })).status).toBe(409);
+      expect((await postSocketJson(socket.path, "/api/tools/listen", { sessionId: id, timeout: 0, claimId })).status).toBe(409);
     } finally {
       await tcp.close();
       await socket.close();

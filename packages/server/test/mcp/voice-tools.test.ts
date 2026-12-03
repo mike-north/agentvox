@@ -6,6 +6,11 @@
  * @see https://modelcontextprotocol.io/docs/concepts/tools
  * @see https://code.claude.com/docs/en/env-vars (CLAUDE_CODE_SESSION_ID)
  */
+import { randomUUID } from "node:crypto";
+import { Router } from "../../src/http/router.js";
+import { registerShellRoutes } from "../../src/http/shell-api.js";
+import { ShellAgentAdapter } from "../../src/shell/adapter.js";
+import { listenPrivately } from "../http/helpers.js";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -79,7 +84,7 @@ async function startFakeBridge(status = 200, body?: unknown): Promise<FakeBridge
         url: req.url,
         body: text === "" ? null : (JSON.parse(text) as unknown),
       });
-      res.writeHead(status, { "content-type": "application/json" });
+      res.writeHead(req.url === "/api/health" ? 200 : status, { "content-type": "application/json" });
       res.end(JSON.stringify(answer));
     });
   };
@@ -162,6 +167,7 @@ describe("vox MCP server", () => {
       "as short as you can while giving them what they need to understand and decide, at most six sentences",
     );
     expect(say?.description).toContain("explained aloud");
+    expect(say?.description).toContain("For shell replies, pass the shell session ID");
     expect(say?.description).not.toContain("judicious");
     expect(say?.description).not.toContain("one or two short sentences");
     expect(say?.description).toContain("never for code, JSON, lists or long text");
@@ -172,18 +178,23 @@ describe("vox MCP server", () => {
 
   it("listen sends its session and returns distinct speakers", async () => {
     const id = "10000000-0000-4000-8000-000000000001";
-    const bridge = await withBridge(200, { outcome: "request", request: { id: "r1", exchange: [{ speaker: "voice", text: "Context" }, { speaker: "user", text: "Please help" }] } });
+    const claimId = randomUUID();
+    const bridge = await withBridge(200, { outcome: "request", claimId, request: { id: "r1", exchange: [{ speaker: "voice", text: "Context" }, { speaker: "user", text: "Please help" }] } });
     const client = await connectHost({ VOX_PORT: String(bridge.port) });
-    const result = await client.callTool({ name: "listen", arguments: { session: id, timeout: 0 } });
+    const result = await client.callTool({ name: "listen", arguments: { session: id, timeout: 0, claimId } });
     expect(textOf(result)).toBe("Request: r1\nVoice model: Context\nUser: Please help");
-    expect(bridge.requests).toContainEqual({ method: "POST", url: "/api/tools/listen", body: { sessionId: id, timeout: 0 } });
+    expect(bridge.requests).toContainEqual({ method: "POST", url: "/api/tools/listen", body: { sessionId: id, timeout: 0, claimId } });
+    expect(bridge.requests).toContainEqual({ method: "POST", url: "/api/tools/listen/receipt", body: { sessionId: id, claimId, requestId: "r1" } });
+    expect(result.structuredContent).toMatchObject({ outcome: "request", claimId, request: { id: "r1" } });
   });
 
   it("listen reports timeout and a wrong session distinctly", async () => {
     const id = "10000000-0000-4000-8000-000000000001";
     const timedOut = await withBridge(200, { outcome: "timeout" });
     const first = await connectHost({ VOX_PORT: String(timedOut.port) });
-    expect(textOf(await first.callTool({ name: "listen", arguments: { session: id, timeout: 0 } }))).toBe("Timed out waiting for a spoken request.");
+    const timeout = await first.callTool({ name: "listen", arguments: { session: id, timeout: 0 } });
+    expect(textOf(timeout)).toBe("Timed out waiting for a spoken request.");
+    expect(timeout.structuredContent).toEqual({ outcome: "timeout" });
     const wrong = await withBridge(409, { outcome: "wrong-session" });
     const second = await connectHost({ VOX_PORT: String(wrong.port) });
     const result = await second.callTool({ name: "listen", arguments: { session: id, timeout: 0 } });
@@ -196,15 +207,54 @@ describe("vox MCP server", () => {
     const bridge = await withBridge(200, { outcome: "timeout" });
     const client = await connectHost({ VOX_PORT: String(bridge.port), VOX_SESSION: id });
     expect(textOf(await client.callTool({ name: "listen", arguments: { timeout: 0 } }))).toBe("Timed out waiting for a spoken request.");
-    expect(bridge.requests).toContainEqual({ method: "POST", url: "/api/tools/listen", body: { sessionId: id, timeout: 0 } });
+    expect(bridge.requests[0]?.body).toMatchObject({ sessionId: id, timeout: 0, claimId: expect.any(String) as unknown });
+  });
+
+  it("bug: cancelling an MCP listen leaves the private socket armed to consume the next request", async () => {
+    const id = "10000000-0000-4000-8000-000000000001";
+    const adapter = new ShellAgentAdapter(id);
+    const router = new Router();
+    registerShellRoutes(router, {
+      start: () => false, end: () => false,
+      listen: (session, timeout, signal, claimId) => adapter.listen(session, timeout, signal, claimId),
+      receipt: (session, claimId, requestId) => adapter.matches(session) && adapter.receive(claimId, requestId),
+      status: () => null, mint: () => Promise.resolve(null),
+    });
+    const port = await closedPort();
+    const socket = await listenPrivately(router, TEST_HOME, port);
+    try {
+      const host = await connectHost({ VOX_PORT: String(port), VOX_SESSION: id });
+      const abort = new AbortController();
+      const pending = host.callTool({ name: "listen" }, undefined, { signal: abort.signal });
+      void pending.catch(() => undefined);
+      await expect.poll(() => adapter.waiting, { timeout: 5000 }).toBe(true);
+      abort.abort();
+      await expect(pending).rejects.toThrow();
+      await expect.poll(() => adapter.waiting).toBe(false);
+      await adapter.post({ id: "next", exchange: [{ speaker: "user", text: "Next request" }] });
+      const result = await host.callTool({ name: "listen", arguments: { timeout: 0 } });
+      expect(result.structuredContent).toMatchObject({ outcome: "request", request: { id: "next" } });
+      expect(adapter.queuedCount).toBe(0);
+    } finally {
+      adapter.close();
+      await socket.close();
+    }
+  }, 15_000);
+
+  it("bug: malformed VOX_SESSION bypasses MCP say validation", async () => {
+    const bridge = await withBridge();
+    const host = await connectHost({ VOX_PORT: String(bridge.port), VOX_SESSION: "00000000-0000-0000-0000-000000000000" });
+    const result = await host.callTool({ name: "say", arguments: { text: "Done.", requestId: "r1" } });
+    expect(result.isError).toBe(true);
+    expect(bridge.requests).toEqual([]);
   });
 
   it("say can address the shell session explicitly", async () => {
     const id = "10000000-0000-4000-8000-000000000001";
     const bridge = await withBridge();
     const client = await connectHost({ VOX_PORT: String(bridge.port) });
-    expect(textOf(await client.callTool({ name: "say", arguments: { text: "Done.", session: id } }))).toBe(SAY_RESULT_TEXT.sent);
-    expect(bridge.requests).toContainEqual({ method: "POST", url: "/api/tools/say", body: { text: "Done.", session: id, sessionId: null } });
+    expect(textOf(await client.callTool({ name: "say", arguments: { text: "Done.", session: id, requestId: "r1" } }))).toBe(SAY_RESULT_TEXT.sent);
+    expect(bridge.requests).toContainEqual({ method: "POST", url: "/api/tools/say", body: { text: "Done.", session: id, requestId: "r1", sessionId: null } });
   });
 
   it("say POSTs the text and the Claude session id to /api/tools/say", async () => {
@@ -234,7 +284,7 @@ describe("vox MCP server", () => {
     const { tools } = await client.listTools();
     const say = tools.find((t) => t.name === "say");
     expect(JSON.stringify(say?.inputSchema)).toContain('"replyToken"');
-    expect(say?.description).toContain("Pass replyToken: the reply token from the latest Agent Vox message in this conversation.");
+    expect(say?.description).toContain("For Claude replies, pass the replyToken from the latest Agent Vox message in this conversation.");
 
     await client.callTool({ name: "say", arguments: { text: "Tests pass.", replyToken: token } });
 

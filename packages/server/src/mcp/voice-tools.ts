@@ -3,26 +3,17 @@
  * Stdio MCP server `vox` (run as `vox mcp`), exposing the agent's `say`, `listen` and `doctor`
  * capabilities.
  *
- * `say` is Claude's voice. `doctor` reports what the running bridge is doing, read-only; it is the
- * twin of `vox doctor` and returns the same report from the same inspector (`doctor-command.ts`),
- * and an absent or invalid bridge is an error result. Each `say` call is a thin proxy: it validates the arguments, POSTs them to the local Agent Vox bridge (`/api/tools/<name>`) tagged with the
- * calling Claude session, and reports the outcome as a tool result. All behavior lives in the
- * server.
+ * Say reports an unavailable bridge as an unspoken reply. Listen and doctor report a missing
+ * bridge as an error. This stdio server declares no channel and pushes nothing to its host.
  *
- * This is deliberately NOT a channel: it declares no `claude/channel` capability and pushes
- * nothing into the session. When the voice bridge is not running the tools degrade to a plain,
- * non-error text result so Claude simply carries on in the terminal.
- *
- * Environment:
- * - `VOX_PORT`: port of the local bridge (default 7331); a set value that is not a port makes both
- *   tools answer with an error saying what is wrong, and send nothing.
- * - `CLAUDE_CODE_SESSION_ID`: set by Claude Code for stdio MCP servers; forwarded as `sessionId`.
+ * VOX_PORT selects the private socket. VOX_SESSION selects a shell session and
+ * CLAUDE_CODE_SESSION_ID identifies the legacy Claude caller.
  *
  * @see https://code.claude.com/docs/en/env-vars (CLAUDE_CODE_SESSION_ID)
  * @see https://modelcontextprotocol.io/docs/concepts/tools
  */
+import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
-import { z } from "zod";
 import { pathToFileURL } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -30,9 +21,10 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { bridgeNotRunningMessage, isConnectionFailure, parseBridgePort } from "../bridge-port.js";
 import { DEFAULT_PORT } from "../config.js";
 import { readPackageVersion } from "../package-version.js";
-import { doctorInputSchema, listenInputSchema, listenResultSchema, SAY_RESULT_TEXT, sayInputSchema, sayResultSchema, sayTokenRefusalSchema } from "@agtvox/contracts";
+import { doctorInputSchema, listenInputSchema, shellSessionIdSchema, SAY_RESULT_TEXT, sayInputSchema, sayResultSchema, sayTokenRefusalSchema } from "@agtvox/contracts";
 import { inspectBridge } from "../doctor-command.js";
 import { socketFetch } from "../socket-http.js";
+import { listenRequest, receiveRequest, type ListenResult } from "../shell/listen-client.js";
 
 /** How long to wait for the local server before giving up on a tool call. */
 const REQUEST_TIMEOUT_MS = 5000;
@@ -41,8 +33,9 @@ const REQUEST_TIMEOUT_MS = 5000;
 export interface BridgeTarget {
   readonly port: number;
   readonly sessionId: string | null;
+  readonly shellSessionId?: string;
   /**
-   * Set when `VOX_PORT` is set to something that is not a port: what is wrong with it. Both tools
+   * Set when `VOX_PORT` is set to something that is not a port: what is wrong with it. All tools
    * answer with it as an error and send nothing, instead of calling the default port's bridge
    * (which may be carrying a live call).
    */
@@ -51,11 +44,13 @@ export interface BridgeTarget {
 
 /** Derives the bridge target from the process environment. */
 export function bridgeTargetFromEnv(env: NodeJS.ProcessEnv): BridgeTarget {
-  const sessionId = env["VOX_SESSION"] ?? env["CLAUDE_CODE_SESSION_ID"];
+  const sessionId = env["CLAUDE_CODE_SESSION_ID"];
+  const shellSessionId = env["VOX_SESSION"];
   const port = parseBridgePort(env["VOX_PORT"]);
   return {
     port: port.ok ? port.port : DEFAULT_PORT,
     sessionId: sessionId !== undefined && sessionId !== "" ? sessionId : null,
+    ...(shellSessionId ? { shellSessionId } : {}),
     ...(port.ok ? {} : { portRefusal: port.message }),
   };
 }
@@ -76,13 +71,16 @@ export async function callBridge(
   fetchImpl: typeof fetch = socketFetch(target.port),
 ): Promise<CallToolResult> {
   if (target.portRefusal !== undefined) return textResult(target.portRefusal, true);
+  const session = args["session"] ?? target.shellSessionId;
+  if (session !== undefined && !shellSessionIdSchema.safeParse(session).success) return textResult("say: --session must be a UUID", true);
+  if (session !== undefined && typeof args["requestId"] !== "string") return textResult("say needs the request ID from listen", true);
   const url = `http://127.0.0.1:${String(target.port)}/api/tools/${tool}`;
   let response: Response;
   try {
     response = await fetchImpl(url, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ ...args, sessionId: target.sessionId }),
+      body: JSON.stringify({ ...args, sessionId: target.sessionId, ...(session === undefined ? {} : { session }) }),
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
   } catch (err) {
@@ -121,6 +119,10 @@ function isTokenRefusal(detail: string): boolean {
   }
 }
 
+function listenToolResult(result: ListenResult, text: string, isError = false): CallToolResult {
+  return { ...textResult(text, isError), structuredContent: result };
+}
+
 /** Builds the MCP server with its tool registered against `target`. */
 export function createVoiceToolsServer(target: BridgeTarget, fetchImpl: typeof fetch = socketFetch(target.port)): McpServer {
   const server = new McpServer({ name: "vox", version: readPackageVersion() });
@@ -130,45 +132,41 @@ export function createVoiceToolsServer(target: BridgeTarget, fetchImpl: typeof f
     {
       title: "Say aloud",
       description:
-        "Speak to the user through the voice agent. Keep it as short as you can while giving them what they need to understand and decide, at most six sentences: most replies are one or two, and a choice or question you put to the user is explained aloud. Use for the spoken summary of what you did or found; never for code, JSON, lists or long text. Pass replyToken: the reply token from the latest Agent Vox message in this conversation.",
+        "Speak to the user through the voice agent. Keep it as short as you can while giving them what they need to understand and decide, at most six sentences: most replies are one or two, and a choice or question you put to the user is explained aloud. Use for the spoken summary of what you did or found; never for code, JSON, lists or long text. For Claude replies, pass the replyToken from the latest Agent Vox message in this conversation. For shell replies, pass the shell session ID (or set VOX_SESSION) and the requestId returned by listen.",
       inputSchema: sayInputSchema,
     },
-    ({ text, replyToken, session }) =>
-      callBridge("say", { text, ...(session === undefined ? {} : { session }), ...(replyToken === undefined ? {} : { replyToken }) }, target, fetchImpl),
+    ({ text, replyToken, session, requestId }) =>
+      callBridge("say", { text, ...(requestId === undefined ? {} : { requestId }), ...(session === undefined ? {} : { session }), ...(replyToken === undefined ? {} : { replyToken }) }, target, fetchImpl),
   );
 
   server.registerTool(
     "listen",
     {
       title: "Wait for a spoken request",
-      description: "Wait for the next spoken request in a shell session and return its request ID and distinct user and voice model lines.",
+      description: "Wait for the next spoken request in a shell session and return its request ID and distinct user and voice model lines. Set the host tool deadline above the requested timeout plus seven seconds when using a longer wait.",
       inputSchema: listenInputSchema,
     },
-    async ({ session, timeout }) => {
+    async ({ session, timeout, claimId }, { signal }) => {
       if (target.portRefusal !== undefined) return textResult(target.portRefusal, true);
-      const sessionId = session ?? target.sessionId;
-      const parsedSession = z.uuid().safeParse(sessionId);
+      const parsedSession = shellSessionIdSchema.safeParse(session ?? target.shellSessionId);
       if (!parsedSession.success) return textResult("listen needs a shell session ID", true);
+      const deadline = AbortSignal.any([signal, AbortSignal.timeout((timeout + 5) * 1000)]);
       try {
-        const response = await fetchImpl(`http://127.0.0.1:${String(target.port)}/api/tools/listen`, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ sessionId: parsedSession.data, timeout }),
-          signal: AbortSignal.timeout((timeout + 5) * 1000),
-        });
-        if (response.status === 409) return textResult("wrong or ended shell session", true);
-        if (!response.ok) return textResult(`listen failed (HTTP ${String(response.status)})`, true);
-        const result = listenResultSchema.safeParse(await response.json());
-        if (!result.success) return textResult("Invalid listen result", true);
-        if (result.data.outcome === "timeout") return textResult("Timed out waiting for a spoken request.");
-        if (result.data.outcome === "wrong-session") return textResult("wrong or ended shell session", true);
-        if (result.data.outcome === "already-listening") return textResult("already-listening", true);
-        if (result.data.outcome === "cancelled") return textResult("cancelled", true);
-        const { request } = result.data;
-        const lines = request.exchange.map((line) => `${line.speaker === "user" ? "User" : "Voice model"}: ${line.text}`);
-        return textResult(`Request: ${request.id}\n${lines.join("\n")}`);
+        const result = await listenRequest(target.port, parsedSession.data, timeout, claimId ?? randomUUID(), deadline, fetchImpl);
+        if (result.outcome === "request") {
+          signal.throwIfAborted();
+          const received = await receiveRequest(target.port, parsedSession.data, result, deadline, fetchImpl);
+          if (!received) return listenToolResult({ outcome: "wrong-session" }, "listen reservation expired or the session ended", true);
+          const lines = result.request.exchange.map((line) => `${line.speaker === "user" ? "User" : "Voice model"}: ${line.text}`);
+          return listenToolResult(result, `Request: ${result.request.id}\n${lines.join("\n")}`);
+        }
+        if (result.outcome === "timeout") return listenToolResult(result, "Timed out waiting for a spoken request.");
+        if (result.outcome === "wrong-session") return listenToolResult(result, "wrong or ended shell session", true);
+        if (result.outcome === "bridge-unavailable") return listenToolResult(result, bridgeNotRunningMessage(target.port), true);
+        return listenToolResult(result, result.outcome, true);
       } catch (err) {
-        if (isConnectionFailure(err)) return textResult(bridgeNotRunningMessage(target.port), true);
+        if (signal.aborted) return listenToolResult({ outcome: "cancelled" }, "cancelled", true);
+        if (isConnectionFailure(err) || deadline.aborted) return listenToolResult({ outcome: "bridge-unavailable" }, bridgeNotRunningMessage(target.port), true);
         return textResult(`Listen failed: ${err instanceof Error ? err.message : String(err)}`, true);
       }
     },

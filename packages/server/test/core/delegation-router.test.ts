@@ -1494,7 +1494,7 @@ describe("DelegationRouter", () => {
       expect(note).toMatch(/do not say it is done, noted or added/i);
     });
 
-    it("tells the voice model a shell request waits for listen, then starts it once", async () => {
+    it("bug: the first unarmed shell request is described as waiting behind earlier work", async () => {
       const h = harness();
       const shell = new ShellAgentAdapter("shell-session");
       h.agent = shell;
@@ -1502,10 +1502,26 @@ describe("DelegationRouter", () => {
       h.router.onInputTranscript(inputDelta("run the checks", 100, 600));
       await h.router.onDelegation(delegation("d_1", 700));
       expect(shell.queuedCount).toBe(1);
-      expect(h.voice[0]?.content).toContain("listen command is not waiting yet");
-      expect(await shell.listen("shell-session", 0)).toMatchObject({ outcome: "request", request: { id: "d_1" } });
+      expect(h.voice[0]?.content).toContain("queued until the shell agent listens");
+      expect(h.voice[0]?.content).not.toContain("still working");
+      const result = await shell.listen("shell-session", 0);
+      if (result.outcome !== "request") throw new Error("expected a reservation");
+      expect(shell.receive(result.claimId, "d_1")).toBe(true);
       expect(shell.queuedCount).toBe(0);
       expect(h.events.filter((event) => event.kind === "request.entered")).toHaveLength(1);
+      shell.close();
+    });
+
+    it("bug: a shell listener awaiting receipt is described as unarmed", async () => {
+      const h = harness();
+      const shell = new ShellAgentAdapter("shell-session");
+      h.agent = shell;
+      shell.events.subscribe((event) => { h.router.onAgentEvent(event); });
+      const pending = shell.listen("shell-session", 1000);
+      h.router.onInputTranscript(inputDelta("run the checks", 100, 600));
+      await h.router.onDelegation(delegation("d_1", 700));
+      expect(h.voice[0]?.content).toContain("reaching the waiting shell agent");
+      expect(await pending).toMatchObject({ outcome: "request" });
       shell.close();
     });
 

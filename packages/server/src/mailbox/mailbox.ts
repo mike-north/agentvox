@@ -283,6 +283,7 @@ function controlKey(id: string): string {
 
 /** One minted mailbox while it waits for an offer; discarded once answered, expired or replaced. */
 interface PendingMailbox {
+  readonly current: () => boolean;
   readonly id: string;
   readonly key: Uint8Array;
   readonly expiresAt: string;
@@ -416,8 +417,9 @@ export class MailboxService {
    * call addresses the same person. Rejects with {@link MailboxBusyError} while a phone holds the call, and with an Error when the AWS
    * credential has already expired (the presigned URLs would be dead on arrival).
    */
-  async mint(userName: string | null = null): Promise<MintedLink> {
+  async mint(userName: string | null = null, current: () => boolean = () => true, signal?: AbortSignal): Promise<MintedLink> {
     if (this.#opts.liveCall() === "phone") throw new MailboxBusyError();
+    signal?.throwIfAborted();
     const generation = ++this.#generation;
     this.#close(this.#pending);
 
@@ -445,9 +447,12 @@ export class MailboxService {
       throw new Error("Mailbox mint was superseded by a newer mint");
     }
 
+    signal?.throwIfAborted();
+    if (!current()) throw new Error("The shell session changed while minting its invitation");
     const link = encodeLink(pageUrl, ticket);
     const expiresAt = new Date(this.#now() + ttlMs).toISOString();
     const pending: PendingMailbox = {
+      current,
       id,
       key,
       expiresAt,
@@ -933,6 +938,7 @@ export class MailboxService {
     let reservation: ReservedPhoneCall | null = null;
     let expiry: ReturnType<typeof setTimeout> | undefined;
     try {
+      if (!p.current()) return;
       if (this.#opts.stopping()) {
         await this.#refuseStopping(p, offer);
         return;
@@ -950,6 +956,7 @@ export class MailboxService {
       expiry.unref();
       // Storage must still succeed before an existing laptop call is handed over.
       const routes = await this.#callRoutes(p);
+      if (!p.current()) return;
       if (reservation.isCancelled()) throw new Error("The phone call was cancelled while preparing its channel.");
       // Again after the presign: a `--hang-up` stop agreed meanwhile is still ending the laptop's
       // call, and handing that call over would tell the laptop page it moved to this phone.
@@ -974,6 +981,8 @@ export class MailboxService {
         return;
       }
       if (reservation.isCancelled()) throw new Error("The phone call was cancelled while preparing its channel.");
+      // A verified hand-over may already have closed the laptop. The reservation pins its
+      // binding until the phone takes over, even if the shell ends during that hand-over.
       clearTimeout(expiry);
       const answerSdp = await reservation.answerOffer();
       this.#preparing.delete(reservation);
@@ -1079,6 +1088,11 @@ export class MailboxService {
   async #putAnswer(p: PendingMailbox, answer: MailboxAnswer): Promise<void> {
     const body = await seal(p.key, answerAad(p.id), JSON.stringify(answer));
     await this.#opts.store.putObject(answerKey(p.id), body, "application/octet-stream");
+  }
+
+  /** Retires an unused invitation whose issuing binding ended. */
+  retireInvalidInvitation(): void {
+    if (this.#pending !== null && !this.#pending.current()) this.#close(this.#pending);
   }
 
   /**

@@ -282,7 +282,7 @@ export VOX_SESSION="paste-session-id-here"
 vox listen --timeout 60 &
 wait $!
 # Work on the request printed by listen.
-vox say "A short spoken reply."
+vox say --request "<request ID from listen>" "A short spoken reply."
 ```
 
 Re-arm `vox listen` after each reply. It returns an already queued request immediately. Its exit
@@ -298,7 +298,7 @@ lets the current poll finish and prints any request it claimed before exiting wi
 Each poll waits up to one second for a request. Codes 4 and 5 still indicate a lost bridge
 and a wrong or ended session, respectively.
 
-`vox session end` unbinds that session. `VOX_SESSION` supplies the session ID to listen, say,
+`vox session end` closes the session queue and lets any active call finish. `VOX_SESSION` supplies the session ID to listen, say,
 and end, or each command accepts `--session`.
 
 For a cloud container, provide `OPENAI_API_KEY`, `OPENAI_PROJECT_ID`, `VOX_MAILBOX_BUCKET`,

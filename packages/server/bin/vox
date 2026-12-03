@@ -60,7 +60,7 @@ bridge_port() {
     return 1
   fi
 }
-SESSION_ID="${VOX_SESSION:-${CLAUDE_CODE_SESSION_ID:-}}"
+SESSION_ID="${CLAUDE_CODE_SESSION_ID:-}"
 SHELL_SESSION_ID="${VOX_SESSION:-}"
 # What a refused connection means inside Claude Code's sandbox, which sets SANDBOX_RUNTIME=1 for the
 # commands it runs and refuses their loopback connections while a bridge is up: curl cannot tell that
@@ -123,15 +123,15 @@ Environment: VOX_PORT (default 7331), CLAUDE_CODE_SESSION_ID (set by Claude Code
 say_usage() {
   printf '%s\n' 'Usage:
   vox say <text...>          speak up to six sentences through the voice call
-  vox say --session <id> <text...> reply for a shell session
+  vox say --session <id> --request <id> <text...> reply for a shell session
   vox say -- <text...>       the same, for text that starts with "--"
   ... | vox say              read the text from stdin
 
 Options:
   --session <id>            the shell session ID (or set VOX_SESSION)
-  --reply-token <token>      the reply token from the latest Agent Vox message in this
-                             conversation (also --reply-token=<token>); the bridge speaks only
-                             replies that carry the live call'\''s token
+  --request <id>            the request ID returned by listen (required for shell replies)
+  --reply-token <token>      for Claude replies, the token from the latest Agent Vox message
+                             in this conversation (also --reply-token=<token>)
 
 With no text arguments, vox say reads the text from stdin until end of file, so the pipe or file
 must close before anything is sent; from a terminal it reads nothing and reports the missing text.
@@ -242,7 +242,11 @@ post() {
   local tool=$1
   shift
   local session_args=()
-  [ -n "${SESSION_ID}" ] && session_args=(--data-urlencode "sessionId=${SESSION_ID}")
+  if [ -n "${SHELL_SESSION_ID}" ]; then
+    session_args=(--data-urlencode "session=${SHELL_SESSION_ID}")
+  elif [ -n "${SESSION_ID}" ]; then
+    session_args=(--data-urlencode "sessionId=${SESSION_ID}")
+  fi
   # The endpoint is trusted only inside directories owned by this user.
   if [ -z "${HOME:-}" ] || [ ! -O "${HOME}/.agentvox" ] || [ ! -O "${HOME}/.agentvox/run" ]; then
     if [ "${SANDBOX_RUNTIME:-}" = "1" ]; then echo "${SANDBOX_REFUSED}"; else echo "${NOT_RUNNING}"; fi
@@ -279,24 +283,34 @@ post() {
   RESPONSE_BODY=${body}
 }
 
+valid_shell_session() {
+  local LC_ALL=C
+  local uuid_re='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$'
+  [[ $1 =~ ${uuid_re} ]]
+}
+
 cmd_say() {
-  local reply_token=""
+  local reply_token="" request_id=""
   while [ $# -gt 0 ]; do
     case $1 in
       -h | --help) say_usage; exit 0 ;;
       --session)
         [ $# -ge 2 ] || say_usage_error "say: --session needs the session id"
         [ -n "$2" ] || say_usage_error "say: --session needs the session id"
-        SESSION_ID=$2
         SHELL_SESSION_ID=$2
         shift 2
         ;;
       --session=*)
-        SESSION_ID=${1#--session=}
         SHELL_SESSION_ID=${1#--session=}
         [ -n "$SHELL_SESSION_ID" ] || say_usage_error "say: --session needs the session id"
         shift
         ;;
+      --request)
+        [ $# -ge 2 ] || say_usage_error "say: --request needs the request id"
+        request_id=$2
+        shift 2
+        ;;
+      --request=*) request_id=${1#--request=}; shift ;;
       --reply-token)
         [ $# -ge 2 ] || say_usage_error "say: --reply-token needs the token"
         reply_token=$2
@@ -308,10 +322,9 @@ cmd_say() {
       *) break ;;
     esac
   done
-  local LC_ALL=C
-  local uuid_re='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$'
-  if [ -n "${SHELL_SESSION_ID}" ] && [[ ! ${SHELL_SESSION_ID} =~ ${uuid_re} ]]; then
-    say_usage_error "say: --session must be a UUID"
+  if [ -n "${SHELL_SESSION_ID}" ]; then
+    valid_shell_session "${SHELL_SESSION_ID}" || say_usage_error "say: --session must be a UUID"
+    [ -n "${request_id}" ] || say_usage_error "say needs the request ID from listen"
   fi
   # A set VOX_PORT that is not a port refuses here, before anything is read or sent.
   PORT=$(bridge_port "${VOX_PORT-7331}") || exit 2
@@ -335,12 +348,14 @@ cmd_say() {
   fi
   local token_args=()
   [ -n "${reply_token}" ] && token_args=(--data-urlencode "replyToken=${reply_token}")
+  [ -z "${request_id}" ] || token_args+=(--data-urlencode "requestId=${request_id}")
   post say "${token_args[@]+"${token_args[@]}"}" --data-urlencode "text=${text}"
   # The bridge answers compact JSON (JSON.stringify). Explicit unspoken outcomes take precedence;
   # any other body keeps the legacy sent result, including an older bridge with no outcome.
   case ${RESPONSE_BODY} in
     *'"outcome":"no-live-call"'*) echo "${NO_LIVE_CALL}" ;;
     *'"outcome":"not-bound-session"'*) echo "${NOT_BOUND}" ;;
+    *'"outcome":"wrong-request"'*) echo "Not spoken: give the request ID from listen for the current shell turn." ;;
     *'"outcome":"held-for-permission"'*) echo "${HELD}" ;;
     *'"outcome":"hold-full"'*) echo "${HOLD_FULL}" ;;
     *'"outcome":"contains-trigger-phrase"'*) echo "${HAS_TRIGGER}" ;;

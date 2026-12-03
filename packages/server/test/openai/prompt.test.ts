@@ -111,6 +111,15 @@ describe("reportedText", () => {
 describe("buildInstructions", () => {
   const text = buildInstructions(CTX);
 
+  it("bug: shell permission approvals are delegated and a caller named Claude is rewritten", () => {
+    const instructions = buildInstructions({ userName: "Claude", sessionLabel: "Claude's project", cwd: null, platform: "shell" });
+    expect(instructions).toContain('speaking with "Claude" out loud');
+    expect(instructions).toContain("answering a permission prompt");
+    expect(instructions).not.toContain("once I've finished what I'm on");
+    expect(instructions).not.toContain("must be relayed");
+    expect(instructions).toContain("Claude's project");
+  });
+
   it("describes a shell session without claiming host interrupt support", () => {
     const instructions = buildInstructions({ userName: null, sessionLabel: "Shell agent", cwd: null, platform: "shell" });
     expect(instructions).toContain("the shell agent");

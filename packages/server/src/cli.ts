@@ -35,6 +35,7 @@
  * command that runs them, so `--help` and `--version` answer without paying for them.
  */
 import type { EventSink } from "./observability/events.js";
+import { agentToolEnvironment, PHONE_LINK_REFUSAL } from "./link-command.js";
 import { runShellCommand } from "./shell/command.js";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -364,6 +365,23 @@ async function runServer(cli: ParsedCli): Promise<void> {
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);
   process.once("SIGHUP", shutdown);
+  // The detached shell child stays provisionally owned until the parent delivers its join URL.
+  // IPC also reports an abrupt parent exit without signalling a bridge that may hold a call.
+  const ownedShellId = process.send === undefined ? undefined : cli.shellId;
+  let listening = false;
+  let committed = false;
+  const abandon = (): void => {
+    if (listening && !committed && ownedShellId !== undefined && server.abandonStartup(ownedShellId)) shutdown();
+  };
+  if (ownedShellId !== undefined) {
+    process.once("disconnect", abandon);
+    process.on("message", (value: unknown) => {
+      if (typeof value !== "object" || value === null || !("type" in value) || !("sessionId" in value) ||
+          value.type !== "shell-commit" || value.sessionId !== ownedShellId) return;
+      committed = true;
+      if (process.connected) process.disconnect();
+    });
+  }
   let session: BoundSession | null = null;
   try {
     if (cli.shellId === undefined) session = await resolveBoundSession(cli, commands.run, events.emit);
@@ -372,6 +390,9 @@ async function runServer(cli: ParsedCli): Promise<void> {
     if (lifecycle.stopping) return;
     await events.close();
     throw err;
+  }
+  if (cli.shellId !== undefined && !(await server.startShellSession(cli.shellId))) {
+    throw new Error("Could not bind the requested startup shell session");
   }
   let port: number;
   try {
@@ -384,8 +405,14 @@ async function runServer(cli: ParsedCli): Promise<void> {
     await summaries.flush();
     process.exit(1);
   }
-  // Bound right after listening: no request is served before this continuation runs, and the
-  // log opens with the bridge starting rather than with the session it binds.
+  listening = true;
+  if (ownedShellId !== undefined) {
+    if (process.connected) process.send?.({ type: "shell-ready", sessionId: ownedShellId }, (err) => { if (err) abandon(); });
+    else abandon();
+    if (lifecycle.stopping) return;
+  }
+  // A shell child commits its binding before listening. The ordinary startup log opens before
+  // recording the Claude binding.
   const version = readPackageVersion();
   const socket = server.socketPath;
   events.emit({
@@ -398,7 +425,6 @@ async function runServer(cli: ParsedCli): Promise<void> {
   const { socketValidationSupported } = await import("./claude/session-report.js");
   const moduleReported = process.env["VOX_SESSION_HANDOFF"] === "1" && await socketValidationSupported();
   if (session !== null) server.bindSession(session, { moduleReported, listingBased: !moduleReported && cli.socket === undefined });
-  else if (cli.shellId !== undefined) await server.startShellSession(cli.shellId);
   const url = companionPageUrl(port, userName);
   events.emit({ level: "info", src: "cli", kind: "bridge.page-url", msg: `companion page: ${url}`, data: { url } });
   events.emit({
@@ -463,8 +489,8 @@ async function runLink(argv: readonly string[]): Promise<void> {
   }
   // Claude Code marks its tool children. The terminal stays available, but minting from
   // that inherited agent environment must be requested through the direct user command.
-  if (process.env["CLAUDECODE"] !== undefined && process.env["CLAUDECODE"] !== "") {
-    process.stderr.write("vox: phone links must be requested by typing /agentvox:link yourself in the session.\n");
+  if (agentToolEnvironment(process.env)) {
+    process.stderr.write(`vox: ${PHONE_LINK_REFUSAL}\n`);
     process.exitCode = 1;
     return;
   }

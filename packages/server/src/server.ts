@@ -384,6 +384,8 @@ export class AgentVoxServer {
   /** The bound session's adapter; null until a session is bound. At most one exists at a time. */
   #adapter: ClaudeCodeAdapter | null = null;
   #shell: ShellAgentAdapter | null = null;
+  readonly #startedShellSessions = new Set<string>();
+  readonly #endedShellSessions = new Set<string>();
   /** Distinguishes successive bindings even when they point to the same session. */
   #bindingGeneration = 0;
   /** Stops the router hearing {@link #adapter}'s events. */
@@ -613,14 +615,16 @@ export class AgentVoxServer {
       fallback: ({ sessionId, requestId, reason }) => this.#adapter?.contextFallback(sessionId, requestId, reason) ?? false,
     });
     registerApiRoutes(this.#router, {
-      say: (call, listener) => this.#say(call, listener),
+      say: (call, listener, signal) => this.#say(call, listener, signal),
       replyToken: (sessionId) => this.#replyTokenFor(sessionId),
       run: this.#stateStore.run,
     });
     registerShellRoutes(this.#router, {
-      start: (id) => this.startShellSession(id),
-      end: (id) => this.endShellSession(id),
-      listen: (id, timeoutMs, signal) => this.listenShell(id, timeoutMs, signal),
+      start: (id, signal) => this.startShellSession(id, signal),
+      end: (id, signal) => this.endShellSession(id, signal),
+      listen: (id, timeoutMs, signal, claimId) => this.listenShell(id, timeoutMs, signal, claimId),
+      receipt: (id, claimId, requestId) => this.#shell?.matches(id) === true && this.#shell.receive(claimId, requestId),
+      mint: (id, user, signal) => this.#mintShellInvitation(id, user, signal),
       status: () => this.shellStatus(),
     });
     const polling = new SurfacePolling({
@@ -701,7 +705,7 @@ export class AgentVoxServer {
    * surface commanded the bind: the event then names that surface and omits the socket path.
    */
   bindSession(session: BoundSession, context?: { readonly surfaceId?: string; readonly moduleReported?: boolean; readonly listingBased?: boolean }): void {
-    if (this.#shell !== null && this.#callUpOrPlaced()) throw new Error("A shell session is in a call; hang it up before binding another session.");
+    if (this.#shell !== null && this.#shellBindingReserved()) throw new Error("A shell session is in a call; hang it up before binding another session.");
     this.#sayNotices.clear();
     this.#dropped = null;
     const sameSession = this.#adapter?.session.sessionId === session.sessionId && session.sessionId !== null;
@@ -746,6 +750,7 @@ export class AgentVoxServer {
     // The session the call moves from goes by the name surfaces already show for it.
     this.#delegation.onSessionBound({ sameSession, previous: previous === null ? null : { label: previous.describe().session.label, adapter: previous } });
     previous?.close();
+    this.#mailbox?.retireInvalidInvitation();
     // The previous session's token dies with its binding; a call still live gets a fresh one for
     // the newly bound session, which its plugin or its next spoken request hands over. Binding the
     // same session again (a resume in a new process, a repeated bind) keeps the token: that
@@ -779,9 +784,11 @@ export class AgentVoxServer {
   }
 
   /** Binds a fresh shell identity only while no call is up or starting. */
-  startShellSession(id: string): Promise<boolean> {
+  startShellSession(id: string, signal?: AbortSignal): Promise<boolean> {
     return this.#choosingSession(() => {
-      if (this.#callUpOrPlaced()) return false;
+      if (signal?.aborted === true || this.#stopping) return false;
+      if (this.#startedShellSessions.has(id)) return true;
+      if (this.#shellBindingReserved()) return false;
       const previous = this.#shell ?? this.#adapter;
       const label = previous?.describe().session.label ?? "";
       this.#unsubscribeAdapter?.();
@@ -791,31 +798,58 @@ export class AgentVoxServer {
       this.#adapter?.close();
       this.#adapter = null;
       this.#shell = new ShellAgentAdapter(id);
+      this.#startedShellSessions.add(id);
       this.#unsubscribeAdapter = this.#shell.events.subscribe((event) => { this.#onAgentEvent(event); });
       this.#bindingGeneration += 1;
+      this.#mailbox?.retireInvalidInvitation();
       this.#replyTokens.retire();
       this.#publishStatus();
       return true;
     });
   }
 
-  endShellSession(id: string): Promise<boolean> {
+  endShellSession(id: string, signal?: AbortSignal): Promise<boolean> {
     return this.#choosingSession(() => {
+      if (signal?.aborted === true || this.#stopping) return false;
+      if (this.#endedShellSessions.has(id)) return true;
       if (this.#shell?.matches(id) !== true) return false;
       this.#unsubscribeAdapter?.();
       this.#unsubscribeAdapter = null;
       const previous = this.#shell;
       this.#delegation.onSessionBound({ sameSession: false, previous: { label: "Shell agent", adapter: previous } });
+      this.#endedShellSessions.add(id);
+      this.#bindingGeneration += 1;
       previous.close();
-      this.#shell = null;
+      this.#mailbox?.retireInvalidInvitation();
       this.#replyTokens.retire();
       this.#publishStatus();
       return true;
     });
   }
 
-  listenShell(id: string, timeoutMs: number, signal: AbortSignal): Promise<ListenResult> {
-    return this.#shell?.listen(id, timeoutMs, signal) ?? Promise.resolve({ outcome: "wrong-session" });
+  #shellBindingReserved(): boolean {
+    return this.#callPhase() !== "idle" || this.#callUpOrPlaced();
+  }
+
+  async #mintShellInvitation(id: string, user: string | null, signal: AbortSignal): Promise<{ link: string } | "unconfigured" | null> {
+    const generation = this.#bindingGeneration;
+    const current = (): boolean => this.#bindingGeneration === generation && this.#shell?.matches(id) === true &&
+      !this.#stopping;
+    if (!current() || signal.aborted) return null;
+    if (this.#mailbox === null) return "unconfigured";
+    return this.#mintRemoteLink(user, current, signal);
+  }
+
+  /** Releases an owned startup only if no call has acquired the bridge. */
+  abandonStartup(id: string): boolean {
+    if (this.#stopping || this.#shellBindingReserved() || this.#adapter !== null ||
+        (this.#shell !== null && this.#shell.id !== id)) return false;
+    this.#stopping = true;
+    return true;
+  }
+
+  listenShell(id: string, timeoutMs: number, signal: AbortSignal, claimId?: string): Promise<ListenResult> {
+    return this.#shell?.listen(id, timeoutMs, signal, claimId) ?? Promise.resolve({ outcome: "wrong-session" });
   }
 
   shellStatus(): { id: string; waiting: boolean; queued: number } | null {
@@ -1423,18 +1457,15 @@ export class AgentVoxServer {
    * was stopped. A reply refused for its text or the hold's size (trigger phrase, hold full) shows
    * none; Claude already has the refusal as its tool result.
    */
-  #say(call: SayCall, listener: "socket" | "tcp"): SayOutcome {
+  #say(call: SayCall, listener: "socket" | "tcp", signal: AbortSignal): SayOutcome | Promise<SayOutcome> {
     if (this.#shell !== null) {
-      if (listener !== "socket") return "not-bound-session";
-      if (!this.#shell.matches(call.sessionId)) return "not-bound-session";
-      if (this.#live === null) {
-        this.#shell.finishTurn();
-        return "no-live-call";
-      }
-      const outcome = this.#delegation.acceptSay(call.text, () => undefined);
-      if (outcome === "sent") this.#shell.finishTurn();
-      return outcome;
+      const shell = this.#shell;
+      if (listener !== "socket" || !shell.matches(call.shellSessionId ?? null)) return "not-bound-session";
+      return shell.reply(call.requestId, () => this.#live === null
+        ? "no-live-call"
+        : this.#delegation.acceptSay(call.text, () => undefined), signal);
     }
+    if (call.shellSessionId !== undefined) return "not-bound-session";
     // After the session filter: no call means nothing to speak into, which is what Claude needs to
     // know (a token retired by a hang-up reads as no-live-call); with a call live, only a say
     // carrying its token reaches the router.
@@ -1497,6 +1528,7 @@ export class AgentVoxServer {
 
   /** Publishes the surface contract's state, when it changed. */
   #publishState(): void {
+    if (this.#shell?.closed === true && !this.#shellBindingReserved()) this.#shell = null;
     this.#stateStore.set(this.#deriveState());
   }
 
@@ -1818,11 +1850,11 @@ export class AgentVoxServer {
    * capabilities share configuration, busy-call refusal and the mailbox's lifetime rules.
    * The link returns only to the capability's connection, never through bridge state or events.
    */
-  async #mintRemoteLink(user: string | null): Promise<{ id: string; link: string; expiresAt: string }> {
+  async #mintRemoteLink(user: string | null, current?: () => boolean, signal?: AbortSignal): Promise<{ id: string; link: string; expiresAt: string }> {
     const mailbox = this.#mailbox;
     if (mailbox === null) throw new CommandRefusal("unavailable", "Remote links are not configured.");
     try {
-      const { id, link, expiresAt } = await mailbox.mint(user);
+      const { id, link, expiresAt } = await mailbox.mint(user, current, signal);
       return { id, link, expiresAt };
     } catch (err) {
       if (err instanceof MailboxBusyError) throw new CommandRefusal("not-allowed-now", "A phone already holds the call.");
@@ -1989,7 +2021,7 @@ export class AgentVoxServer {
    * `call.place`'s question or Hang up. A stricter rule refuses here and nowhere else.
    */
   #authorizeSessionBind(_surface: SurfaceIdentity, sessionId: string): void {
-    if (this.#shell !== null && this.#callUpOrPlaced()) {
+    if (this.#shell !== null && this.#shellBindingReserved()) {
       throw new CommandRefusal("not-allowed-now", "A call is active in the shell session; hang it up before binding another session.");
     }
     const bound = this.boundSession;

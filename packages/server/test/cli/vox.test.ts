@@ -48,6 +48,7 @@ import { registerBridgeRoutes } from "../../src/http/bridge-api.js";
 import { registerCommandRoutes } from "../../src/http/commands-api.js";
 import { Router, sendJson } from "../../src/http/router.js";
 import {
+  listenResultSchema,
   SAY_EMPTY_MESSAGE,
   SAY_HOLDS_REPLY_TOKEN_MESSAGE,
   SAY_MAX_CHARS,
@@ -87,6 +88,7 @@ import {
 } from "../say-texts.js";
 import { listen, listenPrivately, type RunningServer, type RunningSocket } from "../http/helpers.js";
 import { guardedPath } from "../support/no-real-claude.js";
+import { isRunning } from "../../e2e/harness/process-liveness.js";
 import { own, ownPidFile } from "../support/owned-children.js";
 import { privateHome } from "../support/private-home.js";
 import { CLI_BUNDLE, MCP_BUNDLE } from "../support/server-build.js";
@@ -111,6 +113,97 @@ describe("shell session CLI", () => {
     expect((await run(["listen", "--session", id, "--timeout", "0"])).code).toBe(5);
   }, 20_000);
 
+  it("bug: Claude-tool session start rebinds or mints on an existing bridge", async () => {
+    const id = "10000000-0000-4000-8000-000000000001";
+    const original = shellAdapter = new ShellAgentAdapter(id);
+    const result = await run(["session", "start"], { env: { CLAUDECODE: "1" } });
+    expect(result).toEqual({ code: 1, stdout: "", stderr: "vox: phone links must be requested by typing /agentvox:link yourself in the session.\n" });
+    expect(shellAdapter).toBe(original);
+    expect(mints).toEqual([]);
+  });
+
+  function ownedStartup(bridgePort: number, directory: string, name: string, extraEnv: NodeJS.ProcessEnv = {}) {
+    const pidFile = join(directory, `${name}.pid`);
+    const preload = join(directory, "startup.mjs");
+    const release = join(directory, "release");
+    ownPidFile(pidFile);
+    writeFileSync(preload, `
+import { existsSync, writeFileSync } from "node:fs";
+import { setTimeout } from "node:timers/promises";
+if (process.argv.includes("--shell-id")) {
+  writeFileSync(process.env.SHELL_TEST_PID, String(process.pid));
+  for (let i = 0; i < 400 && !existsSync(${JSON.stringify(release)}); i++) await setTimeout(10);
+}
+`);
+    const child = own(spawn(installFixture({ built: true }), ["session", "start", "--json"], {
+      env: { ...NODE_SUBCOMMAND_ENV, VOX_PORT: String(bridgePort), CLAUDECODE: "1",
+        NODE_OPTIONS: `--import=${preload}`, SHELL_TEST_PID: pidFile, ...extraEnv },
+      cwd: SCRATCH_CWD,
+      stdio: ["ignore", "pipe", "pipe"],
+    }));
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8").on("data", (part: string) => { stdout += part; });
+    child.stderr.setEncoding("utf8").on("data", (part: string) => { stderr += part; });
+    const result = new Promise<RunResult>((resolve, reject) => {
+      child.once("error", reject);
+      child.once("close", (code) => { resolve({ code, stdout, stderr }); });
+    });
+    return { child, result, pidFile, release };
+  }
+
+  it("bug: concurrent starts accept the winner's generic health for an unbound session", async () => {
+    const bridgePort = await freePort();
+    const directory = mkdtempSync(join(tmpdir(), "vox-racing-starts-"));
+    const left = ownedStartup(bridgePort, directory, "left");
+    const right = ownedStartup(bridgePort, directory, "right");
+    await expect.poll(() => [left, right].every(({ pidFile }) => existsSync(pidFile)), { timeout: 4000 }).toBe(true);
+    writeFileSync(left.release, "");
+    const results = await Promise.all([left.result, right.result]);
+    const successful = results.filter((result) => result.code === 0);
+    expect(successful).toHaveLength(1);
+    const session: unknown = JSON.parse(successful[0]?.stdout ?? "");
+    const health = await socketFetch(bridgePort, TEST_HOME)(`http://127.0.0.1:${String(bridgePort)}/api/shell/status`);
+    expect(await health.json()).toMatchObject({ shell: { id: (session as { sessionId: string }).sessionId } });
+    expect(results.find((result) => result.code !== 0)?.stdout).toBe("");
+  }, 15_000);
+
+  it("bug: interrupted session startup leaves its detached bridge running", async () => {
+    const bridgePort = await freePort();
+    const directory = mkdtempSync(join(tmpdir(), "vox-abandoned-start-"));
+    const startup = ownedStartup(bridgePort, directory, "owned");
+    await expect.poll(() => existsSync(startup.pidFile), { timeout: 4000 }).toBe(true);
+    const pid = Number(readFileSync(startup.pidFile, "utf8"));
+    expect(startup.child.kill("SIGTERM")).toBe(true);
+    const outcome = await startup.result;
+    writeFileSync(startup.release, "");
+    expect(outcome).toMatchObject({ code: 6, stdout: "" });
+    await expect.poll(() => isRunning(pid), { timeout: 5000 }).toBe(false);
+    await expect(socketFetch(bridgePort, TEST_HOME)(`http://127.0.0.1:${String(bridgePort)}/api/health`)).rejects.toThrow();
+  }, 15_000);
+
+  it("bug: failed mailbox mint leaves the newly spawned idle bridge detached", async () => {
+    const bridgePort = await freePort();
+    const directory = mkdtempSync(join(tmpdir(), "vox-mint-failed-start-"));
+    const s3 = await startFakeS3();
+    try {
+      const startup = ownedStartup(bridgePort, directory, "mint-failed", {
+        VOX_MAILBOX_BUCKET: "synthetic-start-bucket",
+        AWS_REGION: "us-east-1",
+        AWS_ENDPOINT_URL: s3.endpoint,
+        AWS_ACCESS_KEY_ID: "not-real",
+        AWS_SECRET_ACCESS_KEY: "not-real",
+      });
+      writeFileSync(startup.release, "");
+      expect(await startup.result).toMatchObject({ code: 1, stdout: "", stderr: expect.stringContaining("cannot make shell join link") as unknown });
+      expect(s3.requests.some((entry) => entry.startsWith("PUT /synthetic-start-bucket/calls/"))).toBe(true);
+      const pid = Number(readFileSync(startup.pidFile, "utf8"));
+      await expect.poll(() => isRunning(pid), { timeout: 5000 }).toBe(false);
+    } finally {
+      await s3.close();
+    }
+  }, 15_000);
+
   it("waits for a request and distinguishes timeout and missing bridge", async () => {
     const id = "10000000-0000-4000-8000-000000000001";
     shellAdapter = new ShellAgentAdapter(id);
@@ -118,7 +211,7 @@ describe("shell session CLI", () => {
     await expect.poll(() => shellAdapter?.waiting, { timeout: 10_000 }).toBe(true);
     await shellAdapter.post({ id: "new", exchange: [{ speaker: "voice", text: "Context" }, { speaker: "user", text: "Now" }] });
     expect(await waiting).toMatchObject({ code: 0, stdout: "Request: new\nVoice model: Context\nUser: Now\n" });
-    shellAdapter.finishTurn();
+    await shellAdapter.reply("new", () => "sent");
     expect((await run(["listen", "--session", id, "--timeout", "0"])).code).toBe(3);
     const unused = await freePort();
     expect((await run(["listen", "--session", id], { env: { VOX_PORT: String(unused) } })).code).toBe(4);
@@ -174,20 +267,20 @@ describe("vox listen --follow", () => {
     const expected: unknown[] = [];
     const lines = (): unknown[] => stream.output().split("\n").slice(0, -1).map((line) => JSON.parse(line) as unknown);
     for (const entry of requests) {
-      expected.push({ outcome: "request", request: entry });
-      await expect.poll(lines, poll).toEqual(expected);
+      expected.push({ outcome: "request", claimId: expect.any(String) as unknown, request: entry });
+      await expect.poll(lines, poll).toMatchObject(expected);
       // Wait for a poll to hit the actual busy gate before simulating completion via say.
       const pollsBeforeReply = claims.mock.calls.length;
       await expect.poll(() => claims.mock.calls.length, poll).toBeGreaterThan(pollsBeforeReply);
-      expect(lines()).toEqual(expected);
+      expect(lines()).toMatchObject(expected);
       expect(adapter.queuedCount).toBe(requests.length - expected.length);
-      adapter.finishTurn();
+      await adapter.reply(entry.id, () => "sent");
     }
     await expect.poll(() => adapter.waiting, poll).toBe(true);
     expect((await run(["session", "end", "--session", id])).code).toBe(0);
     expect(await stream.exited).toMatchObject({ code: 5, stderr: "vox: wrong or ended shell session\n" });
     expect(stream.output()).toMatch(/\n$/);
-    expect(lines()).toEqual(expected);
+    expect(lines()).toMatchObject(expected);
   }, 30_000);
 
   it("prints a single plain-text line with the ID and each speaker's words in order", async () => {
@@ -218,6 +311,31 @@ describe("vox listen --follow", () => {
     expect(await stream.exited).toMatchObject({ code: 4, stdout: "" });
     await expect.poll(() => adapter.waiting, poll).toBe(false);
   }, 20_000);
+
+  it("bug: follow hangs after SIGTERM when an accepting socket never answers", async () => {
+    const unanswered = new Router();
+    let entered = (): void => undefined;
+    const polling = new Promise<void>((resolve) => { entered = resolve; });
+    unanswered.on("POST", "/api/tools/listen", () => { entered(); });
+    const bridgePort = await freePort();
+    const socket = await listenPrivately(unanswered, TEST_HOME, bridgePort);
+    try {
+      const stream = startFollowing([], bridgePort);
+      await polling;
+      expect(stream.child.kill("SIGTERM")).toBe(true);
+      expect(await stream.exited).toEqual({ code: 6, stdout: "", stderr: "" });
+    } finally {
+      await socket.close();
+    }
+  }, 10_000);
+
+  it("bug: one-shot listen reports a generic failure if the bridge drops its socket", async () => {
+    const adapter = shellAdapter = new ShellAgentAdapter(id);
+    const pending = run(["listen", "--session", id]);
+    await expect.poll(() => adapter.waiting, poll).toBe(true);
+    await privateSocket.close();
+    expect(await pending).toMatchObject({ code: 4, stdout: "" });
+  }, 15_000);
 
   it("exits 4 when vox stop shuts down a real bridge with a pending listen", async () => {
     const bridgePort = await freePort();
@@ -267,9 +385,9 @@ describe("vox listen --follow", () => {
     } finally {
       stream.child.kill("SIGCONT");
     }
-    expect(await stream.exited).toEqual({
-      code: 6, stdout: `${JSON.stringify({ outcome: "request", request })}\n`, stderr: "",
-    });
+    const result = await stream.exited;
+    expect(result).toMatchObject({ code: 6, stderr: "" });
+    expect(listenResultSchema.parse(JSON.parse(result.stdout))).toMatchObject({ outcome: "request", request });
     expect(adapter.queuedCount).toBe(0);
   }, 20_000);
 });
@@ -418,7 +536,9 @@ beforeEach(async () => {
   registerShellRoutes(router, {
     start: (id) => { shellAdapter?.close(); shellAdapter = new ShellAgentAdapter(id); return true; },
     end: (id) => { if (shellAdapter?.matches(id) !== true) return false; shellAdapter.close(); return true; },
-    listen: (id, timeoutMs, signal) => shellAdapter?.listen(id, timeoutMs, signal) ?? Promise.resolve({ outcome: "wrong-session" }),
+    listen: (id, timeoutMs, signal, claimId) => shellAdapter?.listen(id, timeoutMs, signal, claimId) ?? Promise.resolve({ outcome: "wrong-session" }),
+    receipt: (id, claimId, requestId) => shellAdapter?.matches(id) === true && shellAdapter.receive(claimId, requestId),
+    mint: () => Promise.resolve("unconfigured"),
     status: () => shellAdapter === null ? null : { id: shellAdapter.id, waiting: shellAdapter.waiting, queued: shellAdapter.queuedCount },
   });
   // The real surface command route and dispatcher (with its real allow list), fake handlers.
@@ -524,10 +644,23 @@ it("does not send say through a socket directory owned by someone else", async (
 describe("vox say", () => {
   it("accepts an explicit shell session and VOX_SESSION", async () => {
     const id = "10000000-0000-4000-8000-000000000001";
-    expect((await run(["say", "--session", id, "Hello"])).code).toBe(0);
+    expect((await run(["say", "--session", id, "--request", "r1", "Hello"])).code).toBe(0);
     expect(events.at(-1)).toMatchObject({ sessionId: id, text: "Hello" });
-    expect((await run(["say", "Hello"], { env: { VOX_SESSION: id } })).code).toBe(0);
+    expect((await run(["say", "--request", "r1", "Hello"], { env: { VOX_SESSION: id } })).code).toBe(0);
     expect(events.at(-1)).toMatchObject({ sessionId: id });
+  });
+
+  it("bug: say help asks shell callers for a Claude reply token", async () => {
+    const result = await run(["say", "--help"]);
+    expect(result.stdout).toContain("request ID returned by listen (required for shell replies)");
+    expect(result.stdout).toContain("for Claude replies, the token");
+  });
+
+  it("bug: say accepts Unicode-only whitespace after changing the UUID locale", async () => {
+    const result = await run(["say", "\u2003"], { env: { LC_ALL: process.platform === "darwin" ? "en_US.UTF-8" : "C.UTF-8" } });
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain("say needs the text to speak");
+    expect(events).toEqual([]);
   });
 
   it("refuses a malformed shell session before contacting the bridge", async () => {

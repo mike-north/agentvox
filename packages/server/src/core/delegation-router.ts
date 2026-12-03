@@ -1166,13 +1166,15 @@ export class DelegationRouter {
       if (record === null) return;
       // Read again after the hand-over, which takes time: a turn the session started meanwhile is
       // ahead of it too, and one taken up meanwhile (the turn ahead ended) is not waiting.
-      const queued = (behind || this.#sessionBusy) && record.state !== "taken-up";
       const shell = agent.describe().platform === "shell";
-      const note = shell
-        ? queued
-          ? "The shell agent has the request queued. Its listen command is not waiting yet, so tell the user the agent is still working and will receive the request when it listens."
-          : "The shell agent received the request and is working on it in the terminal."
-        : queued ? QUEUED_ACK : HANDED_OVER_ACK;
+      const queued = (shell || behind || this.#sessionBusy) && record.state !== "taken-up";
+      let note = queued ? QUEUED_ACK : HANDED_OVER_ACK;
+      if (shell) {
+        if (!queued) note = "The shell agent received the request and is working on it in the terminal.";
+        else if (this.#sessionBusy) note = "The request is queued behind the shell agent's current work. Tell the user it will be picked up after that work.";
+        else if (behind) note = "The request is queued until the shell agent listens. Tell the user the agent has not picked it up yet.";
+        else note = "The request is reaching the waiting shell agent. It will be picked up when delivery is confirmed.";
+      }
       if (this.#voiceAbout(id, "thinking", note) && queued) this.#toldQueued.add(id);
     } catch (err) {
       if (this.#isClosed()) return;

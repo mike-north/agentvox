@@ -45,9 +45,16 @@ function codePointLength(text: string): number {
  */
 export const REPLY_TOKEN_FIELD_MAX_CHARS = 64;
 
+/** UUID versions and variant accepted for a shell identity by both Node and Bash. */
+export const shellSessionIdSchema = z.uuid().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+
+/** Default wait leaves time for transport and receipt within the common MCP deadline. */
+export const DEFAULT_LISTEN_TIMEOUT = 45;
+
 /** Fields of a `say` call. Spoken text only: up to six sentences, fewer when fewer will do. */
 export const sayShape = {
-  session: z.uuid().optional().describe("The shell session ID, or VOX_SESSION when using the CLI."),
+  session: shellSessionIdSchema.optional().describe("The shell session ID, or VOX_SESSION."),
+  requestId: z.string().min(1).optional().describe("For shell replies, the request ID returned by listen."),
   text: z
     .string()
     .trim()
@@ -78,7 +85,7 @@ export const sayShape = {
     .string()
     .max(REPLY_TOKEN_FIELD_MAX_CHARS)
     .optional()
-    .describe("The reply token from the latest Agent Vox message in this conversation (it starts with vrt_)."),
+    .describe("For Claude replies, the reply token from the latest Agent Vox message in this conversation (it starts with vrt_)."),
 };
 
 /** Complete `say` input as advertised to Claude. */
@@ -86,13 +93,14 @@ export const sayInputSchema = z.object(sayShape);
 
 /** A bounded waiting claim for the next spoken request in a shell session. */
 export const listenInputSchema = z.strictObject({
-  session: z.uuid().optional(),
-  timeout: z.number().int().min(0).max(600).default(60),
+  session: shellSessionIdSchema.optional(),
+  claimId: z.uuidv4().optional(),
+  timeout: z.number().int().min(0).max(600).default(DEFAULT_LISTEN_TIMEOUT),
 });
 
 /** Response shared by the CLI and MCP listener, preserving each speaker's words. */
 export const listenResultSchema = z.discriminatedUnion("outcome", [
-  z.object({ outcome: z.literal("request"), request: z.object({
+  z.object({ outcome: z.literal("request"), claimId: z.uuidv4(), request: z.object({
     id: z.string(),
     exchange: z.array(z.object({ speaker: z.enum(["user", "voice"]), text: z.string() })),
   }) }),
@@ -100,6 +108,7 @@ export const listenResultSchema = z.discriminatedUnion("outcome", [
   z.object({ outcome: z.literal("wrong-session") }),
   z.object({ outcome: z.literal("already-listening") }),
   z.object({ outcome: z.literal("cancelled") }),
+  z.object({ outcome: z.literal("bridge-unavailable") }),
 ]);
 
 /**
@@ -109,7 +118,7 @@ export const listenResultSchema = z.discriminatedUnion("outcome", [
  * `not-bound-session`: the caller is a Claude Code session
  * other than the one the bridge is bound to, so nothing was spoken; the bridge serves one
  * session's voice, and the tool is available in every session where the MCP server is
- * registered.
+ * registered. `wrong-request`: the shell request ID has no matching claimed turn or completed reply.
  * `held-for-permission`: a permission question is waiting for the user's spoken answer, and a
  * reply beside it could steer that answer, so the text waits and plays once the question is
  * settled; if the call ends or the bridge is re-bound first, it is dropped unspoken, except that a
@@ -127,6 +136,7 @@ export const listenResultSchema = z.discriminatedUnion("outcome", [
 export const SAY_OUTCOMES = [
   "sent",
   "not-bound-session",
+  "wrong-request",
   "no-live-call",
   "held-for-permission",
   "hold-full",
@@ -148,6 +158,7 @@ export const SAY_RESULT_TEXT: Readonly<Record<SayOutcome, string>> = {
   "no-live-call": "Not spoken: no live call could accept this reply; nobody heard it. Put your reply in the terminal.",
   "not-bound-session":
     "Not spoken: Agent Vox is bound to another session; carry on in the terminal.",
+  "wrong-request": "Not spoken: give the request ID from listen for the current shell turn.",
   "held-for-permission":
     "Held: a permission question is waiting for the user's spoken answer. This reply plays once it is answered or passes to the terminal, within about a minute. If the call drops first, it may be offered on the user's next call; if the call ends any other way, nobody hears it. Do not send it again.",
   "hold-full":

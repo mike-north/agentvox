@@ -4,10 +4,16 @@
  *
  * @see ../../../../docs/superpowers/specs/2026-12-02-shell-agent-sessions.md
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ShellAgentAdapter } from "../../src/shell/adapter.js";
 
 describe("ShellAgentAdapter", () => {
+  function acknowledge(adapter: ShellAgentAdapter, result: Awaited<ReturnType<ShellAgentAdapter["listen"]>>, id: string): void {
+    expect(result).toMatchObject({ outcome: "request", request: request(id) });
+    if (result.outcome !== "request") throw new Error("missing reservation");
+    expect(adapter.receive(result.claimId, id)).toBe(true);
+  }
+
   const request = (id: string) => ({ id, exchange: [{ speaker: "user" as const, text: id }] });
 
   it("claims the oldest request once and reports a turn", async () => {
@@ -17,11 +23,11 @@ describe("ShellAgentAdapter", () => {
     await adapter.post(request("first"));
     await adapter.post(request("second"));
     expect(adapter.queuedCount).toBe(2);
-    expect(await adapter.listen("session-a", 10)).toEqual({ outcome: "request", request: request("first") });
+    acknowledge(adapter, await adapter.listen("session-a", 10), "first");
     expect(adapter.queuedCount).toBe(1);
     expect(await adapter.listen("session-a", 10)).toEqual({ outcome: "already-listening" });
-    adapter.finishTurn();
-    expect(await adapter.listen("session-a", 10)).toEqual({ outcome: "request", request: request("second") });
+    await adapter.reply("first", () => "sent");
+    acknowledge(adapter, await adapter.listen("session-a", 10), "second");
     expect(events).toContain("request.taken-up");
     adapter.close();
   });
@@ -34,9 +40,9 @@ describe("ShellAgentAdapter", () => {
     expect(adapter.waiting).toBe(true);
     expect(adapter.readyForRequest).toBe(true);
     await adapter.post(request("first"));
-    expect(await waiting).toEqual({ outcome: "request", request: request("first") });
+    acknowledge(adapter, await waiting, "first");
     expect(adapter.readyForRequest).toBe(false);
-    adapter.finishTurn();
+    await adapter.reply("first", () => "sent");
     expect(await adapter.listen("session-a", 1)).toEqual({ outcome: "timeout" });
     expect(adapter.waiting).toBe(false);
     expect(adapter.readyForRequest).toBe(false);
@@ -60,7 +66,51 @@ describe("ShellAgentAdapter", () => {
     expect(await waiting).toEqual({ outcome: "cancelled" });
     await adapter.post(request("after-disconnect"));
     expect(adapter.queuedCount).toBe(1);
-    expect(await adapter.listen("session-a", 0)).toEqual({ outcome: "request", request: request("after-disconnect") });
+    acknowledge(adapter, await adapter.listen("session-a", 0), "after-disconnect");
+    adapter.close();
+  });
+
+  it("bug: an empty zero-second poll can consume a later arrival", async () => {
+    const adapter = new ShellAgentAdapter("session-a");
+    const poll = adapter.listen("session-a", 0);
+    expect(adapter.waiting).toBe(false);
+    await adapter.post(request("later"));
+    expect(await poll).toEqual({ outcome: "timeout" });
+    acknowledge(adapter, await adapter.listen("session-a", 0), "later");
+    adapter.close();
+  });
+
+  it("bug: an unacknowledged response blocks the FIFO after its client is gone", async () => {
+    vi.useFakeTimers();
+    const adapter = new ShellAgentAdapter("session-a");
+    try {
+      await adapter.post(request("first"));
+      await adapter.post(request("second"));
+      const claim = await adapter.listen("session-a", 0);
+      if (claim.outcome !== "request") throw new Error("missing reservation");
+      expect(await adapter.listen("session-a", 0, undefined, claim.claimId)).toEqual(claim);
+      expect(await adapter.listen("session-a", 0)).toEqual({ outcome: "already-listening" });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(adapter.receive(claim.claimId, "first")).toBe(false);
+      acknowledge(adapter, await adapter.listen("session-a", 0), "first");
+    } finally {
+      adapter.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("bug: a follow consumer can say its reply while the flushed line's receipt is in flight", async () => {
+    const adapter = new ShellAgentAdapter("session-a");
+    await adapter.post(request("first"));
+    const result = await adapter.listen("session-a", 0);
+    if (result.outcome !== "request") throw new Error("missing reservation");
+    const send = vi.fn(() => "sent" as const);
+    const reply = adapter.reply("first", send);
+    expect(send).not.toHaveBeenCalled();
+    expect(adapter.receive(result.claimId, "first")).toBe(true);
+    expect(await reply).toBe("sent");
+    expect(await adapter.reply("first", send)).toBe("sent");
+    expect(send).toHaveBeenCalledTimes(1);
     adapter.close();
   });
 
@@ -71,11 +121,11 @@ describe("ShellAgentAdapter", () => {
       if (event.kind === "request.taken-up") void adapter.post(request("second"));
     });
     await adapter.post(request("first"));
-    expect(await waiting).toEqual({ outcome: "request", request: request("first") });
+    acknowledge(adapter, await waiting, "first");
     await adapter.post(request("first"));
     expect(adapter.queuedCount).toBe(1);
-    adapter.finishTurn();
-    expect(await adapter.listen("session-a", 10)).toEqual({ outcome: "request", request: request("second") });
+    await adapter.reply("first", () => "sent");
+    acknowledge(adapter, await adapter.listen("session-a", 10), "second");
     adapter.close();
   });
 });
