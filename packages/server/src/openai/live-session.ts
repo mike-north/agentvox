@@ -75,7 +75,7 @@ export interface CreateLiveSessionOptions {
    * key itself is scoped to the project.
    */
   readonly projectId?: string | null;
-  /** Live model id, e.g. `gpt-live-1`. */
+  /** Live model id, e.g. `gpt-live-1.1`. */
   readonly model: string;
   /** Built-in voice name; fixed for the life of the session. */
   readonly voice: string;
