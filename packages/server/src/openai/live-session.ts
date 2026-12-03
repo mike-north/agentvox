@@ -75,7 +75,11 @@ export interface CreateLiveSessionOptions {
    * key itself is scoped to the project.
    */
   readonly projectId?: string | null;
-  /** Live model id, e.g. `gpt-live-1.1`. */
+  /**
+   * The OpenAI GPT-Live model used to create the session.
+   *
+   * @see https://developers.openai.com/api/docs/models
+   */
   readonly model: string;
   /** Built-in voice name; fixed for the life of the session. */
   readonly voice: string;
