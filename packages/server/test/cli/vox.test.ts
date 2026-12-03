@@ -33,7 +33,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CommandDispatcher,
   CommandRefusal,
@@ -43,6 +43,7 @@ import {
 import { registerApiRoutes, type SayCall } from "../../src/http/api.js";
 import { registerShellRoutes } from "../../src/http/shell-api.js";
 import { ShellAgentAdapter } from "../../src/shell/adapter.js";
+import { socketFetch } from "../../src/socket-http.js";
 import { registerBridgeRoutes } from "../../src/http/bridge-api.js";
 import { registerCommandRoutes } from "../../src/http/commands-api.js";
 import { Router, sendJson } from "../../src/http/router.js";
@@ -123,6 +124,156 @@ describe("shell session CLI", () => {
     expect((await run(["listen", "--session", id], { env: { VOX_PORT: String(unused) } })).code).toBe(4);
   }, 20_000);
 });
+describe("vox listen --follow", () => {
+  const id = "10000000-0000-4000-8000-000000000001";
+  const otherId = "10000000-0000-4000-8000-000000000002";
+  const poll = { timeout: 10_000 };
+  const request = { id: "next", exchange: [{ speaker: "user" as const, text: "Next request" }] };
+
+  function startFollowing(args: readonly string[] = [], bridgePort = port) {
+    const child = own(spawn(installFixture({ built: true }), ["listen", "--follow", ...args], {
+      cwd: SCRATCH_CWD,
+      env: { ...NODE_SUBCOMMAND_ENV, VOX_PORT: String(bridgePort), VOX_SESSION: id },
+      stdio: ["ignore", "pipe", "pipe"],
+    }));
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => { stdout += chunk; });
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr += chunk; });
+    const exited = new Promise<RunResult>((resolve, reject) => {
+      child.once("error", reject);
+      child.once("close", (code) => { resolve({ code, stdout, stderr }); });
+    });
+    return { child, exited, output: () => stdout };
+  }
+
+  it("documents repeated MCP listen calls as the equivalent of follow mode", async () => {
+    const result = await run(["listen", "--help"], {
+      command: installFixture({ built: true }),
+      env: NODE_SUBCOMMAND_ENV,
+    });
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain("--follow");
+    expect(result.stdout).toContain("equivalent to calling the MCP listen tool repeatedly");
+  });
+
+  it("flushes each JSON result in FIFO order across idle polls and active turns", async () => {
+    const adapter = shellAdapter = new ShellAgentAdapter(id);
+    const claims = vi.spyOn(adapter, "listen");
+    const stream = startFollowing(["--json"]);
+    // The first empty poll must time out without ending the stream.
+    await expect.poll(() => claims.mock.calls.length, poll).toBeGreaterThanOrEqual(2);
+
+    const requests = [
+      { id: "first", exchange: [{ speaker: "voice" as const, text: "Context" }, { speaker: "user" as const, text: "First\nrequest" }] },
+      { id: "second", exchange: [{ speaker: "user" as const, text: "Second request" }] },
+      { id: "third", exchange: [{ speaker: "user" as const, text: "Third request" }] },
+    ];
+    for (const entry of requests) await adapter.post(entry);
+
+    const expected: unknown[] = [];
+    const lines = (): unknown[] => stream.output().split("\n").slice(0, -1).map((line) => JSON.parse(line) as unknown);
+    for (const entry of requests) {
+      expected.push({ outcome: "request", request: entry });
+      await expect.poll(lines, poll).toEqual(expected);
+      // Wait for a poll to hit the actual busy gate before simulating completion via say.
+      const pollsBeforeReply = claims.mock.calls.length;
+      await expect.poll(() => claims.mock.calls.length, poll).toBeGreaterThan(pollsBeforeReply);
+      expect(lines()).toEqual(expected);
+      expect(adapter.queuedCount).toBe(requests.length - expected.length);
+      adapter.finishTurn();
+    }
+    await expect.poll(() => adapter.waiting, poll).toBe(true);
+    expect((await run(["session", "end", "--session", id])).code).toBe(0);
+    expect(await stream.exited).toMatchObject({ code: 5, stderr: "vox: wrong or ended shell session\n" });
+    expect(stream.output()).toMatch(/\n$/);
+    expect(lines()).toEqual(expected);
+  }, 30_000);
+
+  it("prints a single plain-text line with the ID and each speaker's words in order", async () => {
+    const adapter = shellAdapter = new ShellAgentAdapter(id);
+    const stream = startFollowing();
+    await expect.poll(() => adapter.waiting, poll).toBe(true);
+    await adapter.post({ id: "one", exchange: [
+      { speaker: "voice", text: "Some context" },
+      { speaker: "user", text: "Line one\r\nLine two" },
+    ] });
+    const line = "Request: one | Voice model: Some context | User: Line one Line two\n";
+    await expect.poll(stream.output, poll).toBe(line);
+    expect(stream.child.kill("SIGINT")).toBe(true);
+    expect(await stream.exited).toEqual({ code: 6, stdout: line, stderr: "" });
+  }, 20_000);
+
+  it("exits 5 for the wrong session", async () => {
+    shellAdapter = new ShellAgentAdapter(id);
+    const stream = startFollowing(["--session", otherId]);
+    expect(await stream.exited).toEqual({ code: 5, stdout: "", stderr: "vox: wrong or ended shell session\n" });
+  }, 20_000);
+
+  it("exits 4 when the private socket drops an in-flight listen", async () => {
+    const adapter = shellAdapter = new ShellAgentAdapter(id);
+    const stream = startFollowing();
+    await expect.poll(() => adapter.waiting, poll).toBe(true);
+    await privateSocket.close();
+    expect(await stream.exited).toMatchObject({ code: 4, stdout: "" });
+    await expect.poll(() => adapter.waiting, poll).toBe(false);
+  }, 20_000);
+
+  it("exits 4 when vox stop shuts down a real bridge with a pending listen", async () => {
+    const bridgePort = await freePort();
+    const command = installFixture({ built: true });
+    own(spawn(command, ["start", "--shell-id", id, "--port", String(bridgePort), "--no-open"], {
+      cwd: SCRATCH_CWD,
+      env: { ...NODE_SUBCOMMAND_ENV, VOX_PORT: String(bridgePort) },
+    }));
+    const fetchBridge = socketFetch(bridgePort, TEST_HOME);
+    const baseUrl = `http://127.0.0.1:${String(bridgePort)}`;
+    await expect.poll(async () => {
+      const res = await fetchBridge(`${baseUrl}/api/health`).catch(() => null);
+      return res?.ok;
+    }, poll).toBe(true);
+    const stream = startFollowing([], bridgePort);
+    await expect.poll(async (): Promise<unknown> => {
+      const res = await fetchBridge(`${baseUrl}/api/shell/status`);
+      return res.json();
+    }, poll).toMatchObject({ shell: { id, waiting: true } });
+    expect(await run(["stop"], { command, env: { ...NODE_SUBCOMMAND_ENV, VOX_PORT: String(bridgePort) } })).toMatchObject({ code: 0 });
+    expect(await stream.exited).toMatchObject({ code: 4, stdout: "" });
+  }, 30_000);
+
+  it("on SIGTERM while idle, leaves the next request for another listener", async () => {
+    const adapter = shellAdapter = new ShellAgentAdapter(id);
+    const stream = startFollowing();
+    await expect.poll(() => adapter.waiting, poll).toBe(true);
+    expect(stream.child.kill("SIGTERM")).toBe(true);
+    expect(await stream.exited).toEqual({ code: 6, stdout: "", stderr: "" });
+    expect(adapter.waiting).toBe(false);
+
+    await adapter.post(request);
+    expect(await run(["listen", "--session", id, "--timeout", "0"])).toMatchObject({
+      code: 0, stdout: "Request: next\nUser: Next request\n",
+    });
+  }, 20_000);
+
+  it("prints a claim racing with SIGTERM exactly once before exit", async () => {
+    const adapter = shellAdapter = new ShellAgentAdapter(id);
+    const stream = startFollowing(["--json"]);
+    await expect.poll(() => adapter.waiting, poll).toBe(true);
+    // Queue termination while the client cannot read, then let the bridge send the claim.
+    expect(stream.child.kill("SIGSTOP")).toBe(true);
+    try {
+      expect(stream.child.kill("SIGTERM")).toBe(true);
+      await adapter.post(request);
+    } finally {
+      stream.child.kill("SIGCONT");
+    }
+    expect(await stream.exited).toEqual({
+      code: 6, stdout: `${JSON.stringify({ outcome: "request", request })}\n`, stderr: "",
+    });
+    expect(adapter.queuedCount).toBe(0);
+  }, 20_000);
+});
+
 /** The `bin/vox` of the release before the reply token, frozen (see `fixtures/old-clients`). */
 const OLD_VOX = fileURLToPath(new URL("../fixtures/old-clients/vox", import.meta.url));
 /**

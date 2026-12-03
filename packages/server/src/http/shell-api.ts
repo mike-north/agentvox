@@ -50,7 +50,10 @@ export function registerShellRoutes(router: Router, deps: ShellRouteDeps): void 
     res.once("close", disconnected);
     try {
       const result = await deps.listen(parsed.value.sessionId, parsed.value.timeout * 1000, controller.signal);
-      if (!res.writableEnded && !res.destroyed) sendJson(res, result.outcome === "wrong-session" ? 409 : 200, result);
+      if (res.writableEnded || res.destroyed) return;
+      // A health probe after a terminal session response must reach an accepting listener.
+      if (result.outcome === "wrong-session") res.setHeader("Connection", "close");
+      sendJson(res, result.outcome === "wrong-session" ? 409 : 200, result);
     } finally {
       res.off("close", disconnected);
     }

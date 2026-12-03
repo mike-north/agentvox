@@ -288,6 +288,16 @@ vox say "A short spoken reply."
 Re-arm `vox listen` after each reply. It returns an already queued request immediately. Its exit
 codes are 0 for a request, 3 for timeout, 4 for no bridge, 5 for a wrong or ended session, and 6
 for a listener already waiting or cancelled.
+
+If your agent can read a running command's output line by line, run `vox listen --follow`.
+It prints one flushed line per request. Add `--json` for one JSON object per line in the
+same format as one-shot `vox listen --json`. Follow mode is equivalent to calling the MCP
+`listen` tool repeatedly. Reply with `vox say` to finish each turn and let the next request
+through. Follow mode keeps waiting through idle timeouts and busy turns. Ctrl-C or SIGTERM
+lets the current poll finish and prints any request it claimed before exiting with code 6.
+Each poll waits up to one second for a request. Codes 4 and 5 still indicate a lost bridge
+and a wrong or ended session, respectively.
+
 `vox session end` unbinds that session. `VOX_SESSION` supplies the session ID to listen, say,
 and end, or each command accepts `--session`.
 

@@ -104,7 +104,7 @@ usage() {
   vox say <text...>          speak up to six sentences (text from stdin when omitted)
   vox session start [options] start a headless shell-agent voice session
   vox session end --session <id> unbind the shell session
-  vox listen --session <id> wait for a spoken request
+  vox listen [--follow]     wait for a spoken request (vox listen --help)
   vox start [options]        start the bridge and open the companion page (vox start --help)
   vox probe [options] <text> post <text> into the session inbox and print the reply
   vox link [options]         mint a link for one phone call and print it

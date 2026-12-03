@@ -1384,13 +1384,15 @@ export class AgentVoxServer {
     // shutdown is never reported as a failed request, and no deadline outlives the listeners.
     this.#delegation.close();
     this.#adapter?.close();
-    this.#shell?.close();
     this.#surfaces.close();
     // Before the listeners close: `vox stop` reports "stopped" when the port refuses, and that must
     // mean no command is still running either.
     await stoppingCommands;
-    // Closing the socket's listener also removes its file, so a clean stop leaves no stale socket.
-    await Promise.all([closeServer(this.#http), closeServer(this.#socketHttp)]);
+    // Stop accepting connections before settling pending shell listens, so a client can tell
+    // bridge shutdown from a session ending on a bridge that is still reachable.
+    const closingSocket = closeServer(this.#socketHttp);
+    this.#shell?.close();
+    await Promise.all([closeServer(this.#http), closingSocket]);
     await erasing;
   }
 

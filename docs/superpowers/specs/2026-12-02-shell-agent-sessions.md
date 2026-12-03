@@ -27,6 +27,20 @@ and `session end`, accept `VOX_SESSION` as the default session ID. MCP `listen` 
 same validation and results. `doctor` shows the shell session ID, waiting state and queue count.
 Shell mode cannot interrupt the host agent or answer its permission prompts.
 
+`vox listen --follow` presents repeated claims from the same `/api/tools/listen` route and
+contract. The MCP equivalent is calling the `listen` tool repeatedly. Each claim prints one
+flushed line with the request ID and speaker-labelled text in exchange order. Plain text
+folds embedded line breaks into spaces. With `--json`, each line is the unchanged one-shot
+listen result object. The listener waits for the current turn to finish via `say` before it can
+claim another request. Timeouts and busy responses are retried. Follow mode caps the server
+wait at one second per claim and leaves a zero-second poll non-blocking.
+
+Ctrl-C and SIGTERM stop follow mode between claims. A claim in flight can finish, and any
+returned request is written to stdout before the listener exits with code 6. Requests it
+hasn't claimed stay queued. If the bridge goes away the listener exits with code 4, and a
+wrong or ended session on a running bridge exits with code 5. One-shot listen remains the
+default.
+
 ## Secrets
 
 The host of the bridge holds the OpenAI key and AWS settings. For a shell session in a container,
