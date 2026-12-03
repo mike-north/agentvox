@@ -22,6 +22,8 @@
 export { estimateSayTokens, SAY_TOKEN_BUDGET, SAY_TOKEN_LIMIT, SAY_TOKEN_WEIGHTS, sayTooManyTokensMessage } from "./say-tokens.js";
 export {
   doctorInputSchema,
+  listenInputSchema,
+  listenResultSchema,
   SAY_EMPTY_MESSAGE,
   SAY_MAX_CHARS,
   REPLY_TOKEN_FIELD_MAX_CHARS,

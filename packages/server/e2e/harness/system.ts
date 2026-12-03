@@ -3,6 +3,7 @@
  * process still runs, and running a command to completion. Each keeps to what the run itself owns.
  */
 import { execFile, type ChildProcess } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { createServer, connect } from "node:net";
 import { promisify } from "node:util";
 import { LIVE_BRIDGE_PORT } from "./bridge.js";
@@ -89,6 +90,15 @@ export function isRunning(pid: number): boolean {
   if (!Number.isSafeInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
+    if (process.platform === "linux") {
+      try {
+        const stat = readFileSync(`/proc/${String(pid)}/stat`, "utf8");
+        const state = stat.slice(stat.lastIndexOf(") ") + 2, stat.lastIndexOf(") ") + 3);
+        if (state === "Z" || state === "X") return false;
+      } catch {
+        // Process inspection may be restricted even when signal permission confirms liveness.
+      }
+    }
     return true;
   } catch (err) {
     return (err as NodeJS.ErrnoException).code === "EPERM";

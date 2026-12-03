@@ -264,6 +264,39 @@ asking: pressing Call in another session while a call is up asks, in one line on
 bar, whether to hang up the call where it is and call from there. Hanging up ends only the call;
 Claude's work in the first session carries on.
 
+## Voice without the plugin
+
+An agent with Bash can use Agent Vox without a Claude Code plugin or MCP server. Install and build
+`agentvox` in the environment where the agent runs, then start a headless session.
+
+```bash
+vox session start --json
+```
+
+Open the returned link on your laptop or phone. When a mailbox is configured, the link uses the
+phone page. Otherwise it points to the bridge's local companion page, which must be opened on the
+same machine. Keep the session ID, then repeat this agent loop.
+
+```bash
+export VOX_SESSION="paste-session-id-here"
+vox listen --timeout 60 &
+wait $!
+# Work on the request printed by listen.
+vox say "A short spoken reply."
+```
+
+Re-arm `vox listen` after each reply. It returns an already queued request immediately. Its exit
+codes are 0 for a request, 3 for timeout, 4 for no bridge, 5 for a wrong or ended session, and 6
+for a listener already waiting or cancelled.
+`vox session end` unbinds that session. `VOX_SESSION` supplies the session ID to listen, say,
+and end, or each command accepts `--session`.
+
+For a cloud container, provide `OPENAI_API_KEY`, `OPENAI_PROJECT_ID`, `VOX_MAILBOX_BUCKET`,
+and `AWS_REGION` through that environment's secrets. AWS credentials use the SDK's default
+chain. Its network policy must allow OpenAI and S3. Share the returned phone link with the human;
+anyone holding the link can join until it expires. The shell agent cannot be interrupted by voice
+or have its permission prompts answered by voice, so handle those in its terminal workflow.
+
 ## Share feedback
 
 Type `/agentvox:vox-feedback` in Claude Code to prepare a bug report, enhancement request or

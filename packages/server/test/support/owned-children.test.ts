@@ -40,10 +40,15 @@ async function freePort(): Promise<number> {
   return address.port;
 }
 
-/** Whether a process with this id exists. */
+/** Whether a process with this id is still running; a Linux zombie has already exited. */
 function exists(pid: number): boolean {
   try {
     process.kill(pid, 0);
+    if (process.platform === "linux") {
+      const stat = readFileSync(`/proc/${String(pid)}/stat`, "utf8");
+      const state = stat.slice(stat.lastIndexOf(") ") + 2, stat.lastIndexOf(") ") + 3);
+      if (state === "Z" || state === "X") return false;
+    }
     return true;
   } catch {
     return false;

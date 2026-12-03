@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * Node side of the `vox` command line (`bin/vox` hands `vox start`, `vox probe`, `vox link` and
- * `vox doctor` to this module). Four commands:
+ * Node side of the `vox` command line (`bin/vox` hands Node commands here). The bridge startup,
+ * inspection and shell session commands meet at this entry point.
  *
  *  - `start [--session <name|id|pid>] [--port N] [--user <name>] [--no-open]` (also the default
  *    when no command is given) starts the bridge server bound to a Claude Code session and opens
@@ -35,6 +35,7 @@
  * command that runs them, so `--help` and `--version` answer without paying for them.
  */
 import type { EventSink } from "./observability/events.js";
+import { runShellCommand } from "./shell/command.js";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -152,6 +153,7 @@ interface ParsedCli {
   /** `--user` as given (read once `.env` has been read, which may supply the name instead). */
   readonly user: string | undefined;
   readonly open: boolean;
+  readonly shellId?: string;
 }
 
 /** A request for one command's help page. */
@@ -172,6 +174,7 @@ function parseCli(argv: readonly string[]): ParsedCli | HelpRequest | "version" 
       voice: { type: "string" },
       user: { type: "string" },
       "no-open": { type: "boolean" },
+      "shell-id": { type: "string" },
       version: { type: "boolean", short: "v" },
       help: { type: "boolean", short: "h" },
     },
@@ -197,6 +200,7 @@ function parseCli(argv: readonly string[]): ParsedCli | HelpRequest | "version" 
     voice: values.voice ?? DEFAULT_CONFIG.voice,
     user: values.user,
     open: values["no-open"] !== true,
+    ...(values["shell-id"] === undefined ? {} : { shellId: values["shell-id"] }),
   };
 }
 
@@ -359,9 +363,10 @@ async function runServer(cli: ParsedCli): Promise<void> {
   };
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);
-  let session: BoundSession;
+  process.once("SIGHUP", shutdown);
+  let session: BoundSession | null = null;
   try {
-    session = await resolveBoundSession(cli, commands.run, events.emit);
+    if (cli.shellId === undefined) session = await resolveBoundSession(cli, commands.run, events.emit);
   } catch (err) {
     // A stop that arrived mid-lookup ended the lookup; the shutdown it started exits the process.
     if (lifecycle.stopping) return;
@@ -392,7 +397,8 @@ async function runServer(cli: ParsedCli): Promise<void> {
   });
   const { socketValidationSupported } = await import("./claude/session-report.js");
   const moduleReported = process.env["VOX_SESSION_HANDOFF"] === "1" && await socketValidationSupported();
-  server.bindSession(session, { moduleReported, listingBased: !moduleReported && cli.socket === undefined });
+  if (session !== null) server.bindSession(session, { moduleReported, listingBased: !moduleReported && cli.socket === undefined });
+  else if (cli.shellId !== undefined) await server.startShellSession(cli.shellId);
   const url = companionPageUrl(port, userName);
   events.emit({ level: "info", src: "cli", kind: "bridge.page-url", msg: `companion page: ${url}`, data: { url } });
   events.emit({
@@ -543,6 +549,10 @@ async function runStop(argv: readonly string[]): Promise<void> {
 
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
+  if (argv[0] === "session" || argv[0] === "listen") {
+    process.exitCode = await runShellCommand(argv);
+    return;
+  }
   if (argv[0] === "stop") {
     await runStop(argv.slice(1));
     return;

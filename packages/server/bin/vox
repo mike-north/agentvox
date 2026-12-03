@@ -39,6 +39,7 @@ set -uo pipefail
 # prints why to stderr and returns 1. The messages are the ones in src/bridge-port.ts (the UAT
 # pins them together).
 bridge_port() {
+  local LC_ALL=C
   if [ -z "$1" ]; then
     echo "vox: VOX_PORT is empty. Use a whole number from 1 to 65535, or unset it to use 7331." >&2
     return 1
@@ -59,7 +60,8 @@ bridge_port() {
     return 1
   fi
 }
-SESSION_ID="${CLAUDE_CODE_SESSION_ID:-}"
+SESSION_ID="${VOX_SESSION:-${CLAUDE_CODE_SESSION_ID:-}}"
+SHELL_SESSION_ID="${VOX_SESSION:-}"
 # What a refused connection means inside Claude Code's sandbox, which sets SANDBOX_RUNTIME=1 for the
 # commands it runs and refuses their loopback connections while a bridge is up: curl cannot tell that
 # from a closed port (same exit status 7, same error text), so the bridge may well be running and the
@@ -74,7 +76,7 @@ SANDBOX_SETTINGS='{"sandbox": {"excludedCommands": ["vox say *", "vox doctor"]},
 # SAY_RESULT_TEXT in @agtvox/contracts `tools.ts` (the UAT pins them together).
 SENT="Sent to the voice agent."
 NO_LIVE_CALL="Not spoken: no live call could accept this reply; nobody heard it. Put your reply in the terminal."
-NOT_BOUND="Not spoken: Agent Vox is bound to another Claude Code session; carry on in the terminal."
+NOT_BOUND="Not spoken: Agent Vox is bound to another session; carry on in the terminal."
 HELD="Held: a permission question is waiting for the user's spoken answer. This reply plays once it is answered or passes to the terminal, within about a minute. If the call drops first, it may be offered on the user's next call; if the call ends any other way, nobody hears it. Do not send it again."
 HOLD_FULL="Not spoken: four replies are already waiting behind a permission question; nobody heard this one. Put your reply in the terminal."
 HAS_TRIGGER="Not spoken: the text contains a phrase the voice agent acts on (stopping Claude, hanging up, or a permission answer); nobody heard it. Say the same thing in other words."
@@ -100,6 +102,9 @@ TOKEN_REFUSAL_HEAD='{"error":"text: say text is too long for the voice agent to 
 usage() {
   printf '%s\n' 'Usage:
   vox say <text...>          speak up to six sentences (text from stdin when omitted)
+  vox session start [options] start a headless shell-agent voice session
+  vox session end --session <id> unbind the shell session
+  vox listen --session <id> wait for a spoken request
   vox start [options]        start the bridge and open the companion page (vox start --help)
   vox probe [options] <text> post <text> into the session inbox and print the reply
   vox link [options]         mint a link for one phone call and print it
@@ -118,10 +123,12 @@ Environment: VOX_PORT (default 7331), CLAUDE_CODE_SESSION_ID (set by Claude Code
 say_usage() {
   printf '%s\n' 'Usage:
   vox say <text...>          speak up to six sentences through the voice call
+  vox say --session <id> <text...> reply for a shell session
   vox say -- <text...>       the same, for text that starts with "--"
   ... | vox say              read the text from stdin
 
 Options:
+  --session <id>            the shell session ID (or set VOX_SESSION)
   --reply-token <token>      the reply token from the latest Agent Vox message in this
                              conversation (also --reply-token=<token>); the bridge speaks only
                              replies that carry the live call'\''s token
@@ -277,6 +284,19 @@ cmd_say() {
   while [ $# -gt 0 ]; do
     case $1 in
       -h | --help) say_usage; exit 0 ;;
+      --session)
+        [ $# -ge 2 ] || say_usage_error "say: --session needs the session id"
+        [ -n "$2" ] || say_usage_error "say: --session needs the session id"
+        SESSION_ID=$2
+        SHELL_SESSION_ID=$2
+        shift 2
+        ;;
+      --session=*)
+        SESSION_ID=${1#--session=}
+        SHELL_SESSION_ID=${1#--session=}
+        [ -n "$SHELL_SESSION_ID" ] || say_usage_error "say: --session needs the session id"
+        shift
+        ;;
       --reply-token)
         [ $# -ge 2 ] || say_usage_error "say: --reply-token needs the token"
         reply_token=$2
@@ -288,6 +308,11 @@ cmd_say() {
       *) break ;;
     esac
   done
+  local LC_ALL=C
+  local uuid_re='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$'
+  if [ -n "${SHELL_SESSION_ID}" ] && [[ ! ${SHELL_SESSION_ID} =~ ${uuid_re} ]]; then
+    say_usage_error "say: --session must be a UUID"
+  fi
   # A set VOX_PORT that is not a port refuses here, before anything is read or sent.
   PORT=$(bridge_port "${VOX_PORT-7331}") || exit 2
   BASE="http://127.0.0.1:${PORT}/api/tools"
@@ -353,6 +378,8 @@ run_node() {
 
 case ${1:-} in
   say) shift; cmd_say "$@" ;;
+  session) shift; run_node dist/cli.js session "$@" ;;
+  listen) shift; run_node dist/cli.js listen "$@" ;;
   start) shift; run_node dist/cli.js start "$@" ;;
   probe) shift; run_node dist/cli.js probe "$@" ;;
   link) shift; run_node dist/cli.js link "$@" ;;

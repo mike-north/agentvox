@@ -37,6 +37,7 @@ import { HANDOVER_NOTE_PHRASES } from "../../src/core/handover-notes.js";
 import { MICROPHONE_LOST_NOTE } from "../../src/core/microphone-notes.js";
 import type { AgentEvent, DelegatedRequest, PermissionDecision, SurfaceEventBody, VoiceCommand } from "@agtvox/contracts";
 import type { AgentAdapter } from "../../src/bridge/agent-adapter.js";
+import { ShellAgentAdapter } from "../../src/shell/adapter.js";
 import { attributeUtteranceDelays, attributeUtteranceLog } from "../../src/observability/utterance-attribution.js";
 
 /** A handed-over request reduced to its id and the user's words, as most cases check it. */
@@ -220,7 +221,7 @@ function harness(
   };
   h.agent = agent;
   h.router = new DelegationRouter({
-    agent: () => (h.agentBound ? agent : null),
+    agent: () => (h.agentBound ? h.agent : null),
     sendVoice: (command) => {
       if (!h.voiceUp) return false;
       h.voice.push(command);
@@ -1491,6 +1492,21 @@ describe("DelegationRouter", () => {
       expect(note).toMatch(/queued behind/);
       expect(note).toMatch(/It has not started\./);
       expect(note).toMatch(/do not say it is done, noted or added/i);
+    });
+
+    it("tells the voice model a shell request waits for listen, then starts it once", async () => {
+      const h = harness();
+      const shell = new ShellAgentAdapter("shell-session");
+      h.agent = shell;
+      shell.events.subscribe((event) => { h.router.onAgentEvent(event); });
+      h.router.onInputTranscript(inputDelta("run the checks", 100, 600));
+      await h.router.onDelegation(delegation("d_1", 700));
+      expect(shell.queuedCount).toBe(1);
+      expect(h.voice[0]?.content).toContain("listen command is not waiting yet");
+      expect(await shell.listen("shell-session", 0)).toMatchObject({ outcome: "request", request: { id: "d_1" } });
+      expect(shell.queuedCount).toBe(0);
+      expect(h.events.filter((event) => event.kind === "request.entered")).toHaveLength(1);
+      shell.close();
     });
 
     // A queued request's acknowledgement says it waits, in place of the ordinary one: one line,

@@ -4,7 +4,7 @@
  * answer with an outcome; `bin/vox` repeats its character limit and wording, pinned here by the
  * `vox` UAT, and leaves the token-estimate refusal (`say-tokens.ts`) to the route.
  * So the surfaces can never disagree about what a valid call looks like or what Claude is told
- * about it. The agent's other capability, `doctor`, takes no input; its schema lives here too.
+ * about it. `listen` and `doctor` also have shared input schemas here.
  */
 import { z } from "zod";
 import { containsReplyToken, SAY_HOLDS_REPLY_TOKEN_MESSAGE } from "./reply-token.js";
@@ -47,6 +47,7 @@ export const REPLY_TOKEN_FIELD_MAX_CHARS = 64;
 
 /** Fields of a `say` call. Spoken text only: up to six sentences, fewer when fewer will do. */
 export const sayShape = {
+  session: z.uuid().optional().describe("The shell session ID, or VOX_SESSION when using the CLI."),
   text: z
     .string()
     .trim()
@@ -82,6 +83,24 @@ export const sayShape = {
 
 /** Complete `say` input as advertised to Claude. */
 export const sayInputSchema = z.object(sayShape);
+
+/** A bounded waiting claim for the next spoken request in a shell session. */
+export const listenInputSchema = z.strictObject({
+  session: z.uuid().optional(),
+  timeout: z.number().int().min(0).max(600).default(60),
+});
+
+/** Response shared by the CLI and MCP listener, preserving each speaker's words. */
+export const listenResultSchema = z.discriminatedUnion("outcome", [
+  z.object({ outcome: z.literal("request"), request: z.object({
+    id: z.string(),
+    exchange: z.array(z.object({ speaker: z.enum(["user", "voice"]), text: z.string() })),
+  }) }),
+  z.object({ outcome: z.literal("timeout") }),
+  z.object({ outcome: z.literal("wrong-session") }),
+  z.object({ outcome: z.literal("already-listening") }),
+  z.object({ outcome: z.literal("cancelled") }),
+]);
 
 /**
  * What the bridge did with a `say` call it accepted. `sent`: the text went to the voice agent
@@ -128,7 +147,7 @@ export const SAY_RESULT_TEXT: Readonly<Record<SayOutcome, string>> = {
   sent: "Sent to the voice agent.",
   "no-live-call": "Not spoken: no live call could accept this reply; nobody heard it. Put your reply in the terminal.",
   "not-bound-session":
-    "Not spoken: Agent Vox is bound to another Claude Code session; carry on in the terminal.",
+    "Not spoken: Agent Vox is bound to another session; carry on in the terminal.",
   "held-for-permission":
     "Held: a permission question is waiting for the user's spoken answer. This reply plays once it is answered or passes to the terminal, within about a minute. If the call drops first, it may be offered on the user's next call; if the call ends any other way, nobody hears it. Do not send it again.",
   "hold-full":

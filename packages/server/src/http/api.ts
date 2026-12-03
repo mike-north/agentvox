@@ -59,7 +59,7 @@ export interface ApiDeps {
    * Takes a `say` call from Claude's tool (MCP server or shell command) and reports what became
    * of it; the outcome is the tool's answer, so the caller learns when it was not spoken.
    */
-  readonly say: (call: SayCall) => SayOutcome;
+  readonly say: (call: SayCall, listener: RequestContext["listener"]) => SayOutcome;
   /**
    * The live call's reply token and its call-start row for `sessionId`, which must be the bound
    * session's exact id while a call is live; anything else answers both null.
@@ -147,12 +147,12 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
   registerLocalPost(router, "/api/tools/say", async (res, ctx) => {
     const parsed = await parseBody(sayRequestSchema, res, ctx, readToolCall);
     if (!parsed.ok) return;
-    const { sessionId, text, replyToken } = parsed.value;
+    const { sessionId, session, text, replyToken } = parsed.value;
     const outcome = deps.say({
-      sessionId: sessionId ?? null,
+      sessionId: session ?? sessionId ?? null,
       text,
       ...(replyToken === undefined ? {} : { replyToken }),
-    });
+    }, ctx.listener);
     // A refusal for the token is a 403 whose error is the outcome's text: a client too old to know
     // the outcome reads any 200 as sent, but shows a rejection's body.
     if (outcome === "reply-token-refused") {

@@ -43,6 +43,7 @@ import { BridgeStateStore } from "./bridge/state-store.js";
 import type { Server as HttpServer } from "node:http";
 import { basename, join } from "node:path";
 import { CLAUDE_CODE_PLATFORM, ClaudeCodeAdapter, sayReceivedEvent } from "./claude/adapter.js";
+import { ShellAgentAdapter, type ListenResult } from "./shell/adapter.js";
 import { renderCallStartRow } from "./claude/envelope.js";
 import { SessionReports, socketValidationSupported, validateSessionSocket } from "./claude/session-report.js";
 import { postToSession } from "./claude/inbox.js";
@@ -68,6 +69,7 @@ import { SurfaceSocket } from "./http/surface-socket.js";
 import { visibleState } from "./http/surface-visibility.js";
 import { registerRequestRoutes } from "./http/requests-api.js";
 import { registerContextRoutes } from "./http/context-api.js";
+import { registerShellRoutes } from "./http/shell-api.js";
 import { Router } from "./http/router.js";
 import { listenPrivately, preparePrivateSocket, privateSocketSupported, PrivateSocketRefusal, refuseIfBridgeAnswers, socketPathFits } from "./private-socket.js";
 import { PEER_REPORTS_LOGGED_PER_CALL, PeerReportLimiter } from "./bridge/peer-report-limiter.js";
@@ -381,6 +383,7 @@ export class AgentVoxServer {
   #socketPath: string | null = null;
   /** The bound session's adapter; null until a session is bound. At most one exists at a time. */
   #adapter: ClaudeCodeAdapter | null = null;
+  #shell: ShellAgentAdapter | null = null;
   /** Distinguishes successive bindings even when they point to the same session. */
   #bindingGeneration = 0;
   /** Stops the router hearing {@link #adapter}'s events. */
@@ -465,7 +468,7 @@ export class AgentVoxServer {
     this.#reportSweep.unref();
     this.#voiceSettings = { openaiApiKey: opts.config.openaiApiKey, openaiProjectId: opts.config.openaiProjectId };
     this.#delegation = new DelegationRouter({
-      agent: () => this.#adapter,
+      agent: () => this.#shell ?? this.#adapter,
       ...(opts.pickCodeword === undefined ? {} : { pickCodeword: opts.pickCodeword }),
       sendVoice: (command: VoiceCommand) => {
         return this.#live?.trySend(command) ?? false;
@@ -610,9 +613,15 @@ export class AgentVoxServer {
       fallback: ({ sessionId, requestId, reason }) => this.#adapter?.contextFallback(sessionId, requestId, reason) ?? false,
     });
     registerApiRoutes(this.#router, {
-      say: (call) => this.#say(call),
+      say: (call, listener) => this.#say(call, listener),
       replyToken: (sessionId) => this.#replyTokenFor(sessionId),
       run: this.#stateStore.run,
+    });
+    registerShellRoutes(this.#router, {
+      start: (id) => this.startShellSession(id),
+      end: (id) => this.endShellSession(id),
+      listen: (id, timeoutMs, signal) => this.listenShell(id, timeoutMs, signal),
+      status: () => this.shellStatus(),
     });
     const polling = new SurfacePolling({
       store: this.#stateStore,
@@ -692,6 +701,7 @@ export class AgentVoxServer {
    * surface commanded the bind: the event then names that surface and omits the socket path.
    */
   bindSession(session: BoundSession, context?: { readonly surfaceId?: string; readonly moduleReported?: boolean; readonly listingBased?: boolean }): void {
+    if (this.#shell !== null && this.#callUpOrPlaced()) throw new Error("A shell session is in a call; hang it up before binding another session.");
     this.#sayNotices.clear();
     this.#dropped = null;
     const sameSession = this.#adapter?.session.sessionId === session.sessionId && session.sessionId !== null;
@@ -700,7 +710,8 @@ export class AgentVoxServer {
     // it still holds for its plugin is withdrawn from that session (never from the new one), and
     // one it already handed over is known to be there. Then it closes, and a permission it holds
     // goes to its own terminal.
-    const previous = this.#adapter;
+    const previous = this.#shell ?? this.#adapter;
+    this.#shell = null;
     this.#unsubscribeAdapter?.();
     this.#unsubscribeAdapter = null;
     // A placement belongs to the session that placed it.
@@ -733,7 +744,7 @@ export class AgentVoxServer {
       this.#onAgentEvent(event);
     });
     // The session the call moves from goes by the name surfaces already show for it.
-    this.#delegation.onSessionBound({ sameSession, previous: previous === null ? null : { label: previous.session.label, adapter: previous } });
+    this.#delegation.onSessionBound({ sameSession, previous: previous === null ? null : { label: previous.describe().session.label, adapter: previous } });
     previous?.close();
     // The previous session's token dies with its binding; a call still live gets a fresh one for
     // the newly bound session, which its plugin or its next spoken request hands over. Binding the
@@ -765,6 +776,51 @@ export class AgentVoxServer {
   get boundSession(): BoundSession | null {
     const session = this.#adapter?.session ?? null;
     return session?.sessionId && this.#sessionReports.isRetired(session.sessionId) ? null : session;
+  }
+
+  /** Binds a fresh shell identity only while no call is up or starting. */
+  startShellSession(id: string): Promise<boolean> {
+    return this.#choosingSession(() => {
+      if (this.#callUpOrPlaced()) return false;
+      const previous = this.#shell ?? this.#adapter;
+      const label = previous?.describe().session.label ?? "";
+      this.#unsubscribeAdapter?.();
+      this.#unsubscribeAdapter = null;
+      this.#delegation.onSessionBound({ sameSession: false, previous: previous === null ? null : { label, adapter: previous } });
+      this.#shell?.close();
+      this.#adapter?.close();
+      this.#adapter = null;
+      this.#shell = new ShellAgentAdapter(id);
+      this.#unsubscribeAdapter = this.#shell.events.subscribe((event) => { this.#onAgentEvent(event); });
+      this.#bindingGeneration += 1;
+      this.#replyTokens.retire();
+      this.#publishStatus();
+      return true;
+    });
+  }
+
+  endShellSession(id: string): Promise<boolean> {
+    return this.#choosingSession(() => {
+      if (this.#shell?.matches(id) !== true) return false;
+      this.#unsubscribeAdapter?.();
+      this.#unsubscribeAdapter = null;
+      const previous = this.#shell;
+      this.#delegation.onSessionBound({ sameSession: false, previous: { label: "Shell agent", adapter: previous } });
+      previous.close();
+      this.#shell = null;
+      this.#replyTokens.retire();
+      this.#publishStatus();
+      return true;
+    });
+  }
+
+  listenShell(id: string, timeoutMs: number, signal: AbortSignal): Promise<ListenResult> {
+    return this.#shell?.listen(id, timeoutMs, signal) ?? Promise.resolve({ outcome: "wrong-session" });
+  }
+
+  shellStatus(): { id: string; waiting: boolean; queued: number } | null {
+    const shell = this.#shell;
+    return shell === null ? null : { id: shell.id, waiting: shell.waiting, queued: shell.queuedCount };
   }
 
   /**
@@ -1060,8 +1116,9 @@ export class AgentVoxServer {
     const createStartedAt = Date.now();
     const instructions = buildInstructions({
       userName,
-      sessionLabel: bound?.label ?? "Claude Code",
+      sessionLabel: this.#shell?.describe().session.label ?? bound?.label ?? "Claude Code",
       cwd: bound?.cwd ?? null,
+      platform: this.#shell === null ? "claude-code" : "shell",
     });
     const live = await LiveVoiceSession.create({
       apiKey,
@@ -1327,6 +1384,7 @@ export class AgentVoxServer {
     // shutdown is never reported as a failed request, and no deadline outlives the listeners.
     this.#delegation.close();
     this.#adapter?.close();
+    this.#shell?.close();
     this.#surfaces.close();
     // Before the listeners close: `vox stop` reports "stopped" when the port refuses, and that must
     // mean no command is still running either.
@@ -1363,7 +1421,18 @@ export class AgentVoxServer {
    * was stopped. A reply refused for its text or the hold's size (trigger phrase, hold full) shows
    * none; Claude already has the refusal as its tool result.
    */
-  #say(call: SayCall): SayOutcome {
+  #say(call: SayCall, listener: "socket" | "tcp"): SayOutcome {
+    if (this.#shell !== null) {
+      if (listener !== "socket") return "not-bound-session";
+      if (!this.#shell.matches(call.sessionId)) return "not-bound-session";
+      if (this.#live === null) {
+        this.#shell.finishTurn();
+        return "no-live-call";
+      }
+      const outcome = this.#delegation.acceptSay(call.text, () => undefined);
+      if (outcome === "sent") this.#shell.finishTurn();
+      return outcome;
+    }
     // After the session filter: no call means nothing to speak into, which is what Claude needs to
     // know (a token retired by a hang-up reads as no-live-call); with a call live, only a say
     // carrying its token reaches the router.
@@ -1430,7 +1499,7 @@ export class AgentVoxServer {
   }
 
   #deriveState(): BridgeState {
-    const agent = this.boundSession === null ? null : (this.#adapter?.describe() ?? null);
+    const agent = this.#shell?.describe() ?? (this.boundSession === null ? null : (this.#adapter?.describe() ?? null));
     return deriveBridgeState({
       tcp: this.#http?.listening === true ? "listening" : "port-in-use",
       agent: agent?.platform ?? CLAUDE_CODE_PLATFORM,
@@ -1547,7 +1616,7 @@ export class AgentVoxServer {
   }
 
   /** Runs `choose` once every earlier session choice has finished; see {@link #sessionChoices}. */
-  #choosingSession<T>(choose: () => Promise<T>): Promise<T> {
+  #choosingSession<T>(choose: () => Promise<T> | T): Promise<T> {
     const run = this.#sessionChoices.then(choose);
     this.#sessionChoices = run.catch(() => undefined);
     return run;
@@ -1918,6 +1987,9 @@ export class AgentVoxServer {
    * `call.place`'s question or Hang up. A stricter rule refuses here and nowhere else.
    */
   #authorizeSessionBind(_surface: SurfaceIdentity, sessionId: string): void {
+    if (this.#shell !== null && this.#callUpOrPlaced()) {
+      throw new CommandRefusal("not-allowed-now", "A call is active in the shell session; hang it up before binding another session.");
+    }
     const bound = this.boundSession;
     if (!this.#callUpOrPlaced() || bound === null || bound.sessionId === sessionId) return;
     throw new CommandRefusal(
@@ -1933,7 +2005,7 @@ export class AgentVoxServer {
 
   /** The ids every event gets: the bound session's (when known) and the live call's. */
   #scopeIds(): CorrelationIds {
-    const session = this.#adapter?.session.sessionId ?? null;
+    const session = this.#shell?.id ?? this.#adapter?.session.sessionId ?? null;
     const call = this.#live?.sessionId ?? this.#endingCall;
     return { ...(session === null ? {} : { session }), ...(call === null ? {} : { call }) };
   }

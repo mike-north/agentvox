@@ -26,6 +26,10 @@ export interface AgentEventSource {
 
 /** The bridge's live handle on one bound agent session. */
 export interface AgentAdapter {
+  /** A queued request remains deliverable until this adapter closes or a listener claims it. */
+  readonly deliveryWaitsForListener?: boolean;
+  /** Whether a shell listener is ready to receive a request now. */
+  readonly readyForRequest?: boolean;
   /** Whether a request still held by the adapter expires at its delivery deadline. */
   readonly deliveryRequiresTimelyClaim?: boolean;
   /** Stores a sequenced context row, returning true only on an unchanged stored-row receipt. */

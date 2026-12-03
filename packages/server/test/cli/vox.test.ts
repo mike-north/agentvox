@@ -41,6 +41,8 @@ import {
   type CommandHandlers,
 } from "../../src/bridge/commands.js";
 import { registerApiRoutes, type SayCall } from "../../src/http/api.js";
+import { registerShellRoutes } from "../../src/http/shell-api.js";
+import { ShellAgentAdapter } from "../../src/shell/adapter.js";
 import { registerBridgeRoutes } from "../../src/http/bridge-api.js";
 import { registerCommandRoutes } from "../../src/http/commands-api.js";
 import { Router, sendJson } from "../../src/http/router.js";
@@ -90,6 +92,37 @@ import { CLI_BUNDLE, MCP_BUNDLE } from "../support/server-build.js";
 import { FORMER_BUILT_IN_USER_NAME } from "../support/former-user-name.js";
 
 const SCRIPT = fileURLToPath(new URL("../../bin/vox", import.meta.url));
+let shellAdapter: ShellAgentAdapter | null = null;
+
+describe("shell session CLI", () => {
+  it("starts, listens to the oldest request, and ends by exact ID", async () => {
+    const started = await run(["session", "start", "--json"]);
+    expect(started.code).toBe(0);
+    const session: unknown = JSON.parse(started.stdout);
+    if (typeof session !== "object" || session === null || !("sessionId" in session) || typeof session.sessionId !== "string" || !("link" in session) || typeof session.link !== "string") throw new Error("missing shell session response");
+    expect(session.link).toMatch(/^https?:\/\//);
+    const id = session.sessionId;
+    await shellAdapter?.post({ id: "oldest", exchange: [{ speaker: "user", text: "First request" }] });
+    expect(await run(["listen", "--session", id, "--timeout", "0"])).toMatchObject({ code: 0, stdout: "Request: oldest\nUser: First request\n" });
+    expect((await run(["listen", "--session", id, "--timeout", "0"])).code).toBe(6);
+    expect((await run(["session", "end", "--session", "10000000-0000-4000-8000-000000000001"])).code).toBe(5);
+    expect((await run(["session", "end", "--session", id])).code).toBe(0);
+    expect((await run(["listen", "--session", id, "--timeout", "0"])).code).toBe(5);
+  }, 20_000);
+
+  it("waits for a request and distinguishes timeout and missing bridge", async () => {
+    const id = "10000000-0000-4000-8000-000000000001";
+    shellAdapter = new ShellAgentAdapter(id);
+    const waiting = run(["listen", "--session", id, "--timeout", "15"]);
+    await expect.poll(() => shellAdapter?.waiting, { timeout: 10_000 }).toBe(true);
+    await shellAdapter.post({ id: "new", exchange: [{ speaker: "voice", text: "Context" }, { speaker: "user", text: "Now" }] });
+    expect(await waiting).toMatchObject({ code: 0, stdout: "Request: new\nVoice model: Context\nUser: Now\n" });
+    shellAdapter.finishTurn();
+    expect((await run(["listen", "--session", id, "--timeout", "0"])).code).toBe(3);
+    const unused = await freePort();
+    expect((await run(["listen", "--session", id], { env: { VOX_PORT: String(unused) } })).code).toBe(4);
+  }, 20_000);
+});
 /** The `bin/vox` of the release before the reply token, frozen (see `fixtures/old-clients`). */
 const OLD_VOX = fileURLToPath(new URL("../fixtures/old-clients/vox", import.meta.url));
 /**
@@ -208,6 +241,7 @@ async function freePort(): Promise<number> {
 }
 
 beforeEach(async () => {
+  shellAdapter = null;
   TEST_HOME = privateHome();
   events = [];
   sayOutcome = "sent";
@@ -229,6 +263,12 @@ beforeEach(async () => {
       return sayOutcome;
     },
     run: "run-test-1",
+  });
+  registerShellRoutes(router, {
+    start: (id) => { shellAdapter?.close(); shellAdapter = new ShellAgentAdapter(id); return true; },
+    end: (id) => { if (shellAdapter?.matches(id) !== true) return false; shellAdapter.close(); return true; },
+    listen: (id, timeoutMs, signal) => shellAdapter?.listen(id, timeoutMs, signal) ?? Promise.resolve({ outcome: "wrong-session" }),
+    status: () => shellAdapter === null ? null : { id: shellAdapter.id, waiting: shellAdapter.waiting, queued: shellAdapter.queuedCount },
   });
   // The real surface command route and dispatcher (with its real allow list), fake handlers.
   const dispatcher = new CommandDispatcher({
@@ -331,6 +371,20 @@ it("does not send say through a socket directory owned by someone else", async (
 });
 
 describe("vox say", () => {
+  it("accepts an explicit shell session and VOX_SESSION", async () => {
+    const id = "10000000-0000-4000-8000-000000000001";
+    expect((await run(["say", "--session", id, "Hello"])).code).toBe(0);
+    expect(events.at(-1)).toMatchObject({ sessionId: id, text: "Hello" });
+    expect((await run(["say", "Hello"], { env: { VOX_SESSION: id } })).code).toBe(0);
+    expect(events.at(-1)).toMatchObject({ sessionId: id });
+  });
+
+  it("refuses a malformed shell session before contacting the bridge", async () => {
+    const result = await run(["say", "--session", "wrong", "Hello"]);
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain("say: --session must be a UUID");
+    expect(events).toEqual([]);
+  });
   it("speaks the arguments as one text, tagged with the calling session", async () => {
     const res = await run(["say", "All", "done."]);
 
@@ -353,7 +407,7 @@ describe("vox say", () => {
     // The same text the MCP tool returns for this outcome (MCP/CLI parity).
     expect(res).toEqual({
       code: 0,
-      stdout: "Not spoken: Agent Vox is bound to another Claude Code session; carry on in the terminal.\n",
+      stdout: "Not spoken: Agent Vox is bound to another session; carry on in the terminal.\n",
       stderr: "",
     });
   });
@@ -1537,7 +1591,7 @@ describe("vox doctor", () => {
         "Phone link bucket versioning: could not be read (could not reach S3)",
         "Phone link bucket lifecycle rules: could not be read (could not reach S3)",
       ]);
-    });
+    }, 12_000);
 
     it("adds nothing when no bucket or region is configured", async () => {
       const res = await bucketDoctor({ VOX_MAILBOX_BUCKET: "" });
@@ -1779,7 +1833,7 @@ describe("vox node subcommands, reached through a PATH symlink", () => {
     try {
       expect(client.getServerVersion()).toEqual({ name: "vox", version: readPackageVersion() });
       const { tools } = await client.listTools();
-      expect(tools.map((t) => t.name)).toEqual(["say", "doctor"]);
+      expect(tools.map((t) => t.name)).toEqual(["say", "listen", "doctor"]);
     } finally {
       await client.close();
     }

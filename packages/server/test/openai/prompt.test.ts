@@ -111,6 +111,15 @@ describe("reportedText", () => {
 describe("buildInstructions", () => {
   const text = buildInstructions(CTX);
 
+  it("describes a shell session without claiming host interrupt support", () => {
+    const instructions = buildInstructions({ userName: null, sessionLabel: "Shell agent", cwd: null, platform: "shell" });
+    expect(instructions).toContain("the shell agent");
+    expect(instructions).toContain("cannot be interrupted through this call");
+    expect(instructions).toContain("permission prompts cannot be answered through this call");
+    expect(instructions).not.toContain("Claude Code");
+    expect(instructions).not.toContain("Stopping the shell agent now");
+  });
+
   it.each([
     "Personality & tone",
     "Backchannel policy",
