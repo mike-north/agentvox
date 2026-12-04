@@ -1651,9 +1651,7 @@ export class AgentVoxServer {
     if (this.#shell !== null) {
       const shell = this.#shell;
       if (this.#stopping || listener !== "socket" || !shell.matches(call.shellSessionId ?? null)) return "not-bound-session";
-      return shell.reply(call.requestId, (origin) => this.#live === null || origin === undefined || origin !== this.#shellCall || this.#closeRequests.has(this.#live)
-        ? "no-live-call"
-        : this.#delegation.acceptSay(call.text, () => undefined), signal);
+      return shell.reply(call.requestId, (origin) => this.#deliverShellReply(origin, call.text), signal);
     }
     if (call.shellSessionId !== undefined) return "not-bound-session";
     // After the session filter: no call means nothing to speak into, which is what Claude needs to
@@ -1684,6 +1682,26 @@ export class AgentVoxServer {
     const outcome: SayOutcome = call.sessionId === null ? deliver() : "not-bound-session";
     this.#emit(sayReceivedEvent(call, outcome, outcome === "sent" ? this.#delegation.requestInScope() : null));
     return outcome;
+  }
+
+  /** A sideband can refuse while the originating call still owns the request. */
+  #deliverShellReply(origin: symbol | undefined, text: string): SayOutcome {
+    if (origin === undefined) return "no-live-call";
+    const live = this.#live;
+    if (live !== null && origin === this.#shellCall) {
+      const closing = this.#closeRequests.get(live);
+      if (closing === undefined) {
+        const outcome = this.#delegation.acceptSay(text);
+        return outcome === "no-live-call" ? "reply-unavailable" : outcome;
+      }
+      if (this.#callOwner !== null && endingLeavesReply(closing)) return "reply-unavailable";
+    }
+    // A dropped call can reconnect on its original surface, and a committed handover keeps
+    // ownership while its replacement sideband connects.
+    if (this.#shellDrop?.call === origin || this.#setups.some((setup) => setup.handover === origin && !setup.cancelled)) {
+      return "reply-unavailable";
+    }
+    return "no-live-call";
   }
 
   /** Records only notices actually issued, with the request attribution captured at the say. */

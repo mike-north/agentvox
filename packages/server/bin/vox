@@ -263,8 +263,7 @@ post() {
   fi
   # The endpoint is trusted only inside directories owned by this user.
   if [ -z "${HOME:-}" ] || [ ! -O "${HOME}/.agentvox" ] || [ ! -O "${HOME}/.agentvox/run" ]; then
-    if [ "${SANDBOX_RUNTIME:-}" = "1" ]; then echo "${SANDBOX_REFUSED}"; else echo "${NOT_RUNNING}"; fi
-    exit "${SAY_OK}"
+    say_bridge_unavailable
   fi
   local out rc
   out=$(curl -q -s --noproxy '*' --unix-socket "${HOME}/.agentvox/run/${PORT}.sock" --max-time "${TIMEOUT_SECONDS}" -w $'\n%{http_code}' -X POST \
@@ -272,7 +271,7 @@ post() {
   rc=$?
   case ${rc} in
     0) ;;
-    7) if [ "${SANDBOX_RUNTIME:-}" = "1" ]; then echo "${SANDBOX_REFUSED}"; else echo "${NOT_RUNNING}"; fi; exit "${SAY_OK}" ;;
+    7) say_bridge_unavailable ;;
     28) echo "Agent Vox did not respond in time" >&2; exit "${SAY_FAILED}" ;;
     *) echo "Agent Vox request failed (curl exit ${rc})" >&2; exit "${SAY_FAILED}" ;;
   esac
@@ -283,6 +282,7 @@ post() {
       # A say refused for its reply token is an outcome, not a failure: the bridge answers it
       # with 403 only so that clients too old to know it show its text.
       403:*'"outcome":"reply-token-refused"'*) RESPONSE_BODY=${body}; return ;;
+      503:*'"outcome":"reply-unavailable"'*) RESPONSE_BODY=${body}; return ;;
     esac
     case ${body} in
       "${TOKEN_REFUSAL_HEAD}"*'"}')
@@ -295,6 +295,17 @@ post() {
     exit "${SAY_FAILED}"
   fi
   RESPONSE_BODY=${body}
+}
+
+say_bridge_unavailable() {
+  if [ -n "${SHELL_SESSION_ID}" ]; then
+    echo "Agent Vox is not running on port ${PORT}. Give the reply in the terminal and keep it pending. If the session returns, retry the same request ID and saved reply. See steps 5 and 6 of the voice-shell-session skill."
+  elif [ "${SANDBOX_RUNTIME:-}" = "1" ]; then
+    echo "${SANDBOX_REFUSED}"
+  else
+    echo "${NOT_RUNNING}"
+  fi
+  exit "${SAY_OK}"
 }
 
 valid_shell_session() {
@@ -374,6 +385,7 @@ cmd_say() {
   # any other body keeps the legacy sent result, including an older bridge with no outcome.
   case ${RESPONSE_BODY} in
     *'"outcome":"no-live-call"'*) echo "${NO_LIVE_CALL}" ;;
+    *'"outcome":"reply-unavailable"'*) echo "Not spoken yet: the call could not accept this reply. Keep it pending and retry the same request ID and saved reply." ;;
     *'"outcome":"not-bound-session"'*) echo "${NOT_BOUND}" ;;
     *'"outcome":"wrong-request"'*) echo "Not spoken: give the request ID from listen for the current shell turn." ;;
     *'"outcome":"held-for-permission"'*) echo "${HELD}" ;;

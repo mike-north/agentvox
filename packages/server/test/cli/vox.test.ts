@@ -1213,6 +1213,13 @@ describe("vox say", () => {
     });
   });
 
+  it("tells the shell agent to retry a temporarily refused reply", async () => {
+    sayOutcome = "reply-unavailable";
+    const expected = "Not spoken yet: the call could not accept this reply. Keep it pending and retry the same request ID and saved reply.";
+    expect(await run(["say", "--session", "10000000-0000-4000-8000-000000000001", "--request", "saved-id", "Reply."]))
+      .toEqual({ code: 0, stdout: `${expected}\n`, stderr: "" });
+  });
+
   it("passes the reply token with --reply-token, in either spelling, and the text after it", async () => {
     const token = `vrt_${"T".repeat(32)}`;
     expect((await run(["say", "--reply-token", token, "Tests", "pass."])).code).toBe(0);
@@ -1482,6 +1489,25 @@ describe("vox say", () => {
       stdout: `Agent Vox is not running on port ${String(port)}; start it with /agentvox:vox\n`,
       stderr: "",
     });
+  });
+
+  it.each(["--session", "VOX_SESSION"])("bug: shell say with %s needs saved-reply steps when the bridge is missing", async (source) => {
+    const id = "10000000-0000-4000-8000-000000000001";
+    const sessionArgs = source === "--session" ? ["--session", id] : [];
+    const env = source === "VOX_SESSION" ? { VOX_SESSION: id } : {};
+    await privateSocket.close();
+    expect(await run(["say", ...sessionArgs, "--request", "saved-id", "The release is ready."], { env })).toEqual({
+      code: 0,
+      stdout: `Agent Vox is not running on port ${String(port)}. Give the reply in the terminal and keep it pending. If the session returns, retry the same request ID and saved reply. See steps 5 and 6 of the voice-shell-session skill.\n`,
+      stderr: "",
+    });
+  });
+
+  it("uses shell recovery guidance when there is no private socket directory even with SANDBOX_RUNTIME set", async () => {
+    const result = await run(["say", "--session", "10000000-0000-4000-8000-000000000001", "--request", "saved-id", "The release is ready."],
+      { env: { HOME: privateHome(), SANDBOX_RUNTIME: "1" } });
+    expect(result).toMatchObject({ code: 0, stderr: "" });
+    expect(result.stdout).toContain("steps 5 and 6 of the voice-shell-session skill");
   });
 
   // Bug: inside Claude Code's sandbox (which sets SANDBOX_RUNTIME=1 for the commands it runs) a

@@ -79,11 +79,13 @@ A disconnected caller cannot receive speech.
 A bridge crash loses its in-memory queue. Neither the queue nor these notices survive restart.
 
 The agent replies with `vox say --session <id> --request <request-id>` and then arms another
-`vox listen`. MCP say takes the same request ID as `requestId`. A sent reply or a reply that could
-not reach the originating live call completes the request. A phone handover or a reconnect
-from the media surface whose call dropped can continue that call. A reply for a call that
-ended with a hang-up or replacement returns `no-live-call` even if another caller is connected.
-Retries of `say` return the original outcome without speaking again.
+`vox listen`. MCP say takes the same request ID as `requestId`. A sent reply completes the
+request. A temporary sideband refusal returns `reply-unavailable` and leaves the request at the
+head of the queue. Retry with the same ID and saved reply. A committed phone handover or a
+reconnect from the media surface whose call dropped can continue that call. The reply stays
+retryable during the interruption. A reply for a call that ended with a hang-up or replacement
+returns terminal `no-live-call` even if another caller is connected. Retries of a completed
+request return its original outcome without speaking again.
 
 Both commands and `session end` accept `VOX_SESSION` as the default session ID. MCP `listen` and
 `say` share validation and outcomes with the CLI. MCP listen returns structured outcomes as well

@@ -212,7 +212,7 @@ it("bug: a disconnected shell start still changes the binding after a queued min
   expect(h.server.stateStore.state.session?.bindingGeneration).toBe(generation);
 });
 
-it("bug: retrying say for an old request finishes a newer turn, and failed transport leaves it stuck", async () => {
+it("bug: replaying a completed reply or temporarily refusing a reply advances the shell FIFO", async () => {
   const h = await fixture();
   await h.bind();
   expect((await h.call()).body).toMatchObject({ type: "ack" });
@@ -239,8 +239,12 @@ it("bug: retrying say for an old request finishes a newer turn, and failed trans
   expect(spoken()).toHaveLength(1);
   expect((await h.listen()).body).toEqual({ outcome: "already-listening" });
   h.setVoiceWritable(false);
-  expect((await say("d_second")).body).toMatchObject({ outcome: "no-live-call" });
+  expect((await say("d_second")).body).toMatchObject({ outcome: "reply-unavailable" });
+  expect(spoken()).toHaveLength(1);
+  expect((await h.listen()).body).toEqual({ outcome: "already-listening" });
   h.setVoiceWritable(true);
+  expect((await say("d_second")).body).toMatchObject({ outcome: "sent" });
+  expect(spoken()).toHaveLength(2);
   await claim("d_third");
 });
 
@@ -284,15 +288,60 @@ async function takeRequest(h: Awaited<ReturnType<typeof fixture>>): Promise<stri
   return result.request.id;
 }
 
+it("bug: a temporary sideband refusal consumes a saved shell reply on a live call", async () => {
+  const h = await fixture();
+  await h.bind();
+  await h.call();
+  const requestId = await takeRequest(h);
+  const reply = { session: SHELL, requestId, text: "The release is ready." };
+  const appends = () => h.voiceSends().filter((event) =>
+    event.type === "session.commentary.append" && event.content.includes(reply.text));
+  h.setVoiceWritable(false);
+  const refused = await h.post("/api/tools/say", reply);
+  expect(h.server.stateStore.state.call.phase).toBe("live");
+  expect(appends()).toHaveLength(0);
+  h.setVoiceWritable(true);
+  expect(await h.post("/api/tools/say", reply)).toMatchObject({ status: 200, body: { outcome: "sent" } });
+  expect(await h.post("/api/tools/say", reply)).toMatchObject({ status: 200, body: { outcome: "sent" } });
+  expect(appends()).toHaveLength(1);
+  expect(refused).toMatchObject({ status: 503, body: { ok: false, outcome: "reply-unavailable" } });
+});
+
+it.each(["session end", "bridge stop"])("reports the disposition of a temporarily refused shell reply on %s", async (path) => {
+  const h = await fixture({ exit: () => undefined });
+  await h.bind();
+  await h.call();
+  const requestId = await takeRequest(h);
+  h.setVoiceWritable(false);
+  const reply = { session: SHELL, requestId, text: "The release is ready." };
+  await h.post("/api/tools/say", reply);
+  h.setVoiceWritable(true);
+
+  const settled = path === "session end" ? h.end() : h.post("/api/bridge/stop", { hangUp: true });
+  const closing = () => h.voiceSends().find((event) => event.type === "session.commentary.append");
+  const disposition = "The request about “Check the release” was handed to the host transport, but no further reply will be spoken.";
+  await expect.poll(closing).toMatchObject({ content: expect.stringContaining(disposition) as unknown });
+  const notice = closing();
+  if (notice?.type !== "session.commentary.append" || typeof notice.event_id !== "string") throw new Error("expected disposition notice");
+  const opening = path === "session end" ? "The shell session ended. This call remains open, but I can't take any more requests." : "I can't take any more requests.";
+  const closingLine = path === "bridge stop" ? " The bridge is stopping." : "";
+  h.voiceEvent({ event_id: "ev_retired", type: "session.output_transcript.delta", client_event_id: notice.event_id,
+    delta: `${opening} ${disposition}${closingLine}`, start_ms: 2000, end_ms: 2001 });
+  expect((await settled).status).toBe(200);
+});
+
 it.each(["hang-up", "drop"])("bug: a %s lets a different caller hear a shell reply", async (ending) => {
   const h = await fixture();
   await h.bind();
   await h.call("caller-a");
   const requestId = await takeRequest(h);
+  const reply = { session: SHELL, requestId, text: "Caller A's release is ready." };
+  h.setVoiceWritable(false);
+  expect((await h.post("/api/tools/say", reply)).body).toMatchObject({ outcome: "reply-unavailable" });
+  h.setVoiceWritable(true);
   if (ending === "hang-up") await h.server.endVoice(null);
   else h.dropCall("connection lost");
   expect((await h.call("caller-b")).body).toMatchObject({ type: "ack" });
-  const reply = { session: SHELL, requestId, text: "Caller A's release is ready." };
   expect((await h.post("/api/tools/say", reply)).body).toMatchObject({ outcome: "no-live-call" });
   expect((await h.post("/api/tools/say", reply)).body).toMatchObject({ outcome: "no-live-call" });
   expect(h.voiceSends()).not.toContainEqual(expect.objectContaining({ content: reply.text }));
@@ -305,21 +354,41 @@ it("allows the originating media surface to recover a dropped call and hear its 
   await h.call();
   const requestId = await takeRequest(h);
   h.dropCall("connection lost");
-  expect((await h.call()).body).toMatchObject({ type: "ack" });
   const reply = { session: SHELL, requestId, text: "Your release is ready." };
+  expect((await h.post("/api/tools/say", reply)).body).toMatchObject({ outcome: "reply-unavailable" });
+  expect((await h.call()).body).toMatchObject({ type: "ack" });
   expect((await h.post("/api/tools/say", reply)).body).toMatchObject({ outcome: "sent" });
   expect(h.voiceSends()).toContainEqual(expect.objectContaining({ type: "session.commentary.append", content: reply.text }));
 });
 
-it("allows a committed phone handover to receive the laptop call's shell reply", async () => {
+it("keeps a shell reply retryable while a committed phone handover is connecting", async () => {
   const fake = fakeStore();
-  const h = await fixture({ mailbox: { store: fake.store, timings: FAST_MAILBOX_TIMINGS } });
+  const connecting = gate();
+  const openPhone = gate();
+  cleanup.push(() => { openPhone.release(); return Promise.resolve(); });
+  let calls = 0;
+  const h = await fixture({ mailbox: { store: fake.store, timings: FAST_MAILBOX_TIMINGS }, createSession: async () => {
+    calls += 1;
+    if (calls === 2) {
+      connecting.release();
+      await openPhone.promise;
+    }
+    return { session: { id: `live_${String(calls)}` }, transport: { type: "webrtc", sdp: FAKE_SDP_ANSWER } };
+  } });
   const start = await h.bind();
   await h.call();
   const requestId = await takeRequest(h);
   const phone = await openOnPhone(fake, (start.body as { link: string }).link);
-  expect(await phone.exchange("v=0 handover", "phone")).toBe(FAKE_SDP_ANSWER);
+  const exchange = phone.exchange("v=0 handover", "phone");
+  void exchange.catch(() => undefined);
   const reply = { session: SHELL, requestId, text: "Your release is ready." };
+  try {
+    await connecting.promise;
+    expect((await h.post("/api/tools/say", reply)).body).toMatchObject({ outcome: "reply-unavailable" });
+  } finally {
+    openPhone.release();
+  }
+  expect(await exchange).toBe(FAKE_SDP_ANSWER);
   expect((await h.post("/api/tools/say", reply)).body).toMatchObject({ outcome: "sent" });
   expect(h.voiceSends()).toContainEqual(expect.objectContaining({ type: "session.commentary.append", content: reply.text }));
 });

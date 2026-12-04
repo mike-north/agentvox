@@ -117,6 +117,8 @@ export const listenResultSchema = z.discriminatedUnion("outcome", [
  * What the bridge did with a `say` call it accepted. `sent`: the text went to the voice agent
  * through a currently open transport; this is a handoff, not confirmation of audio playout.
  * `no-live-call`: no live voice session accepted the text, so the reply belongs in the terminal.
+ * `reply-unavailable`: the shell request's call could not take the reply yet. The request stays
+ * pending and the agent can retry the same saved reply.
  * `not-bound-session`: the caller is a Claude Code session
  * other than the one the bridge is bound to, so nothing was spoken; the bridge serves one
  * session's voice, and the tool is available in every session where the MCP server is
@@ -140,6 +142,7 @@ export const SAY_OUTCOMES = [
   "not-bound-session",
   "wrong-request",
   "no-live-call",
+  "reply-unavailable",
   "held-for-permission",
   "hold-full",
   "contains-trigger-phrase",
@@ -158,6 +161,7 @@ export const sayResultSchema = z.object({ ok: z.literal(true), outcome: z.enum(S
 export const SAY_RESULT_TEXT: Readonly<Record<SayOutcome, string>> = {
   sent: "Sent to the voice agent.",
   "no-live-call": "Not spoken: no live call could accept this reply; nobody heard it. Put your reply in the terminal.",
+  "reply-unavailable": "Not spoken yet: the call could not accept this reply. Keep it pending and retry the same request ID and saved reply.",
   "not-bound-session":
     "Not spoken: Agent Vox is bound to another session; carry on in the terminal.",
   "wrong-request": "Not spoken: give the request ID from listen for the current shell turn.",
@@ -178,6 +182,13 @@ export const SAY_RESULT_TEXT: Readonly<Record<SayOutcome, string>> = {
 export const sayTokenRefusalSchema = z.strictObject({
   ok: z.literal(false),
   outcome: z.literal("reply-token-refused"),
+  error: z.string(),
+});
+
+/** The bridge's 503 answer when a shell reply remains retryable. */
+export const sayReplyUnavailableSchema = z.strictObject({
+  ok: z.literal(false),
+  outcome: z.literal("reply-unavailable"),
   error: z.string(),
 });
 

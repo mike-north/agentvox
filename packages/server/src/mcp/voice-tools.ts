@@ -21,7 +21,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { bridgeNotRunningMessage, isConnectionFailure, parseBridgePort } from "../bridge-port.js";
 import { DEFAULT_PORT } from "../config.js";
 import { readPackageVersion } from "../package-version.js";
-import { doctorInputSchema, listenInputSchema, listenResultSchema, shellSessionIdSchema, SAY_RESULT_TEXT, sayInputSchema, sayResultSchema, sayTokenRefusalSchema } from "@agtvox/contracts";
+import { doctorInputSchema, listenInputSchema, listenResultSchema, shellSessionIdSchema, SAY_RESULT_TEXT, sayInputSchema, sayResultSchema, sayTokenRefusalSchema, sayReplyUnavailableSchema } from "@agtvox/contracts";
 import { inspectBridge } from "../doctor-command.js";
 import { socketFetch } from "../socket-http.js";
 import { checkDelivery, confirmOutput, listenDeadline, listenRequest, writeListenOutput, type ListenRequest, type ListenResult } from "../shell/listen-client.js";
@@ -87,14 +87,13 @@ export async function callBridge(
     if (err instanceof DOMException && err.name === "TimeoutError") {
       return textResult("Agent Vox did not respond in time", true);
     }
-    if (isConnectionFailure(err)) return textResult(bridgeNotRunningMessage(target.port));
+    if (isConnectionFailure(err)) return textResult(bridgeNotRunningMessage(target.port, session !== undefined));
     return textResult(`Agent Vox request failed: ${err instanceof Error ? err.message : String(err)}`, true);
   }
   if (!response.ok) {
     const detail = await response.text().catch(() => "");
-    // A say refused for its reply token is an outcome like not-bound-session, not a failure: the
-    // bridge answers it with 403 only so that clients too old to know it still show its text.
-    if (response.status === 403 && isTokenRefusal(detail)) return textResult(SAY_RESULT_TEXT["reply-token-refused"]);
+    const refusal = sayRefusalOutcome(response.status, detail);
+    if (refusal !== undefined) return textResult(SAY_RESULT_TEXT[refusal]);
     return textResult(`Agent Vox rejected the call (${String(response.status)}): ${detail}`, true);
   }
   return textResult(SAY_RESULT_TEXT[await sayOutcomeOf(response)]);
@@ -110,12 +109,15 @@ async function sayOutcomeOf(response: Response): Promise<keyof typeof SAY_RESULT
   return parsed.success ? parsed.data.outcome : "sent";
 }
 
-/** Whether a rejection's body is the bridge's reply-token refusal. */
-function isTokenRefusal(detail: string): boolean {
+/** Recognizes bridge outcomes returned as rejections for older clients. */
+function sayRefusalOutcome(status: number, detail: string): "reply-token-refused" | "reply-unavailable" | undefined {
+  if (status !== 403 && status !== 503) return undefined;
   try {
-    return sayTokenRefusalSchema.safeParse(JSON.parse(detail)).success;
+    const body: unknown = JSON.parse(detail);
+    const parsed = (status === 403 ? sayTokenRefusalSchema : sayReplyUnavailableSchema).safeParse(body);
+    return parsed.data?.outcome;
   } catch {
-    return false;
+    return undefined;
   }
 }
 

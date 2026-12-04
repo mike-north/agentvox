@@ -21,7 +21,7 @@ export class ShellAgentAdapter implements AgentAdapter {
   readonly #listeners = new Set<(event: AgentEvent) => void>();
   #waiting: ((outcome: "timeout" | "cancelled" | "wrong-session" | "available") => void) | null = null;
   #lease: { deliveryId: string; claimId: string; expiresAt: number; publishing: boolean; release: () => void } | null = null;
-  readonly #completed = new Map<string, SayOutcome>();
+  readonly #completed = new Map<string, "sent" | "no-live-call">();
   #seen = false;
   #closed = false;
 

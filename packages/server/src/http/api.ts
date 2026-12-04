@@ -166,10 +166,9 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
       ...(replyToken === undefined ? {} : { replyToken }),
     }, ctx.listener, disconnectSignal(res));
     if (res.destroyed) return;
-    // A refusal for the token is a 403 whose error is the outcome's text: a client too old to know
-    // the outcome reads any 200 as sent, but shows a rejection's body.
-    if (outcome === "reply-token-refused") {
-      sendJson(res, 403, { ok: false, outcome, error: SAY_RESULT_TEXT[outcome] });
+    // Older clients read an unknown 200 outcome as sent, but show a rejection's body.
+    if (outcome === "reply-token-refused" || outcome === "reply-unavailable") {
+      sendJson(res, outcome === "reply-token-refused" ? 403 : 503, { ok: false, outcome, error: SAY_RESULT_TEXT[outcome] });
       return;
     }
     sendJson(res, 200, { ok: true, outcome });

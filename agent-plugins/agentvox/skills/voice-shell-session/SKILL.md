@@ -49,9 +49,10 @@ in the same environment so the commands can reach its private socket.
    ```
 
 6. If the saved disposition already records completion, listen again. After a send, read the reply
-   outcome even on exit code 0. A sent reply or a reply that could not reach
-   the originating live call completes the request. Record that disposition and give any
-   unspoken reply in the terminal. If the bridge is down, give the reply in the terminal and
+   outcome even on exit code 0. A sent reply or a `no-live-call` outcome completes the request.
+   Record that disposition and give any unspoken reply in the terminal. If the result says the
+   call could not accept the reply yet, keep it pending and retry step 5 with the same ID and
+   saved reply. If the bridge is down, give the reply in the terminal and
    keep the saved reply pending until the session is confirmed gone or the bridge reports
    completion. On a lost or interrupted send, retry the same ID and saved reply. If the bridge
    refuses the text, correct the saved reply before retrying. Advance to the next request

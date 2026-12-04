@@ -35,6 +35,7 @@ export {
   sayResultSchema,
   sayShape,
   sayTokenRefusalSchema,
+  sayReplyUnavailableSchema,
   sayTooLongMessage,
   type SayOutcome,
 } from "./tools.js";

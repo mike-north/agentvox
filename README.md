@@ -295,6 +295,8 @@ the same request ID after a cancellation, crash, retry, or lease expiry. Skip wo
 IDs you have already handled. Save each ID, reply, and pending disposition before the first send.
 If an ID reappears with a pending disposition, submit the saved reply with the same ID, even
 if the first send never happened.
+If the call could not accept the reply yet, keep it pending and retry the same ID and saved reply
+before advancing to the next request.
 Listen exits with 0 for a request, 3 for timeout, 4 for transport loss, 5 for a wrong or ended
 session, 6 for busy or cancelled, 7 for an expired or superseded delivery, and 8 if CLI output
 could not flush in time.

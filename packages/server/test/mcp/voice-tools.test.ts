@@ -483,6 +483,17 @@ describe("vox MCP server", () => {
     expect(textOf(result)).toBe("Not spoken: no live call could accept this reply; nobody heard it. Put your reply in the terminal.");
   });
 
+  it("tells the shell agent to retry a temporarily refused reply", async () => {
+    const expected = "Not spoken yet: the call could not accept this reply. Keep it pending and retry the same request ID and saved reply.";
+    const bridge = await withBridge(503, { ok: false, outcome: "reply-unavailable", error: expected });
+    const client = await connectHost({ VOX_PORT: String(bridge.port) });
+    const result = await client.callTool({ name: "say", arguments: {
+      session: "10000000-0000-4000-8000-000000000001", requestId: "saved-id", text: "Reply.",
+    } });
+    expect(result.isError).toBe(false);
+    expect(textOf(result)).toBe(expected);
+  });
+
   it("B2: tells Claude, without an error, that a call from a session the bridge is not bound to was not spoken", async () => {
     const bridge = await withBridge(200, { ok: true, outcome: "not-bound-session" });
     const client = await connectHost({
@@ -527,6 +538,21 @@ describe("vox MCP server", () => {
     // say which port it tried, which matters when VOX_PORT points somewhere else.
     expect(textOf(result)).toBe(
       `Agent Vox is not running on port ${String(port)}; start it with /agentvox:vox`,
+    );
+  });
+
+  it.each(["session argument", "VOX_SESSION"])("bug: MCP say with a shell %s needs saved-reply steps when the bridge is missing", async (source) => {
+    const port = await closedPort();
+    const session = "10000000-0000-4000-8000-000000000001";
+    const client = await connectHost({
+      VOX_PORT: String(port), ...(source === "VOX_SESSION" ? { VOX_SESSION: session } : {}),
+    });
+    const result = await client.callTool({ name: "say", arguments: {
+      text: "The release is ready.", requestId: "saved-id", ...(source === "session argument" ? { session } : {}),
+    } });
+    expect(result.isError).toBe(false);
+    expect(textOf(result)).toBe(
+      `Agent Vox is not running on port ${String(port)}. Give the reply in the terminal and keep it pending. If the session returns, retry the same request ID and saved reply. See steps 5 and 6 of the voice-shell-session skill.`,
     );
   });
 
