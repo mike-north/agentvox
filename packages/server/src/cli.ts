@@ -34,6 +34,8 @@
  * The bridge and the session code (the AWS and OpenAI SDKs behind them) are loaded only by the
  * command that runs them, so `--help` and `--version` answer without paying for them.
  */
+import { optional } from "./util/optional.js";
+import { errorMessage } from "./util/error-message.js";
 import type { EventSink } from "./observability/events.js";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -208,14 +210,14 @@ async function resolveBoundSession(cli: ParsedCli, runCommand?: RunCommand, emit
   const { boundSessionFromEnv, resolveSession } = await import("./claude/sessions.js");
   if (process.env["VOX_SESSION_HANDOFF"] === "1") {
     const { socketValidationSupported, validateSessionSocket } = await import("./claude/session-report.js");
-    if (!(await socketValidationSupported())) return resolveSession(cli.sessionId, { cwd: cli.cwd, ...(runCommand === undefined ? {} : { runCommand }), ...(emit === undefined ? {} : { emit }) });
+    if (!(await socketValidationSupported())) return resolveSession(cli.sessionId, { cwd: cli.cwd, ...optional({ runCommand, emit }) });
     const socket = process.env["CLAUDE_CODE_MESSAGING_SOCKET"];
     const token = process.env["CLAUDE_CODE_MESSAGING_TOKEN"];
     if (!socket || !token || !cli.sessionId) throw new Error("Can't identify this session's inbox. Check the session and try again.");
-    await validateSessionSocket(socket, runCommand === undefined ? {} : { runCommand });
+    await validateSessionSocket(socket, optional({ runCommand }));
     return boundSessionFromEnv(
       { CLAUDE_CODE_MESSAGING_SOCKET: socket, CLAUDE_CODE_MESSAGING_TOKEN: token },
-      { sessionId: cli.sessionId, cwd: cli.cwd, ...(runCommand === undefined ? {} : { runCommand }) },
+      { sessionId: cli.sessionId, cwd: cli.cwd, ...optional({ runCommand }) },
     );
   }
   if (cli.socket !== undefined) {
@@ -225,12 +227,12 @@ async function resolveBoundSession(cli: ParsedCli, runCommand?: RunCommand, emit
         CLAUDE_CODE_MESSAGING_TOKEN: process.env["CLAUDE_CODE_MESSAGING_TOKEN"],
       },
       {
-        ...(cli.sessionId !== undefined ? { sessionId: cli.sessionId } : {}),
+        ...optional({ sessionId: cli.sessionId }),
         cwd: cli.cwd,
       },
     );
   }
-  return resolveSession(cli.session, { cwd: cli.cwd, ...(runCommand === undefined ? {} : { runCommand }), ...(emit === undefined ? {} : { emit }) });
+  return resolveSession(cli.session, { cwd: cli.cwd, ...optional({ runCommand, emit }) });
 }
 
 /**
@@ -268,7 +270,7 @@ async function runProbe(cli: ParsedCli): Promise<void> {
       src: "cli",
       kind: "probe.posting",
       msg: `posting to ${session.label} via ${session.socketPath}`,
-      ...(session.sessionId === null ? {} : { ids: { session: session.sessionId } }),
+      ...optional({ ids: session.sessionId === null ? undefined : { session: session.sessionId } }),
       data: { label: session.label, socket: session.socketPath },
     });
     const { postToSession } = await import("./claude/inbox.js");
@@ -278,7 +280,7 @@ async function runProbe(cli: ParsedCli): Promise<void> {
       src: "cli",
       kind: "probe.posted",
       msg: result.reply === "" ? "posted; no reply bytes" : `reply: ${result.reply.trim()}`,
-      ...(session.sessionId === null ? {} : { ids: { session: session.sessionId } }),
+      ...optional({ ids: session.sessionId === null ? undefined : { session: session.sessionId } }),
       data: { replyBytes: Buffer.byteLength(result.reply) },
     });
   } finally {
@@ -569,6 +571,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((err: unknown) => {
-  process.stderr.write(`vox: ${err instanceof Error ? err.message : String(err)}\n`);
+  process.stderr.write(`vox: ${errorMessage(err)}\n`);
   process.exit(1);
 });

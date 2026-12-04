@@ -6,6 +6,8 @@
  * the rest of the mailbox code can be tested against an in-memory fake. Unlike `crypto.ts` and
  * `link.ts` it is Node-only: it relies on the SDK's default credential chain.
  */
+import { optional } from "../util/optional.js";
+import { withDeadline } from "../util/deadline.js";
 import {
   GetBucketLifecycleConfigurationCommand,
   GetBucketVersioningCommand,
@@ -66,23 +68,6 @@ class S3TimeoutError extends Error {
   }
 }
 
-/** Races `work` against a deadline, so a hung credential lookup or connection cannot hold the report. */
-async function withDeadline<T>(work: Promise<T>, ms: number): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
-  try {
-    return await Promise.race([
-      work,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
-          reject(new S3TimeoutError(ms));
-        }, ms);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 /** Options for the doctor's bounded bucket reads. */
 export interface BucketReadOptions {
   /** Test seam: the client to use instead of one built from the default credential chain. */
@@ -126,7 +111,7 @@ async function boundedRead<T>(
       requestHandler: { connectionTimeout: timeoutMs, requestTimeout: timeoutMs },
     });
   try {
-    return await withDeadline(read(client), timeoutMs);
+    return await withDeadline(read(client), timeoutMs, () => new S3TimeoutError(timeoutMs));
   } finally {
     if (options.client === undefined) client.destroy();
   }
@@ -171,16 +156,12 @@ function toLifecycleRule(rule: LifecycleRuleShape): LifecycleRule {
     // A rule from before filters existed carries its prefix on the rule itself.
     // eslint-disable-next-line @typescript-eslint/no-deprecated -- reading the legacy top-level Prefix of old rules
     prefix: hasOtherFilter ? null : (keyed?.Prefix ?? rule.Prefix ?? ""),
-    ...(rule.Expiration?.Days === undefined ? {} : { expirationDays: rule.Expiration.Days }),
-    ...(rule.Expiration?.ExpiredObjectDeleteMarker === undefined
-      ? {}
-      : { expiredObjectDeleteMarker: rule.Expiration.ExpiredObjectDeleteMarker }),
-    ...(rule.NoncurrentVersionExpiration?.NoncurrentDays === undefined
-      ? {}
-      : { noncurrentDays: rule.NoncurrentVersionExpiration.NoncurrentDays }),
-    ...(rule.NoncurrentVersionExpiration?.NewerNoncurrentVersions === undefined
-      ? {}
-      : { newerNoncurrentVersions: rule.NoncurrentVersionExpiration.NewerNoncurrentVersions }),
+    ...optional({
+      expirationDays: rule.Expiration?.Days,
+      expiredObjectDeleteMarker: rule.Expiration?.ExpiredObjectDeleteMarker,
+      noncurrentDays: rule.NoncurrentVersionExpiration?.NoncurrentDays,
+      newerNoncurrentVersions: rule.NoncurrentVersionExpiration?.NewerNoncurrentVersions,
+    }),
   };
 }
 

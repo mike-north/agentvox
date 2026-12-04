@@ -109,6 +109,11 @@
  *    (`core/microphone-notes.ts`): never again while it stays lost, again only after the call's
  *    microphone holder reports one back, and afresh in each call. Mute changes none of this.
  */
+import { Timers } from "../util/timers.js";
+import { SerialQueue } from "../util/serial-queue.js";
+import { truncate } from "../util/text.js";
+import { optional } from "../util/optional.js";
+import { errorMessage } from "../util/error-message.js";
 import type {
   DelegationCreatedEvent,
   InputTranscriptDeltaEvent,
@@ -645,24 +650,25 @@ export const HANG_UP_MAX_SPEECH_WAIT_MS = 600;
  */
 export const HANG_UP_PLAYOUT_TAIL_MS = 300;
 
-function defaultSetTimer(fn: () => void, ms: number): () => void {
-  const handle = setTimeout(fn, ms);
-  return () => {
-    clearTimeout(handle);
-  };
-}
-
 export class DelegationRouter {
   readonly #deps: DelegationRouterDeps;
   readonly #assembler = new TranscriptAssembler();
   /** Whether the router has closed and must refuse further work. */
   #closed = false;
   /** Cancels every timer still armed through the router. */
-  readonly #timers = new Set<() => void>();
+  readonly #timers: Timers;
+  readonly #quietFlushMs: number;
+  readonly #speechSettle: SpeechSettleTimings;
+  readonly #deliveryConfirmMs: number;
+  readonly #busySilenceMs: number;
+  readonly #toolProgressThrottleMs: number;
+  readonly #permissionHoldMs: number;
+  readonly #replyPauseMs: number;
+  readonly #permissionQuestionWaitMs: number;
   /** Ends each pending speech-settle wait when the router closes. */
   readonly #settleClosures = new Set<() => void>();
   /** Cuts in delegation order: a delegation waits for the one before it to be cut first. */
-  #cutChain: Promise<void> = Promise.resolve();
+  readonly #cutChain = new SerialQueue();
   /** Settle waits listening for the user's next transcript fragment. */
   readonly #speechListeners = new Set<() => void>();
   /**
@@ -684,7 +690,7 @@ export class DelegationRouter {
   #nextUtterance = 0;
   readonly #requestUtterances = new Map<string, readonly string[]>();
   /** Rows are offered in order; an unresponsive earlier row cannot make a later one overtake it. */
-  #contextSendChain: Promise<void> = Promise.resolve();
+  #contextSendChain = new SerialQueue();
   #cancelContextQuiet: (() => void) | null = null;
   /**
    * The request that ended most recently in the current binding, and how: what the bridge state's
@@ -851,9 +857,18 @@ export class DelegationRouter {
 
   constructor(deps: DelegationRouterDeps) {
     this.#deps = deps;
+    this.#timers = new Timers(deps.setTimer);
+    this.#quietFlushMs = deps.quietFlushMs ?? DEFAULT_QUIET_FLUSH_MS;
+    this.#speechSettle = deps.speechSettle ?? DEFAULT_SPEECH_SETTLE;
+    this.#deliveryConfirmMs = deps.deliveryConfirmMs ?? DEFAULT_DELIVERY_CONFIRM_MS;
+    this.#busySilenceMs = deps.busySilenceMs ?? DEFAULT_BUSY_SILENCE_MS;
+    this.#toolProgressThrottleMs = deps.toolProgressThrottleMs ?? DEFAULT_TOOL_THROTTLE_MS;
+    this.#permissionHoldMs = deps.permissionHoldMs ?? DEFAULT_PERMISSION_HOLD_MS;
+    this.#replyPauseMs = deps.replyPauseMs ?? DEFAULT_REPLY_PAUSE_MS;
+    this.#permissionQuestionWaitMs = deps.permissionQuestionWaitMs ?? DEFAULT_PERMISSION_QUESTION_WAIT_MS;
     this.#replies = new ReplyTracker({
       now: () => this.#now(),
-      setTimer: (fn, ms) => this.#setTimer(fn, ms),
+      ...optional({ setTimer: deps.setTimer }),
       onVerdict: (verdict) => {
         this.#onReplyVerdict(verdict);
       },
@@ -872,7 +887,8 @@ export class DelegationRouter {
   close(): void {
     if (this.#isClosed()) return;
     this.#closed = true;
-    for (const cancel of this.#timers) cancel();
+    this.#timers.cancelAll();
+    this.#replies.clear();
     for (const finish of this.#settleClosures) finish();
   }
 
@@ -1006,7 +1022,7 @@ export class DelegationRouter {
       this.#earlyOutcomeWords.quiet();
       const tail = this.#splitter.flushStamped();
       if (tail !== null) this.#handleAssistantSentence(tail, this.#heldSentenceSpan());
-    }, this.#deps.quietFlushMs ?? DEFAULT_QUIET_FLUSH_MS);
+    }, this.#quietFlushMs);
     if (this.#questionWait !== null) this.#armQuestionPause();
   }
 
@@ -1035,7 +1051,7 @@ export class DelegationRouter {
     });
     const binding = this.#bindings;
     const conversation = this.#conversation;
-    const cutting = this.#cutChain.then(async () => {
+    const cutting = this.#cutChain.run(async () => {
       const cut = await this.#cutRequest(id, event.offset_ms, delegatedAt, binding);
       if (cut === null) return null;
       this.#flushContext();
@@ -1054,10 +1070,6 @@ export class DelegationRouter {
       });
       return { cut, contextRows, intendedRows, completeContext, stored };
     });
-    this.#cutChain = cutting.then(
-      () => undefined,
-      () => undefined,
-    );
     const prepared = await cutting;
     if (this.#isClosed()) return;
     if (prepared === null) {
@@ -1142,7 +1154,7 @@ export class DelegationRouter {
     try {
       const agent = this.#deps.agent();
       if (agent === null) throw new Error(NO_SESSION_BOUND);
-      await agent.post({ id, exchange, ...(context === undefined ? {} : { context }) });
+      await agent.post({ id, exchange, ...optional({ context }) });
       if (this.#isClosed()) return;
       const handoverMs = this.#now() - startedAt;
       // Quotes the user's words only, and only while the transcript is logged; the voice lines
@@ -1170,7 +1182,7 @@ export class DelegationRouter {
       if (this.#voiceAbout(id, "thinking", queued ? QUEUED_ACK : HANDED_OVER_ACK) && queued) this.#toldQueued.add(id);
     } catch (err) {
       if (this.#isClosed()) return;
-      const message = err instanceof Error ? err.message : String(err);
+      const message = errorMessage(err);
       this.#emit({
         level: "error",
         kind: "request.post-failed",
@@ -1215,12 +1227,16 @@ export class DelegationRouter {
       this.#emit({ level: "debug", kind: "utterance.speech-ended", msg: "utterance speech ended", ids: {}, data: { utterance, speaker: turn.speaker, startMs: turn.startMs, endMs: turn.endMs } });
       this.#emit({ level: "debug", kind: "utterance.settled", msg: "utterance settled", ids: {}, data: { utterance, atMs: this.#now() } });
       // A receipt may arrive after shutdown; neither later rows nor their timing belong to a closed router.
-      const stored = this.#contextSendChain.then(() => !this.#isClosed() && binding === this.#bindings
-        ? postContext(sequence, [{ speaker: turn.speaker, text: turn.text }]) : false).then((ok) => {
-        if (ok && !this.#isClosed() && binding === this.#bindings) this.#emit({ level: "debug", kind: "utterance.stored", msg: "utterance context stored", ids: {}, data: { utterance, atMs: this.#now() } });
-        return ok;
-      }).catch(() => false);
-      this.#contextSendChain = stored.then(() => undefined);
+      const stored = this.#contextSendChain.run(async () => {
+        try {
+          const ok = !this.#isClosed() && binding === this.#bindings &&
+            await postContext(sequence, [{ speaker: turn.speaker, text: turn.text }]);
+          if (ok && !this.#isClosed() && binding === this.#bindings) this.#emit({ level: "debug", kind: "utterance.stored", msg: "utterance context stored", ids: {}, data: { utterance, atMs: this.#now() } });
+          return ok;
+        } catch {
+          return false;
+        }
+      });
       const userTurns = turn.speaker === "user" ? [turn.text] : [];
       for (const id of batch.turnFragments[index] ?? []) this.#contextFragments.set(id, { sequence, stored, userTurns, utterances: [utterance] });
     }
@@ -1238,7 +1254,7 @@ export class DelegationRouter {
     this.#contextFragments.clear();
     this.#requestUtterances.clear();
     if (resetSequence) this.#contextSequence = 0;
-    this.#contextSendChain = Promise.resolve();
+    this.#contextSendChain = new SerialQueue();
   }
 
   /** Times a user fragment against the latest hand-over, within its window (timings only). */
@@ -1294,7 +1310,7 @@ export class DelegationRouter {
    * Null when settling is off (a cap of 0).
    */
   #settleSpeech(since: number, waitedFor: "turn-end" | "words"): Promise<SettleOutcome | null> {
-    const { quietMs, capMs } = this.#deps.speechSettle ?? DEFAULT_SPEECH_SETTLE;
+    const { quietMs, capMs } = this.#speechSettle;
     if (capMs <= 0) return Promise.resolve(null);
     const remainingMs = Math.max(0, capMs - (this.#now() - since));
     if (remainingMs === 0) return Promise.resolve({ waitedFor, waitedMs: this.#now() - since, fragments: 0, lastFragmentMs: null, capped: true });
@@ -1501,7 +1517,7 @@ export class DelegationRouter {
       level: "debug",
       kind: "request.reply-kept",
       msg: "the call dropped before the reply was spoken; kept to offer on the next call",
-      ids: latest.requestId === null ? {} : { request: latest.requestId },
+      ids: optional({ request: latest.requestId }, true),
       data: {},
     });
   }
@@ -1560,7 +1576,7 @@ export class DelegationRouter {
       level: "debug",
       kind: "request.reply-released",
       msg: `the reply kept from the dropped call will not be offered: ${reasons[why]}`,
-      ids: reply.requestId === null ? {} : { request: reply.requestId },
+      ids: optional({ request: reply.requestId }, true),
       data: { why },
     });
   }
@@ -2020,7 +2036,7 @@ export class DelegationRouter {
    * taken up. Other requests' windows are untouched.
    */
   #armWindow(requestId: string): void {
-    const normalWindowMs = this.#deps.deliveryConfirmMs ?? DEFAULT_DELIVERY_CONFIRM_MS;
+    const normalWindowMs = this.#deliveryConfirmMs;
     const record = this.#inFlight(requestId);
     const remaining = record === null ? normalWindowMs : CLAIMED_REQUEST_START_BOUND_MS - this.#attemptElapsed(record);
     const windowMs = this.#deps.agent()?.deliveryRequiresTimelyClaim === true ? Math.max(0, Math.min(normalWindowMs, remaining)) : normalWindowMs;
@@ -2145,7 +2161,7 @@ export class DelegationRouter {
     }
     if (this.#sessionBusy) {
       const silentMs = this.#now() - this.#lastSessionActivityAt;
-      if (silentMs < (this.#deps.busySilenceMs ?? DEFAULT_BUSY_SILENCE_MS)) {
+      if (silentMs < this.#busySilenceMs) {
         // Still in a turn: the request may be queued behind it or wait for its next tool boundary.
         this.#emit({
           level: "info",
@@ -2187,7 +2203,7 @@ export class DelegationRouter {
       data: { summary },
     });
     const now = this.#now();
-    const throttle = this.#deps.toolProgressThrottleMs ?? DEFAULT_TOOL_THROTTLE_MS;
+    const throttle = this.#toolProgressThrottleMs;
     if (now - this.#lastToolThinkingAt < throttle) return;
     this.#lastToolThinkingAt = now;
     this.#voiceAbout(target.id, "thinking", progressNote(summary, this.#user().name));
@@ -2394,7 +2410,7 @@ export class DelegationRouter {
         level: "debug",
         kind: "request.reply-voiced",
         msg: `the voice model spoke the reply ${String(verdict.afterMs)} ms after it was ${reply.reoffer ? "offered again" : "sent"}`,
-        ids: reply.requestId === null ? {} : { request: reply.requestId },
+        ids: optional({ request: reply.requestId }, true),
         data: { afterMs: verdict.afterMs, reoffer: reply.reoffer },
       });
       return;
@@ -2408,7 +2424,7 @@ export class DelegationRouter {
         level: "debug",
         kind: "request.reply-cut-by-user",
         msg: "the user spoke over the reply before its end; it is not offered again",
-        ids: reply.requestId === null ? {} : { request: reply.requestId },
+        ids: optional({ request: reply.requestId }, true),
         data: { reoffer: reply.reoffer },
       });
       return;
@@ -2443,7 +2459,7 @@ export class DelegationRouter {
   #reoffer(reply: TrackedReply, reason: ReofferReason): void {
     const cut = reason === "cut";
     const afterDrop = reason === "dropped";
-    const ids = reply.requestId === null ? {} : { request: reply.requestId };
+    const ids = optional({ request: reply.requestId }, true);
     const sinceTurns = this.#assembler
       .turns()
       .filter((t) => t.startMs >= reply.offeredAt)
@@ -2482,7 +2498,7 @@ export class DelegationRouter {
       level: "debug",
       kind: "request.reply-unheard",
       msg: why === "call-ended" ? "the call ended before the reply was spoken" : `the reply was ${why === "cut" ? "cut off before its end" : "never spoken"}${reply.reoffer ? ", even when offered again" : ""}`,
-      ids: reply.requestId === null ? {} : { request: reply.requestId },
+      ids: optional({ request: reply.requestId }, true),
       data: { why, reoffered: reply.reoffer },
     });
   }
@@ -2492,7 +2508,7 @@ export class DelegationRouter {
       level: "debug",
       kind: "request.reply-superseded",
       msg: "a newer reply for the request was sent before this one was spoken; it is not offered again",
-      ids: reply.requestId === null ? {} : { request: reply.requestId },
+      ids: optional({ request: reply.requestId }, true),
       data: { reoffer: reply.reoffer },
     });
   }
@@ -2549,7 +2565,7 @@ export class DelegationRouter {
     }
     const codeword = this.#codewordFor(announcedTexts(event.toolName, event.description, this.#userName));
     this.#usedCodewords.add(codeword);
-    const holdMs = this.#deps.permissionHoldMs ?? DEFAULT_PERMISSION_HOLD_MS;
+    const holdMs = this.#permissionHoldMs;
     // On expiry the agent's own hold (the hook response's timeout) answers it; the router only
     // stops offering the phrases.
     const cancelTimer = this.#setTimer(() => {
@@ -2655,7 +2671,7 @@ export class DelegationRouter {
     const now = this.#now();
     if (now < this.#voicedReplyAudioUntil) return true;
     if (this.#replies.pending().length === 0) return false;
-    return now - Math.max(this.#lastOutputAt, this.#audioUntil) < (this.#deps.replyPauseMs ?? DEFAULT_REPLY_PAUSE_MS);
+    return now - Math.max(this.#lastOutputAt, this.#audioUntil) < this.#replyPauseMs;
   }
 
   /**
@@ -2664,7 +2680,7 @@ export class DelegationRouter {
    * out. The terminal dialog is Claude Code's own and shows meanwhile.
    */
   #waitToAsk(permissionId: string, delegationId: string | null): void {
-    const maxWaitMs = this.#deps.permissionQuestionWaitMs ?? DEFAULT_PERMISSION_QUESTION_WAIT_MS;
+    const maxWaitMs = this.#permissionQuestionWaitMs;
     this.#questionWait = {
       since: this.#now(),
       cancelCap: this.#setTimer(() => {
@@ -2692,8 +2708,8 @@ export class DelegationRouter {
     wait.cancelPause();
     const pauseMs =
       this.#replies.pending().length === 0
-        ? (this.#deps.quietFlushMs ?? DEFAULT_QUIET_FLUSH_MS)
-        : (this.#deps.replyPauseMs ?? DEFAULT_REPLY_PAUSE_MS);
+        ? this.#quietFlushMs
+        : this.#replyPauseMs;
     // From the end of the model's audio so far, when it runs past the fragment's arrival.
     const lastSpeechMs = Math.max(this.#lastOutputAt, this.#audioUntil);
     const dueMs = Math.max(0, lastSpeechMs + pauseMs - this.#now());
@@ -3015,7 +3031,7 @@ export class DelegationRouter {
     });
     this.#cancelHangUp = this.#setTimer(() => {
       this.#deps.hangUp().catch((err: unknown) => {
-        const error = err instanceof Error ? err.message : String(err);
+        const error = errorMessage(err);
         this.#emit({ level: "warn", kind: "hangup.failed", msg: `hang-up failed: ${error}`, data: { error } });
       });
     }, delayMs);
@@ -3062,7 +3078,7 @@ export class DelegationRouter {
       if (this.#isClosed()) return;
     } catch (err) {
       if (this.#isClosed()) return;
-      const error = err instanceof Error ? err.message : String(err);
+      const error = errorMessage(err);
       this.#emit({ level: "warn", kind: "interrupt.failed", msg: `interrupt failed: ${error}`, ids: this.#requestIds(inScope), data: { error } });
     }
     this.#emit({
@@ -3106,7 +3122,7 @@ export class DelegationRouter {
       this.#voice({
         kind: "commentary",
         delegationId,
-        content: `Stopping Claude failed: ${reportedText(err instanceof Error ? err.message : String(err), MAX_STOP_ERROR_CHARS)}.`,
+        content: `Stopping Claude failed: ${reportedText(errorMessage(err), MAX_STOP_ERROR_CHARS)}.`,
       });
     }
   }
@@ -3218,7 +3234,7 @@ export class DelegationRouter {
 
   /** The `request` id for `requestId` (the legacy request in scope by default), or none. */
   #requestIds(requestId: string | null = this.#activeProjection()): CorrelationIds {
-    return requestId === null ? {} : { request: requestId };
+    return optional({ request: requestId }, true);
   }
 
   #statusChanged(): void {
@@ -3253,22 +3269,9 @@ export class DelegationRouter {
 
   #setTimer(fn: () => void, ms: number): () => void {
     if (this.#closed) return () => undefined;
-    let active = true;
-    const cancelUnderlying = (this.#deps.setTimer ?? defaultSetTimer)(() => {
-      if (!active) return;
-      active = false;
-      this.#timers.delete(cancel);
-      cancelUnderlying();
+    return this.#timers.after(ms, () => {
       if (!this.#closed) fn();
-    }, ms);
-    const cancel = (): void => {
-      if (!active) return;
-      active = false;
-      this.#timers.delete(cancel);
-      cancelUnderlying();
-    };
-    this.#timers.add(cancel);
-    return cancel;
+    });
   }
 }
 
@@ -3309,8 +3312,4 @@ function maskWords(text: string, words: string, mask: string): string {
     masked = masked.replace(new RegExp(`\\b${escaped}\\b`, "giu"), mask);
   }
   return masked;
-}
-
-function truncate(text: string, max: number): string {
-  return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
 }

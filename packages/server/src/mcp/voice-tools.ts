@@ -21,6 +21,8 @@
  * @see https://code.claude.com/docs/en/env-vars (CLAUDE_CODE_SESSION_ID)
  * @see https://modelcontextprotocol.io/docs/concepts/tools
  */
+import { optional } from "../util/optional.js";
+import { errorMessage } from "../util/error-message.js";
 import { realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -89,7 +91,7 @@ export async function callBridge(
       return textResult("Agent Vox did not respond in time", true);
     }
     if (isConnectionFailure(err)) return textResult(bridgeNotRunningMessage(target.port));
-    return textResult(`Agent Vox request failed: ${err instanceof Error ? err.message : String(err)}`, true);
+    return textResult(`Agent Vox request failed: ${errorMessage(err)}`, true);
   }
   if (!response.ok) {
     const detail = await response.text().catch(() => "");
@@ -133,7 +135,7 @@ export function createVoiceToolsServer(target: BridgeTarget, fetchImpl: typeof f
       inputSchema: sayInputSchema,
     },
     ({ text, replyToken }) =>
-      callBridge("say", { text, ...(replyToken === undefined ? {} : { replyToken }) }, target, fetchImpl),
+      callBridge("say", { text, ...optional({ replyToken }) }, target, fetchImpl),
   );
 
   server.registerTool(

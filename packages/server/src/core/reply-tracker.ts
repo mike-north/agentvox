@@ -72,6 +72,7 @@
  *
  * @see https://developers.openai.com/api/docs/guides/live-conversations ("mark a spoken message as delivered only after checking its playback")
  */
+import { Timers } from "../util/timers.js";
 import { contentStems, wordStems } from "./content-words.js";
 import { isFiller } from "./exchange.js";
 import { SentenceSplitter, nameTriggerPhrases } from "./triggers.js";
@@ -188,7 +189,7 @@ export type ReplyVerdict =
 
 export interface ReplyTrackerDeps {
   readonly now: () => number;
-  readonly setTimer: (fn: () => void, ms: number) => () => void;
+  readonly setTimer?: (fn: () => void, ms: number) => () => void;
   readonly onVerdict: (verdict: ReplyVerdict) => void;
   /** Defaults to {@link DEFAULT_REPLY_HEARD_WINDOW_MS}. */
   readonly windowMs?: number;
@@ -301,12 +302,18 @@ interface Pending {
 
 export class ReplyTracker {
   readonly #deps: ReplyTrackerDeps;
+  readonly #timers: Timers;
+  readonly #speechGapMs: number;
+  readonly #windowMs: number;
   #pending: Pending[] = [];
   /** Where the model's latest sentence ended; null before it has spoken. */
   #lastVoiceEndMs: number | null = null;
 
   constructor(deps: ReplyTrackerDeps) {
     this.#deps = deps;
+    this.#timers = new Timers(deps.setTimer);
+    this.#speechGapMs = deps.speechGapMs ?? DEFAULT_TURN_GAP_MS;
+    this.#windowMs = deps.windowMs ?? DEFAULT_REPLY_HEARD_WINDOW_MS;
   }
 
   /** Replies offered and not yet judged, oldest first. */
@@ -344,7 +351,7 @@ export class ReplyTracker {
    */
   voiceSaid(sentence: SpokenSentence): void {
     const now = this.#deps.now();
-    if (this.#lastVoiceEndMs !== null && sentence.startMs - this.#lastVoiceEndMs > (this.#deps.speechGapMs ?? DEFAULT_TURN_GAP_MS)) this.#forgetHeard();
+    if (this.#lastVoiceEndMs !== null && sentence.startMs - this.#lastVoiceEndMs > this.#speechGapMs) this.#forgetHeard();
     this.#lastVoiceEndMs = Math.max(this.#lastVoiceEndMs ?? sentence.endMs, sentence.endMs);
     for (const entry of [...this.#pending]) {
       const since = sentence.arrivedSince(entry.reply.offeredAt);
@@ -466,7 +473,7 @@ export class ReplyTracker {
 
   /** Forgets every pending reply without a verdict (a re-bind: they belong to another session). */
   clear(): void {
-    for (const entry of this.#pending) entry.cancel();
+    this.#timers.cancelAll();
     this.#pending = [];
   }
 
@@ -475,7 +482,7 @@ export class ReplyTracker {
   }
 
   #gapMs(): number {
-    return this.#deps.speechGapMs ?? DEFAULT_TURN_GAP_MS;
+    return this.#speechGapMs;
   }
 
   /** Whether `text` shares any of the words the reply is recognised by. */
@@ -520,9 +527,9 @@ export class ReplyTracker {
 
   #arm(entry: Pending): void {
     entry.cancel();
-    entry.cancel = this.#deps.setTimer(() => {
+    entry.cancel = this.#timers.after(this.#windowMs, () => {
       this.#settle(entry, this.#quietVerdict(entry));
-    }, this.#deps.windowMs ?? DEFAULT_REPLY_HEARD_WINDOW_MS);
+    });
   }
 
   #settle(entry: Pending, verdict: ReplyVerdict): void {

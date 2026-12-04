@@ -14,6 +14,7 @@
  *
  * @see ../../../../docs/superpowers/specs/2026-11-02-architecture-design.md ("Domain state")
  */
+import { optional } from "../util/optional.js";
 import type {
   BridgeState,
   CallDropReason,
@@ -65,7 +66,7 @@ export function deriveBridgeState(input: BridgeStateInput): BridgeState {
   return {
     tcp: input.tcp,
     call: {
-      ...(input.dropped === undefined ? {} : { dropped: input.dropped }),
+      ...optional({ dropped: input.dropped }),
       tokenGeneration: input.tokenGeneration,
       phase: input.callPhase,
       media: input.callMedia,

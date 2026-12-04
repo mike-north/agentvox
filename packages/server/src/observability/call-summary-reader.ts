@@ -3,6 +3,7 @@
  * It reports aggregate facts only; transcript and message fields never appear in the result. Missing
  * coverage and damaged or discontinuous records are distinct from zero.
  */
+import { optional } from "../util/optional.js";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
@@ -57,7 +58,7 @@ export async function readCallSpan(dir: string, from: string, through: string): 
       const kind = kindSchema.safeParse(item.kind);
       if (!kind.success) continue;
       events.push({ v: 1, ts: item.ts, seq: item.seq, run: item.run, level: "debug", src: "bridge", kind: kind.data, msg: "", data: item.data,
-        ...(item.call === undefined ? {} : { call: item.call }), ...(item.request === undefined ? {} : { request: item.request }), ...(item.permission === undefined ? {} : { permission: item.permission }) });
+        ...optional({ call: item.call }), ...optional({ request: item.request }), ...optional({ permission: item.permission }) });
     }
   }
   for (const seq of sequences.values()) {
