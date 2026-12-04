@@ -37,6 +37,7 @@ import { basename, dirname } from "node:path";
 import { sendJson, type Handler, type RouteOptions, type Router } from "../http/router.js";
 import { delegationIdOfPrompt } from "./envelope.js";
 import type { ClaudeEvent } from "./events.js";
+import type { HookName } from "../observability/event-types.js";
 import type { EventSink } from "../observability/events.js";
 import { maskReplyTokens, type PermissionDecision } from "@agtvox/contracts";
 
@@ -52,13 +53,6 @@ const SUMMARY_MAX_CHARS = 60;
  */
 const REQUEST_ID_ALPHABET = "abcdefghijkmnopqrstuvwxyz";
 const REQUEST_ID_LENGTH = 5;
-
-/**
- * The hook endpoints, by the path segment each is served under (`/hooks/<name>`): how a hook is
- * named in events and diagnostics.
- */
-export const HOOK_NAMES = ["user-prompt-submit", "stop", "post-tool-use", "notification", "permission-request"] as const;
-export type HookName = (typeof HOOK_NAMES)[number];
 
 /** Collaborators the hook endpoints need; supplied by the server wiring (and fakes in tests). */
 export interface HookRouteDeps {

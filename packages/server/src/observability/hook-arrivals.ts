@@ -10,7 +10,7 @@
  *
  * @see ../../../../docs/superpowers/specs/2026-11-02-observability-design.md (§3.4, hooks at hop 6)
  */
-import type { HookName } from "../claude/hooks-receiver.js";
+import type { HookName } from "./event-types.js";
 import type { EventSink } from "./events.js";
 
 /** The shortest gap between two `hooks.received` events for one session that is not bound. */

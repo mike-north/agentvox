@@ -27,6 +27,8 @@ export interface AgentEventSource {
 
 /** Confirmation facts supplied by the owner of the ledger and clock. */
 export interface ConfirmationFacts {
+  /** Start of this attempt in the router's clock, including when an offer is retried. */
+  readonly attemptStartedAtMs: number;
   readonly attemptElapsedMs: number;
   readonly windowMs: number;
   readonly sinceHandover: string;
@@ -36,7 +38,13 @@ export interface ConfirmationFacts {
 }
 
 export type ConfirmationDisposition =
-  | { readonly kind: "extend"; readonly windowMs: number | null; readonly why: string }
+  | {
+      readonly kind: "extend";
+      readonly windowMs: number | null;
+      /** Absolute deadline in the router's clock for following a bounded attempt. */
+      readonly expiresAtMs?: number;
+      readonly why: string;
+    }
   | { readonly kind: "undelivered"; readonly reason: "idle"; readonly why: string; readonly withdraw: boolean; readonly presumedIdleMs?: number }
   | { readonly kind: "stopped-following"; readonly reason: "start-timeout"; readonly why: string };
 

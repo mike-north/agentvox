@@ -15,7 +15,7 @@
  */
 import type { MailboxFailureCause, PhoneLinkFailureCause } from "@agtvox/contracts";
 import type { CallEndedBy, ContextFallbackReason, CorrelationIds, IceConnectionState, PeerConnectionState, RejectReason, SayOutcome, SurfaceRole, VoiceCommand } from "@agtvox/contracts";
-import type { HookName } from "../claude/hooks-receiver.js";
+import type { HookName } from "./event-types.js";
 import type { EarlyOutcomeTerm } from "./early-outcome-words.js";
 import type { Trigger } from "../core/triggers.js";
 import type { PrivateSocketRefusalReason } from "../private-socket.js";

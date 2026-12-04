@@ -1105,10 +1105,15 @@ describe("DelegationRouter", () => {
       await h.router.onDelegation(delegation(id, 700));
     }
 
-    it("uses the extension returned at lapse even when it differs from the initial window", async () => {
+    it("arms the full ordinary extension after emitting the event, even when it differs from the initial window", async () => {
       vi.useFakeTimers();
       try {
-        const h = harness({ useFakeClock: true });
+        const h = harness({
+          useFakeClock: true,
+          sink: (event) => {
+            if (event.kind === "request.confirm-extended") vi.setSystemTime(Date.now() + 200);
+          },
+        });
         const policy = h.agent.deliveryPolicy;
         const lapse = vi.spyOn(policy, "onConfirmLapsed").mockReturnValueOnce({
           kind: "extend", windowMs: 300, why: "adapter-selected extension",
@@ -1123,7 +1128,7 @@ describe("DelegationRouter", () => {
         await vi.advanceTimersByTimeAsync(1);
         expect(lapse).toHaveBeenCalledTimes(2);
         expect(lapse).toHaveBeenLastCalledWith("d_1", expect.objectContaining({
-          attemptElapsedMs: 1_300, windowMs: 300,
+          attemptElapsedMs: 1_500, windowMs: 300,
         }));
       } finally {
         vi.useRealTimers();
@@ -1146,8 +1151,8 @@ describe("DelegationRouter", () => {
 
     describe("claimed requests awaiting a start", () => {
       /** The host owns this prompt; the bridge can observe it but cannot cancel it. */
-      async function claimed(): Promise<Harness> {
-        const h = harness();
+      async function claimed(sink?: EventSink): Promise<Harness> {
+        const h = harness(sink === undefined ? {} : { sink });
         Object.assign(h.agent, adapterDelivery((id) => h.agent.withdraw(id), true));
         h.canWithdraw = false;
         await delegate(h);
@@ -1175,6 +1180,25 @@ describe("DelegationRouter", () => {
         expect(outcomes).toHaveLength(1);
         expect(outcomes[0]?.content).toMatch(/never started/i);
         expect(outcomes[0]?.content).not.toMatch(/not received/i);
+      });
+
+      it.each([
+        { sinkDelay: 585_000, remaining: 5_000 },
+        { sinkDelay: 600_000, remaining: 0 },
+      ])("stops following on the next timer turn with $remaining ms left after the extension event sink", async ({ sinkDelay, remaining }) => {
+        const h = await claimed((event) => {
+          if (event.kind === "request.confirm-extended") h.nowMs += sinkDelay;
+        });
+        advance(h);
+
+        expect(inFlightIds(h)).toEqual(["d_1"]);
+        const nextTurn = h.timers.find((timer) => !timer.cancelled && timer.ms === remaining);
+        expect(nextTurn).toBeDefined();
+        advance(h, remaining);
+        expect(inFlightIds(h)).toEqual([]);
+        expect(h.events.find((e) => e.kind === "request.stopped-following")).toMatchObject({
+          data: { reason: "start-timeout" },
+        });
       });
 
       it.each(["gone", "refused"])("tells one never-started outcome immediately when %s", async (signal) => {

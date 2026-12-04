@@ -35,6 +35,7 @@ export function claudeDeliveryPolicy(transport: {
         };
         return {
           kind: "extend", windowMs: Math.min(facts.windowMs, remaining),
+          expiresAtMs: facts.attemptStartedAtMs + CLAIMED_REQUEST_START_BOUND_MS,
           why: "claimed prompt still awaits take-up; extending within its delivery bound",
         };
       }

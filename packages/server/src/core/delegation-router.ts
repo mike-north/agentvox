@@ -2027,7 +2027,7 @@ export class DelegationRouter {
     if (record === null) return;
     const override = this.#deps.deliveryConfirmMs;
     const request = { id: requestId, ...(override === undefined ? {} : { windowMs: override }) };
-    const windowMs = extensionMs ?? this.#delivery.confirmWindowMs(request, this.#attemptElapsed(record));
+    const windowMs = extensionMs ?? this.#delivery.confirmWindowMs(request, this.#now() - this.#attemptStartedAt(record));
     if (windowMs === null) {
       this.#ledger.clearWindow(requestId);
       return;
@@ -2038,9 +2038,9 @@ export class DelegationRouter {
     this.#ledger.setWindow(requestId, { cancel });
   }
 
-  /** Elapsed time in this delivery attempt; reoffers do not rewrite the request's history. */
-  #attemptElapsed(record: RequestRecord): number {
-    return this.#now() - (this.#deliveryAttemptAt.get(record.id) ?? record.handedOverAt);
+  /** Reoffers have their own attempt start without rewriting the original handover time. */
+  #attemptStartedAt(record: RequestRecord): number {
+    return this.#deliveryAttemptAt.get(record.id) ?? record.handedOverAt;
   }
 
   /** An unstarted host-owned prompt is not evidence of non-receipt or successful cancellation. */
@@ -2123,9 +2123,11 @@ export class DelegationRouter {
     const record = this.#inFlight(requestId);
     if (record === null || record.state === "taken-up") return;
     const agent = this.#deps.agent();
+    const attemptStartedAtMs = this.#attemptStartedAt(record);
     const result = this.#delivery.onConfirmLapsed(requestId, {
       windowMs,
-      attemptElapsedMs: this.#attemptElapsed(record),
+      attemptStartedAtMs,
+      attemptElapsedMs: this.#now() - attemptStartedAtMs,
       sinceHandover: this.#sinceHandover(record),
       busySilenceMs: this.#sessionBusy ? this.#now() - this.#lastSessionActivityAt : null,
       ...(this.#deps.busySilenceMs === undefined ? {} : { busyLimitMs: this.#deps.busySilenceMs }),
@@ -2138,7 +2140,9 @@ export class DelegationRouter {
           return;
         }
         this.#emit({ level: "info", kind: "request.confirm-extended", msg: result.why, ids: { request: requestId }, data: { sinceHandoverMs, windowMs: result.windowMs } });
-        this.#armWindow(requestId, result.windowMs);
+        this.#armWindow(requestId, result.expiresAtMs === undefined
+          ? result.windowMs
+          : Math.max(0, Math.min(result.windowMs, result.expiresAtMs - this.#now())));
         return;
       case "stopped-following":
         if (!this.#ledger.stopFollowing(requestId)) return;
