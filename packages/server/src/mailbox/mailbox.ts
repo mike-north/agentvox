@@ -157,7 +157,7 @@ export interface MailboxServiceOptions {
    * ordinary Call/bind guard and hang-up own the reservation just like any voice setup.
    * No voice session opens until its `answerOffer` is called after storage preparation.
    */
-  readonly reserveCall: (call: PhoneCallRequest) => ReservedPhoneCall;
+  readonly reserveCall: (call: PhoneCallRequest, mailboxId: string) => ReservedPhoneCall;
   /**
    * Who holds the live call. A laptop call is handed to the phone whose offer arrives
    * ({@link handOver}); a call a phone already holds is never taken over, so minting is refused
@@ -219,8 +219,8 @@ export interface MailboxStatus {
   readonly remoteLive: boolean;
 }
 
-/** A phone's validated offer, with the mailbox that accepted it and the client that sent it. */
-export type PhoneCallRequest = VoiceCallRequest & { readonly clientId: string; readonly mailboxId: string };
+/** A phone's validated offer, as handed to the bridge: always from a known phone client. */
+export type PhoneCallRequest = VoiceCallRequest & { readonly clientId: string };
 
 /**
  * One accepted offer's claim on the bound session while its channel is prepared. Releasing is
@@ -928,7 +928,7 @@ export class MailboxService {
    * the call moves to the phone; never once a stop is agreed, which the laptop's call then ends by.
    */
   async #answer(p: PendingMailbox, offer: MailboxOffer): Promise<void> {
-    const call: PhoneCallRequest = { mailboxId: p.id, sdpOffer: offer.sdp, clientId: offer.clientId, userName: offer.user ?? null };
+    const call: PhoneCallRequest = { sdpOffer: offer.sdp, clientId: offer.clientId, userName: offer.user ?? null };
     const replyKey = fromBase64Url(offer.replyKey);
     let reservation: ReservedPhoneCall | null = null;
     let expiry: ReturnType<typeof setTimeout> | undefined;
@@ -944,7 +944,7 @@ export class MailboxService {
       }
       // Acceptance already owns the bound session. Reserving synchronously lets the shared
       // Call/bind guard protect it while storage yields, without opening a billed voice session.
-      reservation = this.#opts.reserveCall(call);
+      reservation = this.#opts.reserveCall(call, p.id);
       this.#preparing.add(reservation);
       expiry = setTimeout(reservation.release, Math.max(0, Date.parse(p.expiresAt) + this.#timings.offerPollMs - this.#now()));
       expiry.unref();

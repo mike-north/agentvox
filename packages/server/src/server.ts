@@ -496,8 +496,8 @@ export class AgentVoxServer {
             store: mailboxStore,
             // Read at mint time, so a page rebuilt while the bridge runs is picked up.
             pageHtml: () => readFile(join(opts.publicDir, "remote.html")),
-            reserveCall: (call) => {
-              const reserved = this.#reserveVoiceSession({ ...call, clientId: `${MAILBOX_OWNER_PREFIX}${call.clientId}` }, call.mailboxId);
+            reserveCall: (call, mailboxId) => {
+              const reserved = this.#reserveVoiceSession({ ...call, clientId: `${MAILBOX_OWNER_PREFIX}${call.clientId}` }, mailboxId);
               return {
                 answerOffer: async () => (await reserved.start()).sdpAnswer,
                 isCancelled: reserved.isCancelled,

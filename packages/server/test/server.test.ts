@@ -421,7 +421,7 @@ describe("B5: starting calls while one is still being set up", () => {
     const first = server.createVoiceSession(call("tab-1"));
     const second = server.createVoiceSession(call("tab-2"));
     fail(new Error("SDP exchange failed"));
-    await expect(first).rejects.toThrow("SDP exchange failed");
+    await expect(first).rejects.toThrow("The call couldn't start at OpenAI. Try again.");
     creationGate = null;
     // The second set-up may have been waiting on the same gate; only a second attempt passes it.
     await second.catch(() => server.createVoiceSession(call("tab-2")));
