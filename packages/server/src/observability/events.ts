@@ -25,7 +25,7 @@ import type { PrivateSocketRefusalReason } from "../private-socket.js";
  * the grace window, the user's speech began after it, the permission it answered was settled or
  * replaced, or the call ended or the bridge was re-bound while it waited.
  */
-export type TriggerIgnoredWhy = "no-speech" | "spoke-after" | "settled" | "call-ended" | "re-bound";
+export type TriggerIgnoredWhy = "no-question-audio" | "no-speech" | "spoke-after" | "settled" | "call-ended" | "re-bound";
 
 /**
  * Which part of the bridge recorded an event: the observability design's sources, with its `ui`
@@ -492,7 +492,7 @@ export interface EventCatalogue {
   /** A deferred permission question was sent, `waitedMs` after the request (`capped`: the reply ran past the wait). */
   "permission.question-asked": { readonly waitedMs: number; readonly capped: boolean };
   /** A permission went straight to the terminal. */
-  "permission.fell-through": { readonly reason: "another-pending" | "no-voice" | "voice-standby" | "wake-transcript-unconfirmed" };
+  "permission.fell-through": { readonly reason: "another-pending" | "no-voice" | "voice-standby" };
   /** No voice verdict came within the hold; the terminal prompt takes over. */
   "permission.expired": { readonly holdMs: number };
   /** The voice agent allowed or denied the permission. */

@@ -3679,56 +3679,101 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
       expect(h.timers.filter((timer) => timer.ms === REPLY_WINDOW_MS && !timer.cancelled)).toHaveLength(1);
     });
 
-    it.each([
-      { continuationFirst: false, permissionAfterFragments: false },
-      { continuationFirst: true, permissionAfterFragments: false },
-      { continuationFirst: true, permissionAfterFragments: true },
-    ])("keeps wake fragments out of a new verdict ($continuationFirst continuation first, $permissionAfterFragments permission after fragments)", ({ continuationFirst, permissionAfterFragments }) => {
+    it.each(["audio order", "continuation first", "onset after verdict", "permission after wake"])(
+      "excludes wake speech that overlaps the question (%s)",
+      (order) => {
+        const h = harness();
+        const decisions: PermissionDecision[] = [];
+        h.router.onVoiceStandby(true);
+        h.nowMs += 3_000;
+        h.router.onVoiceStandby(false);
+        const onset = inputDelta("yes", 2_900, 3_600);
+        const continuation = inputDelta(" hello", 3_650, 3_800);
+        h.nowMs += order === "permission after wake" ? 900 : 200;
+        if (order === "permission after wake") {
+          h.router.onInputTranscript(continuation);
+          h.router.onInputTranscript(onset);
+        }
+        h.router.onAgentEvent(permissionEvent("p-after-wake", decisions));
+        if (order === "audio order") h.router.onInputTranscript(onset);
+        if (order !== "permission after wake") h.router.onInputTranscript(continuation);
+        if (order === "continuation first") h.router.onInputTranscript(onset);
+        const questionAt = order === "permission after wake" ? 4_000 : 3_500;
+        h.router.onOutputTranscript(outputDelta("May I run the tests? ", questionAt, 4_300));
+        h.router.onOutputTranscript(outputDelta("Approving maple. ", 4_400, 4_800));
+        if (order === "onset after verdict") h.router.onInputTranscript(onset);
+        expect(h.voice.some((command) => command.kind === "instructions")).toBe(true);
+        expect(decisions).toEqual([]);
+        const grace = h.timers.find((timer) => timer.ms === UNHEARD_TRIGGER_GRACE_MS && !timer.cancelled);
+        expect(grace).toBeDefined();
+        grace?.fn();
+        expect(decisions).toEqual([]);
+      },
+    );
+
+    it.each([true, false])("allows a quick paraphrased approval in the first exchange (input transcript first: %s)", (inputFirst) => {
       const h = harness();
-      const decisions: PermissionDecision[] = [];
       h.router.onVoiceStandby(true);
       h.nowMs += 3_000;
       h.router.onVoiceStandby(false);
-      const sinceResumeMs = permissionAfterFragments ? 700 : 200;
-      h.nowMs += sinceResumeMs;
-      const onset = inputDelta("yes", 2_900, 3_300);
-      const continuation = inputDelta(" hello", 3_400, 3_600);
-      const fragments = continuationFirst ? [continuation, onset] : [onset, continuation];
-      if (permissionAfterFragments) for (const fragment of fragments) h.router.onInputTranscript(fragment);
+      h.router.onInputTranscript(inputDelta("What can you do?", 2_850, 3_050));
+      h.nowMs += 200;
+      const decisions: PermissionDecision[] = [];
       h.router.onAgentEvent(permissionEvent("p-after-wake", decisions));
-      if (!permissionAfterFragments) for (const fragment of fragments) h.router.onInputTranscript(fragment);
-      h.router.onOutputTranscript(outputDelta("May I run the tests? ", 3_500, 4_000));
-      h.router.onOutputTranscript(outputDelta("Approving maple. ", 4_100, 4_500));
-      expect(h.voice).toEqual([]);
-      expect(decisions).toEqual([]);
-      const remainingMs = 10_000 - sinceResumeMs;
-      const cap = h.timers.find((timer) => timer.ms === remainingMs && !timer.cancelled);
-      expect(cap).toBeDefined();
-      h.nowMs += remainingMs;
-      cap?.fn();
-      expect(decisions).toEqual([{ behavior: "passthrough" }]);
-      expect(kinds(h, "permission.released")).toMatchObject([
-        { ids: { permission: "p-after-wake" }, data: { why: "GPT-Live did not confirm the end of the wake utterance" } },
-      ]);
-      h.router.onAgentEvent(permissionEvent("p-late-wake", decisions));
-      expect(decisions).toEqual([{ behavior: "passthrough" }, { behavior: "passthrough" }]);
-      expect(h.voice).toEqual([]);
+      const answer = inputDelta("Yes, go ahead", 4_900, 5_300);
+      if (inputFirst) h.router.onInputTranscript(answer);
+      h.router.onOutputTranscript(outputDelta("Is it okay if I run the test suite? ", 3_400, 4_850));
+      h.router.onOutputTranscript(outputDelta("Approving maple. ", 5_350, 5_700));
+      if (!inputFirst) h.router.onInputTranscript(answer);
+      const grace = h.timers.find((timer) => timer.ms === UNHEARD_TRIGGER_GRACE_MS && !timer.cancelled);
+      expect(grace).toBeDefined();
+      grace?.fn();
+      expect(decisions).toEqual([{ behavior: "allow" }]);
     });
 
-    it("bounds the wait when no wake transcript arrives", () => {
+    it.each([false, true])("requires prior question audio in the first resumed exchange (zero-duration transcript: %s)", (zeroDuration) => {
       const h = harness();
-      const decisions: PermissionDecision[] = [];
       h.router.onVoiceStandby(true);
+      h.nowMs += 3_000;
       h.router.onVoiceStandby(false);
-      h.router.onAgentEvent(permissionEvent("p-no-wake-transcript", decisions));
+      const decisions: PermissionDecision[] = [];
+      h.router.onAgentEvent(permissionEvent("p-after-wake", decisions));
+      if (zeroDuration) h.router.onOutputTranscript(outputDelta("May I run the tests? ", 3_400, 3_400));
+      h.router.onInputTranscript(inputDelta("Yes", 3_500, 3_800));
+      h.router.onOutputTranscript(outputDelta("Approving maple. ", 4_000, 4_500));
       expect(decisions).toEqual([]);
-      expect(h.voice).toEqual([]);
-      const cap = h.timers.find((timer) => timer.ms === 10_000 && !timer.cancelled);
-      expect(cap).toBeDefined();
-      h.nowMs += 10_000;
-      cap?.fn();
-      expect(decisions).toEqual([{ behavior: "passthrough" }]);
-      expect(h.voice).toEqual([]);
+      expect(kinds(h, "voice.trigger-ignored")).toMatchObject([{ data: { why: "no-question-audio" } }]);
+    });
+
+    it("does not use the tail of an earlier question as the resumed question", () => {
+      const h = harness();
+      h.router.onVoiceStandby(true);
+      h.nowMs += 3_000;
+      h.router.onVoiceStandby(false);
+      h.router.onOutputTranscript(outputDelta("Are you", 3_100, 3_200));
+      const decisions: PermissionDecision[] = [];
+      h.router.onAgentEvent(permissionEvent("p-after-wake", decisions));
+      h.router.onInputTranscript(inputDelta("Yes", 3_250, 3_350));
+      h.router.onOutputTranscript(outputDelta(" there? ", 3_400, 3_600));
+      h.router.onOutputTranscript(outputDelta("Approving maple. ", 3_700, 4_000));
+      for (const timer of h.timers.filter((item) => item.ms === UNHEARD_TRIGGER_GRACE_MS && !item.cancelled)) timer.fn();
+      expect(decisions).toEqual([]);
+    });
+
+    it.each([true, false])("ends the wake guard only for a distinct spoken turn (has audio: %s)", (hasAudio) => {
+      const h = harness();
+      h.router.onVoiceStandby(true);
+      h.nowMs += 3_000;
+      h.router.onVoiceStandby(false);
+      h.router.onInputTranscript(inputDelta("Hello", 2_900, 3_200));
+      h.router.onOutputTranscript(outputDelta("Hi there. ", 3_300, 3_700));
+      h.router.onInputTranscript(inputDelta("Run the tests", 4_500, hasAudio ? 4_800 : 4_500));
+      h.nowMs += 2_000;
+      const decisions: PermissionDecision[] = [];
+      h.router.onAgentEvent(permissionEvent("p-next-exchange", decisions));
+      h.router.onInputTranscript(inputDelta("Yes, go ahead", 6_500, 7_000));
+      h.router.onOutputTranscript(outputDelta("Approving maple. ", 7_100, 7_500));
+      expect(decisions).toEqual(hasAudio ? [{ behavior: "allow" }] : []);
     });
 
     it("holds an acknowledged reply across pause despite the previous sentence's tail", () => {

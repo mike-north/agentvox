@@ -23,7 +23,8 @@
  *    the call began. The model's words alone are never enough, since text that reached the model
  *    (a `say`, a tool name, a command) could have prompted them. Whether the user spoke is read
  *    only from the fact that a fragment of their speech was transcribed, never from what it says.
- *    Standby releases pending decisions to the terminal.
+ *    Standby releases pending decisions to the terminal. In the first exchange after wake, only
+ *    a user turn starting after the model's question on the shared audio clock can back a verdict.
  *  - Text Claude asks the voice model to speak, and the excerpt of a turn that ended without a
  *    `say`, never contains a trigger phrase or the pending codeword, and while a permission
  *    waits for the user's answer Claude's replies are held, not spoken; they play in order once
@@ -337,6 +338,9 @@ interface UnheardTrigger {
   readonly permissionId: string | null;
   /** Absolute end of the model's audio when the phrase was recognised. */
   readonly phraseEndMs: number;
+  /** The wake check waits the full grace so earlier fragments can revise the turn onset. */
+  /** Wake verdicts wait out the grace so reordered fragments can supply an earlier onset. */
+  readonly checkAtGraceEnd?: true;
   /** Speech that began before this (absolute ms) answers nothing the phrase could answer. */
   readonly floorMs: number;
   readonly cancel: () => void;
@@ -378,6 +382,9 @@ interface PendingPermission {
    * gap between the bridge's clock and the voice session's timeline.
    */
   readonly speechFloorMs: number;
+  /** For the first exchange after wake, the output already in progress when the question was sent. */
+  readonly outputBeforeQuestionMs: number | null;
+  questionAudioStartMs: number | null;
   readonly toolName: string;
   readonly description: string;
   readonly delegationId: string | null;
@@ -458,9 +465,6 @@ export const UNHEARD_TRIGGER_GRACE_MS = 1_500;
 
 /** Only a recent append can plausibly have reached the server at the standby boundary. */
 const APPEND_PAUSE_RACE_MS = 2_000;
-/** Maximum wait for evidence that the user finished the speech that woke inference. */
-const WAKE_PERMISSION_WAIT_MS = 10_000;
-const WAKE_PERMISSION_FALLTHROUGH = "GPT-Live did not confirm the end of the wake utterance";
 
 /**
  * How many of Claude's recent `say` texts are remembered, so the voice model re-speaking one is
@@ -774,8 +778,9 @@ export class DelegationRouter {
   #recapSent = false;
   /** Whether the current call has reported standby without a subsequent wake. */
   #voicePaused = false;
-  /** The wake deferral deadline. A resumed session stays guarded without a turn-end signal. */
-  #wakePermissionDeadline: number | null = null;
+  /** The first exchange after wake, bounded by the model's output on the session audio clock. */
+  #wakeExchange: { readonly previousOutputEndMs: number; firstOutputStartMs: number | null } | null = null;
+  #voiceResumed = false;
   readonly #commentaryAtPause = new Map<string, {
     readonly sentAt: number;
     acceptedAt?: number;
@@ -986,6 +991,18 @@ export class DelegationRouter {
     const startMs = this.#assembler.absoluteMs(delta.start_ms);
     this.#replies.userSpoke(delta.delta, startMs);
     this.#callSpeech.push(startMs);
+    const wake = this.#wakeExchange;
+    if (wake?.firstOutputStartMs != null && startMs > wake.firstOutputStartMs) {
+      const boundary = wake.firstOutputStartMs;
+      const turns = this.#assembler.turns();
+      // A distinct user turn after the model's response ends the first exchange. A continuation
+      // that extends across its onset still belongs to the wake turn.
+      if (turns.some((turn) => turn.startMs >= wake.previousOutputEndMs && turn.startMs < boundary && turn.endMs > turn.startMs)
+        && turns.some((turn) => turn.startMs > this.#lastOutputEndMs && turn.endMs > turn.startMs
+          && turn.startMs <= startMs && turn.endMs >= startMs)) {
+        this.#wakeExchange = null;
+      }
+    }
     this.#settleUnheard(startMs);
   }
 
@@ -1006,6 +1023,12 @@ export class DelegationRouter {
     // phrase ended there, not at the end of this fragment's later words.
     const heldEndMs = this.#splitter.peekTerminated() === null ? null : this.#lastOutputEndMs;
     const fragmentStartMs = this.#assembler.absoluteMs(delta.start_ms);
+    const wake = this.#wakeExchange;
+    if (wake !== null && Number.isFinite(fragmentStartMs) && Number.isFinite(delta.end_ms)
+      && delta.end_ms > delta.start_ms && SPOKEN_CHARS.test(delta.delta)
+      && fragmentStartMs > wake.previousOutputEndMs) {
+      wake.firstOutputStartMs = Math.min(wake.firstOutputStartMs ?? fragmentStartMs, fragmentStartMs);
+    }
     // The first sentence this fragment completes began where the held words did (or here);
     // any later one began within this fragment.
     const firstStartMs = this.#sentenceStartMs ?? fragmentStartMs;
@@ -1383,7 +1406,8 @@ export class DelegationRouter {
     this.#dropUnheard("call-ended");
     // Tier B on gpt-live-1.1 observed a speech-wake call answer its greeting before any session.resumed.
     this.#voicePaused = false;
-    this.#wakePermissionDeadline = null;
+    this.#wakeExchange = null;
+    this.#voiceResumed = false;
     this.#replies.setVoicePaused(false);
     this.#recapActive = true;
     this.#recapSent = false;
@@ -1395,14 +1419,15 @@ export class DelegationRouter {
 
   /** Tracks standby so replies sent during it get a heard window when speech wakes the call. */
   onVoiceStandby(paused: boolean): void {
-    if (this.#isClosed() || (paused ? this.#voicePaused : this.#wakePermissionDeadline !== null)) return;
+    if (this.#isClosed() || (paused ? this.#voicePaused : this.#voiceResumed)) return;
     this.#voicePaused = paused;
     this.#replies.setVoicePaused(paused);
     if (!paused) {
-      // GPT-Live input deltas have no turn boundary or completion marker. Treating a quiet
-      // interval as completion would let an arbitrarily late wake fragment back a new verdict.
-      // @see https://developers.openai.com/api/docs/guides/live-conversations
-      this.#wakePermissionDeadline = this.#now() + WAKE_PERMISSION_WAIT_MS;
+      this.#voiceResumed = true;
+      this.#wakeExchange = {
+        previousOutputEndMs: Math.max(this.#lastOutputEndMs, this.#assembler.absoluteMs(0)),
+        firstOutputStartMs: null,
+      };
       // If an unspoken loss warning crossed standby and a replacement mic wakes the model
       // before its recovery report reaches us, inference may speak the warning before this
       // correction reaches GPT-Live. Recovery reports received in standby correct it sooner.
@@ -1415,7 +1440,8 @@ export class DelegationRouter {
       this.#releasePermissionForStandby("the call resumed before a voice decision");
       return;
     }
-    this.#wakePermissionDeadline = null;
+    this.#wakeExchange = null;
+    this.#voiceResumed = false;
     if (this.#microphoneWarningUnspoken) {
       this.#microphoneCorrectionPending = true;
       this.#correctMicrophoneWarning();
@@ -1597,7 +1623,8 @@ export class DelegationRouter {
     this.#microphoneWarningUnspoken = false;
     this.#microphoneCorrectionPending = false;
     this.#voicePaused = false;
-    this.#wakePermissionDeadline = null;
+    this.#wakeExchange = null;
+    this.#voiceResumed = false;
     this.#commentaryAtPause.clear();
     this.#endedByDrop = end.dropped ? [] : null;
     try {
@@ -2713,19 +2740,17 @@ export class DelegationRouter {
     }
     const delegationId = this.requestInScope();
     // A reply being spoken finishes first: the model drops it to ask a question sent mid-speech.
-    const wakeWaitMs = this.#wakePermissionDeadline === null ? null : Math.max(0, this.#wakePermissionDeadline - this.#now());
-    const waitToAsk = !this.#voicePaused && (wakeWaitMs !== null ? wakeWaitMs > 0 : this.#speakingReply());
-    const wakeTimedOut = wakeWaitMs === 0;
-    if (!waitToAsk && (wakeTimedOut || !this.#announcePermission(event.id, event.description, delegationId))) {
+    const waitToAsk = !this.#voicePaused && this.#speakingReply();
+    if (!waitToAsk && !this.#announcePermission(event.id, event.description, delegationId)) {
       const paused = this.#voicePaused;
       // Without an audible question, leave the decision with the terminal dialog.
       this.#answerPermission(event.id, { behavior: "passthrough" });
       this.#emit({
         level: "info",
         kind: "permission.fell-through",
-        msg: wakeTimedOut ? WAKE_PERMISSION_FALLTHROUGH : paused ? "voice in standby; falling through to terminal" : "no voice session; falling through to terminal",
+        msg: paused ? "voice in standby; falling through to terminal" : "no voice session; falling through to terminal",
         ids: { permission: event.id, ...this.#requestIds(delegationId) },
-        data: { reason: wakeTimedOut ? "wake-transcript-unconfirmed" : paused ? "voice-standby" : "no-voice" },
+        data: { reason: paused ? "voice-standby" : "no-voice" },
       });
       return;
     }
@@ -2758,6 +2783,8 @@ export class DelegationRouter {
       asked: !waitToAsk,
       speechMark: this.#callSpeech.length,
       speechFloorMs: this.#now() - UNHEARD_TRIGGER_GRACE_MS,
+      outputBeforeQuestionMs: this.#wakeExchange === null ? null : this.#lastOutputEndMs,
+      questionAudioStartMs: null,
       delegationId,
       cancelTimer: () => {
         cancelTimer();
@@ -2774,7 +2801,7 @@ export class DelegationRouter {
       data: { tool: event.toolName, holdMs },
     });
     if (waitToAsk) {
-      this.#waitToAsk(event.id, delegationId, wakeWaitMs);
+      this.#waitToAsk(event.id, delegationId);
       return;
     }
     // Sent at once, the question still cuts into a reply the model began and paused in; that reply
@@ -2851,19 +2878,14 @@ export class DelegationRouter {
   /**
    * Holds the pending permission's question until the reply being spoken is over: no reply is left
    * to be heard and the model has gone quiet, or it has paused for the reply pause, or the cap ran
-   * out. During wake deferral only the cap runs, returning the permission to the terminal when
-   * GPT-Live cannot confirm that wake speech ended. The terminal dialog shows meanwhile.
+   * out. The terminal dialog shows meanwhile.
    */
-  #waitToAsk(permissionId: string, delegationId: string | null, wakeWaitMs: number | null): void {
-    const maxWaitMs = wakeWaitMs ?? this.#deps.permissionQuestionWaitMs ?? DEFAULT_PERMISSION_QUESTION_WAIT_MS;
+  #waitToAsk(permissionId: string, delegationId: string | null): void {
+    const maxWaitMs = this.#deps.permissionQuestionWaitMs ?? DEFAULT_PERMISSION_QUESTION_WAIT_MS;
     this.#questionWait = {
       since: this.#now(),
       cancelCap: this.#setTimer(() => {
-        if (wakeWaitMs === null) {
-          this.#askAfterWait(true);
-        } else {
-          this.#releasePermissionForStandby(WAKE_PERMISSION_FALLTHROUGH);
-        }
+        this.#askAfterWait(true);
       }, maxWaitMs),
       cancelPause: () => undefined,
     };
@@ -2871,9 +2893,7 @@ export class DelegationRouter {
     this.#emit({
       level: "info",
       kind: "permission.question-deferred",
-      msg: wakeWaitMs === null
-        ? `the voice model is speaking a reply; the question waits for it to finish (at most ${String(maxWaitMs)} ms)`
-        : `the permission question waits for confirmation that wake speech ended (at most ${String(maxWaitMs)} ms)`,
+      msg: `the voice model is speaking a reply; the question waits for it to finish (at most ${String(maxWaitMs)} ms)`,
       ids: { permission: permissionId, ...this.#requestIds(delegationId) },
       data: { maxWaitMs },
     });
@@ -2885,7 +2905,7 @@ export class DelegationRouter {
    */
   #armQuestionPause(): void {
     const wait = this.#questionWait;
-    if (wait === null || this.#wakePermissionDeadline !== null) return;
+    if (wait === null) return;
     wait.cancelPause();
     const pauseMs =
       this.#replies.pending().length === 0
@@ -2929,6 +2949,8 @@ export class DelegationRouter {
       asked: true,
       speechMark: this.#callSpeech.length,
       speechFloorMs: this.#now() - UNHEARD_TRIGGER_GRACE_MS,
+      outputBeforeQuestionMs: pending.outputBeforeQuestionMs === null && this.#wakeExchange === null ? null : this.#lastOutputEndMs,
+      questionAudioStartMs: null,
     };
     this.#pending = asked;
     // The question cuts into the reply it waited for, if the model was still telling it; that
@@ -3070,13 +3092,28 @@ export class DelegationRouter {
       sentence,
       this.#pending ? { codeword: this.#pending.codeword } : null,
     );
-    if (trigger === null) return;
-    if ((trigger.kind === "approve" || trigger.kind === "deny") && this.#pending?.asked !== true) return;
+    const pending = this.#pending;
+    if (trigger === null) {
+      if (pending?.asked === true && pending.outputBeforeQuestionMs !== null
+        && pending.questionAudioStartMs === null && Number.isFinite(span.startMs)
+        && Number.isFinite(phraseEndMs) && phraseEndMs > span.startMs
+        && span.startMs >= pending.outputBeforeQuestionMs && SPOKEN_CHARS.test(sentence) && /\?["'”’)]*$/u.test(sentence)) {
+        pending.questionAudioStartMs = span.startMs;
+      }
+      return;
+    }
+    const permissionId = trigger.kind === "approve" || trigger.kind === "deny" ? pending?.requestId ?? null : null;
+    if (permissionId !== null && pending?.asked !== true) return;
     const anchor = this.#speechAnchor();
-    const permissionId = trigger.kind === "approve" || trigger.kind === "deny" ? (this.#pending?.requestId ?? null) : null;
+    const guardWake = permissionId !== null && pending?.outputBeforeQuestionMs != null;
+    if (guardWake && (pending.questionAudioStartMs === null || !Number.isFinite(span.startMs)
+      || !Number.isFinite(phraseEndMs) || pending.questionAudioStartMs >= span.startMs)) {
+      this.#triggerIgnored(trigger, permissionId, "no-question-audio");
+      return;
+    }
     // The first fragment since the anchor decides, as it does for a transcript that lands late:
     // speech that began before the phrase ended answers it, speech that began after does not.
-    const firstHeard = this.#callSpeech.slice(anchor.mark).find((startMs) => startMs >= anchor.floorMs);
+    const firstHeard = guardWake ? undefined : this.#callSpeech.slice(anchor.mark).find((startMs) => startMs >= anchor.floorMs);
     if (firstHeard !== undefined) {
       if (firstHeard < phraseEndMs) this.#act(trigger);
       else this.#triggerIgnored(trigger, permissionId, "spoke-after");
@@ -3089,8 +3126,26 @@ export class DelegationRouter {
       permissionId,
       phraseEndMs,
       floorMs: anchor.floorMs,
+      ...(guardWake ? { checkAtGraceEnd: true } : {}),
       cancel: this.#setTimer(() => {
         this.#unheard = this.#unheard.filter((e) => e !== entry);
+        if (guardWake) {
+          // Give delayed onset fragments the same grace as other delayed input. Judge the
+          // audio-ordered onset only once the grace ends, even if a continuation arrived first.
+          if (!this.#stillAnswers(entry)) {
+            this.#triggerIgnored(trigger, permissionId, "settled");
+            return;
+          }
+          const turns = this.#assembler.turns();
+          const boundary = pending.questionAudioStartMs ?? Number.POSITIVE_INFINITY;
+          const speech = this.#callSpeech.slice(anchor.mark).find((startMs) => startMs > boundary
+            && turns.some((turn) => turn.startMs > boundary && turn.startMs <= startMs && turn.endMs >= startMs));
+          if (speech !== undefined) {
+            if (speech < phraseEndMs) this.#act(trigger);
+            else this.#triggerIgnored(trigger, permissionId, "spoke-after");
+            return;
+          }
+        }
         this.#triggerIgnored(trigger, permissionId, "no-speech");
       }, UNHEARD_TRIGGER_GRACE_MS),
     };
@@ -3098,7 +3153,9 @@ export class DelegationRouter {
     this.#emit({
       level: "info",
       kind: "voice.trigger-unheard",
-      msg: `voice model spoke the ${trigger.kind} trigger with no user speech since it was last steerable; waiting ${String(UNHEARD_TRIGGER_GRACE_MS)} ms for a transcript`,
+      msg: guardWake
+        ? `waiting ${String(UNHEARD_TRIGGER_GRACE_MS)} ms for any earlier fragments before judging the ${trigger.kind} trigger after wake`
+        : `voice model spoke the ${trigger.kind} trigger with no user speech since it was last steerable; waiting ${String(UNHEARD_TRIGGER_GRACE_MS)} ms for a transcript`,
       ids: this.#triggerIds(permissionId),
       data: { trigger: trigger.kind },
     });
@@ -3125,7 +3182,7 @@ export class DelegationRouter {
   #settleUnheard(speechStartMs: number): void {
     const waiting: UnheardTrigger[] = [];
     for (const entry of this.#unheard) {
-      if (speechStartMs < entry.floorMs) {
+      if (entry.checkAtGraceEnd === true || speechStartMs < entry.floorMs) {
         waiting.push(entry);
         continue;
       }
@@ -3159,6 +3216,7 @@ export class DelegationRouter {
 
   #triggerIgnored(trigger: Trigger, permissionId: string | null, why: TriggerIgnoredWhy): void {
     const reason = {
+      "no-question-audio": "the question audio could not be placed before the verdict",
       "no-speech": "no user speech was transcribed",
       "spoke-after": "the user's next speech began after it",
       settled: "its permission was settled meanwhile",
