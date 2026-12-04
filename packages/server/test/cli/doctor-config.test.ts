@@ -4,7 +4,7 @@
  * inspector, so the lines are tested through it. The warning names the file and the setting names,
  * never a value.
  */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -99,7 +99,9 @@ describe("doctor configuration lines", () => {
   });
 
   it("warns when the user's file is readable by others", async () => {
-    writeFileSync(join(home, ".agentvox", ".env"), "OPENAI_API_KEY=sk-fake\n", { mode: 0o644 });
+    const file = join(home, ".agentvox", ".env");
+    writeFileSync(file, "OPENAI_API_KEY=sk-fake\n");
+    chmodSync(file, 0o644);
     expect(await report()).toContain(
       "Note: ~/.agentvox/.env can be read by other users; the bridge narrows it to your account when it starts",
     );

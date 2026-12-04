@@ -360,9 +360,10 @@ function requestDeliveryFor(f: CallFacts): CallView["requestDelivery"] {
   const state = f.bridge?.stream === "open" ? f.bridge.state : null;
   if (state === null) return null;
   const { requests, lastEnded, movedFrom } = state.agent;
+  const shell = state.session?.agent === "shell";
   const oldest = requests[0];
   if (oldest === undefined) {
-    if (lastEnded?.delivery === "undelivered") return { tone: "problem", text: "Claude did not receive the last request" };
+    if (lastEnded?.delivery === "undelivered") return { tone: "problem", text: shell ? "The last shell request was dropped" : "Claude did not receive the last request" };
     if (lastEnded?.delivery === "unfinished") return { tone: "problem", text: "The last request may not have finished" };
     if (movedFrom?.status === "withdrawn") return { tone: "problem", text: `Claude did not receive the last request in ${movedFrom.label}` };
     // Nothing went wrong: the request waits in the session the call moved from.
@@ -375,11 +376,12 @@ function requestDeliveryFor(f: CallFacts): CallView["requestDelivery"] {
   const more = later > 0 ? ` · ${String(later)} more queued` : "";
   switch (oldest.delivery) {
     case "queued":
-      return { tone: "pending", text: `Sending your request to Claude${more}` };
+      return { tone: "pending", text: shell ? `Queueing your shell request${more}` : `Sending your request to Claude${more}` };
     case "delivered":
-      return { tone: "pending", text: `Waiting for Claude to receive your request${more}` };
+      return { tone: "pending", text: shell ? `Waiting to hand off your shell request${more}` : `Waiting for Claude to receive your request${more}` };
     case "taken-up":
-      return { tone: "working", text: `Claude is working${more}` };
+      return shell ? { tone: "pending", text: `Waiting for the shell reply${more}` }
+        : { tone: "working", text: `Claude is working${more}` };
     default:
       // `answered`, `undelivered` and `unfinished` are terminal and never listed in `requests`.
       return null;

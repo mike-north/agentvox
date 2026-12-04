@@ -8,6 +8,7 @@
  */
 import { bridgeEnvelopeSchema, commandResultSchemas } from "@agtvox/contracts";
 import { afterEach, expect, it, vi } from "vitest";
+import type { EmitInput, EventKind } from "../../src/observability/events.js";
 import { NoAnswerError, PhoneStartFailedError } from "../../src/web/mailbox-transport.js";
 import { HANG_UP_PHRASE } from "../../src/openai/trigger-phrases.js";
 import { openMailboxState } from "../../src/mailbox/call-objects.js";
@@ -38,6 +39,7 @@ interface OfferOptions {
   readonly resolving?: ReturnType<typeof gate>;
   readonly choice?: "session.bind" | "call.place" | "remoteLink.mintForSession";
   readonly laptop?: boolean;
+  readonly replaceLaptop?: boolean;
   readonly laptopGate?: ReturnType<typeof gate>;
   readonly phoneSidebandConnecting?: boolean;
   /** Holds voice creation after signing, when the accepted call is still starting. */
@@ -53,6 +55,7 @@ async function heldOffer(options: OfferOptions = {}) {
   const fake = fakeStore();
   const signing = gate();
   const failed = gate();
+  const events: EmitInput<EventKind>[] = [];
   let voiceCreates = 0;
   const moves: string[] = [];
   let heldStatus: string | null = null;
@@ -94,6 +97,7 @@ async function heldOffer(options: OfferOptions = {}) {
       return { session: { id: `live_${String(create)}` }, transport: { type: "webrtc", sdp: FAKE_SDP_ANSWER } };
     },
     emit: (event) => {
+      events.push(event);
       if (event.kind === "mailbox.answer-failed") failed.enter();
       if (event.kind === "call.moved-to-phone") moves.push(event.kind);
     },
@@ -162,13 +166,19 @@ async function heldOffer(options: OfferOptions = {}) {
   const minted = await send("remoteLink.mint");
   if (minted.type !== "ack") throw new Error("test invitation unavailable");
   const phone = await openOnPhone(fake, commandResultSchemas["remoteLink.mint"].parse(minted.result).link);
+  if (options.replaceLaptop === true) {
+    releaseLaptopClose = holdClose();
+    laptop = server.createVoiceSession({ sdpOffer: "v=0 replacement laptop", clientId: "replacement-laptop", userName: null });
+    void laptop.catch(() => undefined);
+    await vi.waitFor(() => { expect(events.some((event) => event.kind === "call.replaced")).toBe(true); });
+  }
   const exchange = phone.exchange("v=0 synthetic phone", "synthetic-phone");
   pending.exchange = exchange;
   pending.expire = phone.elapseAnswerWait;
   void exchange.catch(() => undefined);
   await signing.entered;
   return { server, fake, phone, exchange, send, signing, failed, laterChoice, voiceCreates: () => voiceCreates, dropCall,
-    laptop, moves, sidebandCount, openSideband, disconnectSideband, voiceEvent,
+    laptop, moves, events, releaseLaptopClose, sidebandCount, openSideband, disconnectSideband, voiceEvent,
     holdLaptopClose: () => {
       releaseLaptopClose = holdClose();
       return releaseLaptopClose;
@@ -207,9 +217,29 @@ it.each(["signing", "voice"] as const)("a failed %s preparation releases its res
   const h = await heldOffer({ failure });
   h.signing.release();
   await h.failed.entered;
+  const starts = h.events.filter((event) => event.kind === "voice.start-failed");
+  expect(starts).toHaveLength(failure === "voice" ? 1 : 0);
+  if (failure === "voice") {
+    const answers = h.events.filter((event) => event.kind === "mailbox.answer-failed");
+    expect(answers).toHaveLength(1);
+    const mailbox = answers[0]?.ids?.mailbox;
+    expect(mailbox).toEqual(expect.any(String));
+    expect(starts[0]?.ids?.mailbox).toBe(mailbox);
+  }
   await vi.waitFor(() => { expect(h.server.stateStore.state.call.phase).toBe("idle"); });
   expect(await h.send("call.place", { sessionId: "later-session" })).toMatchObject({ type: "ack", result: { outcome: "placing" } });
   expect(h.server.boundSession?.sessionId).toBe("later-session");
+});
+
+it("a phone hung up during OpenAI creation records no voice failure after a late rejection", async () => {
+  const voiceGate = gate();
+  const h = await heldOffer({ failure: "voice", voiceGate });
+  h.signing.release();
+  await voiceGate.entered;
+  expect(await h.send("call.hangUp")).toMatchObject({ type: "ack" });
+  voiceGate.release();
+  await h.failed.entered;
+  expect(h.events.filter((event) => event.kind === "voice.start-failed")).toHaveLength(0);
 });
 
 it("bug: hang-up releases preparation, and late signing cannot resurrect the phone on a later session", async () => {
@@ -230,7 +260,7 @@ it("bug: stopping the mailbox releases preparation and discards late signing", a
   await h.server.close();
   expect(h.server.stateStore.state.call.phase).toBe("idle");
   h.signing.release();
-  await h.failed.entered;
+  await expect(h.exchange).rejects.toThrow(/stopping/i);
   expect(h.voiceCreates()).toBe(0);
   expect(h.phone.call()).toBeNull();
   expect(h.server.stateStore.state.call.phase).toBe("idle");
@@ -286,6 +316,17 @@ it("a failed phone voice start leaves the laptop call live and muted", async () 
   expect(h.server.stateStore.state.muted).toBe(true);
   expect(await h.server.endVoice("laptop-page")).toBe(true);
   await expect(h.exchange).rejects.toBeInstanceOf(PhoneStartFailedError);
+});
+
+it("bug: the accepted-offer deadline leaves the phone waiting when channel signing stalls", async () => {
+  const deadline = new AbortController();
+  vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
+  const h = await heldOffer({ laptop: true });
+  deadline.abort();
+  await expect(h.exchange).rejects.toBeInstanceOf(PhoneStartFailedError);
+  expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "laptop" });
+  expect(h.voiceCreates()).toBe(1);
+  expect(h.moves).toEqual([]);
 });
 
 it("returns a failed-start refusal when the phone create deadline expires", async () => {
@@ -410,6 +451,17 @@ it("refuses a phone whose sideband closes while the laptop's handover is finishi
   expect(h.moves).toEqual([]);
   expect(reportedPhone).not.toHaveBeenCalled();
   expect(h.server.stateStore.state.call.phase).toBe("idle");
+});
+
+it("bug: an offer accepted for an ending laptop takes over its replacement", async () => {
+  const h = await heldOffer({ laptop: true, replaceLaptop: true });
+  h.signing.release();
+  h.releaseLaptopClose?.();
+  await h.laptop;
+  await expect(h.exchange).rejects.toBeInstanceOf(PhoneStartFailedError);
+  expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "laptop" });
+  expect(h.voiceCreates()).toBe(2);
+  expect(h.moves).toEqual([]);
 });
 
 it("a later local start keeps setup order and remains the final call after phone preparation", async () => {

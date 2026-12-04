@@ -4,7 +4,7 @@
  * answer with an outcome; `bin/vox` repeats its character limit and wording, pinned here by the
  * `vox` UAT, and leaves the token-estimate refusal (`say-tokens.ts`) to the route.
  * So the surfaces can never disagree about what a valid call looks like or what Claude is told
- * about it. The agent's other capability, `doctor`, takes no input; its schema lives here too.
+ * about it. `listen` and `doctor` also have shared input schemas here.
  */
 import { z } from "zod";
 import { containsReplyToken, SAY_HOLDS_REPLY_TOKEN_MESSAGE } from "./reply-token.js";
@@ -45,8 +45,16 @@ function codePointLength(text: string): number {
  */
 export const REPLY_TOKEN_FIELD_MAX_CHARS = 64;
 
+/** UUID versions and variant accepted for a shell identity by both Node and Bash. */
+export const shellSessionIdSchema = z.uuid().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+
+/** Default wait leaves time for transport and receipt within the common MCP deadline. */
+export const DEFAULT_LISTEN_TIMEOUT = 45;
+
 /** Fields of a `say` call. Spoken text only: up to six sentences, fewer when fewer will do. */
 export const sayShape = {
+  session: shellSessionIdSchema.optional().describe("The shell session ID, or VOX_SESSION."),
+  requestId: z.string().min(1).optional().describe("For shell replies, the request ID returned by listen."),
   text: z
     .string()
     .trim()
@@ -71,26 +79,50 @@ export const sayShape = {
   /**
    * The live call's reply token, from the latest Agent Vox message in the conversation. Optional
    * here so a newer client still works against an older bridge, whose messages carry none; the
-   * bridge refuses a say without the live call's token.
+   * bridge requires the live call's token for Claude replies. Shell replies use the shell
+   * session and request IDs.
    */
   replyToken: z
     .string()
     .max(REPLY_TOKEN_FIELD_MAX_CHARS)
     .optional()
-    .describe("The reply token from the latest Agent Vox message in this conversation (it starts with vrt_)."),
+    .describe("For Claude replies, the reply token from the latest Agent Vox message in this conversation (it starts with vrt_). Shell replies use session and requestId."),
 };
 
 /** Complete `say` input as advertised to Claude. */
 export const sayInputSchema = z.object(sayShape);
 
+/** A bounded waiting claim for the next spoken request in a shell session. */
+export const listenInputSchema = z.strictObject({
+  session: shellSessionIdSchema.optional(),
+  claimId: z.uuidv4().optional(),
+  timeout: z.number().int().min(0).max(600).default(DEFAULT_LISTEN_TIMEOUT),
+});
+
+/** Response shared by the CLI and MCP listener, preserving each speaker's words. */
+export const listenResultSchema = z.discriminatedUnion("outcome", [
+  z.object({ outcome: z.literal("request"), deliveryId: z.uuidv4(), expiresAt: z.number().int(), request: z.object({
+    id: z.string(),
+    exchange: z.array(z.object({ speaker: z.enum(["user", "voice"]), text: z.string() })),
+  }) }),
+  z.object({ outcome: z.literal("timeout") }),
+  z.object({ outcome: z.literal("wrong-session") }),
+  z.object({ outcome: z.literal("already-listening") }),
+  z.object({ outcome: z.literal("cancelled") }),
+  z.object({ outcome: z.literal("delivery-expired") }),
+  z.object({ outcome: z.literal("bridge-unavailable") }),
+]);
+
 /**
  * What the bridge did with a `say` call it accepted. `sent`: the text went to the voice agent
  * through a currently open transport; this is a handoff, not confirmation of audio playout.
  * `no-live-call`: no live voice session accepted the text, so the reply belongs in the terminal.
+ * `reply-unavailable`: the shell request's call could not take the reply yet. The request stays
+ * pending and the agent can retry the same saved reply.
  * `not-bound-session`: the caller is a Claude Code session
  * other than the one the bridge is bound to, so nothing was spoken; the bridge serves one
  * session's voice, and the tool is available in every session where the MCP server is
- * registered.
+ * registered. `wrong-request`: the shell request ID has no matching claimed turn or completed reply.
  * `held-for-permission`: a permission question is waiting for the user's spoken answer, and a
  * reply beside it could steer that answer, so the text waits and plays once the question is
  * settled; if the call ends or the bridge is re-bound first, it is dropped unspoken, except that a
@@ -108,7 +140,9 @@ export const sayInputSchema = z.object(sayShape);
 export const SAY_OUTCOMES = [
   "sent",
   "not-bound-session",
+  "wrong-request",
   "no-live-call",
+  "reply-unavailable",
   "held-for-permission",
   "hold-full",
   "contains-trigger-phrase",
@@ -127,8 +161,10 @@ export const sayResultSchema = z.object({ ok: z.literal(true), outcome: z.enum(S
 export const SAY_RESULT_TEXT: Readonly<Record<SayOutcome, string>> = {
   sent: "Sent to the voice agent.",
   "no-live-call": "Not spoken: no live call could accept this reply; nobody heard it. Put your reply in the terminal.",
+  "reply-unavailable": "Not spoken yet: the call could not accept this reply. Keep it pending and retry the same request ID and saved reply.",
   "not-bound-session":
-    "Not spoken: Agent Vox is bound to another Claude Code session; carry on in the terminal.",
+    "Not spoken: Agent Vox is bound to another session; carry on in the terminal.",
+  "wrong-request": "Not spoken: give the request ID from listen for the current shell turn.",
   "held-for-permission":
     "Held: a permission question is waiting for the user's spoken answer. This reply plays once it is answered or passes to the terminal, within about a minute. If the call drops first, it may be offered on the user's next call; if the call ends any other way, nobody hears it. Do not send it again.",
   "hold-full":
@@ -146,6 +182,13 @@ export const SAY_RESULT_TEXT: Readonly<Record<SayOutcome, string>> = {
 export const sayTokenRefusalSchema = z.strictObject({
   ok: z.literal(false),
   outcome: z.literal("reply-token-refused"),
+  error: z.string(),
+});
+
+/** The bridge's 503 answer when a shell reply remains retryable. */
+export const sayReplyUnavailableSchema = z.strictObject({
+  ok: z.literal(false),
+  outcome: z.literal("reply-unavailable"),
   error: z.string(),
 });
 

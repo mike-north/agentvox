@@ -1,0 +1,151 @@
+/**
+ * Exercises shell request ownership and FIFO delivery at the agent adapter seam. The intended
+ * behavior is specified in the shell session design, independent of HTTP or CLI transport.
+ *
+ * @see ../../../../docs/superpowers/specs/2026-12-02-shell-agent-sessions.md
+ */
+import { describe, expect, it, vi } from "vitest";
+import { ShellAgentAdapter } from "../../src/shell/adapter.js";
+
+describe("ShellAgentAdapter", () => {
+  function validate(adapter: ShellAgentAdapter, result: Awaited<ReturnType<ShellAgentAdapter["listen"]>>, id: string): void {
+    expect(result).toMatchObject({ outcome: "request", request: request(id) });
+    if (result.outcome !== "request") throw new Error("missing reservation");
+    expect(adapter.validateDelivery(result.deliveryId)).toBe(true);
+    expect(adapter.beginOutput(result.deliveryId)).toBe(true);
+    adapter.confirmOutput(result.deliveryId);
+  }
+
+  const request = (id: string) => ({ id, exchange: [{ speaker: "user" as const, text: id }] });
+
+  it("claims the oldest request once and reports a turn", async () => {
+    const adapter = new ShellAgentAdapter("session-a");
+    const events: string[] = [];
+    adapter.events.subscribe((event) => events.push(event.kind));
+    await adapter.post(request("first"));
+    await adapter.post(request("second"));
+    expect(adapter.queuedCount).toBe(2);
+    validate(adapter, await adapter.listen("session-a", 10), "first");
+    expect(adapter.queuedCount).toBe(1);
+    expect(await adapter.listen("session-a", 10)).toEqual({ outcome: "already-listening" });
+    adapter.reply("first", () => "sent");
+    validate(adapter, await adapter.listen("session-a", 10), "second");
+    expect(events).toContain("request.taken-up");
+    adapter.close();
+  });
+
+  it("waits without consuming a request on timeout or a wrong session", async () => {
+    const adapter = new ShellAgentAdapter("session-a");
+    expect(adapter.readyForRequest).toBe(false);
+    expect(await adapter.listen("session-b", 10)).toEqual({ outcome: "wrong-session" });
+    const waiting = adapter.listen("session-a", 100);
+    expect(adapter.waiting).toBe(true);
+    expect(adapter.readyForRequest).toBe(true);
+    await adapter.post(request("first"));
+    validate(adapter, await waiting, "first");
+    expect(adapter.readyForRequest).toBe(false);
+    adapter.reply("first", () => "sent");
+    expect(await adapter.listen("session-a", 1)).toEqual({ outcome: "timeout" });
+    expect(adapter.waiting).toBe(false);
+    expect(adapter.readyForRequest).toBe(false);
+    adapter.close();
+  });
+
+  it("closes the listener and refuses stale sessions", async () => {
+    const adapter = new ShellAgentAdapter("session-a");
+    const waiting = adapter.listen("session-a", 100);
+    adapter.close();
+    expect(await waiting).toEqual({ outcome: "wrong-session" });
+    expect(await adapter.listen("session-a", 1)).toEqual({ outcome: "wrong-session" });
+    await expect(adapter.post(request("late"))).rejects.toThrow("ended");
+  });
+
+  it("leaves a later request queued after the listener disconnects", async () => {
+    const adapter = new ShellAgentAdapter("session-a");
+    const controller = new AbortController();
+    const waiting = adapter.listen("session-a", 100, controller.signal);
+    controller.abort();
+    expect(await waiting).toEqual({ outcome: "cancelled" });
+    await adapter.post(request("after-disconnect"));
+    expect(adapter.queuedCount).toBe(1);
+    validate(adapter, await adapter.listen("session-a", 0), "after-disconnect");
+    adapter.close();
+  });
+
+  it("bug: an empty zero-second poll can consume a later arrival", async () => {
+    const adapter = new ShellAgentAdapter("session-a");
+    const poll = adapter.listen("session-a", 0);
+    expect(adapter.waiting).toBe(false);
+    await adapter.post(request("later"));
+    expect(await poll).toEqual({ outcome: "timeout" });
+    validate(adapter, await adapter.listen("session-a", 0), "later");
+    adapter.close();
+  });
+
+  it("bug: a recovering listen inherited the first attempt's ownership token", async () => {
+    const adapter = new ShellAgentAdapter("session-a");
+    await adapter.post(request("first"));
+    const first = await adapter.listen("session-a", 0, undefined, "retry-key");
+    const second = await adapter.listen("session-a", 0, undefined, "retry-key");
+    if (first.outcome !== "request" || second.outcome !== "request") throw new Error("missing delivery");
+    expect(second.request).toEqual(first.request);
+    expect(second.deliveryId).not.toBe(first.deliveryId);
+    expect(adapter.validateDelivery(first.deliveryId)).toBe(false);
+    expect(adapter.validateDelivery(second.deliveryId)).toBe(true);
+    expect(await adapter.listen("session-a", 0)).toEqual({ outcome: "already-listening" });
+    adapter.close();
+  });
+
+  it("bug: a same-claim retry acquires a lease already granted permission to publish", async () => {
+    const adapter = new ShellAgentAdapter("session-a");
+    const claim = "retry-key";
+    await adapter.post(request("first"));
+    const first = await adapter.listen("session-a", 0, undefined, claim);
+    if (first.outcome !== "request") throw new Error("missing delivery");
+    expect(adapter.validateDelivery(first.deliveryId)).toBe(true);
+    expect(adapter.deliveryStatus("first")).toBe("uncertain");
+    expect(adapter.beginOutput(first.deliveryId)).toBe(true);
+    expect(await adapter.listen("session-a", 0, undefined, claim)).toEqual({ outcome: "already-listening" });
+    adapter.confirmOutput(first.deliveryId);
+    expect(adapter.deliveryStatus("first")).toBe("handed-off");
+    adapter.close();
+  });
+
+  it("bug: lease expiry after validation lost the oldest request", async () => {
+    vi.useFakeTimers();
+    const adapter = new ShellAgentAdapter("session-a");
+    try {
+      await adapter.post(request("first"));
+      await adapter.post(request("second"));
+      const first = await adapter.listen("session-a", 0);
+      validate(adapter, first, "first");
+      if (first.outcome !== "request") throw new Error("missing delivery");
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(adapter.validateDelivery(first.deliveryId)).toBe(false);
+      validate(adapter, await adapter.listen("session-a", 0), "first");
+      const send = vi.fn(() => "sent" as const);
+      expect(adapter.reply("first", send)).toBe("sent");
+      validate(adapter, await adapter.listen("session-a", 0), "second");
+      expect(adapter.reply("first", send)).toBe("sent");
+      expect(send).toHaveBeenCalledTimes(1);
+    } finally {
+      adapter.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not deliver a duplicate or claim reentrantly during a take-up notification", async () => {
+    const adapter = new ShellAgentAdapter("session-a");
+    const waiting = adapter.listen("session-a", 100);
+    adapter.events.subscribe((event) => {
+      if (event.kind === "request.taken-up") void adapter.post(request("second"));
+    });
+    await adapter.post(request("first"));
+    validate(adapter, await waiting, "first");
+    await adapter.post(request("first"));
+    expect(adapter.queuedCount).toBe(1);
+    adapter.reply("first", () => "sent");
+    validate(adapter, await adapter.listen("session-a", 10), "second");
+    adapter.close();
+  });
+});

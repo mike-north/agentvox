@@ -1,18 +1,15 @@
 /**
- * Regression: OpenAI's 401 for a refused key echoes a masked form of that key ("Incorrect API key
- * provided: sk-...abcd"), and a failed call start relayed that text verbatim to the page that asked.
- * Secrets stay on the laptop, so no part of a key, masked or not, may reach a surface, the event
- * file or the terminal. The assembled server on loopback, a real page socket, the real event log
- * (its terminal lines formatted as the CLI prints them), and OpenAI's own error class for the
- * refusal; the key fixtures are obviously fake.
+ * OpenAI call-start diagnostics through the real OpenAI SDK, bridge, page socket and event log.
+ * A fake HTTP response exercises parsing, while the event file and terminal output show which
+ * provider fields survive. The page receives only the bridge's own actionable refusal.
  *
  * @see ../../../../AGENTS.md ("Secrets stay on the laptop")
  * @see https://platform.openai.com/docs/guides/error-codes
  */
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { APIError } from "openai";
+import OpenAI from "openai";
 import type { ConnectClientEvent, ConnectServerEvent } from "openai/resources/live/sideband/sideband";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG } from "../../src/config.js";
@@ -20,14 +17,17 @@ import { SURFACE_SOCKET_PATH } from "../../src/http/surface-socket.js";
 import { EventLog, humanLine, newRunId } from "../../src/observability/event-log.js";
 import type { SidebandEvents, SidebandLike } from "../../src/openai/live-session.js";
 import { AgentVoxServer } from "../../src/server.js";
+import { postSocketJson, requireSocket } from "./helpers.js";
 import { privateHome } from "../support/private-home.js";
 
 /** The masked key OpenAI's 401 echoes; its head and tail are part of a real key. */
 const MASKED_KEY = "sk-...abcd";
 /** The same refusal as OpenAI words it, with the masked key in the middle. */
 const OPENAI_401_TEXT = `Incorrect API key provided: ${MASKED_KEY}. You can find your API key at https://platform.openai.com/account/api-keys.`;
-/** Anything that would show a piece of the key, or OpenAI's own words. */
-const LEAKS = [/sk-/, /abcd/, /Incorrect API key/];
+const API_KEY = "test-key-not-real";
+const PROJECT_ID = "fake-project-for-start-failure";
+const ICE_PASSWORD = "fakeicepassword123456789";
+const SDP_OFFER = `v=0\r\na=ice-pwd:${ICE_PASSWORD}\r\n`;
 
 /** A sideband the test drives: it lets the test emit server events and closes on request. */
 class FakeSideband implements SidebandLike {
@@ -110,32 +110,57 @@ let terminal: string[];
 let server: AgentVoxServer;
 let wsUrl: string;
 let sideband: FakeSideband;
-let refuseKey: boolean;
+let refusal: Response | null;
 let page: PageSocket | null;
+let fetchResponse: () => Promise<Response>;
+let failSideband: boolean;
 
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "agentvox-openai-error-"));
+  await mkdir(join(dir, "events"));
   terminal = [];
   log = new EventLog({ dir: join(dir, "events"), run: newRunId(), sinks: [(e) => terminal.push(humanLine(e))] });
   sideband = new FakeSideband();
-  refuseKey = true;
+  refusal = Response.json({
+    error: { message: OPENAI_401_TEXT, type: "invalid_request_error", code: "invalid_api_key" },
+  }, { status: 401 });
+  failSideband = false;
+  fetchResponse = () => {
+    if (refusal === null) throw new Error("Expected no OpenAI request");
+    return Promise.resolve(refusal);
+  };
   page = null;
+  await listen(API_KEY);
+});
+
+async function listen(apiKey: string | null): Promise<void> {
+  const client = new OpenAI({
+    apiKey: API_KEY,
+    project: PROJECT_ID,
+    baseURL: "https://example.invalid/v1",
+    logLevel: "off",
+    fetch: () => fetchResponse(),
+  });
   server = new AgentVoxServer({
-    config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "test-key-not-real", openaiProjectId: "p" },
+    config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: apiKey, openaiProjectId: PROJECT_ID },
     publicDir: dir,
     home: privateHome(),
     emit: log.emit,
+    exit: () => undefined,
     presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) } },
     liveSessionDeps: {
-      createSession: () =>
-        refuseKey
-          ? Promise.reject(APIError.generate(401, { error: { message: OPENAI_401_TEXT, type: "invalid_request_error", code: "invalid_api_key" } }, undefined, new Headers()))
-          : Promise.resolve({ session: { id: "live_1" }, transport: { type: "webrtc", sdp: "v=0 answer" } }),
-      connect: () => sideband,
+      createSession: (params) =>
+        refusal === null
+          ? Promise.resolve({ session: { id: "live_1" }, transport: { type: "webrtc", sdp: "v=0 answer" } })
+          : client.live.create(params),
+      connect: () => {
+        if (failSideband) throw new Error("fixture sideband error");
+        return sideband;
+      },
     },
   });
   wsUrl = `ws://127.0.0.1:${String(await server.listen())}${SURFACE_SOCKET_PATH}`;
-});
+}
 
 afterEach(async () => {
   page?.close();
@@ -151,31 +176,211 @@ async function eventFiles(): Promise<string> {
   return texts.join("");
 }
 
-/** Asserts that no frame, file line or terminal line shows any part of the key or OpenAI's text. */
-async function expectNoLeak(): Promise<void> {
+async function startCall(): Promise<Record<string, unknown>> {
+  page = await PageSocket.open(wsUrl);
+  requestStart(page);
+  const rejected = await page.until((frame) => frame.type === "rejected");
   await log.flush();
-  const everything = { frames: page?.raw.join("\n") ?? "", file: await eventFiles(), terminal: terminal.join("\n") };
-  for (const [where, text] of Object.entries(everything)) {
-    for (const leak of LEAKS) expect(text, `${where} shows ${String(leak)}`).not.toMatch(leak);
-  }
+  return rejected;
 }
 
-describe("OpenAI's error text never reaches a surface or a log (401 echo of a masked key)", () => {
-  it("answers a start refused with 401 in our own words, naming the setting to check", async () => {
-    page = await PageSocket.open(wsUrl);
-    page.send({ type: "command", id: "start-1", name: "call.start", args: { sdpOffer: "v=0 offer" } });
-    const rejected = await page.until((frame) => frame.type === "rejected");
-    expect(rejected).toMatchObject({
+function requestStart(socket: PageSocket, id = "start-1"): void {
+  socket.send({ type: "command", id, name: "call.start", args: { sdpOffer: SDP_OFFER } });
+}
+
+async function startFailures(): Promise<unknown[]> {
+  return (await eventFiles()).split("\n")
+    .filter((line) => line.includes('"kind":"voice.start-failed"'))
+    .map((line) => JSON.parse(line) as unknown);
+}
+
+async function expectStartFailure(data: unknown): Promise<string> {
+  const events = await startFailures();
+  expect(events).toHaveLength(1);
+  expect(events[0]).toMatchObject({ surface: "tab-1" });
+  expect(events.map((event) => (event as { data: unknown }).data)).toEqual([data]);
+  const lines = terminal.filter((line) => line.includes("voice.start-failed"));
+  expect(lines).toHaveLength(1);
+  return lines.join("");
+}
+
+async function diagnosticOutput(): Promise<string> {
+  return [await eventFiles(), ...terminal, ...(page?.raw ?? [])].join("\n");
+}
+
+describe("OpenAI call-start diagnostics", () => {
+  it("keeps free text out of every sink and explains a recognised model code in the terminal", async () => {
+    refusal = Response.json({
+      error: {
+        type: "invalid_request_error",
+        code: "model_not_found",
+        param: "session.model",
+        message: `ice-pwd:${ICE_PASSWORD}\nx-request-id: fixture-echoed-request`,
+      },
+      request_headers: { Authorization: "fixture-header-kept-private" },
+    }, { status: 400, headers: { "x-request-id": "fixture-response-header" } });
+
+    expect(await startCall()).toMatchObject({ reason: "failed", message: "OpenAI refused the call (400)." });
+    const line = await expectStartFailure({
+      status: 400,
+      detail: { type: "invalid_request_error", code: "model_not_found" },
+    });
+    expect(line).toContain("the call could not start at OpenAI (HTTP 400)");
+    expect(line).toContain('"type":"invalid_request_error"');
+    expect(line).toContain('"code":"model_not_found"');
+    expect(line).toContain("The requested model was not found or is not enabled for this project.");
+    expect(page?.raw.join("\n")).not.toContain("model_not_found");
+    expect(await diagnosticOutput()).not.toMatch(/session\.model|ice-pwd|fakeicepassword123456789|x-request-id|fixture-echoed-request|fixture-header-kept-private|fixture-response-header/);
+  });
+
+  it.each([
+    ["invalid_parameter", "OpenAI rejected a call parameter."],
+    ["rate_limit_exceeded", "OpenAI reached a rate or concurrency limit. Try again in a moment."],
+    ["concurrency_limit_exceeded", "OpenAI reached a rate or concurrency limit. Try again in a moment."],
+  ])("explains %s in the bridge terminal", async (code, hint) => {
+    refusal = Response.json({ error: { code } }, { status: 400 });
+    await startCall();
+    expect(await expectStartFailure({ status: 400, detail: { code } })).toContain(hint);
+  });
+
+  it.each([
+    ["unknown identifier", "constructor"],
+    ["ICE password", ICE_PASSWORD],
+    ["masked key echo", `echo_${MASKED_KEY}`],
+  ])("omits an unrecognized provider code carrying %s", async (_kind, code) => {
+    refusal = Response.json({ error: { type: "invalid_request_error", code } }, { status: 400 });
+    await startCall();
+    await expectStartFailure({ status: 400, detail: { type: "invalid_request_error" } });
+    expect(await diagnosticOutput()).not.toContain(code);
+  });
+
+  it("omits an unrecognized provider type while preserving an allowed code", async () => {
+    refusal = Response.json({ error: { type: "fixture_unknown_type", code: "model_not_found" } }, { status: 400 });
+    await startCall();
+    await expectStartFailure({ status: 400, detail: { code: "model_not_found" } });
+    expect(await diagnosticOutput()).not.toContain("fixture_unknown_type");
+  });
+
+  it("omits identifier-shaped credential echoes", async () => {
+    refusal = Response.json({ error: { type: PROJECT_ID, code: API_KEY } }, { status: 400 });
+    await startCall();
+    expect(await expectStartFailure({ status: 400 })).toMatch(/\(HTTP 400\)$/);
+    expect(await diagnosticOutput()).not.toMatch(/test-key-not-real|fake-project-for-start-failure/);
+  });
+
+  it.each(["invalid code!", "code\n", "a".repeat(65)])("omits an invalid identifier (%j)", async (code) => {
+    refusal = Response.json({ error: { type: "invalid_request_error", code } }, { status: 400 });
+    await startCall();
+    const line = await expectStartFailure({ status: 400, detail: { type: "invalid_request_error" } });
+    expect(line).not.toContain('"code"');
+  });
+
+  it("keeps a non-JSON response body out of diagnostics and records the HTTP status", async () => {
+    refusal = new Response("fixture gateway error page", { status: 400 });
+    expect(await startCall()).toMatchObject({ message: "OpenAI refused the call (400)." });
+    expect(await expectStartFailure({ status: 400 })).toMatch(/\(HTTP 400\)$/);
+    expect(await diagnosticOutput()).not.toContain("fixture gateway error page");
+  });
+
+  it("records only status for a 401 that echoes a masked key", async () => {
+    expect(await startCall()).toMatchObject({
       reason: "failed",
       message: "The OpenAI key was refused (401): check OPENAI_API_KEY in .env, then press Call again.",
     });
-    await expectNoLeak();
-    // The log still says what happened: the status, without OpenAI's words.
-    expect(await eventFiles()).toMatch(/"kind":"voice\.start-failed"[^\n]*"data":\{"status":401\}/);
+    expect(await expectStartFailure({ status: 401 })).toMatch(/\(HTTP 401\)$/);
+    expect(await diagnosticOutput()).not.toMatch(/sk-|abcd|Incorrect API key|invalid_api_key|invalid_request_error/);
+  });
+
+  it("records only status for an HTTP 403", async () => {
+    refusal = Response.json({ error: { type: "invalid_request_error", code: "model_not_found" } }, { status: 403 });
+    await startCall();
+    expect(await expectStartFailure({ status: 403 })).toMatch(/\(HTTP 403\)$/);
+    expect(await diagnosticOutput()).not.toMatch(/invalid_request_error|model_not_found/);
+  });
+
+  it("refuses Call without an API key without recording a start failure", async () => {
+    await server.close();
+    await listen(null);
+    expect(await startCall()).toMatchObject({ reason: "unavailable" });
+    expect(await startFailures()).toHaveLength(0);
+    expect(terminal.some((line) => line.includes("voice.start-failed"))).toBe(false);
+  });
+
+  it("blocks new starts and omits late failures when the signal handler closes the bridge", async () => {
+    let requested = (): void => undefined;
+    let respond = (_response: Response): void => undefined;
+    const entered = new Promise<void>((resolve) => { requested = resolve; });
+    const response = new Promise<Response>((resolve) => { respond = resolve; });
+    let requests = 0;
+    fetchResponse = () => {
+      requests += 1;
+      requested();
+      return response;
+    };
+
+    const call = { sdpOffer: SDP_OFFER, clientId: "tab-1", userName: null };
+    const pending = server.createVoiceSession(call);
+    await entered;
+    // SIGINT and SIGTERM both enter shutdown through close().
+    const closing = server.close();
+    const late = server.createVoiceSession(call);
+    const settled = Promise.allSettled([pending, late, closing]);
+    respond(Response.json({ error: { code: "model_not_found" } }, { status: 400 }));
+    const [cancelled, refused, closed] = await settled;
+    await log.flush();
+    expect(await startFailures()).toHaveLength(0);
+    expect(terminal.some((line) => line.includes("voice.start-failed"))).toBe(false);
+    expect(cancelled).toMatchObject({ status: "rejected", reason: { name: "CallSetupCancelledError" } });
+    expect(refused).toMatchObject({ status: "rejected", reason: { message: "The bridge is stopping." } });
+    expect(closed).toMatchObject({ status: "fulfilled" });
+    expect(requests).toBe(1);
+  });
+
+  it("records a sideband construction failure once with bridge attribution", async () => {
+    refusal = null;
+    failSideband = true;
+    expect(await startCall()).toMatchObject({ reason: "failed", message: "The call couldn't start. Try again." });
+    const line = await expectStartFailure({ status: null });
+    expect(line).toContain("the bridge could not start the call");
+    expect(line).not.toContain("at OpenAI");
+    expect(await diagnosticOutput()).not.toContain("fixture sideband error");
+  });
+
+  it.each(["Hang up", "stop --hang-up"])("omits a late OpenAI rejection after %s cancels the start", async (action) => {
+    let requested = (): void => undefined;
+    let respond = (_response: Response): void => undefined;
+    const entered = new Promise<void>((resolve) => { requested = resolve; });
+    const response = new Promise<Response>((resolve) => { respond = resolve; });
+    fetchResponse = () => {
+      requested();
+      return response;
+    };
+    page = await PageSocket.open(wsUrl);
+    requestStart(page);
+    try {
+      await entered;
+      if (action === "Hang up") {
+        page.send({ type: "command", id: "hang-up", name: "call.hangUp", args: {} });
+        expect(await page.until((frame) => frame["commandId"] === "hang-up")).toMatchObject({ type: "ack" });
+      } else {
+        expect(await postSocketJson(requireSocket(server.socketPath), "/api/bridge/stop", { hangUp: true })).toMatchObject({
+          body: { ok: true, outcome: "stopping" },
+        });
+        requestStart(page, "start-while-stopping");
+        expect(await page.until((frame) => frame["commandId"] === "start-while-stopping")).toMatchObject({ type: "rejected", reason: "not-allowed-now" });
+      }
+    } finally {
+      respond(Response.json({ error: { code: "model_not_found" } }, { status: 400 }));
+    }
+    const rejected = await page.until((frame) => frame["commandId"] === "start-1");
+    await log.flush();
+    expect(await startFailures()).toHaveLength(0);
+    expect(terminal.filter((line) => line.includes("voice.start-failed"))).toHaveLength(0);
+    expect(rejected).toMatchObject({ type: "rejected", reason: "not-allowed-now" });
   });
 
   it("keeps a masked key in a mid-call error away from the page and the log", async () => {
-    refuseKey = false;
+    refusal = null;
     page = await PageSocket.open(wsUrl);
     page.send({ type: "command", id: "start-1", name: "call.start", args: { sdpOffer: "v=0 offer" } });
     await page.until((frame) => frame.type === "ack");

@@ -106,6 +106,9 @@ export function humanLine(e: LoggedEvent): string {
   });
   const parts = [e.ts, e.level.padEnd(5), e.src, e.kind, ...ids];
   if (e.msg !== "") parts.push(e.msg);
+  if (e.kind === "voice.start-failed" && typeof e.data === "object" && e.data !== null && "detail" in e.data) {
+    parts.push(JSON.stringify(e.data.detail));
+  }
   return parts.join(" ");
 }
 

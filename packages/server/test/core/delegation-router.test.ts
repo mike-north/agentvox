@@ -37,6 +37,7 @@ import { HANDOVER_NOTE_PHRASES } from "../../src/core/handover-notes.js";
 import { MICROPHONE_LOST_NOTE } from "../../src/core/microphone-notes.js";
 import type { AgentEvent, DelegatedRequest, PermissionDecision, SurfaceEventBody, VoiceCommand } from "@agtvox/contracts";
 import type { AgentAdapter } from "../../src/bridge/agent-adapter.js";
+import { ShellAgentAdapter } from "../../src/shell/adapter.js";
 import { attributeUtteranceDelays, attributeUtteranceLog } from "../../src/observability/utterance-attribution.js";
 
 /** A handed-over request reduced to its id and the user's words, as most cases check it. */
@@ -220,7 +221,7 @@ function harness(
   };
   h.agent = agent;
   h.router = new DelegationRouter({
-    agent: () => (h.agentBound ? agent : null),
+    agent: () => (h.agentBound ? h.agent : null),
     sendVoice: (command) => {
       if (!h.voiceUp) return false;
       h.voice.push(command);
@@ -1491,6 +1492,40 @@ describe("DelegationRouter", () => {
       expect(note).toMatch(/queued behind/);
       expect(note).toMatch(/It has not started\./);
       expect(note).toMatch(/do not say it is done, noted or added/i);
+    });
+
+    it("bug: the first unarmed shell request is described as waiting behind earlier work", async () => {
+      const h = harness();
+      const shell = new ShellAgentAdapter("shell-session");
+      h.agent = shell;
+      shell.events.subscribe((event) => { h.router.onAgentEvent(event); });
+      h.router.onInputTranscript(inputDelta("run the checks", 100, 600));
+      await h.router.onDelegation(delegation("d_1", 700));
+      expect(shell.queuedCount).toBe(1);
+      expect(h.voice[0]?.content).toContain("queued until the shell agent listens");
+      expect(h.voice[0]?.content).not.toContain("still working");
+      const result = await shell.listen("shell-session", 0);
+      if (result.outcome !== "request") throw new Error("expected a reservation");
+      expect(shell.validateDelivery(result.deliveryId)).toBe(true);
+      expect(shell.queuedCount).toBe(0);
+      expect(h.events.filter((event) => event.kind === "request.entered")).toHaveLength(0);
+      expect(shell.beginOutput(result.deliveryId)).toBe(true);
+      shell.confirmOutput(result.deliveryId);
+      expect(h.events.filter((event) => event.kind === "request.entered")).toHaveLength(1);
+      shell.close();
+    });
+
+    it("bug: a shell listener awaiting validation is described as unarmed", async () => {
+      const h = harness();
+      const shell = new ShellAgentAdapter("shell-session");
+      h.agent = shell;
+      shell.events.subscribe((event) => { h.router.onAgentEvent(event); });
+      const pending = shell.listen("shell-session", 1000);
+      h.router.onInputTranscript(inputDelta("run the checks", 100, 600));
+      await h.router.onDelegation(delegation("d_1", 700));
+      expect(h.voice[0]?.content).toContain("A shell listener was waiting. Receipt is unconfirmed.");
+      expect(await pending).toMatchObject({ outcome: "request" });
+      shell.close();
     });
 
     // A queued request's acknowledgement says it waits, in place of the ordinary one: one line,
@@ -4972,7 +5007,7 @@ describe("voice lines in spoken requests (bug: follow-up answers arrived without
     expect(h.handed).toEqual([{ id: "d_1", exchange: [{ speaker: "user", text: "Run the tests, then the lint." }] }]);
   });
 
-  it("re-delegating with no new words once the request has ended repeats it without the voice lines since", async () => {
+  it("bug: Claude re-delegation after completion creates a second actionable request ID", async () => {
     const h = harness();
     h.router.onInputTranscript(inputDelta("Run the tests.", 1000, 2000));
     await h.router.onDelegation(delegation("d_1", 2100));
@@ -4980,7 +5015,8 @@ describe("voice lines in spoken requests (bug: follow-up answers arrived without
     h.router.onAgentEvent({ kind: "turn.finished", finalText: "Done." });
     h.router.onOutputTranscript(outputDelta("Should I?", 2200, 2700));
     await h.router.onDelegation(delegation("d_2", 2800));
-    expect(h.handed[1]).toEqual({ id: "d_2", exchange: [{ speaker: "user", text: "Run the tests." }] });
+    expect(h.handed.map((request) => request.id)).toEqual(["d_1"]);
+    expect(h.voice.find((note) => note.delegationId === "d_2")?.content).toContain("Nothing new was handed over");
   });
 
   it("asks for a word-less delegation far from any speech to be repeated, even while a request is in flight", async () => {

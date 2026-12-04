@@ -143,7 +143,8 @@ export const agentDescriptionSchema = z.strictObject({
  *    prompt that must be answered in the terminal, `other` for everything else.
  *  - `agent.changed`: the agent's description changed (reachability, first activity, adopted
  *    session).
- *  - `request.taken-up`: the session started on a delivered request.
+ *  - `request.offered`: the shell bridge validated an attempt whose receipt is still uncertain.
+ *  - `request.taken-up`: the adapter has evidence the session received the request.
  *  - `request.dropped`: the session refused a request it had claimed, and why.
  *  - `request.reoffered`: the previous claim was proven unsubmitted and offered anew; its
  *    delivery deadline starts again, without reporting a failure to the caller.
@@ -160,6 +161,7 @@ export type AgentEvent =
   | { readonly kind: "agent.idle"; readonly reason: string }
   | { readonly kind: "agent.notice"; readonly category: "permission" | "other"; readonly message: string }
   | { readonly kind: "agent.changed"; readonly description: AgentDescription }
+  | { readonly kind: "request.offered"; readonly requestId: string }
   | { readonly kind: "request.taken-up"; readonly requestId: string }
   | { readonly kind: "request.reoffered"; readonly requestId: string }
   | { readonly kind: "request.dropped"; readonly requestId: string; readonly reason: string };
@@ -174,6 +176,7 @@ export const agentEventSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("agent.idle"), reason: z.string() }),
   z.strictObject({ kind: z.literal("agent.notice"), category: z.enum(["permission", "other"]), message: z.string() }),
   z.strictObject({ kind: z.literal("agent.changed"), description: agentDescriptionSchema }),
+  z.strictObject({ kind: z.literal("request.offered"), requestId: z.string() }),
   z.strictObject({ kind: z.literal("request.taken-up"), requestId: z.string() }),
   z.strictObject({ kind: z.literal("request.reoffered"), requestId: z.string() }),
   z.strictObject({ kind: z.literal("request.dropped"), requestId: z.string(), reason: z.string() }),

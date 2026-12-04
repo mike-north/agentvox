@@ -7,7 +7,7 @@
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ConnectClientEvent, ConnectServerEvent } from "openai/resources/live/sideband/sideband";
+import type { ConnectClientEvent } from "openai/resources/live/sideband/sideband";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import type { LiveSessionDeps, SidebandEvents, SidebandLike } from "../../src/openai/live-session.js";
 import type { MailboxTimings } from "../../src/mailbox/mailbox.js";
@@ -49,6 +49,7 @@ class FakeSideband implements SidebandLike {
   /** While true, a `session.close` is remembered rather than acted on, holding a hang-up in "ending". */
   held = false;
   #closeRequested = false;
+  readonly sent: ConnectClientEvent[] = [];
   readonly #onOpen: (() => void)[] = [];
   readonly #onClose: ((close: SidebandEvents["close"][0]) => void)[] = [];
   readonly #onEvent: ((event: unknown) => void)[] = [];
@@ -62,6 +63,7 @@ class FakeSideband implements SidebandLike {
   }
 
   send(event: ConnectClientEvent): void {
+    this.sent.push(event);
     if (event.type !== "session.close") return;
     if (this.held) this.#closeRequested = true;
     else this.close();
@@ -73,13 +75,13 @@ class FakeSideband implements SidebandLike {
     if (this.#closeRequested) this.close();
   }
 
-  /** Ends from the service side, without a person asking for it. */
-  drop(reason: string): void {
-    this.emit({ type: "session.closed", reason });
+  event(event: unknown): void {
+    for (const listener of this.#onEvent) listener(event);
   }
 
-  emit(event: unknown): void {
-    for (const listener of this.#onEvent) listener(event);
+  /** Ends from the service side, without a person asking for it. */
+  drop(reason: string): void {
+    this.event({ type: "session.closed", reason });
   }
 
   open(): void {
@@ -121,7 +123,11 @@ export interface StartedBridge {
   readonly sidebandCount: () => number;
   readonly openSideband: () => void;
   readonly disconnectSideband: () => void;
-  readonly voiceEvent: (event: ConnectServerEvent) => void;
+  /** Delivers a scripted service event to the latest call. */
+  readonly voiceEvent: (event: unknown) => void;
+  readonly setVoiceWritable: (writable: boolean) => void;
+  /** Appends handed to the latest voice transport. */
+  readonly voiceSends: () => readonly ConnectClientEvent[];
   /** Ends the latest call from the service side, as the model's network would. */
   readonly dropCall: (reason: string) => void;
   /**
@@ -166,7 +172,13 @@ export async function startBridge(port: number, extras: BridgeExtras = {}): Prom
     sidebandCount: () => sidebands.length,
     openSideband: () => { sidebands.at(-1)?.open(); },
     disconnectSideband: () => { sidebands.at(-1)?.close(); },
-    voiceEvent: (event) => { sidebands.at(-1)?.emit(event); },
+    voiceEvent: (event) => sidebands.at(-1)?.event(event),
+    setVoiceWritable: (writable) => {
+      const sideband = sidebands.at(-1);
+      if (sideband === undefined) throw new Error("no call transport");
+      sideband.isOpen = writable;
+    },
+    voiceSends: () => sidebands.at(-1)?.sent ?? [],
     dropCall: (reason) => sidebands.at(-1)?.drop(reason),
     holdClose: () => {
       const sideband = sidebands.at(-1);
