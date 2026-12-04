@@ -7,17 +7,36 @@
  * @see https://developers.openai.com/api/docs/guides/live-delegation
  */
 import type { ConnectClientEvent, ConnectServerEvent } from "openai/resources/live/sideband/sideband";
+import { z } from "zod";
 import type { SidebandLike } from "../../src/openai/live-session.js";
 
 type ProbeEvent = Extract<ConnectServerEvent, {
   type: "session.input_transcript.delta" | "session.output_transcript.delta" |
+    "session.paused" | "session.resumed" | "session.delegation.created" |
     "session.thinking.appended" | "session.commentary.appended" | "error";
 }>;
+
+const wakePolicyEcho = z.object({ type: z.literal("speech"), vad_threshold: z.number().optional() }).nullable();
+const idleTimeoutEcho = z.number().nullable();
+
+/** Reads just the documented standby fields, which the SDK's session resource does not declare. */
+function standbyEcho(session: unknown): string {
+  const wakePolicy = typeof session === "object" && session !== null && "wake_policy" in session
+    ? session.wake_policy : undefined;
+  const idleTimeout = typeof session === "object" && session !== null && "idle_timeout_s" in session
+    ? session.idle_timeout_s : undefined;
+  const wake = wakePolicyEcho.safeParse(wakePolicy);
+  const idle = idleTimeoutEcho.safeParse(idleTimeout);
+  return `wake_policy=${wake.success ? JSON.stringify(wake.data) : wakePolicy === undefined ? "absent" : "invalid"}; idle_timeout_s=${idle.success ? JSON.stringify(idle.data) : idleTimeout === undefined ? "absent" : "invalid"}`;
+}
 
 export class StandbySideband {
   readonly received: { readonly at: number; readonly event: ProbeEvent }[] = [];
   readonly commentary: { readonly at: number; readonly event: Extract<ConnectClientEvent, { type: "session.commentary.append" }> }[] = [];
   readonly bridgeAppends: { readonly at: number; readonly type: string }[] = [];
+  readonly outputAudioAt: number[] = [];
+  readonly #eventTypes = new Set<string>();
+  #startedEcho: string | undefined;
   #sideband: SidebandLike | null = null;
   #transportErrors = 0;
 
@@ -25,9 +44,19 @@ export class StandbySideband {
     this.#sideband = sideband;
     sideband.on("error", () => { this.#transportErrors += 1; });
     sideband.on("event", (event) => {
+      this.#eventTypes.add(event.type);
       switch (event.type) {
+        case "session.started":
+          this.#startedEcho = standbyEcho(event.session);
+          break;
+        case "session.output_audio.delta":
+          this.outputAudioAt.push(Date.now());
+          break;
         case "session.input_transcript.delta":
         case "session.output_transcript.delta":
+        case "session.paused":
+        case "session.resumed":
+        case "session.delegation.created":
         case "session.thinking.appended":
         case "session.commentary.appended":
         case "error":
@@ -48,6 +77,14 @@ export class StandbySideband {
         }
       },
     };
+  }
+
+  /** Report evidence from the server, including events the bridge does not handle. */
+  reportNotes(): readonly string[] {
+    return [
+      `Sideband session.started echoed config: ${this.#startedEcho ?? "wake_policy=absent; idle_timeout_s=absent (session.started not received)"}.`,
+      `Distinct sideband server event types: ${[...this.#eventTypes].sort().join(", ") || "none"}.`,
+    ];
   }
 
   /** True when the note was handed to the open transport without a synchronous send failure. */

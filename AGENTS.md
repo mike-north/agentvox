@@ -111,7 +111,8 @@ other input: one report, one note to the voice model, the shared spoken line), `
 named, not spoken; Tier B runs the two `-dropped` ones, whose second call follows one the run ends
 as a lost page would, and in `-dropped-asked` the user then asks what their question was),
 `standby-probe-reply` (Tier B measures a held reply appended in standby, before and after speech),
-`standby-probe-keepalive` (Tier B measures idle pauses while sending thinking appends), and
+`standby-probe-keepalive` (Tier B measures idle pauses while sending thinking appends),
+`standby-probe-idle` (Tier B measures idle pauses after small talk without a delegation), and
 `phone-link`,
 which calls through the mailbox against LocalStack, only when
 `VOX_E2E_LOCALSTACK_ENDPOINT` is exported (never AWS, dummy credentials, a bucket of the run's own);

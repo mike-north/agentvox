@@ -747,6 +747,7 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, opt
   const finished = await finish(owned);
   pending.delete(owned);
   notes.push(...finished.notes);
+  notes.push(...(owned.bridge?.standby?.reportNotes() ?? []));
   checks.push(...finished.checks);
   if (linkKeys.length > 0) {
     // Everything the report keeps, and what the run directory keeps once teardown has removed the

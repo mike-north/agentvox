@@ -57,6 +57,16 @@ export interface StandbyCall {
   readonly branch: string;
 }
 
+/** Opens a call with a silent microphone and returns the bridge's call-start timestamp. */
+export async function startSilentCall(ctx: ScenarioContext): Promise<number> {
+  await ctx.chrome.silenceMicrophoneOnNextPage();
+  await ctx.chrome.navigate(`http://127.0.0.1:${String(ctx.bridge.port)}/`);
+  await ctx.startCall();
+  const started = ctx.bridge.events.find((e) => e.kind === "voice.started");
+  if (started === undefined) throw new Error("standby probe has no call start event");
+  return at(started);
+}
+
 /** Starts with demonstrable silence and hands over the same spoken question as what-branch. */
 export async function beginProbe(ctx: ScenarioContext): Promise<StandbyCall | null> {
   const probe = ctx.bridge.standby;
@@ -64,14 +74,10 @@ export async function beginProbe(ctx: ScenarioContext): Promise<StandbyCall | nu
   const question = await recordClip(BRANCH_QUESTION);
   const branch = (await exec("git", ["branch", "--show-current"], { cwd: ctx.sessionCwd })).trim();
   if (branch === "") throw new Error("scratch checkout has no branch name");
-  await ctx.chrome.silenceMicrophoneOnNextPage();
-  await ctx.chrome.navigate(`http://127.0.0.1:${String(ctx.bridge.port)}/`);
-  await ctx.startCall();
-  const started = ctx.bridge.events.find((e) => e.kind === "voice.started");
-  if (started === undefined) throw new Error("standby probe has no call start event");
+  const started = await startSilentCall(ctx);
   // Leave room under Tier B's cap for a late pause, the full quiet window and the follow-up.
-  const handoverDeadline = at(started) + 14_000;
-  await until(ctx, at(started) + 6_000);
+  const handoverDeadline = started + 14_000;
+  await until(ctx, started + 6_000);
   const beforeSpeech = ctx.bridge.events.at(-1)?.seq ?? 0;
   const { startedAt: speechAt } = await ctx.chrome.startMicrophoneClip(question);
   const handover = await firstEvent(ctx, (e) => e.kind === "request.handed-over", handoverDeadline);
