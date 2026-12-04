@@ -2,6 +2,7 @@
  * Builds bounded notices for retired shell requests and observes their attributed speech.
  * Transcript evidence can confirm what the model said. Playback is estimated from the audio span.
  */
+import { Timers, type CancelTimer } from "../util/timers.js";
 import { SAY_TOKEN_LIMIT } from "@agtvox/contracts";
 import type { ShellDisposition } from "../core/delegation-router.js";
 import type { LiveSessionEvents, LiveVoiceSession } from "../openai/live-session.js";
@@ -60,12 +61,12 @@ export function reportShellNotice(session: LiveVoiceSession, notice: Notice, sto
   return new Promise((resolve) => {
     const pending = new Map([[initial, { expected: words(notice.speech), transcript: "" }]]);
     let refused = false;
-    let playout: ReturnType<typeof setTimeout> | undefined;
+    const timers = new Timers();
+    let cancelPlayout: CancelTimer | undefined;
     let audioUntil = 0;
-    const deadline = setTimeout(closed, 12_000);
+    timers.after(12_000, closed);
     function finish(confirmed: boolean): void {
-      clearTimeout(deadline);
-      clearTimeout(playout);
+      timers.cancelAll();
       session.off("outputTranscript", output);
       session.off("closed", closed);
       session.off("disconnected", closed);
@@ -81,7 +82,7 @@ export function reportShellNotice(session: LiveVoiceSession, notice: Notice, sto
         refused = true;
         return;
       }
-      clearTimeout(playout);
+      cancelPlayout?.();
       pending.set(id, { expected: words(notice.speech), transcript: "" });
     }
     function output(event: LiveSessionEvents["outputTranscript"][0]): void {
@@ -93,7 +94,7 @@ export function reportShellNotice(session: LiveVoiceSession, notice: Notice, sto
       // Match the dispositions themselves, in order, in attributed audio and across deltas.
       if (!(` ${words(attempt.transcript)} `).includes(` ${attempt.expected} `)) return;
       pending.delete(event.client_event_id);
-      if (pending.size === 0) playout = setTimeout(() => { finish(!refused); }, audioUntil - Date.now() + 300);
+      if (pending.size === 0) cancelPlayout = timers.after(audioUntil - Date.now() + 300, () => { finish(!refused); });
     }
     session.on("outputTranscript", output);
     session.on("closed", closed);

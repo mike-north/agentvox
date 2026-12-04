@@ -41,6 +41,7 @@
     "check:lint-ts": "eslint .",
     "fix": "eslint . --fix",
     "test": "bash ../../scripts/test-sandboxed.sh vitest run",
+    "mutate": "bash ../../scripts/test-sandboxed.sh bash ../../scripts/mutation-report.sh",
     "test:watch": "bash ../../scripts/test-sandboxed.sh vitest",
     "e2e:call": "node --import tsx e2e/run.ts",
     "e2e:temp-leaks": "node --import tsx e2e/prove-no-temp-leaks.ts",

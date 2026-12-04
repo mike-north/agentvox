@@ -58,6 +58,7 @@ Run from the repository root (Node 24, pnpm via `packageManager`).
 | `pnpm check`     | Typecheck, eslint, plugin validation, prettier (md/json/yaml), release guards.                 |
 | `pnpm check:ts`  | Typecheck and type-aware lint of the server and contracts only, through Nx's local cache.      |
 | `pnpm test`      | Every package's tests (the plugin's needs the `claude` CLI), then `scripts/`'s.                |
+| `pnpm mutate`    | Opt-in Stryker runs for contracts and server. See CONTRIBUTING.md for scope and reports.       |
 | `pnpm fix`       | Apply eslint and prettier fixes.                                                               |
 | `pnpm changeset` | Record a user-visible change to a released package (see RELEASING.md).                         |
 | `pnpm e2e:call`  | Run whole calls end to end with nobody at the keyboard (local: macOS, Chrome, `hc`, `claude`). |

@@ -8,7 +8,7 @@
  */
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { createServer, type AddressInfo } from "node:net";
-import { readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { describeToolInput, guardToolCall, probeKernel, readGuardLog, sessionEnvLines, type GuardConfig } from "../../e2e/harness/port-guard.js";
@@ -371,6 +371,22 @@ describe("the guard as a hook program", () => {
 
   it("fails closed without its config", () => {
     const result = spawnSync(process.execPath, [GUARD_PROGRAM], { input: "{}", encoding: "utf8" });
+    expect(result.status).toBe(2);
+  });
+
+  // The module comment promises the guard imports only Node built-ins, so the file works on its own.
+  // A relative import would fail to load when it is copied elsewhere, Node would exit 1, and Claude
+  // Code treats exit 1 from a PreToolUse hook as a non-blocking error: the tool call would go ahead.
+  it("still refuses a call naming 7331 with exit code 2 when copied alone into another directory", () => {
+    // The real path: the guard runs main() only when argv[1] is its own module URL, which a symlinked temp root breaks.
+    const dir = realpathSync(scratchDir("agentvox-e2e-guard-alone-"));
+    const program = join(dir, "port-guard.ts");
+    copyFileSync(GUARD_PROGRAM, program);
+    const configFile = join(dir, "guard.json");
+    writeFileSync(configFile, JSON.stringify(config({ log: join(dir, "guard.jsonl") })));
+    const payload = JSON.stringify({ hook_event_name: "PreToolUse", session_id: "s1", tool_use_id: "toolu_1", tool_name: "Bash", tool_input: bash("VOX_PORT=7331 vox say hi") });
+    const result = spawnSync(process.execPath, [program, configFile], { input: payload, encoding: "utf8", env: { PATH: process.env["PATH"] } });
+    expect(result.stderr).toContain("may not name that port");
     expect(result.status).toBe(2);
   });
 
