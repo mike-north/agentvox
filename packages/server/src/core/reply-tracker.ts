@@ -480,7 +480,7 @@ export class ReplyTracker {
     }
   }
 
-  /** An unacknowledged offer at the pause boundary may only get inference time after wake. */
+  /** An offer near the pause boundary may only get inference time after wake. */
   holdAcrossPause(ids: ReadonlySet<string>): void {
     for (const entry of this.#pending) {
       if (entry.said !== null || entry.clientEventId === null || !ids.has(entry.clientEventId)) continue;

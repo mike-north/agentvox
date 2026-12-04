@@ -18,8 +18,8 @@
  *  - The user's raw speech is never parsed for consent or cancellation. Only the voice model's own
  *    spoken trigger phrases (see `openai/prompt.ts` and `core/triggers.ts`) resolve a permission,
  *    stop Claude, or hang up the call.
- *  - A permission verdict requires the question's completed output transcript and later user
- *    speech in the same active interval. Standby returns pending decisions to the terminal. Other
+ *  - A permission verdict requires user speech beginning after the question was sent, in
+ *    the same active interval. Standby returns pending decisions to the terminal. Other
  *    triggers require user speech in the call. Transcript timing establishes whether the user
  *    spoke, and the model interprets whether those words express a decision.
  *  - Text Claude asks the voice model to speak, and the excerpt of a turn that ended without a
@@ -118,9 +118,9 @@ import { buildRecap, type GapFacts } from "./recap.js";
 import { composeExchange } from "./exchange.js";
 import { CODEWORDS, pickCodeword } from "./codewords.js";
 import { SentenceSplitter, codewordsHeard, containsCodeword, containsTriggerPhrase, detectTrigger, nameTriggerPhrases, type StampedSentence, type Trigger } from "./triggers.js";
-import { TranscriptAssembler, type RequestCut } from "./turns.js";
+import { DEFAULT_TURN_GAP_MS, TranscriptAssembler, type RequestCut } from "./turns.js";
 import { HANDED_OVER_ACK, QUEUED_ACK, STARTED_NOTE } from "./handover-notes.js";
-import { MICROPHONE_LOST_NOTE } from "./microphone-notes.js";
+import { MICROPHONE_LOST_NOTE, MICROPHONE_NOTE_PHRASES } from "./microphone-notes.js";
 import { DEFAULT_REPLY_HEARD_WINDOW_MS, ReplyTracker, type ReplyVerdict, type TrackedReply } from "./reply-tracker.js";
 import {
   MAX_ACTION_DESCRIPTION_CHARS,
@@ -335,14 +335,14 @@ interface UnheardTrigger {
   readonly permissionId: string | null;
   /** Absolute end of the model's audio when the phrase was recognised. */
   readonly phraseEndMs: number;
-  /** Speech that began before this (absolute ms) answers nothing the phrase could answer. */
+  /** Speech that began at or before this (absolute ms) answers nothing the phrase could answer. */
   readonly floorMs: number;
   readonly cancel: () => void;
 }
 
 /**
  * Where user speech that can back a trigger phrase begins: fragments that arrived after `mark`
- * fragments of this call had been transcribed, and whose audio started at `floorMs` or later
+ * fragments of this call had been transcribed, and whose audio started after `floorMs`
  * (absolute ms).
  */
 interface SpeechAnchor {
@@ -370,11 +370,9 @@ interface PendingPermission {
   readonly asked: boolean;
   readonly speechMark: number;
   /**
-   * Absolute time the question was put, less {@link UNHEARD_TRIGGER_GRACE_MS}: speech that began
-   * earlier, whenever its transcript lands, was not an answer to it. The tolerance absorbs the
-   * gap between the bridge's clock and the voice session's timeline.
+   * Absolute time the question was put. Speech beginning at or before it cannot answer it.
    */
-  readonly speechFloorMs: number;
+  readonly questionSentAt: number;
   readonly toolName: string;
   readonly description: string;
   readonly delegationId: string | null;
@@ -768,11 +766,14 @@ export class DelegationRouter {
   #recapSent = false;
   /** Whether the current call has reported standby without a subsequent wake. */
   #voicePaused = false;
-  readonly #unacknowledgedCommentary = new Map<string, {
+  readonly #commentaryAtPause = new Map<string, {
     readonly sentAt: number;
+    acceptedAt?: number;
     readonly purpose: VoiceAppendPurpose;
     readonly ids: CorrelationIds;
   }>();
+  #microphoneWarningUnspoken = false;
+  #microphoneCorrectionPending = false;
   /** Whether the call's microphone holder last reported its microphone lost. */
   #microphoneLost = false;
   /**
@@ -809,12 +810,13 @@ export class DelegationRouter {
    * at most the whole codeword list.
    */
   readonly #seenCodewords = new Set<string>();
+  #voiceEpochUncertaintyMs = 0;
   /**
    * Absolute start of each fragment of the user's speech transcribed in this call, in arrival
    * order (only fragments holding a letter or digit). Speech from an earlier call answers nothing
    * now, so the list starts empty with each call.
    */
-  #callSpeech: number[] = [];
+  #callSpeech: { startMs: number; endMs: number; onsetMs: number }[] = [];
   /** Trigger phrases waiting for a late transcript of the user's speech, oldest first. */
   #unheard: UnheardTrigger[] = [];
   /** Replies held while the pending permission waits, oldest first. */
@@ -974,13 +976,27 @@ export class DelegationRouter {
     if (!SPOKEN_CHARS.test(delta.delta)) return;
     const startMs = this.#assembler.absoluteMs(delta.start_ms);
     this.#replies.userSpoke(delta.delta, startMs);
-    this.#callSpeech.push(startMs);
-    this.#settleUnheard(startMs);
+    const endMs = this.#assembler.absoluteMs(delta.end_ms);
+    const preceding = this.#callSpeech.at(-1);
+    // Fragments separated by a brief pause can still belong to speech that began before the question.
+    const contiguous = preceding !== undefined
+      && startMs <= preceding.endMs + DEFAULT_TURN_GAP_MS
+      && endMs + DEFAULT_TURN_GAP_MS >= preceding.onsetMs;
+    const speech = {
+      startMs,
+      endMs: contiguous ? Math.max(endMs, preceding.endMs) : endMs,
+      onsetMs: contiguous ? Math.min(preceding.onsetMs, startMs) : startMs,
+    };
+    this.#callSpeech.push(speech);
+    this.#settleUnheard(speech);
   }
 
   onOutputTranscript(delta: OutputTranscriptDeltaEvent): void {
     if (this.#isClosed()) return;
     if (!this.#assembler.feedOutput(delta)) return;
+    for (const [id, append] of this.#commentaryAtPause) {
+      if (append.acceptedAt !== undefined) this.#commentaryAtPause.delete(id);
+    }
     if (SPOKEN_CHARS.test(delta.delta)) {
       this.#lastOutputAt = this.#now();
       this.#replies.voiceSpeaking({ text: delta.delta, startMs: this.#assembler.absoluteMs(delta.start_ms), endMs: this.#assembler.absoluteMs(delta.end_ms) });
@@ -1356,25 +1372,31 @@ export class DelegationRouter {
    * A voice session started; `epochMs` is the wall-clock time of its 0 ms offset,
    * `userName` the name the call carries (null: none), used from now on wherever the router
    * refers to the user, and `instructions` the session instructions the voice model started
-   * with, which never pass the router's exit, so the codewords they hold are noted here. Transcript kept from an earlier session stays available, so a request
+   * with, which never pass the router's exit, so the codewords they hold are noted here.
+   * `earliestEpochMs` bounds how far the estimated epoch could postdate the actual audio clock.
+   * Transcript kept from an earlier session stays available, so a request
    * interrupted by a dropped call is still assembled from the speech after the last delegation.
    */
-  onVoiceStarted(epochMs: number, userName: string | null, instructions = ""): void {
+  onVoiceStarted(epochMs: number, userName: string | null, instructions = "", earliestEpochMs = epochMs): void {
     if (this.#isClosed()) return;
     this.#earlyOutcomeWords.reset();
     this.#userName = userName;
     this.#assembler.beginSession(epochMs);
+    this.#voiceEpochUncertaintyMs = epochMs - earliestEpochMs;
     this.#callSpeech = [];
     this.#usedCodewords.clear();
     this.#seenCodewords.clear();
     this.#noteCodewordsShown(instructions);
     this.#dropUnheard("call-ended");
+    // Tier B on gpt-live-1.1 observed a speech-wake call answer its greeting before any session.resumed.
     this.#voicePaused = false;
     this.#replies.setVoicePaused(false);
     this.#recapActive = true;
     this.#recapSent = false;
     this.#microphoneLost = false;
     this.#microphoneLossTold = false;
+    this.#microphoneWarningUnspoken = false;
+    this.#microphoneCorrectionPending = false;
   }
 
   /** Tracks standby so replies sent during it get a heard window when speech wakes the call. */
@@ -1383,6 +1405,8 @@ export class DelegationRouter {
     this.#voicePaused = paused;
     this.#replies.setVoicePaused(paused);
     if (!paused) {
+      // Under the speech wake policy, resume can precede the replacement mic report.
+      this.#correctMicrophoneWarning(true);
       if (this.#microphoneLost && !this.#microphoneLossTold) {
         // Resume can be caused by speech through the replacement mic before its report arrives.
         this.#microphoneLossTold = true;
@@ -1390,9 +1414,14 @@ export class DelegationRouter {
       }
       return;
     }
+    if (this.#microphoneWarningUnspoken) this.#microphoneCorrectionPending = true;
     const crossedPause = new Set<string>();
     const now = this.#now();
-    for (const [clientEventId, { purpose, ids, sentAt }] of this.#unacknowledgedCommentary) {
+    for (const [clientEventId, { purpose, ids, sentAt, acceptedAt }] of this.#commentaryAtPause) {
+      if (acceptedAt !== undefined) {
+        if (now - acceptedAt <= APPEND_PAUSE_RACE_MS) crossedPause.add(clientEventId);
+        continue;
+      }
       const ageMs = now - sentAt;
       if (ageMs <= APPEND_PAUSE_RACE_MS) {
         crossedPause.add(clientEventId);
@@ -1414,7 +1443,7 @@ export class DelegationRouter {
       }
     }
     this.#replies.holdAcrossPause(crossedPause);
-    this.#unacknowledgedCommentary.clear();
+    this.#commentaryAtPause.clear();
     // Wake speech belongs to the resumed call. Release both sent and deferred questions here.
     const released = this.#releasePermissionToTerminal("the call entered standby before a voice decision");
     if (released !== null) {
@@ -1424,8 +1453,20 @@ export class DelegationRouter {
   }
 
   /** The sideband reported acceptance or rejection of a locally handed-off append. */
-  onVoiceAppendSettled(clientEventId: string): void {
-    this.#unacknowledgedCommentary.delete(clientEventId);
+  onVoiceAppendSettled(clientEventId: string, accepted: boolean): void {
+    const append = this.#commentaryAtPause.get(clientEventId);
+    if (append === undefined) return;
+    if (!accepted) {
+      this.#commentaryAtPause.delete(clientEventId);
+      return;
+    }
+    const now = this.#now();
+    for (const [id, candidate] of this.#commentaryAtPause) {
+      if (candidate.acceptedAt !== undefined && now - candidate.acceptedAt > APPEND_PAUSE_RACE_MS) {
+        this.#commentaryAtPause.delete(id);
+      }
+    }
+    append.acceptedAt ??= now;
   }
 
   /**
@@ -1438,6 +1479,7 @@ export class DelegationRouter {
   onVoiceReady(): void {
     if (this.#isClosed()) return;
     // A loss reported before the session could take appends is told now.
+    this.#correctMicrophoneWarning();
     this.#tellMicrophoneLoss();
     const moved = this.#movedFrom;
     if (moved !== null && !moved.told && this.#voice({ kind: "thinking", delegationId: null, content: movedFromNote(moved.label, moved.status, this.#user().name) })) {
@@ -1533,8 +1575,10 @@ export class DelegationRouter {
     this.#dropUnheard("call-ended");
     this.#microphoneLost = false;
     this.#microphoneLossTold = false;
+    this.#microphoneWarningUnspoken = false;
+    this.#microphoneCorrectionPending = false;
     this.#voicePaused = false;
-    this.#unacknowledgedCommentary.clear();
+    this.#commentaryAtPause.clear();
     this.#endedByDrop = end.dropped ? [] : null;
     try {
       this.#replies.callEnded();
@@ -1637,8 +1681,9 @@ export class DelegationRouter {
   /**
    * The device holding the call's microphone reported it lost (`lost`) or back. The first report
    * of a loss tells the voice model, which says so aloud once, since the user may not be looking at
-   * the screen; further reports of the same loss say nothing. A microphone back says nothing, and
-   * lets the next loss be told. Mute is not consulted: a muted user still learns the mic is gone.
+   * the screen; further reports of the same loss say nothing. Recovery is silent and lets the next
+   * loss be told. If an unconfirmed warning crossed into standby, recovery supersedes it in the
+   * model context. Mute is not consulted: a muted user still learns the mic is gone.
    * A note the voice session did not take (its sideband not yet accepting appends) is not counted
    * as told: the loss is kept, and told when the session reports ready ({@link onVoiceReady}),
    * still once in all. Standby holds the warning in the router so recovery can discard it.
@@ -1649,6 +1694,7 @@ export class DelegationRouter {
     this.#microphoneLost = lost;
     if (!lost) {
       if (changed && this.#voicePaused && !this.#microphoneLossTold) this.#discardMicrophoneWarning("microphone-recovered");
+      this.#correctMicrophoneWarning();
       this.#microphoneLossTold = false;
       return;
     }
@@ -1661,6 +1707,19 @@ export class DelegationRouter {
       });
     }
     this.#tellMicrophoneLoss();
+  }
+
+  /** Supersedes a warning that crossed standby before the model was confirmed to have said it. */
+  #correctMicrophoneWarning(wokeBySpeech = false): void {
+    if (!this.#microphoneCorrectionPending || (this.#microphoneLost && !wokeBySpeech)) return;
+    if (this.#voice({
+      kind: "instructions",
+      delegationId: null,
+      content: "The microphone is back. Do not mention the microphone loss or give the earlier warning.",
+    })) {
+      this.#microphoneCorrectionPending = false;
+      this.#microphoneWarningUnspoken = false;
+    }
   }
 
   /** A held warning loses relevance when the microphone returns or the call wakes. */
@@ -1680,6 +1739,7 @@ export class DelegationRouter {
     // A recovered microphone can wake inference. Keep the loss here so that wake cannot play an outdated warning.
     if (this.#voicePaused || !this.#microphoneLost || this.#microphoneLossTold) return;
     this.#microphoneLossTold = this.#voice({ kind: "commentary", delegationId: null, content: MICROPHONE_LOST_NOTE }, "microphone-lost");
+    if (this.#microphoneLossTold) this.#microphoneWarningUnspoken = true;
   }
 
   /**
@@ -2671,7 +2731,7 @@ export class DelegationRouter {
       codeword,
       asked: !waitForReply,
       speechMark: this.#callSpeech.length,
-      speechFloorMs: this.#now() - UNHEARD_TRIGGER_GRACE_MS,
+      questionSentAt: this.#now(),
       delegationId,
       cancelTimer: () => {
         cancelTimer();
@@ -2835,7 +2895,7 @@ export class DelegationRouter {
       ...pending,
       asked: true,
       speechMark: this.#callSpeech.length,
-      speechFloorMs: this.#now() - UNHEARD_TRIGGER_GRACE_MS,
+      questionSentAt: this.#now(),
     };
     this.#pending = asked;
     // The question cuts into the reply it waited for, if the model was still telling it; that
@@ -2953,6 +3013,10 @@ export class DelegationRouter {
   #handleAssistantSentence(stamped: StampedSentence, span: SentenceSpan): void {
     const sentence = stamped.text;
     const phraseEndMs = span.endMs;
+    if (sentence.replaceAll("’", "'").toLowerCase() === MICROPHONE_NOTE_PHRASES.spokenLine.toLowerCase()) {
+      this.#microphoneWarningUnspoken = false;
+      this.#microphoneCorrectionPending = false;
+    }
     // The pending permission's codeword is a one-time consent token: it never reaches the log,
     // even inside the sentence that speaks it.
     let said = this.#pending === null ? sentence : maskWords(sentence, this.#pending.codeword, "[codeword]");
@@ -2974,18 +3038,21 @@ export class DelegationRouter {
       this.#pending ? { codeword: this.#pending.codeword } : null,
     );
     if (trigger === null) return;
-    const anchor = this.#speechAnchor();
     const permissionId = trigger.kind === "approve" || trigger.kind === "deny" ? (this.#pending?.requestId ?? null) : null;
+    if (permissionId !== null && this.#pending?.asked !== true) return;
+    const anchor = this.#speechAnchor(permissionId);
     // The first fragment since the anchor decides, as it does for a transcript that lands late:
     // speech that began before the phrase ended answers it, speech that began after does not.
-    const firstHeard = this.#callSpeech.slice(anchor.mark).find((startMs) => startMs >= anchor.floorMs);
+    const firstHeard = this.#callSpeech.slice(anchor.mark)
+      .map((speech) => permissionId === null ? speech.startMs : speech.onsetMs)
+      .find((startMs) => Number.isFinite(startMs) && startMs > anchor.floorMs);
     if (firstHeard !== undefined) {
       if (firstHeard < phraseEndMs) this.#act(trigger);
       else this.#triggerIgnored(trigger, permissionId, "spoke-after");
       return;
     }
     // No user speech since the model could last have been steered: wait briefly for a late
-    // transcript, else ignore the phrase. A pending permission stays pending.
+    // transcript. A permission without timely evidence goes to the terminal.
     const entry: UnheardTrigger = {
       trigger,
       permissionId,
@@ -2994,6 +3061,11 @@ export class DelegationRouter {
       cancel: this.#setTimer(() => {
         this.#unheard = this.#unheard.filter((e) => e !== entry);
         this.#triggerIgnored(trigger, permissionId, "no-speech");
+        if (permissionId !== null && this.#pending?.requestId === permissionId) {
+          const released = this.#releasePermissionToTerminal("no user speech beginning after the question was established");
+          if (released?.asked === true) this.#permissionNowInTerminal(released.delegationId);
+          this.#playHeldSays();
+        }
       }, UNHEARD_TRIGGER_GRACE_MS),
     };
     this.#unheard.push(entry);
@@ -3008,26 +3080,30 @@ export class DelegationRouter {
 
   /**
    * Where speech that can back a trigger phrase begins: after the pending permission's question
-   * was put (by arrival, and by audio start less a tolerance), or else anywhere in this call.
+   * was put (by arrival and audio start), or else anywhere in this call.
    */
-  #speechAnchor(): SpeechAnchor {
+  #speechAnchor(permissionId: string | null): SpeechAnchor {
     const pending = this.#pending;
-    return pending === null
-      ? { mark: 0, floorMs: Number.NEGATIVE_INFINITY }
-      : { mark: pending.speechMark, floorMs: pending.speechFloorMs };
+    if (pending === null) return { mark: 0, floorMs: Number.NEGATIVE_INFINITY };
+    // Transcript offsets use the estimated epoch. For a verdict, require onset after the
+    // question even if the audio clock actually began as early as the session creation request.
+    const floorMs = pending.questionSentAt
+      + (permissionId === null ? -UNHEARD_TRIGGER_GRACE_MS : this.#voiceEpochUncertaintyMs);
+    return { mark: pending.speechMark, floorMs };
   }
 
   /**
-   * User speech beginning at `speechStartMs` was transcribed: each trigger phrase waiting for it
+   * A user speech fragment was transcribed: each trigger phrase waiting for it
    * acts if that speech began before the phrase ended, and is ignored if it began after (the user
    * spoke after it, perhaps to object, so it answered nothing they said). Speech from before the
    * phrase's floor leaves it waiting. An approval or denial acts only on the permission it was
    * spoken for, and only while that permission is still the one pending.
    */
-  #settleUnheard(speechStartMs: number): void {
+  #settleUnheard(speech: { startMs: number; onsetMs: number }): void {
     const waiting: UnheardTrigger[] = [];
     for (const entry of this.#unheard) {
-      if (speechStartMs < entry.floorMs) {
+      const speechStartMs = entry.permissionId === null ? speech.startMs : speech.onsetMs;
+      if (!Number.isFinite(speechStartMs) || speechStartMs <= entry.floorMs) {
         waiting.push(entry);
         continue;
       }
@@ -3294,7 +3370,7 @@ export class DelegationRouter {
     }
     if (typeof sent === "string") {
       onSent?.(sent);
-      if (command.kind === "commentary" && !paused) this.#unacknowledgedCommentary.set(sent, { purpose, ids, sentAt });
+      if (command.kind === "commentary" && !paused) this.#commentaryAtPause.set(sent, { purpose, ids, sentAt });
     }
     this.#emit({ level: "info", kind: "voice.command.sent", msg: `voice <- ${command.kind}${quoted}`, ids, data: {
       ...data, ...(typeof sent === "string" ? { clientEventId: sent } : {}),

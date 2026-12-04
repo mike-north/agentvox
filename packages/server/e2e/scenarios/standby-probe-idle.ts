@@ -98,6 +98,10 @@ const scenario: Scenario = {
       ctx.noVerdict("the greeting and follow-up exercised the voice model", "not exercised", `greeting transcribed: ${String(greetingHeard)}; greeting answered: ${String(greetingAnswered)}; follow-up transcribed: ${String(followupHeard)}`);
     } else {
       ctx.check("measured standby after small talk without delegation", true, "observed 25 s of silence and 8 s from the follow-up clip");
+      const firstResumeAfterPause = pause === undefined ? undefined : probe.received.slice(pauseIndex + 1)
+        .find(({ at, event }) => at < end && event.type === "session.resumed");
+      ctx.check("paused during silence and resumed after follow-up speech", firstResumeAfterPause !== undefined && firstResumeAfterPause.at >= followupAt,
+        firstResumeAfterPause === undefined ? "no pause followed by a resume in the observation window" : `first resume after pause: ${String(firstResumeAfterPause.at - followupAt)} ms from follow-up onset`);
     }
     await ctx.hangUp();
   },

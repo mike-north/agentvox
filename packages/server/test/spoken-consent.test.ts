@@ -142,7 +142,7 @@ function modelAsksToRunTests(): void {
 }
 
 describe("a spoken approval counts only after the user answered", () => {
-  it("leaves the hook held when the voice model approves with no user speech since the question", async () => {
+  it("returns the hook to the terminal when the voice model approves with no user speech since the question", async () => {
     const held = requestPermission("rm -rf ~/work");
     const phrase = await approvalPhraseSent();
     // Something steered the model into the phrase; the user said nothing after the question.
@@ -153,7 +153,7 @@ describe("a spoken approval counts only after the user answered", () => {
       start_ms: 5000,
       end_ms: 5600,
     });
-    expect(await answerWithin(held, UNHEARD_TRIGGER_GRACE_MS + 300)).toBe("still held");
+    expect(await answerWithin(held, UNHEARD_TRIGGER_GRACE_MS + 300)).toEqual({});
   });
 
   it("still allows when the user answered after the question", async () => {

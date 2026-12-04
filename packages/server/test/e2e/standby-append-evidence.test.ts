@@ -8,6 +8,7 @@ import type { LoggedEvent } from "../../src/observability/events.js";
 import type { ScenarioContext } from "../../e2e/harness/scenario.js";
 import * as standbyProbe from "../../e2e/harness/standby-probe.js";
 import { StandbySideband } from "../../e2e/harness/standby-sideband.js";
+import idleScenario from "../../e2e/scenarios/standby-probe-idle.js";
 import keepaliveScenario from "../../e2e/scenarios/standby-probe-keepalive.js";
 import replyScenario from "../../e2e/scenarios/standby-probe-reply.js";
 
@@ -72,6 +73,36 @@ describe("standby probe verdicts", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.useRealTimers();
+  });
+
+  it.each([
+    { pause: false, resumeOffset: 100, passes: false },
+    { pause: true, resumeOffset: -100, passes: false },
+    { pause: true, resumeOffset: 100, passes: true },
+  ])("requires an idle pause and a follow-up wake ($pause, $resumeOffset ms)", async ({ pause, resumeOffset, passes }) => {
+    const probe = new StandbySideband();
+    let clips = 0;
+    const run = context(probe, [], () => {
+      const startedAt = Date.now();
+      if (clips++ === 0) {
+        probe.received.push({ at: startedAt + 500, event: {
+          type: "session.input_transcript.delta", event_id: "greeting", start_ms: 0, end_ms: 400, delta: "Checking the line.",
+        } }, { at: startedAt + 800, event: {
+          type: "session.output_transcript.delta", event_id: "answer", start_ms: 500, end_ms: 700, delta: "Hello.",
+        } });
+        if (pause) probe.received.push({ at: startedAt + 12_000, event: { type: "session.paused", event_id: "pause" } });
+      } else {
+        probe.received.push({ at: startedAt + resumeOffset, event: { type: "session.resumed", event_id: "resume" } },
+          { at: startedAt + 500, event: {
+            type: "session.input_transcript.delta", event_id: "followup", start_ms: 0, end_ms: 400, delta: "Are you still there?",
+          } });
+      }
+      return Promise.resolve({ startedAt, seconds: 1 });
+    });
+    await idleScenario.run(run.ctx);
+    expect(run.noVerdict).not.toHaveBeenCalled();
+    expect(run.check).toHaveBeenCalledWith("measured standby after small talk without delegation", true, expect.any(String));
+    expect(run.check).toHaveBeenCalledWith("paused during silence and resumed after follow-up speech", passes, expect.any(String));
   });
 
   it("requires a no-append control and refuses a full keepalive trial without correlated acceptance", async () => {

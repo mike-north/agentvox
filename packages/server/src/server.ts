@@ -1096,7 +1096,7 @@ export class AgentVoxServer {
     this.#callOwner = clientId;
     this.#clearOwnerGoneTimer();
     // The session's 0 ms is (close enough to) now: the SDP exchange just completed.
-    this.#delegation.onVoiceStarted(Date.now(), userName, instructions);
+    this.#delegation.onVoiceStarted(Date.now(), userName, instructions, createStartedAt);
     live.on("started", () => {
       const sinceCreateMs = Date.now() - createStartedAt;
       this.#emit({
@@ -1137,11 +1137,11 @@ export class AgentVoxServer {
       if (this.#live === live) this.#delegation.onOutputTranscript(event);
     });
     live.on("appendAccepted", (id) => {
-      if (this.#live === live) this.#delegation.onVoiceAppendSettled(id);
+      if (this.#live === live) this.#delegation.onVoiceAppendSettled(id, true);
     });
     live.on("error", (error) => {
       if (this.#live === live && error.source === "server" && error.event.client_event_id !== undefined) {
-        this.#delegation.onVoiceAppendSettled(error.event.client_event_id);
+        this.#delegation.onVoiceAppendSettled(error.event.client_event_id, false);
       }
       const message =
         error.source === "server"
