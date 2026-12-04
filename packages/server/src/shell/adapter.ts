@@ -12,7 +12,7 @@ export type ListenResult =
   | { readonly outcome: "request"; readonly deliveryId: string; readonly expiresAt: number; readonly request: DelegatedRequest }
   | { readonly outcome: "timeout" | "wrong-session" | "already-listening" | "cancelled" };
 
-export type ShellDelivery = "queued" | "uncertain" | "received";
+export type ShellDelivery = "queued" | "uncertain" | "handed-off";
 
 export class ShellAgentAdapter implements AgentAdapter {
   readonly deliveryWaitsForListener = true;
@@ -139,13 +139,13 @@ export class ShellAgentAdapter implements AgentAdapter {
 
   confirmOutput(deliveryId: string): void {
     if (this.#lease?.deliveryId !== deliveryId || !this.#lease.publishing) return;
-    this.#confirmReceipt();
+    this.#recordHandoff();
   }
 
-  #confirmReceipt(): void {
+  #recordHandoff(): void {
     const first = this.#queue.values().next().value;
     if (first?.delivery !== "uncertain") return;
-    first.delivery = "received";
+    first.delivery = "handed-off";
     this.#emit({ kind: "request.taken-up", requestId: first.request.id });
   }
 
@@ -156,7 +156,7 @@ export class ShellAgentAdapter implements AgentAdapter {
     const first = this.#queue.values().next().value;
     if (first?.request.id !== requestId || first.delivery === "queued") return "wrong-request";
     // A matching reply also proves receipt if it raced the transport confirmation.
-    this.#confirmReceipt();
+    this.#recordHandoff();
     const outcome = deliver(this.#queue.get(requestId)?.call);
     if (outcome === "sent" || outcome === "no-live-call") {
       this.#completed.set(requestId, outcome);

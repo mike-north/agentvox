@@ -162,7 +162,7 @@ export function createVoiceToolsServer(
     "listen",
     {
       title: "Wait for a spoken request",
-      description: "Wait for the next spoken request in a shell session and return its request ID and distinct user and voice model lines. Delivery is at least once. Skip a request ID you already handled. Set the host tool deadline above the requested timeout plus seven seconds when using a longer wait.",
+      description: "Wait for the next spoken request in a shell session and return its request ID and distinct user and voice model lines. Delivery is at least once. Skip a request ID you already handled and resend its saved reply until the request completes. Set the host tool deadline above the requested timeout plus seven seconds when using a longer wait.",
       inputSchema: listenInputSchema,
     },
     async ({ session, timeout, claimId }, { signal }) => {
@@ -183,7 +183,7 @@ export function createVoiceToolsServer(
               pendingOutput.delete(deliveryId);
               outputDeadline.removeEventListener("abort", forget);
             };
-            pendingOutput.set(deliveryId, { sessionId: parsedSession.data, request: result, deadline: outputDeadline, forget });
+            pendingOutput.set(deliveryId, { sessionId: parsedSession.data, request: result, deadline, forget });
             outputDeadline.addEventListener("abort", forget, { once: true });
             if (outputDeadline.aborted) forget();
             return response;

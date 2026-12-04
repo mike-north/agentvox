@@ -34,7 +34,7 @@
 import type { PhoneLinkFailureCause } from "@agtvox/contracts";
 import { describeLinkFailure } from "./mailbox/link-failure.js";
 import { sendJson } from "./http/router.js";
-import { bridgeSocketPath, callDropReason, type CallDropReason, type CallEndedBy } from "@agtvox/contracts";
+import { bridgeSocketPath, callDropReason, SAY_TOKEN_LIMIT, type CallDropReason, type CallEndedBy } from "@agtvox/contracts";
 import { readFile } from "node:fs/promises";
 import { deriveBridgeState } from "./bridge/derive-state.js";
 import { CommandDispatcher, CommandRefusal, type CommandHandlers } from "./bridge/commands.js";
@@ -57,7 +57,7 @@ import { SessionResolutionError } from "./claude/sessions.js";
 import { startFailureReason, startFailureStatus } from "./openai/start-failure.js";
 import { redact } from "./observability/redact.js";
 import type { ServerConfig, VoiceSettings } from "./config.js";
-import { DelegationRouter } from "./core/delegation-router.js";
+import { DelegationRouter, type ShellDisposition } from "./core/delegation-router.js";
 import { HookArrivals } from "./observability/hook-arrivals.js";
 import type { SayCall } from "./http/api.js";
 import { VoiceUnavailableError, registerApiRoutes } from "./http/api.js";
@@ -390,7 +390,7 @@ export class AgentVoxServer {
   readonly #endedShellSessions = new Set<string>();
   #shellStartLink: { link: string | null; mailboxId: string | null } | null = null;
   #shellCall: symbol | undefined;
-  #shellEndNotice: { call: symbol; notices: readonly string[] } | undefined;
+  #shellEndNotice: { call: symbol; notices: readonly ShellDisposition[] } | undefined;
   #shellDrop: { call: symbol; owner: string } | null = null;
   #startupUsed = false;
   #startupAbandoned: string | null = null;
@@ -635,6 +635,7 @@ export class AgentVoxServer {
     });
     registerShellRoutes(this.#router, {
       start: (id, user, signal) => this.startShellWithInvitation(id, user, signal),
+      startResult: (id) => this.#shellStartResult(id),
       end: (id, signal) => this.endShellSession(id, signal),
       listen: (id, timeoutMs, signal, claimId) => this.listenShell(id, timeoutMs, signal, claimId),
       validateDelivery: (id, deliveryId) => this.#stopping || this.#shell?.matches(id) !== true ? "wrong-session"
@@ -707,43 +708,60 @@ export class AgentVoxServer {
 
   async #reportShellShutdown(): Promise<void> {
     const shell = this.#shell;
-    if (shell === null || shell.closed) return;
+    if (shell === null) return;
     // A setup queued before stop cannot replace the call while its notice is playing.
     this.#cancelSetups();
     const live = this.#live;
-    const notices = this.#delegation.settleShellSession(shell, this.#shellCall, "bridge-stopping");
+    const notices = shell.closed ? [] : this.#delegation.settleShellSession(shell, this.#shellCall, "bridge-stopping");
     // Keep a long poll open until the listener itself shuts down, so it sees bridge loss.
     if (!shell.waiting) shell.close();
-    if (live === null || notices.length === 0 || this.#closeRequests.has(live)) return;
+    if (live === null || this.#closeRequests.has(live)) return;
+
+    const intro = 'Speak one closing notice now. Say "I can’t take any more requests" and give the dispositions below. Then end with "The bridge is stopping."';
+    const detail = `${intro}\n${notices.map(({ text }) => text).join("\n")}`;
+    const counts = { dropped: 0, uncertain: 0, "handed-off": 0 };
+    for (const { kind } of notices) counts[kind] += 1;
+    const summary = `${intro}\nDropped: ${String(counts.dropped)}. Receipt uncertain: ${String(counts.uncertain)}. Handed to the host transport without a spoken reply: ${String(counts["handed-off"])}.`;
+    // UTF-8 bytes are a conservative upper bound on the append's token count.
+    const content = Buffer.byteLength(detail) < SAY_TOKEN_LIMIT ? detail : summary;
 
     const session = live;
-    const finalSentence = BRIDGE_STOPPING_REASON;
-    const ending = finalSentence.toLowerCase();
-    // The transcript can confirm that the model produced the final sentence, but the media
-    // transport does not report playback. Give the last audio a short playout tail.
-    await new Promise<void>((resolve) => {
+    const played = await new Promise<boolean>((resolve) => {
+      let noticeId: string | null = null;
       let tail: ReturnType<typeof setTimeout> | undefined;
       let transcript = "";
-      const deadline = setTimeout(finish, 12_000);
-      function finish(): void {
+      let audioUntil = 0;
+      const deadline = setTimeout(closed, 12_000);
+      function finish(confirmed: boolean): void {
         clearTimeout(deadline);
         clearTimeout(tail);
         session.off("outputTranscript", output);
-        session.off("closed", finish);
-        session.off("disconnected", finish);
-        resolve();
+        session.off("closed", closed);
+        session.off("disconnected", closed);
+        resolve(confirmed);
       }
-      function output(event: { readonly delta: string; readonly start_ms: number; readonly end_ms: number }): void {
-        if (tail !== undefined) return;
-        transcript = (transcript + event.delta).toLowerCase().slice(-256);
-        if (transcript.includes(ending)) {
-          tail = setTimeout(finish, Math.max(0, event.end_ms - event.start_ms) + 300);
+      function closed(): void { finish(false); }
+      function output(event: { readonly delta: string; readonly start_ms: number; readonly end_ms: number; readonly client_event_id?: string }): void {
+        const duration = event.end_ms - event.start_ms;
+        // Appended context can be echoed as a zero-duration transcript; only its attributed
+        // spoken output can end the wait.
+        if (event.client_event_id !== noticeId || duration <= 0) return;
+        clearTimeout(tail);
+        transcript = (transcript + event.delta).slice(-256);
+        audioUntil = Math.max(audioUntil, Date.now() + duration);
+        if (/(?:^|[.!?]\s+)The bridge is stopping\.$/i.test(transcript.trim())) {
+          tail = setTimeout(() => { finish(true); }, audioUntil - Date.now() + 300);
         }
       }
-      live.on("outputTranscript", output);
-      live.on("closed", finish);
-      live.on("disconnected", finish);
-      if (!this.#delegation.tellShellBridgeStopping(notices, finalSentence)) finish();
+      session.on("outputTranscript", output);
+      session.on("closed", closed);
+      session.on("disconnected", closed);
+      noticeId = session.tryAppend({ kind: "commentary", delegationId: null, content });
+      if (noticeId === null) closed();
+    });
+    if (!played) this.#emit({
+      level: "warn", src: "voice", kind: "voice.shutdown-notice-unconfirmed",
+      msg: "The closing notice did not finish within the voice channel's remaining time.", data: {},
     });
   }
 
@@ -1381,7 +1399,11 @@ export class AgentVoxServer {
       if (this.#live === live && this.#shell?.closed === true) this.#tellShellSessionEnded(shellCall);
     });
     live.on("delegation", (event) => {
-      if (this.#live === live && !this.#stopping && this.#shell?.closed !== true && !this.#closeRequests.has(live)) {
+      if (this.#live !== live || this.#closeRequests.has(live) || event.delegation.target !== "client") return;
+      if (this.#stopping && shellCall !== undefined) {
+        live.trySend({ kind: "commentary", delegationId: event.delegation.id,
+          content: 'This new request was refused because the bridge is stopping. Tell the caller "I can’t take that request because the bridge is stopping."' });
+      } else if (!this.#stopping && this.#shell?.closed !== true) {
         void this.#delegation.onDelegation(event, shellCall);
       }
     });
@@ -1394,7 +1416,7 @@ export class AgentVoxServer {
     });
     live.on("outputTranscript", (event) => {
       lastVoiceActivityAt = Date.now();
-      this.#delegation.onOutputTranscript(event);
+      if (!this.#stopping || shellCall === undefined) this.#delegation.onOutputTranscript(event);
     });
     live.on("error", (error) => {
       const message =
@@ -2128,8 +2150,10 @@ export class AgentVoxServer {
         return undefined;
       },
       "remoteLink.mint": (_surface, { user }) => this.#mintRemoteLink(user ?? null),
-      "remoteLink.mintForSession": (surface, { sessionId }) =>
-        this.#choosingSession(async () => {
+      "remoteLink.mintForSession": async (surface, { sessionId }) => {
+        const signal = AbortSignal.timeout(15_000);
+        const generation = await this.#choosingSession(async () => {
+          signal.throwIfAborted();
           if (this.#stopping) throw new CommandRefusal("not-allowed-now", BRIDGE_STOPPING_REASON);
           this.#authorizeSessionBind(surface, sessionId);
           if (this.#callUpOrPlaced() && this.boundSession === null) {
@@ -2145,12 +2169,20 @@ export class AgentVoxServer {
               }
               throw err;
             });
+            signal.throwIfAborted();
             if (!selection.current()) throw new CommandRefusal("not-allowed-now", "This session changed. Type /agentvox:link in the session you want.");
             this.#bindResolvedForSurface(surface, sessionId, selection.session,
               { listingBased: selection.listingBased, moduleReported: !selection.listingBased });
           }
-          return this.#mintRemoteLink(null);
-        }),
+          return this.#bindingGeneration;
+        });
+        const current = (): boolean => this.#bindingGeneration === generation && this.boundSession?.sessionId === sessionId;
+        return this.#mintRemoteLink(null, current, signal, (install) => this.#choosingSession(() => {
+          signal.throwIfAborted();
+          if (!current()) throw new CommandRefusal("not-allowed-now", "This session changed. Type /agentvox:link in the session you want.");
+          return install();
+        }));
+      },
       "page.focus": async () => ({ focused: await this.focusPage() }),
       "call.reportPeer": (surface, { connection, ice }) => {
         // The call this surface holds, if any: another page's call is not this report's.

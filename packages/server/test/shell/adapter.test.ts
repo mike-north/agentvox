@@ -107,7 +107,7 @@ describe("ShellAgentAdapter", () => {
     expect(adapter.beginOutput(first.deliveryId)).toBe(true);
     expect(await adapter.listen("session-a", 0, undefined, claim)).toEqual({ outcome: "already-listening" });
     adapter.confirmOutput(first.deliveryId);
-    expect(adapter.deliveryStatus("first")).toBe("received");
+    expect(adapter.deliveryStatus("first")).toBe("handed-off");
     adapter.close();
   });
 

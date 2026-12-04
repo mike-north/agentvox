@@ -10,7 +10,7 @@ import { parseArgs } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { DEFAULT_LISTEN_TIMEOUT, listenInputSchema, shellSessionIdSchema, userNameSchema } from "@agtvox/contracts";
-import { isConnectionFailure, parseBridgePort } from "../bridge-port.js";
+import { parseBridgePort } from "../bridge-port.js";
 import { companionPageUrl } from "../page-url.js";
 import { agentToolEnvironment, PHONE_LINK_REFUSAL } from "../link-command.js";
 import { bridgeReady, checkDelivery, confirmOutput, listenDeadline, listenRequest, shellPost, type ListenRequest, type ListenResult } from "./listen-client.js";
@@ -86,14 +86,14 @@ const EXIT_HELP = {
     [EXIT.failed, "End request failed."],
     [EXIT.usage, "Invalid arguments."],
     [EXIT.noBridge, "Bridge unavailable."],
-    [EXIT.wrongSession, "Wrong or ended session."],
+    [EXIT.wrongSession, "Wrong session."],
   ],
 } as const;
 
 const LISTEN_HELP = `Usage: vox listen [--session id] [--timeout seconds] [--claim id] [--follow] [--json]
 
-Wait for one spoken request (default wait: 45 seconds). VOX_SESSION supplies the session ID.
-Delivery is at least once. Skip a request ID you already handled.
+Wait for one spoken request (default wait: ${String(DEFAULT_LISTEN_TIMEOUT)} seconds). VOX_SESSION supplies the session ID.
+Delivery is at least once. Skip work for an ID you already handled and resend its saved reply.
 Reuse --claim with the same UUID to recover an attempt that has yet to receive
 permission to publish. After permission is granted, retry after the lease expires.
 With --follow, print one flushed line per request until stopped. With --json, each line
@@ -167,14 +167,14 @@ async function runListen(port: number, sessionId: string, timeout: number, json:
   }
 }
 
-async function lifecyclePost(port: number, action: "start" | "end", sessionId: string, signal: AbortSignal, user?: string | null): Promise<Response> {
+async function lifecyclePost(port: number, action: "start" | "start-result" | "end", sessionId: string, signal: AbortSignal, user?: string | null): Promise<Response> {
   const send = (): Promise<Response> => shellPost(port, `/api/shell/${action}`, { sessionId, ...(user === undefined ? {} : { user }) }, signal);
   try {
     return await send();
   } catch (err) {
     // A reset can lose an answer after the binding committed. Retry with the same identity
     // within the original deadline so the bridge can report the result without reapplying it.
-    if (!signal.aborted && isConnectionFailure(err)) return send();
+    if (!signal.aborted && err instanceof TypeError) return send();
     throw err;
   }
 }
@@ -182,8 +182,8 @@ async function lifecyclePost(port: number, action: "start" | "end", sessionId: s
 const startupMessage = z.object({ type: z.literal("shell-ready"), sessionId: shellSessionIdSchema });
 const invitation = z.object({ link: z.url().nullable() });
 
-async function startShell(port: number, user: string | null, voice: string | undefined, json: boolean): Promise<ExitCode> {
-  const id = randomUUID();
+async function startShell(port: number, user: string | null, voice: string | undefined, json: boolean, recoverId?: string): Promise<ExitCode> {
+  const id = recoverId ?? randomUUID();
   const stopping = new AbortController();
   const stop = (): void => { stopping.abort(); };
   const isStopping = (): boolean => stopping.signal.aborted;
@@ -192,15 +192,24 @@ async function startShell(port: number, user: string | null, voice: string | und
   process.on("SIGHUP", stop);
   let child: ReturnType<typeof spawn> | undefined;
   let committed = false;
+  let reusedBridge = false;
+  const recovery = (): void => {
+    if (reusedBridge) process.stderr.write(`vox: retry session start with --session ${id} and the same options to recover the join record.\n`);
+  };
   try {
     const alreadyRunning = await bridgeReady(port);
+    if (!alreadyRunning && recoverId !== undefined) return problem("bridge is not running");
     if (alreadyRunning && agentToolEnvironment(process.env)) return problem(PHONE_LINK_REFUSAL, EXIT.failed);
     if (alreadyRunning && voice !== undefined) return problem("--voice applies when starting a new bridge; the bridge on this port is already running");
     if (isStopping()) return EXIT.busyOrCancelled;
     let response: Response;
     if (alreadyRunning) {
-      response = await lifecyclePost(port, "start", id, AbortSignal.any([stopping.signal, AbortSignal.timeout(20_000)]), user);
-      if (response.status === 409) return problem(`cannot bind shell session: ${await response.text()}`, EXIT.wrongSession);
+      reusedBridge = true;
+      const deadline = AbortSignal.any([stopping.signal, AbortSignal.timeout(20_000)]);
+      response = recoverId === undefined ? await lifecyclePost(port, "start", id, deadline, user)
+        : await lifecyclePost(port, "start-result", id, deadline);
+      if (response.status === 409) return problem(`cannot start or recover shell session: ${await response.text()}`, EXIT.wrongSession);
+      reusedBridge = response.ok;
     } else {
       child = spawn(process.execPath, [process.argv[1] ?? "", "start", "--shell-id", id, "--port", String(port), "--no-open", ...(voice === undefined ? [] : ["--voice", voice])], {
         detached: true, stdio: ["ignore", "ignore", "ignore", "ipc"], env: { ...process.env, VOX_PORT: String(port) },
@@ -241,6 +250,7 @@ async function startShell(port: number, user: string | null, voice: string | und
       signal: stopping.signal,
       onTimeout: () => {
         if (child?.connected === true) child.disconnect();
+        recovery();
         process.exit(isStopping() ? EXIT.busyOrCancelled : EXIT.blockedOutput);
       },
     });
@@ -254,6 +264,7 @@ async function startShell(port: number, user: string | null, voice: string | und
     committed = true;
     return EXIT.success;
   } catch (err) {
+    recovery();
     return isStopping() ? EXIT.busyOrCancelled : problem(err instanceof Error ? err.message : String(err), EXIT.failed);
   } finally {
     if (!committed && child?.connected === true) child.disconnect();
@@ -283,7 +294,7 @@ export async function runShellCommand(argv: readonly string[]): Promise<ExitCode
   const options = parsed.values;
   if (options.help === true) {
     const usage = action === "listen" ? LISTEN_HELP
-      : action === "start" ? "Usage: vox session start [--user name] [--voice voice] [--port N] [--json]\n"
+      : action === "start" ? "Usage: vox session start [--user name] [--voice voice] [--port N] [--json] [--session id]\nRetry with the same --session UUID to recover a reused bridge’s start result.\n"
       : "Usage: vox session end [--session id] [--port N] (VOX_SESSION supplies the session ID)\n";
     const codes = EXIT_HELP[action].map(([code, description]) => `  ${String(code)} ${description}`).join("\n");
     process.stdout.write(`${usage}\nExit codes:\n${codes}\n`);
@@ -296,7 +307,8 @@ export async function runShellCommand(argv: readonly string[]): Promise<ExitCode
     const sessionId = options.session ?? process.env["VOX_SESSION"];
     if (action === "start") {
       if (options.user !== undefined && !userNameSchema.safeParse(options.user).success) return problem("invalid --user name");
-      return await startShell(port.port, options.user ?? null, options.voice, options.json === true);
+      if (options.session !== undefined && !shellSessionIdSchema.safeParse(options.session).success) return problem("session must be a UUID");
+      return await startShell(port.port, options.user ?? null, options.voice, options.json === true, options.session);
     }
     if (!sessionId) return problem("a session ID is required (--session or VOX_SESSION)");
     if (!shellSessionIdSchema.safeParse(sessionId).success) return problem("session must be a UUID");

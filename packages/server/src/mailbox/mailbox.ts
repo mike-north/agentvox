@@ -194,7 +194,7 @@ export interface MailboxServiceOptions {
 }
 
 /** Runs the binding and invitation install together after preparation finishes. */
-export type InvitationCommit = (install: (bind: () => void) => MintedLink) => Promise<MintedLink>;
+export type InvitationCommit = (install: (bind?: () => void) => MintedLink) => Promise<MintedLink>;
 
 /** A freshly minted pairing link and when its presigned URLs stop working. */
 export interface MintedLink {
@@ -475,6 +475,7 @@ export class MailboxService {
 
       signal?.throwIfAborted();
       if (this.#opts.stopping()) throw new Error("The bridge is stopping.");
+      if (this.#opts.liveCall() === "phone") throw new MailboxBusyError();
       const link = encodeLink(pageUrl, ticket);
       const expiresAt = new Date(this.#now() + ttlMs).toISOString();
       const pending: PendingMailbox = {
@@ -490,7 +491,7 @@ export class MailboxService {
         warnedOffer: false,
       };
       bind?.();
-      if (bind !== undefined) this.#generation += 1;
+      if (commit !== undefined) this.#generation += 1;
       if (!current()) throw new Error("The binding changed while minting its invitation");
       this.#close(this.#pending, false);
       pending.poll = setInterval(() => void this.#tick(pending), this.#timings.offerPollMs);
@@ -507,7 +508,7 @@ export class MailboxService {
       this.#changed();
       return { id, link, expiresAt };
     };
-    return commit === undefined ? install() : commit(install);
+    return commit === undefined ? install() : abortable(commit(install), signal);
   }
 
   /**

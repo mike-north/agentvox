@@ -259,6 +259,7 @@ describe("vox MCP server", () => {
     const router = new Router();
     registerShellRoutes(router, {
       start: () => Promise.resolve(null), end: () => false,
+      startResult: () => null,
       listen: (session, timeout, signal, claimId) => adapter.listen(session, timeout, signal, claimId),
       validateDelivery: (session, deliveryId) => !adapter.matches(session) ? "wrong-session" : adapter.validateDelivery(deliveryId) ? "current" : "delivery-expired",
       beginOutput: (session, deliveryId) => !adapter.matches(session) ? "wrong-session" : adapter.beginOutput(deliveryId) ? "current" : "delivery-expired",
@@ -279,7 +280,7 @@ describe("vox MCP server", () => {
       await adapter.post({ id: "next", exchange: [{ speaker: "user", text: "Next request" }] });
       const result = await host.callTool({ name: "listen", arguments: { timeout: 0 } });
       expect(result.structuredContent).toMatchObject({ outcome: "request", request: { id: "next" } });
-      await expect.poll(() => adapter.deliveryStatus("next")).toBe("received");
+      await expect.poll(() => adapter.deliveryStatus("next")).toBe("handed-off");
     } finally {
       adapter.close();
       await socket.close();
@@ -306,6 +307,7 @@ describe("vox MCP server", () => {
     const router = new Router();
     registerShellRoutes(router, {
       start: () => Promise.resolve(null), end: () => false,
+      startResult: () => null,
       listen: (session, timeout, signal, claim) => adapter.listen(session, timeout, signal, claim),
       validateDelivery: (_session, delivery) => adapter.validateDelivery(delivery) ? "current" : "delivery-expired",
       beginOutput: (_session, delivery) => adapter.beginOutput(delivery) ? "current" : "delivery-expired",
@@ -351,6 +353,7 @@ describe("vox MCP server", () => {
     const router = new Router();
     registerShellRoutes(router, {
       start: () => Promise.resolve(null), end: () => false,
+      startResult: () => null,
       listen: (session, timeout, signal, claim) => adapter.listen(session, timeout, signal, claim),
       validateDelivery: () => "delivery-expired", beginOutput: () => "delivery-expired", confirmOutput: () => undefined, status: () => null, mint: () => Promise.resolve(null),
     });

@@ -14,29 +14,40 @@ in the same environment so the commands can reach its private socket.
 1. Run `vox session start --json`. Save the returned `sessionId` as `session_id` and give the
    returned `link` to the user to open. Share it privately. A phone link grants access to anyone
    holding it until the invitation is used or expires. With no S3 mailbox the link opens the
-   local companion page on the bridge's machine.
+   local companion page on the bridge's machine. If a reused bridge reports a startup output
+   failure, use the UUID from stderr as `session_id` and run
+   `vox session start --session "$session_id" --json` with the same options to recover the join
+   record.
 2. Run `vox listen --session "$session_id" &` as a background job. Save its job handle or Bash
    PID and wait for its result in the same shell. Bash exposes the PID as `$!`, which you can
    save as `listener_pid` and pass to `wait "$listener_pid"`. One-shot listen waits 45 seconds
    by default. If you can watch live output, use `vox listen --session "$session_id" --follow`
-   instead. Read only complete lines from a follow stream. Keep one listener per session.
-3. Keep a record of handled request IDs. Delivery is at least once, so a crash, cancellation,
-   retry, or lease expiry can return the same ID again. Skip the work for an ID you already
-   handled. If the result of sending a reply was lost, retry the same reply with the same ID.
-4. Do the work. Read the `User` lines as the request and the `Voice model` lines as conversation
+   instead. Read only complete lines from a follow stream.
+3. Delivery is at least once. After a listener stalls or its lease expires, two hosts can both
+   see the same request ID. Run a single listener if the hosts do not share their handled IDs.
+   Keep each handled ID with its saved reply and disposition where a restarted listener can
+   read them. On replay of a handled ID, skip the work and submit the saved reply if its disposition is still pending,
+   even if the first send never happened.
+4. For a new ID, do the work. Read the `User` lines as the request and the `Voice model` lines as conversation
    context. Act on the request as transcribed. Ask one short question if it seems wrong or you
    need a decision. The main agent sends the spoken reply for work it delegates.
-5. Save the ID from `Request:` as `request_id` and your spoken reply as `reply`. Run
+5. Before attempting to reply, save the ID from `Request:` as `request_id` and your spoken
+   reply as `reply` together in the handled record. Run
    `vox say --session "$session_id" --request "$request_id" -- "$reply"` on its own. Use one or
    two speakable sentences when possible, with at most six and at most 900 characters. Keep code,
    paths, lists, and long output in the terminal. Explain any question or choice aloud so the
    user can answer without a screen. With several questions, say how many, name them, and ask
-   one at a time unless the user asks for all of them. Read the command's result. If it says
-   there is no live call or the bridge is down, give the reply in the terminal. Rephrase a
-   reply that the bridge refuses for a trigger phrase.
-6. Re-arm the one-shot listener after replying, or keep reading the existing follow stream.
-   After an idle timeout, listen again. For a busy listener, wait for the active attempt.
-   For an expired delivery, listen again. Read stderr for other failures before continuing.
+   one at a time unless the user asks for all of them. The bridge also applies a token budget,
+   so shorten the text if it reports that the reply is too long.
+6. Read the reply outcome, even on exit code 0. A sent reply or a reply that could not reach
+   the originating live call completes the request. Record that disposition and give any
+   unspoken reply in the terminal. If the bridge is down, give the reply in the terminal and
+   keep the saved reply pending until the session is confirmed gone or the bridge reports
+   completion. On a lost or interrupted send, retry the same ID and saved reply. If the bridge
+   refuses the text, correct the saved reply before retrying. Advance to the next request
+   after completion. After an idle timeout, listen again. For a busy listener, wait for the
+   active attempt. For an expired delivery, listen again. Read stderr for other failures
+   before continuing.
 7. When done, stop any follow listener and run `vox session end --session "$session_id"`. Ctrl-C
    or SIGTERM lets follow finish its current bounded poll and output. Ending the session retires
    the invitation and outstanding requests. The user can hang up the still-open call.
@@ -68,7 +79,7 @@ in the same environment so the commands can reach its private socket.
 | `session end`   |    1 | End request failed.                                                   |
 | `session end`   |    2 | Invalid arguments.                                                    |
 | `session end`   |    4 | Bridge unavailable.                                                   |
-| `session end`   |    5 | Wrong or ended session.                                               |
+| `session end`   |    5 | Wrong session.                                                        |
 
 ## Cloud containers
 

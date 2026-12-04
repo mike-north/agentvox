@@ -21,10 +21,12 @@ export function socketFetch(port: number, home = homedir()): typeof fetch {
     const headers = new Headers(init?.headers);
     headers.set("host", "127.0.0.1");
     const fail = (error: Error): void => { reject(new TypeError("fetch failed", { cause: error })); };
+    let connected = false;
+    const lost = (error: Error): void => { reject(new TypeError("bridge response lost", { cause: error })); };
     const req = request({ socketPath, path: `${url.pathname}${url.search}`, method: init?.method ?? "GET", headers: Object.fromEntries(headers) }, (res) => {
       const chunks: Buffer[] = [];
       res.on("data", (chunk: Buffer) => { chunks.push(chunk); });
-      res.on("error", fail);
+      res.on("error", lost);
       res.on("end", () => {
         const status = res.statusCode ?? 500;
         const responseHeaders = new Headers();
@@ -35,7 +37,11 @@ export function socketFetch(port: number, home = homedir()): typeof fetch {
         resolve(new Response(body, { status, headers: responseHeaders }));
       });
     });
-    req.on("error", fail);
+    req.on("socket", (socket) => {
+      if (!socket.connecting) connected = true;
+      else socket.once("connect", () => { connected = true; });
+    });
+    req.on("error", (error) => { if (connected) lost(error); else fail(error); });
     const signal = init?.signal;
     if (signal !== undefined && signal !== null) {
       const abort = (): void => { req.destroy(); reject(signal.reason instanceof Error ? signal.reason : new Error("request aborted")); };

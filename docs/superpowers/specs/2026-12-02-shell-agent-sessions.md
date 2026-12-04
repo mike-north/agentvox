@@ -19,7 +19,9 @@ Invitation preparation runs outside the session-choice queue and has a fifteen-s
 Only the commit holds the queue, and it checks that the binding generation and idle call phase
 still permit the change. Retiring an uncommitted offer clears its reservation timer.
 Lifecycle requests that disconnect while waiting to commit leave the binding alone. Repeating a
-committed start or end for the same ID safely recovers its result without rebinding.
+committed start or end for the same ID safely recovers its result without rebinding. If a reused
+bridge commits and the CLI cannot print its join record, the CLI reports the session UUID on stderr.
+Repeat startup with `--session <id>` and the same options to recover that join record. Recovery only reads the result of the current binding.
 
 With `CLAUDECODE` set, startup refuses an existing bridge before binding or minting. A fresh
 bridge must acknowledge the requested binding over the invoking parent's startup channel. Failed
@@ -37,9 +39,11 @@ Terminal commands address the private socket and never fall back to the TCP list
 ordered conversation lines. Each line labels its speaker as the user or the voice model. A waiting
 listener indicates readiness. Delivery is **at least once** within the shell session. The oldest
 request stays in the queue until its turn completes with a reply. A crash of a listening process,
-cancellation, lease expiry or retry can redeliver it with the same request ID. Agents should skip
-work for request IDs they already handled. If the reply status was lost, retry the same
-`say` using that ID.
+cancellation, lease expiry or retry can redeliver it with the same request ID. Captured user words
+belong to their original request even after completion. A new actionable request requires new
+user speech. Save the handled ID with its reply and disposition before attempting `say`. On any
+replay, skip the work and resend the saved reply until the bridge reports completion or the
+session is gone.
 
 One delivery attempt owns the request at a time. The lease expires after ten seconds. A one-shot
 retry with the same `--claim` UUID or MCP `claimId` can recover it sooner until the final output
@@ -51,17 +55,21 @@ completes. A stalled or cancelled publisher at that point can be retried after l
 
 There is a residual window between the final bridge check and the consumer reading the output.
 A suspended process or a backpressured pipe can delay delivery. Neither transport can revoke
-bytes already written or jointly commit with the host starting an agent turn. Hosts must
-deduplicate by request ID, including across expiry and retries. A lease covers delivery, and
-agents can finish work and reply after expiry.
+bytes already written or jointly commit with the host starting an agent turn. After a stall or
+lease expiry, two hosts can both see the same request ID. Hosts that do not share handled IDs
+should run a single listener. A lease covers delivery, and agents can finish work and reply
+after expiry.
 
 Validation records an offer with uncertain receipt. A flushed CLI record or MCP response
 confirms handoff to its transport. A matching reply also confirms receipt. A flush does not
 prove the host started an agent turn. Ending or gracefully stopping the session settles all
 outstanding work. On a live call the issuing caller is told which requests were dropped, which
-had unconfirmed receipt, and which reached the agent but can no longer get a spoken reply.
-Graceful bridge stop waits a bounded time for the voice model to produce that notice before
-closing. A disconnected caller cannot receive speech, and the bridge has no playback receipt.
+had uncertain receipt, and which were handed to the host transport but can no longer get a
+spoken reply. Graceful bridge stop refuses new delegations aloud and sends one closing notice.
+Long lists are summarized by disposition. The bridge waits up to twelve seconds for the notice's
+own attributed speech and estimated playout, then closes. The bridge logs when it cannot confirm
+the notice. A disconnected caller cannot receive speech, and the bridge has no listener-side
+playback receipt.
 A bridge crash loses its in-memory queue. Neither the queue nor these notices survive restart.
 
 The agent replies with `vox say --session <id> --request <request-id>` and then arms another

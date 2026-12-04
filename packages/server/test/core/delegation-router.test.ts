@@ -5007,7 +5007,7 @@ describe("voice lines in spoken requests (bug: follow-up answers arrived without
     expect(h.handed).toEqual([{ id: "d_1", exchange: [{ speaker: "user", text: "Run the tests, then the lint." }] }]);
   });
 
-  it("re-delegating with no new words once the request has ended repeats it without the voice lines since", async () => {
+  it("bug: Claude re-delegation after completion creates a second actionable request ID", async () => {
     const h = harness();
     h.router.onInputTranscript(inputDelta("Run the tests.", 1000, 2000));
     await h.router.onDelegation(delegation("d_1", 2100));
@@ -5015,7 +5015,8 @@ describe("voice lines in spoken requests (bug: follow-up answers arrived without
     h.router.onAgentEvent({ kind: "turn.finished", finalText: "Done." });
     h.router.onOutputTranscript(outputDelta("Should I?", 2200, 2700));
     await h.router.onDelegation(delegation("d_2", 2800));
-    expect(h.handed[1]).toEqual({ id: "d_2", exchange: [{ speaker: "user", text: "Run the tests." }] });
+    expect(h.handed.map((request) => request.id)).toEqual(["d_1"]);
+    expect(h.voice.find((note) => note.delegationId === "d_2")?.content).toContain("Nothing new was handed over");
   });
 
   it("asks for a word-less delegation far from any speech to be repeated, even while a request is in flight", async () => {

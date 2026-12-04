@@ -21,6 +21,7 @@ const startInput = mintInput.extend({ user: mintInput.shape.user.default(null) }
 
 export interface ShellRouteDeps {
   readonly start: (id: string, user: string | null, signal: AbortSignal) => Promise<{ link: string | null } | null>;
+  readonly startResult: (id: string) => { link: string | null } | null;
   readonly end: (id: string, signal: AbortSignal) => boolean | Promise<boolean>;
   readonly listen: (id: string, timeoutMs: number, signal: AbortSignal, claimId: string) => Promise<ListenResult>;
   readonly validateDelivery: (id: string, deliveryId: string) => "current" | "wrong-session" | "delivery-expired";
@@ -44,6 +45,15 @@ export function registerShellRoutes(router: Router, deps: ShellRouteDeps): void 
       if (!res.destroyed) sendJson(res, err instanceof CommandRefusal && err.reason === "not-allowed-now" ? 409 : 502,
         { error: err instanceof Error ? err.message : "Could not mint a session invitation" });
     }
+  }, { socketOnly: true });
+
+  registerLocalPost(router, "/api/shell/start-result", async (res, ctx) => {
+    const parsed = await parseBody(sessionInput, res, ctx);
+    if (!parsed.ok || res.destroyed) return;
+    const { sessionId } = parsed.value;
+    const result = deps.startResult(sessionId);
+    if (result === null) sendJson(res, 409, { error: "No recoverable start result for this session ID" });
+    else sendJson(res, 200, { sessionId, ...result });
   }, { socketOnly: true });
 
   registerLocalPost(router, "/api/shell/end", async (res, ctx) => {

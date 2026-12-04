@@ -60,17 +60,20 @@ export async function checkDelivery(
   port: number, sessionId: string, result: ListenRequest, signal: AbortSignal, phase: "validate" | "output",
   fetchImpl = socketFetch(port),
 ): Promise<ListenResult> {
+  const remaining = result.expiresAt - Date.now();
+  const lease = AbortSignal.timeout(Math.max(0, remaining));
   try {
     signal.throwIfAborted();
-    if (Date.now() >= result.expiresAt) return { outcome: "delivery-expired" };
+    if (remaining <= 0) return { outcome: "delivery-expired" };
     const check = await shellPost(port, `/api/tools/listen/${phase}`, { sessionId, deliveryId: result.deliveryId },
-      AbortSignal.any([signal, AbortSignal.timeout(2000)]), fetchImpl);
+      AbortSignal.any([signal, lease, AbortSignal.timeout(2000)]), fetchImpl);
     signal.throwIfAborted();
     if (check.status === 409) return { outcome: "wrong-session" };
     if (check.status === 410) return { outcome: "delivery-expired" };
     if (!check.ok) throw new Error(`listen ${phase} failed (HTTP ${String(check.status)})`);
     return Date.now() >= result.expiresAt ? { outcome: "delivery-expired" } : result;
   } catch (err) {
+    if (!signal.aborted && (lease.aborted || Date.now() >= result.expiresAt)) return { outcome: "delivery-expired" };
     if (isTransportFailure(err, signal)) return transportFailure(signal);
     throw err;
   }

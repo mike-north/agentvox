@@ -127,10 +127,11 @@ describe("buildInstructions", () => {
     expect(instructions).not.toContain("say the detail is on screen");
   });
 
-  it("bug: the shell prompt says delegation immediately passes work to the terminal", () => {
+  it("bug: the shell prompt acknowledges unconfirmed handoff with On it", () => {
     const instructions = buildInstructions({ userName: null, sessionLabel: "Shell agent", cwd: null, platform: "shell" });
-    expect(instructions).toContain("Generating <|SpawnThinking|> queues the request for the shell agent.");
-    expect(instructions).toContain("never infer that work started from a delivery note");
+    expect(instructions).toContain("Wait for a queue or transport note before acknowledging the hand-over.");
+    expect(instructions).toContain("A transport handoff does not prove that the agent received the request or started work.");
+    expect(instructions).not.toContain("On it.");
     expect(instructions).not.toContain("Generating <|SpawnThinking|> passes the request to the terminal.");
   });
 

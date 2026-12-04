@@ -25,6 +25,7 @@ describe("shell routes", () => {
     const blocked = new Promise<void>((resolve) => { reserved = resolve; });
     registerShellRoutes(router, {
       start: (sessionId) => { adapter = new ShellAgentAdapter(sessionId); return Promise.resolve({ link: null }); },
+      startResult: (sessionId) => adapter?.matches(sessionId) === true ? { link: null } : null,
       end: (sessionId) => {
         if (adapter?.matches(sessionId) !== true) return false;
         adapter.close();
@@ -50,6 +51,8 @@ describe("shell routes", () => {
     try {
       expect((await fetch(`${tcp.baseUrl}/api/shell/start`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: id }) })).status).toBe(404);
       expect((await postSocketJson(socket.path, "/api/shell/start", { sessionId: id })).status).toBe(200);
+      expect((await postSocketJson(socket.path, "/api/shell/start-result", { sessionId: id })).body).toEqual({ sessionId: id, link: null });
+      expect((await postSocketJson(socket.path, "/api/shell/start-result", { sessionId: randomUUID() })).status).toBe(409);
       const current = adapter as ShellAgentAdapter | null;
       if (current === null) throw new Error("shell session not bound");
       await current.post({ id: "request-1", exchange: [{ speaker: "user", text: "Please explain this" }] });

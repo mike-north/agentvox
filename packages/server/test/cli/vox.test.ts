@@ -140,6 +140,9 @@ describe("voice-shell-session skill", () => {
       expect(result.code, `vox ${args.join(" ")}\n${result.stderr}`).toBe(follow ? 5 : 0);
       if (action === "session start") {
         const parsed = z.object({ sessionId: z.uuid(), link: z.url() }).parse(JSON.parse(result.stdout));
+        // The first step names the fields that it reads from the actual CLI response.
+        const documentedKeys = [...skill.matchAll(/returned `(\w+)`/g)].map((match) => match[1]);
+        expect(documentedKeys).toEqual(Object.keys(parsed));
         sessionId = parsed.sessionId;
       }
       if (action === "listen" && !follow) expect(result.stdout).toContain(`Request: ${requestId}\n`);
@@ -155,6 +158,11 @@ describe("voice-shell-session skill", () => {
     for (const action of actions) {
       const help = await run([...action.split(" "), "--help"], opts);
       expect(help.code, help.stderr).toBe(0);
+      if (action === "listen") {
+        const documentedWait = /waits (\d+) seconds\s+by default/.exec(skill)?.[1];
+        expect(documentedWait).toBeDefined();
+        expect(help.stdout).toContain(`default wait: ${documentedWait ?? ""} seconds`);
+      }
       const codes = help.stdout.split("Exit codes:\n")[1] ?? "";
       const statuses = [...codes.matchAll(/^ {2}(\d+) (.+)$/gm)];
       expect(statuses.length, `vox ${action} --help must list exit codes`).toBeGreaterThan(0);
@@ -164,6 +172,42 @@ describe("voice-shell-session skill", () => {
     expect(table.map((row) => row.split("|").slice(1, -1).map((cell) => cell.trim().replace(/^`|`$/g, ""))))
       .toEqual(expected);
   }, 30_000);
+
+  it("bug: a handled ID with an interrupted reply blocks the documented listener loop", async () => {
+    const command = installFixture({ built: true });
+    const started = await run(["session", "start", "--json"], { command });
+    const { sessionId } = z.object({ sessionId: z.uuid() }).parse(JSON.parse(started.stdout));
+    const adapter = shellAdapter;
+    if (adapter === null) throw new Error("expected shell binding");
+    await adapter.post({ id: "first", exchange: [{ speaker: "user", text: "Check the release." }] });
+    await adapter.post({ id: "second", exchange: [{ speaker: "user", text: "Check the build." }] });
+    const listenExample = /`vox (listen --session "\$session_id") &`/.exec(skill)?.[1];
+    const sayExample = /`vox (say --session "\$session_id" --request "\$request_id" -- "\$reply")`/.exec(skill)?.[1];
+    expect(sayExample).toBeDefined();
+    const args = (example: string, id: string, reply: string) => example.split(" ").map((arg) =>
+      arg === '"$session_id"' ? sessionId : arg === '"$request_id"' ? id : arg === '"$reply"' ? reply : arg);
+    const listen = () => run(args(listenExample ?? "", "", ""), { command });
+    const first = await listen();
+    expect(first.stdout).toContain("Request: first");
+    // The host saved both values, then was interrupted before it ran say.
+    const saved = new Map([["first", "The release is ready."]]);
+    const clock = vi.spyOn(Date, "now");
+    const now = Date.now();
+    clock.mockReturnValue(now + 11_000);
+    try {
+      const replay = await listen();
+      expect(replay.stdout).toContain("Request: first");
+      const id = /^Request: (.+)$/m.exec(replay.stdout)?.[1] ?? "";
+      const reply = saved.get(id);
+      if (reply === undefined) throw new Error("expected the saved reply");
+      expect(await run(args(sayExample ?? "", id, reply), { command })).toMatchObject({ code: 0, stdout: expect.stringContaining("Sent") as unknown });
+      expect((await listen()).stdout).toContain("Request: second");
+    } finally {
+      clock.mockRestore();
+    }
+    expect(events.map(({ requestId, text }) => ({ requestId, text }))).toEqual([{ requestId: "first", text: saved.get("first") }]);
+  }, 15_000);
+
 });
 
 describe("shell session CLI", () => {
@@ -300,6 +344,36 @@ if (process.argv.includes("--shell-id")) {
     expect(await exited).toBe(interruption === "signal" ? 6 : 8);
     await expect.poll(() => isRunning(pid), { timeout: 5000 }).toBe(false);
   }, 15_000);
+
+  it("bug: a blocked reused-bridge startup write loses its join record", async () => {
+    const command = installFixture({ built: true });
+    const directory = mkdtempSync(join(tmpdir(), "vox-reused-blocked-"));
+    const preload = join(directory, "block-output.mjs");
+    writeFileSync(preload, `
+const write = process.stdout.write.bind(process.stdout);
+process.stdout.write = (text, callback) => {
+  write("x".repeat(2_000_000));
+  return write(text, callback);
+};
+`);
+    const child = own(spawn(command, ["session", "start", "--json"], {
+      cwd: SCRATCH_CWD, env: { ...NODE_SUBCOMMAND_ENV, VOX_PORT: String(port), NODE_OPTIONS: `--import=${preload}` },
+      stdio: ["ignore", "pipe", "pipe"],
+    }));
+    let stderr = "";
+    child.stderr.setEncoding("utf8").on("data", (text: string) => { stderr += text; });
+    const code = await new Promise<number | null>((resolve) => { child.once("exit", resolve); });
+    expect(code).toBe(8);
+    const id = /--session ([a-f0-9-]+)/.exec(stderr)?.[1];
+    if (id === undefined) throw new Error("expected a recovery session ID");
+    const initial = shellAdapter;
+    expect(initial?.id).toBe(id);
+    const recovered = await run(["session", "start", "--session", id, "--json"], { command });
+    expect(recovered.code).toBe(0);
+    expect(JSON.parse(recovered.stdout)).toMatchObject({ sessionId: id, link: expect.any(String) as unknown });
+    expect((await run(["session", "start", "--session", "10000000-0000-4000-8000-000000000001", "--json"], { command })).code).toBe(5);
+    expect(shellAdapter).toBe(initial);
+  }, 10_000);
 
   it("bug: detached startup survives a failed call after the parent disconnects", async () => {
     const bridgePort = await freePort();
@@ -570,6 +644,7 @@ describe("vox listen --follow", () => {
     await adapter.post(request);
     registerShellRoutes(router, {
       start: () => Promise.resolve(null), end: () => false, status: () => null, mint: () => Promise.resolve(null),
+      startResult: () => null,
       listen: (session, timeout, signal, claimId) => adapter.listen(session, timeout, signal, claimId),
       validateDelivery: (_session, deliveryId) => {
         const validated = adapter.validateDelivery(deliveryId);
@@ -643,6 +718,62 @@ describe("vox listen --follow", () => {
       await socket.close();
     }
   });
+
+  it("bug: losing the say response body reports an absent bridge in MCP but a CLI request error", async () => {
+    const router = new Router();
+    router.on("POST", "/api/tools/say", (_req, res) => {
+      res.writeHead(200, { "content-type": "application/json", "content-length": 50 });
+      res.write("{", () => { res.destroy(); });
+    });
+    const bridgePort = await freePort();
+    const socket = await listenPrivately(router, TEST_HOME, bridgePort);
+    const env = { ...NODE_SUBCOMMAND_ENV, VOX_PORT: String(bridgePort), VOX_SESSION: id };
+    const transport = new StdioClientTransport({ command: process.execPath, args: [MCP_BUNDLE], env, stderr: "pipe" });
+    const client = new Client({ name: "parity-test", version: "1" });
+    try {
+      await client.connect(transport);
+      expect(await run(["say", "--request", "stable-id", "Done."], { env: { VOX_PORT: String(bridgePort), VOX_SESSION: id } }))
+        .toMatchObject({ code: 1, stderr: expect.stringContaining("request failed") as unknown });
+      expect(await client.callTool({ name: "say", arguments: { requestId: "stable-id", text: "Done." } }))
+        .toMatchObject({ isError: true, content: [{ text: expect.stringContaining("request failed") as unknown }] });
+    } finally {
+      await client.close();
+      await socket.close();
+    }
+  });
+
+  it("bug: lease expiry during the final listen fence disagrees between MCP and the CLI", async () => {
+    const router = new Router();
+    router.on("POST", "/api/tools/listen", (_req, res) => {
+      sendJson(res, 200, {
+        outcome: "request", deliveryId: "10000000-0000-4000-8000-000000000002", expiresAt: Date.now() + 900,
+        request: { id: "stable-id", exchange: [{ speaker: "user", text: "Check the release." }] },
+      });
+    });
+    router.on("POST", "/api/tools/listen/validate", (_req, res) => { sendJson(res, 200, { outcome: "current" }); });
+    let checks = 0;
+    router.on("POST", "/api/tools/listen/output", (_req, res) => {
+      checks += 1;
+      const timer = setTimeout(() => { sendJson(res, 410, { outcome: "delivery-expired" }); }, 1500);
+      res.once("close", () => { clearTimeout(timer); });
+    });
+    const bridgePort = await freePort();
+    const socket = await listenPrivately(router, TEST_HOME, bridgePort);
+    const env = { ...NODE_SUBCOMMAND_ENV, VOX_PORT: String(bridgePort), VOX_SESSION: id };
+    const transport = new StdioClientTransport({ command: process.execPath, args: [MCP_BUNDLE], env, stderr: "pipe" });
+    const client = new Client({ name: "parity-test", version: "1" });
+    try {
+      await client.connect(transport);
+      expect(await run(["listen", "--timeout", "0", "--json"], { env }))
+        .toMatchObject({ code: 7, stdout: '{"outcome":"delivery-expired"}\n' });
+      expect(await client.callTool({ name: "listen", arguments: { timeout: 0 } }))
+        .toMatchObject({ isError: true, structuredContent: { outcome: "delivery-expired" } });
+      expect(checks).toBe(2);
+    } finally {
+      await client.close();
+      await socket.close();
+    }
+  }, 10_000);
 
   it("bug: a suspended CLI prints a request after the delivery lease expires", async () => {
     const adapter = shellAdapter = new ShellAgentAdapter(id);
@@ -818,12 +949,22 @@ beforeEach(async () => {
     replyToken: () => ({ token: null, handoff: null }),
     say: (e) => {
       events.push(e);
+      if (e.shellSessionId !== undefined && shellAdapter?.matches(e.shellSessionId) === true) {
+        return shellAdapter.reply(e.requestId, () => sayOutcome);
+      }
       return sayOutcome;
     },
     run: "run-test-1",
   });
   registerShellRoutes(router, {
-    start: (id) => { shellAdapter?.close(); shellAdapter = new ShellAgentAdapter(id); return Promise.resolve({ link: null }); },
+    start: (id) => {
+      if (shellAdapter?.matches(id) !== true) {
+        shellAdapter?.close();
+        shellAdapter = new ShellAgentAdapter(id);
+      }
+      return Promise.resolve({ link: null });
+    },
+    startResult: (id) => shellAdapter?.matches(id) === true ? { link: null } : null,
     end: (id) => { if (shellAdapter?.matches(id) !== true) return false; shellAdapter.close(); return true; },
     listen: (id, timeoutMs, signal, claimId) => shellAdapter?.listen(id, timeoutMs, signal, claimId) ?? Promise.resolve({ outcome: "wrong-session" }),
     validateDelivery: (id, deliveryId) => shellAdapter?.matches(id) !== true ? "wrong-session" : shellAdapter.validateDelivery(deliveryId) ? "current" : "delivery-expired",

@@ -431,6 +431,7 @@ export interface EventCatalogue {
   /** The bridge sent the voice model an append. */
   "voice.command.sent": { readonly kind: VoiceCommandKind; readonly chars: number };
   /** No voice session was up to take an append. */
+  "voice.shutdown-notice-unconfirmed": Record<string, never>;
   "voice.command.dropped": { readonly kind: VoiceCommandKind; readonly chars: number };
   /**
    * An append still held a stop or hang-up phrase when it reached the router's exit, so outside

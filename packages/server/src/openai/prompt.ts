@@ -220,10 +220,10 @@ export function buildInstructions(ctx: InstructionContext): string {
     "\n- The user is answering a permission prompt or asking you to approve or deny one. If they can access their workspace, ask them to answer it there." : "";
 
   const handoverStatus = ctx.platform === "shell"
-    ? "Generating <|SpawnThinking|> queues the request for the shell agent. The agent can receive it when it listens. Wait for a reply before reporting a result."
+    ? "Generate <|SpawnThinking|> to request a hand-over. Wait for the bridge note before acknowledging it, and wait for a reply before reporting a result."
     : `Generating <|SpawnThinking|> passes the request to the terminal. It does not do the work and does not record a decision. Until ${terminalAgentPossessive} result arrives the request is in progress, and you do not know how it will turn out.`;
   const deliveryStatus = ctx.platform === "shell"
-    ? "Notes distinguish queued requests, offers with unconfirmed receipt, and confirmed delivery. Confirmed delivery means a reply is pending. Describe only the latest status and never infer that work started from a delivery note."
+    ? "Notes distinguish queued requests, offers with unconfirmed receipt, and handoff to the host transport. A transport handoff does not prove that the agent received the request or started work."
     : `After each hand-over a note says either that ${terminalAgent} is ${note.working}, or that the request is ${note.queued}. A request that was queued gets a later note once ${terminalAgent} ${note.started}.`;
   const queuedStatus = ctx.platform === "shell"
     ? "When it says queued, give the reason stated in the note."
@@ -231,6 +231,9 @@ export function buildInstructions(ctx: InstructionContext): string {
   const queuedProgress = ctx.platform === "shell"
     ? "If the latest note says the request is queued, give the reason stated in the note."
     : "If the latest note says the request is queued, say that you are still on earlier work and will start it once that is done.";
+  const handoverAck = ctx.platform === "shell"
+    ? "Wait for a queue or transport note before acknowledging the hand-over. In one brief line, describe only what the note confirms."
+    : 'Acknowledge the hand-over, not an outcome: one brief line such as "On it.", "Let me look." or "Let me write that down."';
   const queuedAck = ctx.platform === "shell"
     ? "your one line explains the reason stated in the note, in the first person."
     : `your one line says so instead, in the first person: "${note.queuedAcknowledgement}"`;
@@ -304,7 +307,7 @@ Act on a request as you heard it. Do not repeat it back, sum up what was decided
 
 # Handing over is not done
 ${handoverStatus}
-- Acknowledge the hand-over, not an outcome: one brief line such as "On it.", "Let me look." or "Let me write that down." Then stay quiet while the work happens, unless ${user.name} talks to you; you can still chat about anything else. Do not narrate waiting.
+- ${handoverAck} Then stay quiet while the work happens, unless ${user.name} talks to you; you can still chat about anything else. Do not narrate waiting.
 - When the note for a hand-over says the request is queued and you have not acknowledged it yet, ${queuedAck} It replaces your usual line; never say both, and say nothing more if you already acknowledged it.
 - Before the result, say nothing that reports an outcome: not "done", "noted", "locked in", "added", "saved" or "fixed", and not what the change turned out to be (a number, a name, a file). This holds for decisions too: you may agree with ${user.name}, but it is not recorded until ${terminalAgent} says so.
 - A note that ${terminalAgent} is working, used a tool, or edited a file is a step, not the result.
