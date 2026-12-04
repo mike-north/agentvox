@@ -15,7 +15,7 @@ import {
   sayReplyUnavailableSchema,
 } from "../packages/contracts/src/index.js";
 import { bridgeNotRunningMessage, EMPTY_MESSAGE, NOT_DIGITS_MESSAGE, OUT_OF_RANGE_MESSAGE } from "../packages/server/src/bridge-port.js";
-import { SANDBOX_SETTINGS } from "../packages/server/src/claude/sandbox-settings.js";
+import { SANDBOX_SAY_ALLOW_RULE, SANDBOX_SETTINGS } from "../packages/server/src/claude/sandbox-settings.js";
 import { DEFAULT_PORT } from "../packages/server/src/config.js";
 
 /** Quote apostrophes without letting Bash interpret any contract text as code. */
@@ -53,6 +53,7 @@ const replyValues = {
   SHELL_SESSION_ID_RE: SHELL_SESSION_ID_RE.source,
   REPLY_TOKEN_FIELD_MAX_CHARS,
   SANDBOX_SETTINGS,
+  SANDBOX_SAY_ALLOW_RULE,
   SAY_MAX_CHARS,
   SAY_EMPTY: SAY_EMPTY_MESSAGE,
   SAY_HOLDS_TOKEN: SAY_HOLDS_REPLY_TOKEN_MESSAGE,

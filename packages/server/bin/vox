@@ -80,6 +80,7 @@ SHELL_NOT_RUNNING_AFTER_PORT='. Give the reply in the terminal and keep it pendi
 SHELL_SESSION_ID_RE='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$'
 REPLY_TOKEN_FIELD_MAX_CHARS='64'
 SANDBOX_SETTINGS='{"sandbox": {"excludedCommands": ["vox say *", "vox doctor"]}, "permissions": {"allow": ["Bash(vox say:*)"]}}'
+SANDBOX_SAY_ALLOW_RULE='Bash(vox say:*)'
 SAY_MAX_CHARS='900'
 SAY_EMPTY='say needs the text to speak'
 SAY_HOLDS_TOKEN='say text must not contain the reply token'
@@ -151,7 +152,7 @@ Keep it as short as you can while giving the user what they need to understand a
 Most replies are one or two.
 The text is at most '"$SAY_MAX_CHARS"' characters once trimmed, counted in Unicode code points (an emoji or an
 accented letter is one); code, paths and lists belong in the terminal. To let Claude run this
-without an approval prompt each time, allow the permission rule Bash(vox say:*). With the Claude Code
+without an approval prompt each time, allow the permission rule '"$SANDBOX_SAY_ALLOW_RULE"'. With the Claude Code
 sandbox on, run vox say "<text>" on its own: a pipe, heredoc, prefix or full path stays sandboxed.
 
 The voice model also takes only about 500 tokens of text at once, and digits, punctuation and

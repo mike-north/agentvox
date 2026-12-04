@@ -64,7 +64,7 @@ function validationEnvironment(ci: string): NodeJS.ProcessEnv {
 }
 
 /** Run fixture commands without blocking Vitest's worker while TypeScript and pnpm run. */
-function run(file: string, args: string[], cwd: string, env: NodeJS.ProcessEnv): Promise<{ status: number; output: string }> {
+function run(file: string, args: string[], cwd: string, env: NodeJS.ProcessEnv): Promise<{ status: number; stdout: string; stderr: string; output: string }> {
   return new Promise((resolve, reject) => {
     execFile(file, args, { cwd, env, timeout: 60_000 }, (error, stdout, stderr) => {
       const status = error === null ? 0 : error.code;
@@ -72,7 +72,7 @@ function run(file: string, args: string[], cwd: string, env: NodeJS.ProcessEnv):
         reject(new Error(stdout + stderr, { cause: error }));
         return;
       }
-      resolve({ status, output: stdout + stderr });
+      resolve({ status, stdout, stderr, output: stdout + stderr });
     });
   });
 }
@@ -132,11 +132,13 @@ describe.each([["local", ""], ["CI", "true"]])("plugin registry validation (%s)"
   }, 90_000);
 });
 
-it("detects stale shell routes and port, and regenerated clients use them over private sockets", async () => {
+it("regenerated shell clients follow changed routes, port, allow rule and refusal outcomes", async () => {
   const root = copyOfMarketplace();
   const env = validationEnvironment("");
   const routeFile = join(root, "packages/contracts/src/plugin-routes.ts");
   const configFile = join(root, "packages/server/src/config.ts");
+  const sandboxFile = join(root, "packages/server/src/claude/sandbox-settings.ts");
+  const toolsFile = join(root, "packages/contracts/src/tools.ts");
   const launcher = "agent-plugins/agentvox/scripts/start-bridge.sh";
   const hook = "agent-plugins/agentvox/scripts/bridge-hook.sh";
   const vox = "packages/server/bin/vox";
@@ -151,10 +153,13 @@ it("detects stale shell routes and port, and regenerated clients use them over p
     [routeFile, '"/api/health"', '"/api/test-health"', launcher],
     [routeFile, '"/api/tools/say"', '"/api/tools/test-say"', vox],
     [configFile, "DEFAULT_PORT = 7331;", "DEFAULT_PORT = 48123;", launcher],
+    [sandboxFile, '"Bash(vox say:*)"', '"Bash(vox-test say:*)"', vox],
+    [toolsFile, '"reply-token-refused"', '"test-token-refused"', vox],
+    [toolsFile, '"reply-unavailable"', '"test-reply-unavailable"', vox],
   ] as const) {
     const source = readFileSync(file, "utf8");
     expect(source).toContain(original);
-    writeFileSync(file, source.replace(original, changed));
+    writeFileSync(file, source.replaceAll(original, changed));
     const stale = await generateShell("--check");
     expect(stale.status, stale.output).toBe(1);
     expect(stale.output).toContain(caller + " contract block is stale");
@@ -177,9 +182,13 @@ it("detects stale shell routes and port, and regenerated clients use them over p
   const captured = join(root, "curl-args");
   mkdirSync(join(home, ".agentvox/run"), { recursive: true, mode: 0o700 });
   mkdirSync(bin);
-  writeFileSync(join(bin, "curl"), '#!/bin/sh\nprintf "%s\\n" "$@" > "$CAPTURE"\nprintf "{}\\n200\\n"\n', { mode: 0o755 });
+  writeFileSync(
+    join(bin, "curl"),
+    '#!/bin/sh\nprintf "%s\n" "$@" > "$CAPTURE"\nprintf "%s\n%s\n" "$SAY_TEST_BODY" "$SAY_TEST_STATUS"\n',
+    { mode: 0o755 },
+  );
   const callerEnv = { ...env, HOME: home, PATH: [bin, "/usr/bin", "/bin"].join(delimiter), CAPTURE: captured,
-    VOX_SESSION: "", VOX_BIN: "/usr/bin/false" };
+    VOX_SESSION: "", VOX_BIN: "/usr/bin/false", SAY_TEST_BODY: "{}", SAY_TEST_STATUS: "200" };
   for (const [caller, args, url] of [
     [launcher, ["s-42"], "http://127.0.0.1:48123/api/test-health"],
     [hook, ["notification"], "http://127.0.0.1:48123/hooks/notification"],
@@ -195,5 +204,35 @@ it("detects stale shell routes and port, and regenerated clients use them over p
     const argv = readFileSync(captured, "utf8").trimEnd().split("\n");
     expect(argv.at(-1)).toBe(url);
     expect(argv[argv.indexOf("--unix-socket") + 1]).toBe(join(home, ".agentvox/run/48123.sock"));
+  }
+
+  const help = await run("/bin/bash", [join(root, vox), "say", "--help"], root, {
+    ...callerEnv,
+    VOX_PORT: "48123",
+  });
+  expect(help.status, help.output).toBe(0);
+  expect(help.stdout).toContain("allow the permission rule Bash(vox-test say:*).");
+
+  for (const [status, outcome, message] of [
+    [
+      "403",
+      "test-token-refused",
+      "Not spoken: this reply did not carry the reply token for the current call. Use the token from the latest Agent Vox message in this conversation; subagents never speak, so report to the main agent. Put your reply in the terminal. If every reply is refused, this session's Agent Vox plugin or MCP server is older than the bridge: update Agent Vox, then restart the Claude Code session.",
+    ],
+    [
+      "503",
+      "test-reply-unavailable",
+      "Not spoken yet: the call could not accept this reply. Keep it pending and retry the same request ID and saved reply.",
+    ],
+  ] as const) {
+    const result = await run("/bin/bash", [join(root, vox), "say", "hello"], root, {
+      ...callerEnv,
+      VOX_PORT: "48123",
+      SAY_TEST_BODY: JSON.stringify({ ok: false, outcome, error: "Fixture response detail" }),
+      SAY_TEST_STATUS: status,
+    });
+    expect(result.status, result.output).toBe(0);
+    expect(result.stdout).toBe(message + "\n");
+    expect(result.stderr).toBe("");
   }
 }, 90_000);
