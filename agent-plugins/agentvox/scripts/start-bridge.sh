@@ -38,7 +38,7 @@ bridge_port() {
     return 1
   fi
   case $1 in
-    *[!0-9]*)
+    *[!0123456789]*)
       echo "vox: VOX_PORT has characters other than digits. Use a whole number from 1 to 65535, or unset it to use 7331." >&2
       return 1
       ;;
