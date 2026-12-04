@@ -22,6 +22,10 @@
 export { estimateSayTokens, SAY_TOKEN_BUDGET, SAY_TOKEN_LIMIT, SAY_TOKEN_WEIGHTS, sayTooManyTokensMessage } from "./say-tokens.js";
 export {
   doctorInputSchema,
+  DEFAULT_LISTEN_TIMEOUT,
+  shellSessionIdSchema,
+  listenInputSchema,
+  listenResultSchema,
   SAY_EMPTY_MESSAGE,
   SAY_MAX_CHARS,
   REPLY_TOKEN_FIELD_MAX_CHARS,
@@ -31,6 +35,7 @@ export {
   sayResultSchema,
   sayShape,
   sayTokenRefusalSchema,
+  sayReplyUnavailableSchema,
   sayTooLongMessage,
   type SayOutcome,
 } from "./tools.js";

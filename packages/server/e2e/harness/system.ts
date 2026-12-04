@@ -6,6 +6,7 @@ import { execFile, type ChildProcess } from "node:child_process";
 import { createServer, connect } from "node:net";
 import { promisify } from "node:util";
 import { LIVE_BRIDGE_PORT } from "./bridge.js";
+export { isRunning } from "./process-liveness.js";
 
 const run = promisify(execFile);
 
@@ -82,17 +83,6 @@ export function invocationDir(env: NodeJS.ProcessEnv, cwd: string): string {
 /** The scratch repository's empty commit records the identity supplied by the caller. */
 export function scratchCommitArgs(author: string): string[] {
   return ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "commit", "--author", author, "--quiet", "--allow-empty", "-m", "call loop session"];
-}
-
-/** Whether a positive process ID is still running (one owned by another user counts as running). */
-export function isRunning(pid: number): boolean {
-  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code === "EPERM";
-  }
 }
 
 /**

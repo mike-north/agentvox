@@ -32,6 +32,7 @@ import type {
 } from "openai/resources/live/sideband/sideband";
 import { SidebandWS } from "openai/resources/live/sideband/ws";
 import type { VoiceCommand } from "@agtvox/contracts";
+import { OpenAiCreateError } from "./start-failure.js";
 
 /** How long {@link LiveVoiceSession.close} waits for `session.closed` before giving up. */
 export const CLOSE_TIMEOUT_MS = 15_000;
@@ -75,7 +76,11 @@ export interface CreateLiveSessionOptions {
    * key itself is scoped to the project.
    */
   readonly projectId?: string | null;
-  /** Live model id, e.g. `gpt-live-1`. */
+  /**
+   * The OpenAI GPT-Live model used to create the session.
+   *
+   * @see https://developers.openai.com/api/docs/models
+   */
   readonly model: string;
   /** Built-in voice name; fixed for the life of the session. */
   readonly voice: string;
@@ -288,7 +293,7 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
 
   /**
    * Creates the Live session from the browser's SDP offer and attaches the sideband.
-   * Rejects if OpenAI refuses the offer or configuration.
+   * An OpenAI create failure is surfaced as an OpenAiCreateError.
    */
   static async create(
     opts: CreateLiveSessionOptions,
@@ -296,13 +301,16 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
   ): Promise<LiveVoiceSession> {
     const credentials: LiveCredentials = { apiKey: opts.apiKey, projectId: opts.projectId ?? null };
     const resolved = deps ?? openAiDeps(credentials.apiKey, credentials.projectId);
-    const created = await resolved.createSession(
-      {
-        session: buildSessionConfig(opts),
-        transport: { type: "webrtc", sdp: opts.sdpOffer },
-      },
-      credentials,
-    );
+    const params: LiveCreateParams = {
+      session: buildSessionConfig(opts),
+      transport: { type: "webrtc", sdp: opts.sdpOffer },
+    };
+    let created: LiveCreateResponse;
+    try {
+      created = await resolved.createSession(params, credentials);
+    } catch (err) {
+      throw new OpenAiCreateError(err);
+    }
     return new LiveVoiceSession({
       sessionId: created.session.id,
       sdpAnswer: created.transport.sdp,
@@ -331,15 +339,20 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
    * the API supplies no acknowledgement that the user heard the resulting audio.
    */
   trySend(command: VoiceCommand): boolean {
-    if (!this.#canSendAppend()) return false;
+    return this.tryAppend(command) !== null;
+  }
+
+  /** Returns the append's correlation ID on local handoff. */
+  tryAppend(command: VoiceCommand): string | null {
+    if (!this.#canSendAppend()) return null;
     const errorsBefore = this.#transportErrors;
     try {
-      this.send(command);
+      const id = this.send(command);
       // The SDK reports synchronous send failures through its error channel instead of throwing.
-      return this.#transportErrors === errorsBefore && this.#canSendAppend();
+      return this.#transportErrors === errorsBefore && this.#canSendAppend() ? id : null;
     } catch {
       // A transport that failed during handoff must not turn a dropped reply into success.
-      return false;
+      return null;
     }
   }
 
@@ -444,6 +457,8 @@ export function createOpenAiClient(apiKey: string, projectId: string | null): Op
   return new OpenAI({
     apiKey,
     baseURL: OPENAI_BASE_URL,
+    // SDK debug output can include request bodies and headers outside the event log.
+    logLevel: "off",
     ...(projectId !== null ? { project: projectId } : {}),
   });
 }

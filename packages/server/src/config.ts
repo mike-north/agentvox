@@ -46,7 +46,7 @@ export type VoiceSettings = Pick<ServerConfig, "openaiApiKey" | "openaiProjectId
 
 export const DEFAULT_CONFIG: Omit<ServerConfig, "openaiApiKey" | "openaiProjectId"> = {
   port: DEFAULT_PORT,
-  liveModel: "gpt-live-1",
+  liveModel: "gpt-live-1.1",
   voice: "marin",
   openBrowser: true,
   mailbox: null,

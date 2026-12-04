@@ -105,6 +105,13 @@ async function mcpReport(extra: Record<string, string> = {}): Promise<string> {
 }
 
 describe("doctor on both agent surfaces", () => {
+  it("reports a shell session's ID, listener state and queue on both surfaces", async () => {
+    const id = "10000000-0000-4000-8000-000000000001";
+    expect(await server.startShellSession(id)).toBe(true);
+    const [cli, mcp] = await Promise.all([cliReport(), mcpReport()]);
+    expect(cli.stdout).toBe(`${mcp}\n`);
+    expect(mcp).toContain(`Shell: id ${id}, listen not waiting, 0 queued`);
+  });
   // The help and the MCP tool's description say what the report holds; both name the bucket's rules.
   it("describes the bucket's versions and lifecycle rules in both the CLI help and the MCP tool", async () => {
     expect(DOCTOR_HELP).toContain("whether the phone link's bucket keeps\nobject versions and has the documented lifecycle rules");
