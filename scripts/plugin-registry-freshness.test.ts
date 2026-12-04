@@ -141,13 +141,15 @@ const NODE_SURFACE_PROBE = `
 import { SAY_RESULT_TEXT, sayInputSchema, sayRefusalOutcomeOf } from "../contracts/src/index.js";
 import { parseBridgePort } from "./src/bridge-port.js";
 const tooLong = sayInputSchema.safeParse({ text: "a".repeat(901) });
-const refusal = sayRefusalOutcomeOf(403, { ok: false, outcome: "test-token-refused", error: "Fixture response detail" });
+const refusal = sayRefusalOutcomeOf(418, { ok: false, outcome: "test-token-refused", error: "Fixture response detail" });
+const oldStatus = sayRefusalOutcomeOf(403, { ok: false, outcome: "test-token-refused", error: "Fixture response detail" });
 const unavailable = sayRefusalOutcomeOf(503, { ok: false, outcome: "test-reply-unavailable", error: "Fixture response detail" });
 const port = parseBridgePort("abc");
 console.log(JSON.stringify({
   tooLong: tooLong.success ? [] : tooLong.error.issues.map((issue) => issue.message),
   refusal: refusal === undefined ? null : SAY_RESULT_TEXT[refusal],
   unavailable: unavailable === undefined ? null : SAY_RESULT_TEXT[unavailable],
+  oldStatus: oldStatus ?? null,
   port: port.ok ? null : port.message,
 }));
 `;
@@ -170,7 +172,7 @@ const PORT_NOT_DIGITS_AT_48123 =
 // shared function that kept its own copy (a schema literal, a pasted message, Bash wording) keeps
 // the old value and fails below. The route and the MCP tool are not run here: they call the shared
 // functions probed below, and a literal of their own fails the typecheck once the outcome changes.
-it("regenerated shell clients follow changed routes, port, allow rule, refusal outcomes and say wording", async () => {
+it("regenerated shell clients follow changed routes, port, allow rule, refusal outcomes and statuses, and say wording", async () => {
   const root = copyOfMarketplace();
   const env = validationEnvironment("");
   const routeFile = join(root, "packages/contracts/src/plugin-routes.ts");
@@ -194,6 +196,7 @@ it("regenerated shell clients follow changed routes, port, allow rule, refusal o
     [sandboxFile, '"Bash(vox say:*)"', '"Bash(vox-test say:*)"', vox],
     [toolsFile, 'SAY_TOKEN_REFUSED_OUTCOME = "reply-token-refused";', 'SAY_TOKEN_REFUSED_OUTCOME = "test-token-refused";', vox],
     [toolsFile, 'SAY_REPLY_UNAVAILABLE_OUTCOME = "reply-unavailable";', 'SAY_REPLY_UNAVAILABLE_OUTCOME = "test-reply-unavailable";', vox],
+    [toolsFile, "[SAY_TOKEN_REFUSED_OUTCOME]: 403,", "[SAY_TOKEN_REFUSED_OUTCOME]: 418,", vox],
     [toolsFile, "`say text is ${String(length)} characters", "`say text has ${String(length)} characters", vox],
   ] as const) {
     mutateDefinition(file, original, changed);
@@ -251,7 +254,7 @@ it("regenerated shell clients follow changed routes, port, allow rule, refusal o
   expect(help.stdout).toContain("allow the permission rule Bash(vox-test say:*).");
 
   for (const [status, outcome, message] of [
-    ["403", "test-token-refused", TOKEN_REFUSED_TEXT],
+    ["418", "test-token-refused", TOKEN_REFUSED_TEXT],
     ["503", "test-reply-unavailable", REPLY_UNAVAILABLE_TEXT],
   ] as const) {
     const result = await run("/bin/bash", [join(root, vox), "say", "hello"], root, {
@@ -264,6 +267,18 @@ it("regenerated shell clients follow changed routes, port, allow rule, refusal o
     expect(result.stdout).toBe(message + "\n");
     expect(result.stderr).toBe("");
   }
+
+  // The old status no longer carries the token refusal: that answer is a real rejection now.
+  const oldStatusBody = JSON.stringify({ ok: false, outcome: "test-token-refused", error: "Fixture response detail" });
+  const oldStatus = await run("/bin/bash", [join(root, vox), "say", "hello"], root, {
+    ...callerEnv,
+    VOX_PORT: "48123",
+    SAY_TEST_BODY: oldStatusBody,
+    SAY_TEST_STATUS: "403",
+  });
+  expect(oldStatus.status, oldStatus.output).toBe(1);
+  expect(oldStatus.stdout).toBe("");
+  expect(oldStatus.stderr).toBe("Agent Vox rejected the call (403): " + oldStatusBody + "\n");
 
   const tooLong = await run("/bin/bash", [join(root, vox), "say", "a".repeat(901)], root, { ...callerEnv, VOX_PORT: "48123" });
   expect(tooLong.status, tooLong.output).toBe(2);
@@ -286,6 +301,7 @@ it("regenerated shell clients follow changed routes, port, allow rule, refusal o
     tooLong: ["say text has 901 characters; the limit is 900"],
     refusal: TOKEN_REFUSED_TEXT,
     unavailable: REPLY_UNAVAILABLE_TEXT,
+    oldStatus: null,
     port: PORT_NOT_DIGITS_AT_48123,
   });
 }, 90_000);

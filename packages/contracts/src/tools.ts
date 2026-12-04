@@ -210,14 +210,14 @@ export function isSayRefusalOutcome(outcome: SayOutcome): outcome is SayRefusalO
   return Object.hasOwn(SAY_REFUSAL_HTTP_STATUS, outcome);
 }
 
-/** The bridge's 403 answer to a `say` refused for its reply token. */
+/** The bridge's rejection body for a `say` refused for its reply token. */
 export const sayTokenRefusalSchema = z.strictObject({
   ok: z.literal(false),
   outcome: z.literal(SAY_TOKEN_REFUSED_OUTCOME),
   error: z.string(),
 });
 
-/** The bridge's 503 answer when a shell reply remains retryable. */
+/** The bridge's rejection body when a shell reply remains retryable. */
 export const sayReplyUnavailableSchema = z.strictObject({
   ok: z.literal(false),
   outcome: z.literal(SAY_REPLY_UNAVAILABLE_OUTCOME),
