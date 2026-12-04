@@ -151,6 +151,14 @@ class TestClient {
   }
 }
 
+function gate(): { promise: Promise<void>; release: () => void } {
+  let release: () => void = () => undefined;
+  const promise = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { promise, release };
+}
+
 const P1: SurfaceIdentity = { host: "page", role: "media", id: "p1" };
 const P2: SurfaceIdentity = { host: "page", role: "media", id: "p2" };
 
@@ -301,11 +309,11 @@ describe("the surface socket on the assembled bridge", () => {
   });
 
   it("closes the session without going live when its page leaves during setup (#256)", async () => {
-    const entered = Promise.withResolvers<void>();
-    const gate = Promise.withResolvers<void>();
+    const entered = gate();
+    const create = gate();
     await startBridge(() => {
-      entered.resolve();
-      return gate.promise;
+      entered.release();
+      return create.promise;
     });
     const owner = await connect({ ...P1, id: "setup-owner" });
     const watcher = await connect(P2);
@@ -318,7 +326,7 @@ describe("the surface socket on the assembled bridge", () => {
         expect(events.some((e) => e.kind === "page.socket.closed" && e.ids?.surface === "setup-owner")).toBe(true);
       });
     } finally {
-      gate.resolve();
+      create.release();
     }
     await vi.waitFor(() => {
       expect(sidebands[0]?.open).toBe(false);
@@ -331,11 +339,11 @@ describe("the surface socket on the assembled bridge", () => {
   });
 
   it("keeps another page's queued start when the opening page leaves", async () => {
-    const entered = Promise.withResolvers<void>();
-    const gate = Promise.withResolvers<void>();
+    const entered = gate();
+    const create = gate();
     await startBridge(() => {
-      entered.resolve();
-      return gate.promise;
+      entered.release();
+      return create.promise;
     });
     const owner = await connect({ ...P1, id: "departing-owner" });
     const nextOwner = await connect({ ...P2, id: "next-owner" });
@@ -351,7 +359,7 @@ describe("the surface socket on the assembled bridge", () => {
         expect(events.some((e) => e.kind === "page.socket.closed" && e.ids?.surface === "departing-owner")).toBe(true);
       });
     } finally {
-      gate.resolve();
+      create.release();
     }
     expect((await nextOwner.next("ack", (frame) => frame.commandId === "next-start")).result).toEqual({
       sdpAnswer: "v=0 answer",
