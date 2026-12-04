@@ -10,8 +10,8 @@
  *    drives OpenAI's: the stand-in emits the events a scenario scripts (transcripts, delegations,
  *    the close) and records every command the bridge sends (commentary, thinking, instructions).
  *
- * Standby follows scripted transcript activity and pending delegations. A scripted user
- * utterance represents the speech that wakes a paused call.
+ * Input and output transcripts reset the standby countdown, and pending delegations hold it.
+ * A scripted user utterance wakes a paused call.
  *
  * What the model would decide (to delegate, what to say, when to speak a trigger phrase) is the
  * scenario's script; that is the line between Tier A and Tier B. Nothing here is reachable from
@@ -224,6 +224,8 @@ export class VoiceStandIn {
     const sideband = new StandInSideband((event) => {
       this.#recordCommand(event);
       if (event.type === "session.close") this.#closeCall(call, "close_requested");
+      // A keyed answer releases a pending delegation's hold. An append counts as speech only
+      // when the scenario emits an output transcript for it.
       if (event.type === "session.commentary.append" && event.delegation_id != null &&
           call.pendingDelegations.delete(event.delegation_id)) this.#armIdle(call);
     });
@@ -286,7 +288,7 @@ export class VoiceStandIn {
     this.#wake();
   }
 
-  /** Pending delegations prevent standby until a keyed reply arrives. */
+  /** Starts the idle countdown when the call is active and all delegations have keyed replies. */
   #armIdle(call: StandInCall): void {
     clearTimeout(call.idleTimer);
     if (call.idleMs === null || call.paused || call.pendingDelegations.size > 0 || !call.sideband.isOpen) return;

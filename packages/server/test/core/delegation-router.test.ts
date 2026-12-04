@@ -3625,16 +3625,17 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
       expect(h.voice).toHaveLength(1);
     });
 
-    it("cancels the existing reply window when a call enters standby", () => {
+    it("keeps the active reply's original timer when a call enters standby", () => {
       const h = harness();
       h.router.acceptSay(REPLY);
       const armed = h.timers.filter((t) => t.ms === REPLY_WINDOW_MS && !t.cancelled);
       expect(armed).toHaveLength(1);
       h.router.onVoiceStandby(true);
-      expect(armed[0]?.cancelled).toBe(true);
-      expect(h.timers.filter((t) => t.ms === REPLY_WINDOW_MS && !t.cancelled)).toEqual([]);
+      expect(armed[0]?.cancelled).toBe(false);
+      expect(h.timers.filter((t) => t.ms === REPLY_WINDOW_MS && !t.cancelled)).toHaveLength(1);
 
       h.router.onVoiceEnded();
+      expect(armed[0]?.cancelled).toBe(true);
       expect(kinds(h, "request.reply-unheard").map((e) => e.data)).toEqual([
         { why: "call-ended", reoffered: false },
       ]);

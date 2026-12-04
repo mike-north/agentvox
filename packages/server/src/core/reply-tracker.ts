@@ -68,7 +68,8 @@
  * at most one reply per request is pending, besides a cut reply's re-offer; the window always
  * counts from the latest speech by either party (the model's counted fragment by fragment, not
  * only when a sentence completes), so a reply is never judged unheard while someone is still
- * talking.
+ * talking. An offer made during standby starts its window when inference resumes. An offer that
+ * already had a chance to be spoken keeps its window through standby.
  *
  * @see https://developers.openai.com/api/docs/guides/live-conversations ("mark a spoken message as delivered only after checking its playback")
  */
@@ -296,6 +297,8 @@ interface Pending {
    * words a re-offer quotes, and since the offer: none of them ever counts towards the match.
    */
   readonly userWords: Set<string>;
+  /** Whether the model was in standby at the offer and has yet to resume inference. */
+  waitingForResume: boolean;
   cancel: () => void;
 }
 
@@ -332,6 +335,7 @@ export class ReplyTracker {
       movedOn: false,
       cutReoffer: reply.reoffer && options.cut === true,
       userWords: suppliedWords(`${reply.askedWith} ${reply.staleSince ?? ""} ${reply.quotedSince}`),
+      waitingForResume: this.#voicePaused,
       cancel: () => undefined,
     };
     this.#pending.push(entry);
@@ -459,11 +463,19 @@ export class ReplyTracker {
     }
   }
 
-  /** Quiet during standby is no evidence against a reply. Start a fresh window when inference resumes. */
+  /**
+   * Resume gives offers made in standby a fresh window. A running window keeps its deadline:
+   * speaking an active offer would have produced a transcript and postponed standby.
+   */
   setVoicePaused(paused: boolean): void {
     if (this.#voicePaused === paused) return;
     this.#voicePaused = paused;
-    for (const entry of this.#pending) this.#arm(entry);
+    if (paused) return;
+    for (const entry of this.#pending) {
+      if (!entry.waitingForResume) continue;
+      entry.waitingForResume = false;
+      this.#arm(entry);
+    }
   }
 
   /** The call ended: nothing pending can be heard now. */
@@ -529,7 +541,7 @@ export class ReplyTracker {
 
   #arm(entry: Pending): void {
     entry.cancel();
-    if (this.#voicePaused) return;
+    if (entry.waitingForResume) return;
     entry.cancel = this.#deps.setTimer(() => {
       this.#settle(entry, this.#quietVerdict(entry));
     }, this.#deps.windowMs ?? DEFAULT_REPLY_HEARD_WINDOW_MS);

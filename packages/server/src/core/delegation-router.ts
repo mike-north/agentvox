@@ -1370,7 +1370,7 @@ export class DelegationRouter {
     this.#microphoneLossTold = false;
   }
 
-  /** Tracks the current call's standby transitions and gives pending replies time to be heard after speech wakes it. */
+  /** Tracks standby so replies sent during it get a heard window when speech wakes the call. */
   onVoiceStandby(paused: boolean): void {
     if (this.#isClosed() || this.#voicePaused === paused) return;
     this.#voicePaused = paused;
