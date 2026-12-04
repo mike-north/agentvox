@@ -6,8 +6,10 @@
  * on the next Call, so pressing Call again picks up corrected settings without a restart.
  *
  * @see https://platform.openai.com/docs/guides/error-codes
- * @see ../../../../AGENTS.md ("Secrets stay on the laptop")
+ * @see ../../../../AGENTS.md ("Secrets stay with the bridge host")
  */
+import { optional } from "../util/optional.js";
+import { isRecord } from "../util/record.js";
 import { APIConnectionError, APIError } from "openai";
 import type { OpenAiStartErrorDetail } from "../observability/events.js";
 
@@ -69,13 +71,12 @@ function providerDetail(
   status: number | null,
 ): OpenAiStartErrorDetail | undefined {
   if (status === null || status === 401 || status === 403 || !(err instanceof APIError)) return undefined;
-  const body: unknown = err.error;
-  if (typeof body !== "object" || body === null || Array.isArray(body)) return undefined;
-  const fields = body as Record<string, unknown>;
+  const fields: unknown = err.error;
+  if (!isRecord(fields)) return undefined;
   const type = identifier(fields["type"], OPENAI_ERROR_TYPES);
   const code = identifier(fields["code"], OPENAI_ERROR_CODES);
   if (type === undefined && code === undefined) return undefined;
-  return { ...(type === undefined ? {} : { type }), ...(code === undefined ? {} : { code }) };
+  return optional({ type, code });
 }
 
 function identifier(value: unknown, allowed: ReadonlySet<string>): string | undefined {

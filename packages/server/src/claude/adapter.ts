@@ -42,6 +42,9 @@
  * @see ../../../../docs/superpowers/specs/2026-11-02-idle-session-delivery.md (the claim leg)
  * @see https://code.claude.com/docs/en/hooks
  */
+import { nativeTimer, unrefTimer, type CancelTimer } from "../util/timers.js";
+import { truncate } from "../util/text.js";
+import { optional } from "../util/optional.js";
 import { randomUUID } from "node:crypto";
 import { resolve as resolvePath } from "node:path";
 import type {
@@ -56,7 +59,7 @@ import type {
   SayOutcome,
   SpokenRequest,
 } from "@agtvox/contracts";
-import type { AgentAdapter, AgentEventSource } from "../bridge/agent-adapter.js";
+import { Listeners, type AgentAdapter, type AgentEventSource } from "../bridge/agent-adapter.js";
 import type { SayCall } from "../http/api.js";
 import type { EmitInput, EventKind, EventSink } from "../observability/events.js";
 import type { BoundSession, InterruptCapability } from "./bound-session.js";
@@ -113,36 +116,6 @@ export interface ClaudeCodeAdapterDeps {
   readonly requestInScope?: () => string | null;
 }
 
-/** A listener registry that calls each listener in turn and contains a throwing one. */
-class Listeners implements AgentEventSource {
-  readonly #listeners = new Set<(event: AgentEvent) => void>();
-
-  subscribe(listener: (event: AgentEvent) => void): () => void {
-    // Wrapped so subscribing the same function twice yields two independent subscriptions.
-    const entry = (event: AgentEvent): void => {
-      listener(event);
-    };
-    this.#listeners.add(entry);
-    return () => {
-      this.#listeners.delete(entry);
-    };
-  }
-
-  emit(event: AgentEvent): void {
-    for (const listener of [...this.#listeners]) {
-      try {
-        listener(event);
-      } catch {
-        // A listener owns its own error reporting; the others and the adapter carry on.
-      }
-    }
-  }
-
-  clear(): void {
-    this.#listeners.clear();
-  }
-}
-
 /** A row addressed to one session, with an identity unique across bindings. */
 export interface ContextRow {
   readonly id: string;
@@ -154,7 +127,7 @@ interface PendingRow {
   readonly sessionId: string;
   readonly row: ContextRow;
   readonly resolve: (stored: boolean) => void;
-  readonly timer: ReturnType<typeof setTimeout>;
+  readonly cancelTimer: CancelTimer;
   claimed: boolean;
 }
 
@@ -186,8 +159,8 @@ export class ContextHandoff {
   offer(sessionId: string, id: string, text: string): Promise<boolean> {
     if (this.#pending.has(id) || !this.isCompatible(sessionId)) return Promise.resolve(false);
     return new Promise((resolve) => {
-      const timer = setTimeout(() => { this.#settle(id, false); }, this.#timeoutMs);
-      this.#pending.set(id, { sessionId, row: { id, text }, resolve, timer, claimed: false });
+      const cancelTimer = nativeTimer(() => { this.#settle(id, false); }, this.#timeoutMs);
+      this.#pending.set(id, { sessionId, row: { id, text }, resolve, cancelTimer, claimed: false });
     });
   }
 
@@ -226,7 +199,7 @@ export class ContextHandoff {
   #settle(id: string, stored: boolean): void {
     const pending = this.#pending.get(id);
     if (pending === undefined) return;
-    clearTimeout(pending.timer);
+    pending.cancelTimer();
     this.#pending.delete(id);
     pending.resolve(stored);
   }
@@ -239,7 +212,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   #context = new ContextHandoff();
   /** Acknowledged rows for this binding, so the plugin can verify them before submitting. */
   readonly #storedContext = new Map<number, ContextRow>();
-  readonly #listeners = new Listeners();
+  readonly #listeners = new Listeners<AgentEvent>();
   /** The bound session, with its id adopted from the first hook when binding did not know it. */
   #session: BoundSession;
   #reachable = true;
@@ -276,7 +249,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   #confirmationRequested: number | null = null;
   readonly #offers = new Map<string, { request: DelegatedRequest; claimedBy: string | null; claimGeneration: number | null; mismatch: boolean; reoffered: boolean }>();
   /** Plain messages need a confirmed submission before their caller can say they were queued. */
-  readonly #messages = new Map<string, { resolve: () => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
+  readonly #messages = new Map<string, { resolve: () => void; reject: (error: Error) => void; cancelTimer: CancelTimer }>();
 
   constructor(deps: ClaudeCodeAdapterDeps) {
     this.#deps = deps;
@@ -380,9 +353,8 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     if (this.deliveryRequiresTimelyClaim) {
       const id = `message-${randomUUID()}`;
       return new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(() => { this.#finishMessage(id, "The stop message was not confirmed in time."); }, 10_000);
-        timer.unref();
-        this.#messages.set(id, { resolve, reject, timer });
+        const cancelTimer = unrefTimer(() => { this.#finishMessage(id, "The stop message was not confirmed in time."); }, 10_000);
+        this.#messages.set(id, { resolve, reject, cancelTimer });
         this.#handoff.offer({ id, text });
       });
     }
@@ -519,7 +491,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     const message = this.#messages.get(id);
     if (message === undefined) return;
     this.#messages.delete(id);
-    clearTimeout(message.timer);
+    message.cancelTimer();
     this.#handoff.withdraw(id);
     if (error === null) message.resolve();
     else message.reject(new Error(error));
@@ -746,7 +718,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       src: "bridge",
       kind: "agent.notification",
       msg: `notification ${type}: ${truncate(message, 120)}`,
-      ids: request === null ? {} : { request },
+      ids: optional({ request }, true),
       data: { type },
     });
     if (type === IDLE_NOTIFICATION) this.#publish({ kind: "agent.idle", reason: message });
@@ -885,7 +857,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       src: "inbox",
       kind: "inbox.post.done",
       msg: `${session.socketPath} accepted ${ids === null ? "message" : "request"} (${String(bytes)} bytes) in ${String(totalMs)} ms, connected in ${String(connectMs)} ms (${String(replyBytes)} reply bytes)`,
-      ...(ids === null ? {} : { ids }),
+      ...optional({ ids }, true),
       data: { what: ids === null ? "message" : "request", bytes, connectMs, totalMs, replyBytes },
     });
   }
@@ -925,7 +897,7 @@ export function sayReceivedEvent(call: SayCall, outcome: SayOutcome, request: st
       src: "tool",
       kind: "tool.say.received",
       msg: `say from session ${call.sessionId ?? "(none)"} ignored: not the bound session`,
-      ...(call.sessionId === null ? {} : { ids: { session: call.sessionId } }),
+      ...optional({ ids: call.sessionId === null ? undefined : { session: call.sessionId } }),
       data: { chars: call.text.length, outcome },
     };
   }
@@ -935,13 +907,8 @@ export function sayReceivedEvent(call: SayCall, outcome: SayOutcome, request: st
     kind: "tool.say.received",
     msg: `say received (${String(call.text.length)} chars)`,
     ids: {
-      ...(request === null ? {} : { request }),
-      ...(call.sessionId === null ? {} : { session: call.sessionId }),
+      ...optional({ request, session: call.sessionId }, true),
     },
     data: { chars: call.text.length, outcome },
   };
-}
-
-function truncate(text: string, max: number): string {
-  return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
 }

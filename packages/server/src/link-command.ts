@@ -21,6 +21,8 @@
  * @see ../../../docs/phone-link.md
  * @see ../../../docs/superpowers/specs/2026-11-02-architecture-design.md ("Commands", "Transports")
  */
+import { optional } from "./util/optional.js";
+import { errorMessage } from "./util/error-message.js";
 import { randomUUID } from "node:crypto";
 import { parseArgs } from "node:util";
 import {
@@ -116,14 +118,14 @@ export function parseLinkArgs(argv: readonly string[], env: NodeJS.ProcessEnv): 
       const option = /'([^']+)'/.exec((err as Error).message)?.[1] ?? "";
       throw new LinkUsageError(`link: unknown option ${option}`);
     }
-    throw new LinkUsageError(`link: ${err instanceof Error ? err.message : String(err)}`);
+    throw new LinkUsageError(`link: ${errorMessage(err)}`);
   }
   const { values, positionals } = parsed;
   if (values.help === true) return { help: true };
   if (positionals.length > 0) throw new LinkUsageError(`link: unexpected argument: ${positionals.join(" ")}`);
   if (values.user === undefined) {
     const setting = userNameSetting(env["VOX_USER_NAME"], "VOX_USER_NAME");
-    return { help: false, user: setting.name, ...(setting.notUsed === null ? {} : { warning: setting.notUsed }) };
+    return { help: false, user: setting.name, ...optional({ warning: setting.notUsed }, true) };
   }
   if (values.user.trim() === "") return { help: false, user: null };
   // The contract's own wording: what was found, and what a name may hold.
@@ -151,7 +153,7 @@ function failure(message: string): LinkOutcome {
  */
 export async function mintLink(port: number, user: string | null, fetchImpl: typeof fetch = socketFetch(port)): Promise<LinkOutcome> {
   const surface: SurfaceIdentity = { host: "cli", role: "launcher", id: `link-${randomUUID()}` };
-  const args: CommandArgs<"remoteLink.mint"> = user === null ? {} : { user };
+  const args: CommandArgs<"remoteLink.mint"> = optional({ user }, true);
   const command: CommandEnvelope = { type: "command", id: "mint", name: "remoteLink.mint", args };
   let response: Response;
   try {
@@ -164,7 +166,7 @@ export async function mintLink(port: number, user: string | null, fetchImpl: typ
   } catch (err) {
     if (err instanceof DOMException && err.name === "TimeoutError") return failure("Agent Vox did not answer in time");
     if (isConnectionFailure(err)) return failure(bridgeNotRunningMessage(port));
-    return failure(`Agent Vox request failed: ${err instanceof Error ? err.message : String(err)}`);
+    return failure(`Agent Vox request failed: ${errorMessage(err)}`);
   }
   if (response.status === 404) {
     return failure(

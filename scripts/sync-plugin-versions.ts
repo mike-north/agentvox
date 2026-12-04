@@ -20,6 +20,7 @@
  *
  * Run with Node's native type stripping: `node scripts/sync-plugin-versions.ts [--check] [rootDir]`.
  */
+import { errorMessage } from "../packages/server/src/util/error-message.ts";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
@@ -101,7 +102,7 @@ function packageVersion(text: string): { version: string } | { reason: string } 
   try {
     json = JSON.parse(text);
   } catch (err) {
-    return { reason: `invalid JSON: ${err instanceof Error ? err.message : String(err)}` };
+    return { reason: `invalid JSON: ${errorMessage(err)}` };
   }
   if (typeof json === "object" && json !== null && "version" in json) {
     const { version } = json;
