@@ -134,8 +134,15 @@ function answerWithin(held: Promise<HookAnswer>, ms: number): Promise<HookAnswer
   return Promise.race([held, new Promise<"still held">((r) => setTimeout(() => { r("still held"); }, ms))]);
 }
 
+function modelAsksToRunTests(): void {
+  sideband.emit({
+    type: "session.output_transcript.delta", event_id: "question", delta: "May I run pnpm test? ",
+    start_ms: 2000, end_ms: 3000,
+  });
+}
+
 describe("a spoken approval counts only after the user answered", () => {
-  it("leaves the hook held when the voice model approves with no user speech since the question", async () => {
+  it("returns the hook to the terminal when the voice model approves with no user speech since the question", async () => {
     const held = requestPermission("rm -rf ~/work");
     const phrase = await approvalPhraseSent();
     // Something steered the model into the phrase; the user said nothing after the question.
@@ -146,12 +153,13 @@ describe("a spoken approval counts only after the user answered", () => {
       start_ms: 5000,
       end_ms: 5600,
     });
-    expect(await answerWithin(held, UNHEARD_TRIGGER_GRACE_MS + 300)).toBe("still held");
+    expect(await answerWithin(held, UNHEARD_TRIGGER_GRACE_MS + 300)).toEqual({});
   });
 
   it("still allows when the user answered after the question", async () => {
     const held = requestPermission("pnpm test");
     const phrase = await approvalPhraseSent();
+    modelAsksToRunTests();
     sideband.emit({
       type: "session.input_transcript.delta",
       event_id: "i1",
@@ -175,6 +183,7 @@ describe("a spoken approval counts only after the user answered", () => {
     // Transcription of the user's audio can land after the model has already answered it.
     const held = requestPermission("pnpm test");
     const phrase = await approvalPhraseSent();
+    modelAsksToRunTests();
     sideband.emit({
       type: "session.output_transcript.delta",
       event_id: "o1",

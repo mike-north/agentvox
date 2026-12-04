@@ -7,6 +7,9 @@ import type { S3StoreOptions } from "./mailbox/s3-store.js";
 /** Default TCP port for the local HTTP server (companion page, hooks, MCP tool proxy). */
 export const DEFAULT_PORT = 7331;
 
+/** Trades lower idle inference cost for roughly one second to hear a reply after waking. Null disables standby. */
+export const STANDBY_IDLE_TIMEOUT_S: number | null = 15;
+
 /** Directory where Claude Code binds per-session inbox sockets on this machine. */
 export const CLAUDE_SOCKET_DIR = "/tmp/cc-socks";
 

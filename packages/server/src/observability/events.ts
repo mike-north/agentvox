@@ -327,7 +327,7 @@ export interface EventCatalogue {
    * speaking over it (`cut`), or the call ended (`call-ended`). Recorded only: nothing is shown
    * or spoken for it, unless a dropped call ended on it and it is kept (`request.reply-kept`).
    */
-  "request.reply-unheard": { readonly why: "quiet" | "cut" | "call-ended"; readonly reoffered: boolean };
+  "request.reply-unheard": { readonly why: "quiet" | "cut" | "call-ended" | "re-bound"; readonly reoffered: boolean };
   /**
    * The call dropped (it ended without the user choosing to: not a hang-up, a replacement or a
    * handoff) on this reply before it was spoken, and it was the latest such reply, offered only
@@ -374,6 +374,21 @@ export interface EventCatalogue {
   };
   /** A call started: how long creating the voice session took, and whether the user is named. */
   "voice.started": { readonly createMs: number; readonly user: "named" | "unnamed"; readonly boundTo: string | null };
+  /** GPT-Live reported entering standby (session.paused). The envelope stamps receipt time. */
+  "voice.paused": { readonly eventId: string; readonly clientEventId: string | null };
+  /** GPT-Live reported waking inference (session.resumed). The envelope stamps receipt time. */
+  "voice.resumed": { readonly eventId: string; readonly clientEventId: string | null };
+
+  /** A recent commentary remained unacknowledged when standby arrived. */
+  "voice.append-crossed-pause": { readonly clientEventId: string; readonly purpose: string };
+  /** An older commentary lacked an acknowledgement at standby and kept its original timing. */
+  "voice.append-ack-missing-at-pause": { readonly clientEventId: string; readonly purpose: string; readonly ageMs: number };
+  "voice.microphone-warning-discarded": { readonly reason: "call-resumed" | "microphone-recovered" };
+  "voice.append-while-paused": {
+    readonly purpose: "microphone-lost" | "say" | "reply-reoffer" | "permission-question" | "permission-notice" | "stop-failure" | "request-update";
+    readonly chars: number;
+    readonly sent: boolean;
+  };
   /**
    * A call could not start at OpenAI. `status` is the HTTP status OpenAI answered with, null when
    * it was not reached; OpenAI's own error text is never recorded (a 401 echoes a masked key).
@@ -429,7 +444,7 @@ export interface EventCatalogue {
     readonly why: TriggerIgnoredWhy;
   };
   /** The bridge sent the voice model an append. */
-  "voice.command.sent": { readonly kind: VoiceCommandKind; readonly chars: number };
+  "voice.command.sent": { readonly kind: VoiceCommandKind; readonly chars: number; readonly clientEventId?: string };
   /** No voice session was up to take an append. */
   "voice.command.dropped": { readonly kind: VoiceCommandKind; readonly chars: number };
   /**
@@ -477,7 +492,7 @@ export interface EventCatalogue {
   /** A deferred permission question was sent, `waitedMs` after the request (`capped`: the reply ran past the wait). */
   "permission.question-asked": { readonly waitedMs: number; readonly capped: boolean };
   /** A permission went straight to the terminal. */
-  "permission.fell-through": { readonly reason: "another-pending" | "no-voice" };
+  "permission.fell-through": { readonly reason: "another-pending" | "no-voice" | "voice-standby" };
   /** No voice verdict came within the hold; the terminal prompt takes over. */
   "permission.expired": { readonly holdMs: number };
   /** The voice agent allowed or denied the permission. */

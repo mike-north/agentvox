@@ -42,13 +42,18 @@ A few things that make this work as a conversation rather than a command line wi
 
 - **Interruptible.** Talk over it and it stops speaking and listens. It backchannels while you
   explain something, so it does not sit in silence until you finish.
+- **Standby during quiet calls.** After about 15 seconds without speech or a pending voice
+  delegation, GPT-Live can pause inference to reduce idle cost. Speak to wake it and allow about
+  a second for its first audio. A reply to a pending voice delegation can arrive while you wait
+  quietly. Other replies or alerts sent during standby may wait until you speak.
 - **The terminal stays the source of truth.** Claude Code is the same visible session you were
   already using. You can type into it at any time, and everything it did is in its scrollback.
 - **Short answers by voice, detail on screen.** Claude replies aloud with `vox say`, limited to 900
   characters (as short as can be while giving you what you need to understand and decide, at most six sentences). Code, diffs and lists stay in the
   terminal, and a choice or question is explained aloud rather than left to the screen.
 - **Permissions by voice.** When Claude asks to run a tool, the voice model describes the action
-  and asks you. Your spoken yes or no resolves the prompt in the terminal (see [Privacy and safety](#privacy-and-safety)).
+  and asks you. Your spoken yes or no resolves the prompt in the terminal. If a new permission
+  question comes due while the call is in standby, answer it in the terminal (see [Privacy and safety](#privacy-and-safety)).
 - **Stop and hang up.** Ask it to stop and the work in the terminal is interrupted. Ask it to hang
   up and the call ends, while any work in the terminal carries on.
 - **See what is happening.** The companion page draws your voice as bars, Claude's work as a
@@ -304,8 +309,9 @@ to file yourself and an explanation. This command starts only when you type it y
   `[agentvox · request <id>]`. When the agentvox plugin is installed, the plugin picks the request up
   and submits it as your turn, which starts work even in an idle session in the desktop app.
   Without the plugin, the bridge posts it to the session's own messaging socket.
-- **A request is never lost silently.** If the session does not take a request up within about
-  ten seconds of idle time, the voice model tells you it was not received and offers to try again.
+- **The bridge reports a request the session did not take up.** After about ten idle seconds, it
+  asks the voice model to tell you the request was not received and offer to try again. In standby,
+  you may need to speak first.
 - **Claude's progress flows back through hooks.** The plugin's hooks report when Claude stops,
   finishes a tool, or asks for permission. The bridge turns these into context for the voice model
   and into the indicators on the page.
@@ -326,7 +332,7 @@ to file yourself and an explanation. This command starts only when you type it y
   the bound session can leave a dim chat line: `📨` for text handed to the voice transport, or
   `🔇 Not spoken (no-live-call):` when no call could take it, or
   `🔇 Not spoken yet: the call dropped; it may be offered on your next call:` when a dropped call left it for the next one.
-  `📨` means sent, not spoken: the voice model may still hold a reply while you talk, or drop it. The line is shortened to 240 characters. Refused input shows no line (the tool's result
+  `📨` means sent, not spoken: the voice model may still hold a reply while you talk or while the call is in standby, or drop it. The line is shortened to 240 characters. Refused input shows no line (the tool's result
   carries the error). The bridge hands each line over on the plugin's next one-second poll and
   keeps it for at most six seconds, so a line is lost when the bridge is down or the plugin does
   not poll in time, and is never shown late. These notices add no request, model message or

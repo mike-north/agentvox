@@ -13,6 +13,7 @@
  *
  * @see https://developers.openai.com/api/docs/guides/live-delegation
  * @see https://developers.openai.com/api/docs/guides/voice-server-controls?api=live
+ * @see https://developers.openai.com/api/docs/guides/live-conversations
  */
 import OpenAI from "openai";
 import type {
@@ -89,17 +90,18 @@ export interface CreateLiveSessionOptions {
   readonly sdpOffer: string;
   /** See {@link DEFAULT_ACKNOWLEDGEMENT_DELAY_MS}. */
   readonly acknowledgementDelayMs?: number;
+  /** Speech wakes inference, which returns to standby after this many transcript-idle seconds. */
+  readonly standby?: { readonly idleTimeoutS: number; readonly vadThreshold?: number };
 }
 
 /**
  * Builds the startup configuration for a client-delegated media session whose browser data
- * channel is locked down to {@link BROWSER_VISIBLE_SERVER_EVENTS} and may send nothing: every
- * control action is made by this server over the sideband.
+ * channel is limited to the allowlists above. Standby is a creation-time setting.
  */
 export function buildSessionConfig(
   opts: Pick<
     CreateLiveSessionOptions,
-    "model" | "voice" | "instructions" | "acknowledgementDelayMs"
+    "model" | "voice" | "instructions" | "acknowledgementDelayMs" | "standby"
   >,
 ): MediaSessionConfig {
   return {
@@ -110,6 +112,13 @@ export function buildSessionConfig(
       acknowledgement_delay_ms: opts.acknowledgementDelayMs ?? DEFAULT_ACKNOWLEDGEMENT_DELAY_MS,
     },
     audio: { output: { voice: opts.voice } },
+    ...(opts.standby === undefined ? {} : {
+      wake_policy: {
+        type: "speech",
+        ...(opts.standby.vadThreshold === undefined ? {} : { vad_threshold: opts.standby.vadThreshold }),
+      },
+      idle_timeout_s: opts.standby.idleTimeoutS,
+    }),
     client: {
       data_channel: {
         allowed_client_events: [...BROWSER_ALLOWED_CLIENT_EVENTS],
@@ -187,6 +196,10 @@ export function boundCloseReason(reason: string): string {
 /** Events emitted by {@link LiveVoiceSession}. */
 export interface LiveSessionEvents {
   readonly started: [SessionStartedEvent];
+  readonly closeTimedOut: [];
+  readonly appendAccepted: [string];
+  readonly paused: [ConnectServerEvent.SessionPaused];
+  readonly resumed: [ConnectServerEvent.SessionResumed];
   /** The voice model asked for backend work; the event carries no request text. */
   readonly delegation: [DelegationCreatedEvent];
   /** A fragment of the user's speech. Fragments do not delimit turns. */
@@ -202,6 +215,12 @@ export interface LiveSessionEvents {
 }
 
 type Listener<Args extends readonly unknown[]> = (...args: Args) => void;
+
+/** Only validated standby transitions may change permission routing and reply timing. */
+function hasTransitionIds(event: { readonly event_id: unknown; readonly client_event_id?: unknown }): boolean {
+  return typeof event.event_id === "string" && event.event_id.length > 0
+    && (event.client_event_id === undefined || (typeof event.client_event_id === "string" && event.client_event_id.length > 0));
+}
 
 /**
  * Minimal type-safe emitter: listener signatures are derived from an event-to-arguments map.
@@ -334,13 +353,13 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
    * cannot accept replies even while their socket is open. Success proves local handoff only:
    * the API supplies no acknowledgement that the user heard the resulting audio.
    */
-  trySend(command: VoiceCommand): boolean {
+  trySend(command: VoiceCommand): string | false {
     if (!this.#canSendAppend()) return false;
     const errorsBefore = this.#transportErrors;
     try {
-      this.send(command);
+      const id = this.send(command);
       // The SDK reports synchronous send failures through its error channel instead of throwing.
-      return this.#transportErrors === errorsBefore && this.#canSendAppend();
+      return this.#transportErrors === errorsBefore && this.#canSendAppend() ? id : false;
     } catch {
       // A transport that failed during handoff must not turn a dropped reply into success.
       return false;
@@ -375,6 +394,7 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
         return;
       }
       const timer = setTimeout(() => {
+        this.emit("closeTimedOut");
         this.#finish();
       }, this.#closeTimeoutMs);
       this.#resolveClose = () => {
@@ -400,9 +420,19 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
   }
 
   #handle(event: ConnectServerEvent): void {
+    if (this.#finished) return;
     switch (event.type) {
+      case "session.commentary.appended":
+        if (typeof event.client_event_id === "string") this.emit("appendAccepted", event.client_event_id);
+        break;
       case "session.started":
         this.emit("started", event);
+        break;
+      case "session.paused":
+        if (hasTransitionIds(event)) this.emit("paused", event);
+        break;
+      case "session.resumed":
+        if (hasTransitionIds(event)) this.emit("resumed", event);
         break;
       case "session.delegation.created":
         this.emit("delegation", event);

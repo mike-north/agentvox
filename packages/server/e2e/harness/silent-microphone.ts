@@ -23,8 +23,8 @@
 
 /**
  * The page function that plays a clip into the newest silent microphone. It takes the clip's bytes
- * as base64 (any format the page can decode) and resolves to the clip's length in seconds once it
- * has started, or to 0 when the page has opened no microphone yet.
+ * as base64 (any format the page can decode) and resolves to its duration and wall-clock start,
+ * or null when the page has opened no microphone yet.
  */
 export const PLAY_INTO_MICROPHONE = "__voxE2ePlayIntoMicrophone";
 
@@ -53,7 +53,7 @@ export const SILENT_MICROPHONE_SCRIPT = `(() => {
   };
   globalThis[${JSON.stringify(PLAY_INTO_MICROPHONE)}] = async (base64) => {
     const microphone = microphones[microphones.length - 1];
-    if (!microphone) return 0;
+    if (!microphone) return null;
     const text = globalThis.atob(base64);
     const bytes = new Uint8Array(text.length);
     for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i);
@@ -62,7 +62,8 @@ export const SILENT_MICROPHONE_SCRIPT = `(() => {
     const player = microphone.context.createBufferSource();
     player.buffer = clip;
     player.connect(microphone.destination);
+    const startedAt = Date.now();
     player.start();
-    return clip.duration;
+    return { seconds: clip.duration, startedAt };
   };
 })();`;

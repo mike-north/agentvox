@@ -68,7 +68,8 @@
  * at most one reply per request is pending, besides a cut reply's re-offer; the window always
  * counts from the latest speech by either party (the model's counted fragment by fragment, not
  * only when a sentence completes), so a reply is never judged unheard while someone is still
- * talking.
+ * talking. An offer made during standby starts its window when inference resumes. An offer that
+ * already had a chance to be spoken keeps its window through standby.
  *
  * @see https://developers.openai.com/api/docs/guides/live-conversations ("mark a spoken message as delivered only after checking its playback")
  */
@@ -296,12 +297,16 @@ interface Pending {
    * words a re-offer quotes, and since the offer: none of them ever counts towards the match.
    */
   readonly userWords: Set<string>;
+  /** Whether the model was in standby at the offer and has yet to resume inference. */
+  waitingForResume: boolean;
+  readonly clientEventId: string | null;
   cancel: () => void;
 }
 
 export class ReplyTracker {
   readonly #deps: ReplyTrackerDeps;
   #pending: Pending[] = [];
+  #voicePaused = false;
   /** Where the model's latest sentence ended; null before it has spoken. */
   #lastVoiceEndMs: number | null = null;
 
@@ -319,7 +324,7 @@ export class ReplyTracker {
    * that was cut off). A reply still pending for the same request is dealt with first, as
    * {@link supersede} says.
    */
-  offer(reply: Omit<TrackedReply, "offeredAt">, options: { readonly cut?: boolean } = {}): void {
+  offer(reply: Omit<TrackedReply, "offeredAt">, options: { readonly cut?: boolean; readonly clientEventId?: string | null } = {}): void {
     this.supersede(reply.requestId);
     const entry: Pending = {
       reply: { ...reply, offeredAt: this.#deps.now() },
@@ -331,6 +336,8 @@ export class ReplyTracker {
       movedOn: false,
       cutReoffer: reply.reoffer && options.cut === true,
       userWords: suppliedWords(`${reply.askedWith} ${reply.staleSince ?? ""} ${reply.quotedSince}`),
+      waitingForResume: this.#voicePaused,
+      clientEventId: options.clientEventId ?? null,
       cancel: () => undefined,
     };
     this.#pending.push(entry);
@@ -458,8 +465,33 @@ export class ReplyTracker {
     }
   }
 
+  /**
+   * Resume gives offers made in standby a fresh window. A running window keeps its deadline:
+   * speaking an active offer would have produced a transcript and postponed standby.
+   */
+  setVoicePaused(paused: boolean): void {
+    if (this.#voicePaused === paused) return;
+    this.#voicePaused = paused;
+    if (paused) return;
+    for (const entry of this.#pending) {
+      if (!entry.waitingForResume) continue;
+      entry.waitingForResume = false;
+      this.#arm(entry);
+    }
+  }
+
+  /** An offer near the pause boundary may only get inference time after wake. */
+  holdAcrossPause(ids: ReadonlySet<string>): void {
+    for (const entry of this.#pending) {
+      if (entry.said !== null || entry.clientEventId === null || !ids.has(entry.clientEventId)) continue;
+      entry.waitingForResume = true;
+      entry.cancel();
+    }
+  }
+
   /** The call ended: nothing pending can be heard now. */
   callEnded(): void {
+    this.#voicePaused = false;
     this.#lastVoiceEndMs = null;
     for (const entry of [...this.#pending]) this.#settle(entry, { kind: "unheard", reply: entry.reply, why: "call-ended" });
   }
@@ -519,7 +551,10 @@ export class ReplyTracker {
   }
 
   #arm(entry: Pending): void {
+    // Late transcripts in standby cannot extend an established heard window.
+    if (this.#voicePaused && !entry.waitingForResume) return;
     entry.cancel();
+    if (entry.waitingForResume) return;
     entry.cancel = this.#deps.setTimer(() => {
       this.#settle(entry, this.#quietVerdict(entry));
     }, this.#deps.windowMs ?? DEFAULT_REPLY_HEARD_WINDOW_MS);

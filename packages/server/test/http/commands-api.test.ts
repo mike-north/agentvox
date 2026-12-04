@@ -101,6 +101,7 @@ let creationGate: Promise<void> | null;
 let createCount: number;
 /** Model identifiers sent to OpenAI for session creation. */
 let requestedModels: (string | undefined)[];
+let requestedStandby: { wakePolicy: unknown; idleTimeout: unknown }[];
 /** When true, new sidebands throw on a mute. */
 let failMute: boolean;
 let nextCommandId: number;
@@ -131,6 +132,7 @@ beforeEach(async () => {
   creationGate = null;
   createCount = 0;
   requestedModels = [];
+  requestedStandby = [];
   failMute = false;
   nextCommandId = 0;
   events = [];
@@ -139,6 +141,7 @@ beforeEach(async () => {
   const deps: LiveSessionDeps = {
     createSession: async (params) => {
       requestedModels.push(params.session.model);
+      requestedStandby.push({ wakePolicy: params.session.wake_policy, idleTimeout: params.session.idle_timeout_s });
       createCount += 1;
       const id = `live_${String(createCount)}`;
       if (creationGate !== null) await creationGate;
@@ -1311,6 +1314,29 @@ describe("call.reportMicrophone", () => {
       (e) => e.type === "session.commentary.append" && (e as { content?: unknown }).content === MICROPHONE_LOST_NOTE,
     );
   }
+
+  it.each([true, false])("requests speech standby and discards a held mic warning when recovery precedes resume: %s", async (recoveredFirst) => {
+    await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+    expect(requestedStandby).toEqual([{ wakePolicy: { type: "speech" }, idleTimeout: 15 }]);
+    const sideband = sidebands[0];
+    if (sideband === undefined) throw new Error("no sideband");
+    sideband.start();
+    sideband.receive({ type: "session.paused", event_id: "pause-1" });
+    expect((await send(P1, "call.reportMicrophone", { lost: true })).body).toMatchObject({ type: "ack" });
+    expect(lossNotes(sideband)).toEqual([]);
+    expect(events.find((event) => event.kind === "voice.append-while-paused")).toMatchObject({
+      ids: { call: "live_1" },
+      data: { purpose: "microphone-lost", sent: false },
+    });
+    if (recoveredFirst) await send(P1, "call.reportMicrophone", { lost: false });
+    sideband.receive({ type: "session.resumed", event_id: "resume-1" });
+    if (!recoveredFirst) await send(P1, "call.reportMicrophone", { lost: false });
+    expect(lossNotes(sideband)).toEqual([]);
+    expect(events.filter((event) => event.kind === "voice.microphone-warning-discarded")).toMatchObject([{
+      ids: { call: "live_1" },
+      data: { reason: recoveredFirst ? "microphone-recovered" : "call-resumed" },
+    }]);
+  });
 
   it("speaks a lost microphone once, even while the call is muted", async () => {
     await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
