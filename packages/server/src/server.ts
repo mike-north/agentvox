@@ -32,7 +32,7 @@
  *    in the bound process instead follows its newly reported conversation without ending the call.
  */
 import { isRecord } from "./util/record.js";
-import { Timers, unrefTimer, type CancelTimer } from "./util/timers.js";
+import { unrefTimer, type CancelTimer } from "./util/timers.js";
 import { SerialQueue } from "./util/serial-queue.js";
 import { withDeadline } from "./util/deadline.js";
 import { optional } from "./util/optional.js";
@@ -365,7 +365,6 @@ export class AgentVoxServer {
   #callOwner: string | null = null;
   /** Bounds the page peer-state reports that reach the event log. */
   readonly #peerReports = new PeerReportLimiter();
-  readonly #timers = new Timers(unrefTimer);
   /** Pending hang-up after the owning page's socket vanished; cancelled if it reconnects. */
   #ownerGoneTimer: CancelTimer | null = null;
   readonly #delegation: DelegationRouter;
@@ -1167,7 +1166,7 @@ export class AgentVoxServer {
     if (clientId.startsWith(MAILBOX_OWNER_PREFIX)) return;
     if (this.#live === null || this.#callOwner !== clientId) return;
     this.#clearOwnerGoneTimer();
-    this.#ownerGoneTimer = this.#timers.after(PAGE_GONE_GRACE_MS, () => {
+    this.#ownerGoneTimer = unrefTimer(() => {
       this.#ownerGoneTimer = null;
       if (this.#live === null || this.#callOwner !== clientId || this.#pagePresent(clientId)) return;
       this.#emit({
@@ -1179,7 +1178,7 @@ export class AgentVoxServer {
         data: {},
       });
       void this.endVoice(null, "page-lost");
-    });
+    }, PAGE_GONE_GRACE_MS);
   }
 
   /** Whether the page holds a surface socket. */
@@ -1855,7 +1854,7 @@ export class AgentVoxServer {
     this.#callId = id;
     this.#placement = { id, status: "waiting" };
     const waitMs = this.#opts.placementWaitMs?.() ?? PLACEMENT_WAIT_MS;
-    this.#placementTimer = this.#timers.after(waitMs, () => {
+    this.#placementTimer = unrefTimer(() => {
       this.#placementTimer = null;
       if (this.#placement?.id !== id || this.#placement.status !== "waiting") return;
       this.#placement = { id, status: "lapsed" };
@@ -1868,7 +1867,7 @@ export class AgentVoxServer {
         data: { callId: id, waitedMs: waitMs },
       });
       this.#publishState();
-    });
+    }, waitMs);
     this.#emit({
       level: "info",
       src: "bridge",

@@ -51,3 +51,21 @@ describe("context handoff", () => {
     expect(handoff.claim("s1", true)).toBeNull();
   });
 });
+
+describe("context handoff receipt timer", () => {
+  // The receipt wait keeps the process alive, as a plain timer, so a pending row is always settled.
+  it("is a referenced timer, cleared when the handoff closes", async () => {
+    const schedule = vi.spyOn(globalThis, "setTimeout");
+    try {
+      const handoff = new ContextHandoff({ timeoutMs: 60_000 });
+      handoff.claim("s1", true);
+      const offered = handoff.offer("s1", "r1", "row");
+      const handle = schedule.mock.results.at(-1)?.value as NodeJS.Timeout | undefined;
+      expect(handle?.hasRef()).toBe(true);
+      handoff.close();
+      expect(await offered).toBe(false);
+    } finally {
+      schedule.mockRestore();
+    }
+  });
+});

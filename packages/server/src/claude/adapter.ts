@@ -42,7 +42,7 @@
  * @see ../../../../docs/superpowers/specs/2026-11-02-idle-session-delivery.md (the claim leg)
  * @see https://code.claude.com/docs/en/hooks
  */
-import { Timers, unrefTimer, type CancelTimer } from "../util/timers.js";
+import { nativeTimer, unrefTimer, type CancelTimer } from "../util/timers.js";
 import { truncate } from "../util/text.js";
 import { optional } from "../util/optional.js";
 import { randomUUID } from "node:crypto";
@@ -138,7 +138,6 @@ const RECEIPT_TIMEOUT_MS = 3_000;
 
 /** Holds context rows for a single adapter's bound session. */
 export class ContextHandoff {
-  readonly #timers = new Timers();
   readonly #timeoutMs: number;
   readonly #now: () => number;
   readonly #pending = new Map<string, PendingRow>();
@@ -160,7 +159,7 @@ export class ContextHandoff {
   offer(sessionId: string, id: string, text: string): Promise<boolean> {
     if (this.#pending.has(id) || !this.isCompatible(sessionId)) return Promise.resolve(false);
     return new Promise((resolve) => {
-      const cancelTimer = this.#timers.after(this.#timeoutMs, () => { this.#settle(id, false); });
+      const cancelTimer = nativeTimer(() => { this.#settle(id, false); }, this.#timeoutMs);
       this.#pending.set(id, { sessionId, row: { id, text }, resolve, cancelTimer, claimed: false });
     });
   }
@@ -249,7 +248,6 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   #sessionGeneration = 0;
   #confirmationRequested: number | null = null;
   readonly #offers = new Map<string, { request: DelegatedRequest; claimedBy: string | null; claimGeneration: number | null; mismatch: boolean; reoffered: boolean }>();
-  readonly #messageTimers = new Timers(unrefTimer);
   /** Plain messages need a confirmed submission before their caller can say they were queued. */
   readonly #messages = new Map<string, { resolve: () => void; reject: (error: Error) => void; cancelTimer: CancelTimer }>();
 
@@ -355,7 +353,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     if (this.deliveryRequiresTimelyClaim) {
       const id = `message-${randomUUID()}`;
       return new Promise<void>((resolve, reject) => {
-        const cancelTimer = this.#messageTimers.after(10_000, () => { this.#finishMessage(id, "The stop message was not confirmed in time."); });
+        const cancelTimer = unrefTimer(() => { this.#finishMessage(id, "The stop message was not confirmed in time."); }, 10_000);
         this.#messages.set(id, { resolve, reject, cancelTimer });
         this.#handoff.offer({ id, text });
       });

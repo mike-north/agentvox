@@ -2,7 +2,8 @@
 export type CancelTimer = () => void;
 export type ScheduleTimer = (fn: () => void, ms: number) => CancelTimer;
 
-function nativeTimer(fn: () => void, ms: number): CancelTimer {
+/** A timer that keeps the process alive until it fires or is cancelled. */
+export function nativeTimer(fn: () => void, ms: number): CancelTimer {
   const handle = setTimeout(fn, ms);
   return () => { clearTimeout(handle); };
 }
