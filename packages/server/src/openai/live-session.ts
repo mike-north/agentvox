@@ -339,15 +339,20 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
    * the API supplies no acknowledgement that the user heard the resulting audio.
    */
   trySend(command: VoiceCommand): boolean {
-    if (!this.#canSendAppend()) return false;
+    return this.tryAppend(command) !== null;
+  }
+
+  /** Returns the append's correlation ID on local handoff. */
+  tryAppend(command: VoiceCommand): string | null {
+    if (!this.#canSendAppend()) return null;
     const errorsBefore = this.#transportErrors;
     try {
-      this.send(command);
+      const id = this.send(command);
       // The SDK reports synchronous send failures through its error channel instead of throwing.
-      return this.#transportErrors === errorsBefore && this.#canSendAppend();
+      return this.#transportErrors === errorsBefore && this.#canSendAppend() ? id : null;
     } catch {
       // A transport that failed during handoff must not turn a dropped reply into success.
-      return false;
+      return null;
     }
   }
 

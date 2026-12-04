@@ -31,6 +31,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { isRunning } from "../../e2e/harness/process-liveness.js";
 import { own } from "../support/owned-children.js";
 import { waitForOutput } from "../support/wait-for-output.js";
 import { CLI_BUNDLE } from "../support/server-build.js";
@@ -291,7 +292,7 @@ describe("vox start stopping mid-lookup", { timeout: 30_000 }, () => {
     await exited;
 
     // The bridge waited for its lookup to exit before it did.
-    expect(() => process.kill(lookupPid, 0)).toThrow();
+    expect(isRunning(lookupPid)).toBe(false);
     // An orphaned lookup would be released to write into HOME after the bridge exited.
     writeFileSync(releaseFile, "");
     await new Promise((r) => setTimeout(r, 2_500));
@@ -327,7 +328,7 @@ describe("vox start stopping mid-lookup", { timeout: 30_000 }, () => {
     await exited;
     await new Promise((r) => setTimeout(r, 300));
 
-    expect(() => process.kill(lookupPid, 0)).toThrow();
+    expect(isRunning(lookupPid)).toBe(false);
     await new Promise((r) => setTimeout(r, 2_500));
     expect(existsSync(join(home, ".claude.json"))).toBe(false);
   });
