@@ -4,8 +4,6 @@
  *
  * @see ../../../../docs/superpowers/specs/2026-12-02-shell-agent-sessions.md
  */
-import { Listeners } from "../bridge/agent-adapter.js";
-import { Timers } from "../util/timers.js";
 import { randomUUID } from "node:crypto";
 import type { AgentAdapter, AgentEventSource } from "../bridge/agent-adapter.js";
 import type { AgentDescription, AgentEvent, DelegatedRequest, PermissionDecision, SayOutcome } from "@agtvox/contracts";
@@ -20,8 +18,7 @@ export class ShellAgentAdapter implements AgentAdapter {
   readonly deliveryWaitsForListener = true;
   readonly #queue = new Map<string, { request: DelegatedRequest; call: symbol | undefined; delivery: ShellDelivery }>();
   readonly #seenRequests = new Set<string>();
-  readonly #listeners = new Listeners<AgentEvent>();
-  readonly #timers = new Timers();
+  readonly #listeners = new Set<(event: AgentEvent) => void>();
   #waiting: ((outcome: "timeout" | "cancelled" | "wrong-session" | "available") => void) | null = null;
   #lease: { deliveryId: string; claimId: string; expiresAt: number; publishing: boolean; release: () => void } | null = null;
   readonly #completed = new Map<string, "sent" | "no-live-call">();
@@ -31,7 +28,10 @@ export class ShellAgentAdapter implements AgentAdapter {
   constructor(readonly id: string) {}
 
   readonly events: AgentEventSource = {
-    subscribe: (listener) => this.#closed ? () => undefined : this.#listeners.subscribe(listener),
+    subscribe: (listener) => {
+      if (!this.#closed) this.#listeners.add(listener);
+      return () => this.#listeners.delete(listener);
+    },
   };
 
   get closed(): boolean { return this.#closed; }
@@ -83,7 +83,7 @@ export class ShellAgentAdapter implements AgentAdapter {
     lease?.release();
     if (!this.#seen) {
       this.#seen = true;
-      this.#listeners.emit({ kind: "agent.changed", description: this.describe() });
+      this.#emit({ kind: "agent.changed", description: this.describe() });
     }
     if (!this.matches(id)) return { outcome: "wrong-session" };
     if (cancelled()) return { outcome: "cancelled" };
@@ -94,7 +94,7 @@ export class ShellAgentAdapter implements AgentAdapter {
       const finish = (outcome: "timeout" | "cancelled" | "wrong-session" | "available"): void => {
         if (this.#waiting !== finish) return;
         this.#waiting = null;
-        cancelTimer();
+        clearTimeout(timer);
         signal?.removeEventListener("abort", abort);
         const next = this.#queue.values().next();
         resolve(outcome === "available"
@@ -102,7 +102,7 @@ export class ShellAgentAdapter implements AgentAdapter {
           : { outcome });
       };
       const abort = (): void => { finish("cancelled"); };
-      const cancelTimer = this.#timers.after(timeoutMs, () => { finish("timeout"); });
+      const timer = setTimeout(() => { finish("timeout"); }, timeoutMs);
       this.#waiting = finish;
       signal?.addEventListener("abort", abort, { once: true });
     });
@@ -123,7 +123,7 @@ export class ShellAgentAdapter implements AgentAdapter {
     if (first === undefined) return false;
     if (first.delivery === "queued") {
       first.delivery = "uncertain";
-      this.#listeners.emit({ kind: "request.offered", requestId: first.request.id });
+      this.#emit({ kind: "request.offered", requestId: first.request.id });
     }
     return this.#activeLease()?.deliveryId === deliveryId;
   }
@@ -146,7 +146,7 @@ export class ShellAgentAdapter implements AgentAdapter {
     const first = this.#queue.values().next().value;
     if (first?.delivery !== "uncertain") return;
     first.delivery = "handed-off";
-    this.#listeners.emit({ kind: "request.taken-up", requestId: first.request.id });
+    this.#emit({ kind: "request.taken-up", requestId: first.request.id });
   }
 
   reply(requestId: string | undefined, deliver: (call: symbol | undefined) => SayOutcome, signal?: AbortSignal): SayOutcome {
@@ -162,14 +162,13 @@ export class ShellAgentAdapter implements AgentAdapter {
       this.#completed.set(requestId, outcome);
       this.#queue.delete(requestId);
       this.#lease?.release();
-      this.#listeners.emit({ kind: "turn.finished", finalText: "" });
+      this.#emit({ kind: "turn.finished", finalText: "" });
     }
     return outcome;
   }
 
   close(): void {
     this.#waiting?.("wrong-session");
-    this.#timers.cancelAll();
     this.#lease?.release();
     this.#closed = true;
     this.#queue.clear();
@@ -194,5 +193,11 @@ export class ShellAgentAdapter implements AgentAdapter {
     this.#lease = { deliveryId, claimId, expiresAt, publishing: false, release };
     signal?.addEventListener("abort", release, { once: true });
     return { outcome: "request", request, deliveryId, expiresAt };
+  }
+
+  #emit(event: AgentEvent): void {
+    for (const listener of this.#listeners) {
+      try { listener(event); } catch { /* A subscriber cannot invalidate a claim. */ }
+    }
   }
 }

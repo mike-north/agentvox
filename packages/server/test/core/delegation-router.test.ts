@@ -161,7 +161,7 @@ function inFlightIds(h: Harness): string[] {
 }
 
 function harness(
-  opts: { logTranscript?: boolean; sink?: EventSink; pickCodeword?: (avoid: ReadonlySet<string>) => string } = {},
+  opts: { logTranscript?: boolean; sink?: EventSink; pickCodeword?: (avoid: ReadonlySet<string>) => string; onSendVoice?: (h: Harness) => void } = {},
 ): Harness {
   heldDecisions.clear();
   const h: Harness = {
@@ -225,6 +225,7 @@ function harness(
     sendVoice: (command) => {
       if (!h.voiceUp) return false;
       h.voice.push(command);
+      opts.onSendVoice?.(h);
       return true;
     },
     hangUp: () => {
@@ -3623,6 +3624,21 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
       h.nowMs += 3_000; // the reply comes after the request's own words
       h.voice.length = 0;
     }
+
+    it("does not re-offer a reply when sending it closes the router", async () => {
+      let closeOnSend = false;
+      const h = harness({ onSendVoice: ({ router }) => { if (closeOnSend) router.close(); } });
+      await aTakenUp(h);
+      closeOnSend = true;
+
+      expect(h.router.acceptSay(REPLY)).toBe("sent");
+      h.nowMs += REPLY_WINDOW_MS + 1;
+      for (const timer of h.timers.filter((timer) => timer.ms === REPLY_WINDOW_MS && !timer.cancelled)) {
+        timer.fn();
+      }
+
+      expect(h.voice.map(({ content }) => content)).toEqual([REPLY]);
+    });
 
     it("sends a reply written while a newer request waits framed with the user's newer words, and records it stale (bug: a stale reply spoken as current)", async () => {
       const h = harness();

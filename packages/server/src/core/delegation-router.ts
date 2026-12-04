@@ -697,7 +697,7 @@ export class DelegationRouter {
   #nextUtterance = 0;
   readonly #requestUtterances = new Map<string, readonly string[]>();
   /** Rows are offered in order; an unresponsive earlier row cannot make a later one overtake it. */
-  #contextSendChain = new SerialQueue();
+  #contextSendChain: Promise<void> = Promise.resolve();
   #cancelContextQuiet: (() => void) | null = null;
   /**
    * The request that ended most recently in the current binding, and how: what the bridge state's
@@ -875,7 +875,7 @@ export class DelegationRouter {
     this.#permissionQuestionWaitMs = deps.permissionQuestionWaitMs ?? DEFAULT_PERMISSION_QUESTION_WAIT_MS;
     this.#replies = new ReplyTracker({
       now: () => this.#now(),
-      ...optional({ setTimer: deps.setTimer }),
+      setTimer: (fn, ms) => this.#setTimer(fn, ms),
       onVerdict: (verdict) => {
         this.#onReplyVerdict(verdict);
       },
@@ -895,7 +895,6 @@ export class DelegationRouter {
     if (this.#isClosed()) return;
     this.#closed = true;
     this.#timers.cancelAll();
-    this.#replies.clear();
     for (const finish of this.#settleClosures) finish();
   }
 
@@ -1255,16 +1254,12 @@ export class DelegationRouter {
       this.#emit({ level: "debug", kind: "utterance.speech-ended", msg: "utterance speech ended", ids: {}, data: { utterance, speaker: turn.speaker, startMs: turn.startMs, endMs: turn.endMs } });
       this.#emit({ level: "debug", kind: "utterance.settled", msg: "utterance settled", ids: {}, data: { utterance, atMs: this.#now() } });
       // A receipt may arrive after shutdown; neither later rows nor their timing belong to a closed router.
-      const stored = this.#contextSendChain.run(async () => {
-        try {
-          const ok = !this.#isClosed() && binding === this.#bindings &&
-            await postContext(sequence, [{ speaker: turn.speaker, text: turn.text }]);
-          if (ok && !this.#isClosed() && binding === this.#bindings) this.#emit({ level: "debug", kind: "utterance.stored", msg: "utterance context stored", ids: {}, data: { utterance, atMs: this.#now() } });
-          return ok;
-        } catch {
-          return false;
-        }
-      });
+      const stored = this.#contextSendChain.then(() => !this.#isClosed() && binding === this.#bindings
+        ? postContext(sequence, [{ speaker: turn.speaker, text: turn.text }]) : false).then((ok) => {
+        if (ok && !this.#isClosed() && binding === this.#bindings) this.#emit({ level: "debug", kind: "utterance.stored", msg: "utterance context stored", ids: {}, data: { utterance, atMs: this.#now() } });
+        return ok;
+      }).catch(() => false);
+      this.#contextSendChain = stored.then(() => undefined);
       const userTurns = turn.speaker === "user" ? [turn.text] : [];
       for (const id of batch.turnFragments[index] ?? []) this.#contextFragments.set(id, { sequence, stored, userTurns, utterances: [utterance] });
     }
@@ -1282,7 +1277,7 @@ export class DelegationRouter {
     this.#contextFragments.clear();
     this.#requestUtterances.clear();
     if (resetSequence) this.#contextSequence = 0;
-    this.#contextSendChain = new SerialQueue();
+    this.#contextSendChain = Promise.resolve();
   }
 
   /** Times a user fragment against the latest hand-over, within its window (timings only). */

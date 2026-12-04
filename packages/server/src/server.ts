@@ -1630,7 +1630,6 @@ export class AgentVoxServer {
     this.#delegation.close();
     this.#adapter?.close();
     this.#surfaces.close();
-    this.#timers.cancelAll();
     // Before the listeners close: `vox stop` reports "stopped" when the port refuses, and that must
     // mean no command is still running either.
     await stoppingCommands;

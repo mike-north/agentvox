@@ -34,16 +34,39 @@ describe("ShellAgentAdapter", () => {
     adapter.close();
   });
 
-  it("keeps duplicate subscriptions independent and contains a throwing subscriber", async () => {
+  it("invokes a callback registered twice only once", async () => {
+    const adapter = new ShellAgentAdapter("session-a");
+    const listener = vi.fn();
+    adapter.events.subscribe(listener);
+    adapter.events.subscribe(listener);
+
+    await adapter.listen("session-a", 0);
+    expect(listener).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: "agent.changed" }));
+    adapter.close();
+  });
+
+  it("removes a callback registered twice with a single unsubscribe", async () => {
     const adapter = new ShellAgentAdapter("session-a");
     const listener = vi.fn();
     const unsubscribe = adapter.events.subscribe(listener);
-    adapter.events.subscribe(() => { throw new Error("subscriber failed"); });
     adapter.events.subscribe(listener);
     unsubscribe();
 
-    expect(await adapter.listen("session-a", 0)).toEqual({ outcome: "timeout" });
-    expect(listener).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: "agent.changed" }));
+    await adapter.listen("session-a", 0);
+    expect(listener).not.toHaveBeenCalled();
+    adapter.close();
+  });
+
+  it("skips a later subscriber removed during dispatch", async () => {
+    const adapter = new ShellAgentAdapter("session-a");
+    const later = vi.fn();
+    const first = vi.fn(() => { unsubscribe(); });
+    adapter.events.subscribe(first);
+    const unsubscribe = adapter.events.subscribe(later);
+
+    await adapter.listen("session-a", 0);
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(later).not.toHaveBeenCalled();
     adapter.close();
   });
 

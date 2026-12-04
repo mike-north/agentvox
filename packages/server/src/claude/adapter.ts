@@ -194,7 +194,6 @@ export class ContextHandoff {
   close(): void {
     this.#closed = true;
     this.#attachment = null;
-    this.#timers.cancelAll();
     for (const id of this.#pending.keys()) this.#settle(id, false);
   }
 
@@ -411,7 +410,6 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     this.#inboxPosts.abort(new Error("The session closed before the inbox post finished."));
     this.#stopPresence();
     this.#listeners.clear();
-    this.#messageTimers.cancelAll();
     for (const id of this.#messages.keys()) this.#finishMessage(id, "The session closed before the message was confirmed.");
     this.#handoff.clear();
     this.#context.close();

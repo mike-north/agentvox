@@ -22,7 +22,6 @@
  * form-encoded bodies: a browser may send a form post to another site without a CORS preflight,
  * so the `Origin` check is what stops it.
  */
-import { optional } from "../util/optional.js";
 import type { ServerResponse } from "node:http";
 import { z } from "zod";
 import { SAY_RESULT_TEXT, sayShape, type ReplyTokenAnswer, type SayOutcome } from "@agtvox/contracts";
@@ -161,8 +160,10 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
     const { sessionId, session, text, replyToken, requestId } = parsed.value;
     const outcome = await deps.say({
       sessionId: session ?? sessionId ?? null,
+      ...(session === undefined ? {} : { shellSessionId: session }),
+      ...(requestId === undefined ? {} : { requestId }),
       text,
-      ...optional({ shellSessionId: session, requestId, replyToken }),
+      ...(replyToken === undefined ? {} : { replyToken }),
     }, ctx.listener, disconnectSignal(res));
     if (res.destroyed) return;
     // Older clients read an unknown 200 outcome as sent, but show a rejection's body.
