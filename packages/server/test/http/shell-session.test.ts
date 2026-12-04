@@ -388,12 +388,15 @@ it("keeps shell replies on the laptop while the phone sideband is connecting", a
   expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "laptop" });
   const reply = { session: SHELL, requestId, text: "Your release is ready." };
   expect((await h.post("/api/tools/say", reply)).body).toMatchObject({ outcome: "sent" });
+  const append: unknown = expect.objectContaining({ type: "session.commentary.append", content: reply.text });
+  expect(h.voiceSends(0)).toContainEqual(append);
   h.openSideband();
   expect(await exchange).toBe(FAKE_SDP_ANSWER);
-  expect(h.voiceSends()).not.toContainEqual(expect.objectContaining({ type: "session.commentary.append", content: reply.text }));
+  expect(h.voiceSends(1)).not.toContainEqual(append);
 });
 
-it("keeps a shell reply retryable while the laptop closes for a committed phone handover", async () => {
+it("bug: the setup deadline can drop a committed phone and its inherited shell reply", async () => {
+  const deadline = new AbortController();
   const fake = fakeStore();
   const moving = gate();
   const h = await fixture({
@@ -406,6 +409,7 @@ it("keeps a shell reply retryable while the laptop closes for a committed phone 
   const requestId = await takeRequest(h);
   const phone = await openOnPhone(fake, (start.body as { link: string }).link);
   const release = h.holdClose();
+  const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
   const exchange = phone.exchange("v=0 handover", "phone");
   void exchange.catch(() => undefined);
   const reply = { session: SHELL, requestId, text: "Your release is ready." };
@@ -413,8 +417,11 @@ it("keeps a shell reply retryable while the laptop closes for a committed phone 
     await vi.waitFor(() => { expect(h.sidebandCount()).toBe(2); });
     h.openSideband();
     await moving.promise;
+    expect(timeout).toHaveBeenCalledExactlyOnceWith(30_000);
+    deadline.abort();
     expect((await h.post("/api/tools/say", reply)).body).toMatchObject({ outcome: "reply-unavailable" });
   } finally {
+    timeout.mockRestore();
     release();
   }
   expect(await exchange).toBe(FAKE_SDP_ANSWER);

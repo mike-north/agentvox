@@ -124,10 +124,10 @@ export interface StartedBridge {
   readonly openSideband: () => void;
   readonly disconnectSideband: () => void;
   /** Delivers a scripted service event to the latest call. */
-  readonly voiceEvent: (event: unknown) => void;
+  readonly voiceEvent: (event: unknown, sideband?: number) => void;
   readonly setVoiceWritable: (writable: boolean) => void;
-  /** Appends handed to the latest voice transport. */
-  readonly voiceSends: () => readonly ConnectClientEvent[];
+  /** Appends handed to a voice transport by zero-based index, defaulting to the latest. */
+  readonly voiceSends: (sideband?: number) => readonly ConnectClientEvent[];
   /** Ends the latest call from the service side, as the model's network would. */
   readonly dropCall: (reason: string) => void;
   /**
@@ -172,13 +172,13 @@ export async function startBridge(port: number, extras: BridgeExtras = {}): Prom
     sidebandCount: () => sidebands.length,
     openSideband: () => { sidebands.at(-1)?.open(); },
     disconnectSideband: () => { sidebands.at(-1)?.close(); },
-    voiceEvent: (event) => sidebands.at(-1)?.event(event),
+    voiceEvent: (event, sideband = -1) => sidebands.at(sideband)?.event(event),
     setVoiceWritable: (writable) => {
       const sideband = sidebands.at(-1);
       if (sideband === undefined) throw new Error("no call transport");
       sideband.isOpen = writable;
     },
-    voiceSends: () => sidebands.at(-1)?.sent ?? [],
+    voiceSends: (sideband = -1) => sidebands.at(sideband)?.sent ?? [],
     dropCall: (reason) => sidebands.at(-1)?.drop(reason),
     holdClose: () => {
       const sideband = sidebands.at(-1);

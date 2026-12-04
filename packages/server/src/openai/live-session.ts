@@ -311,7 +311,7 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
   async waitForSideband(signal: AbortSignal): Promise<void> {
     signal.throwIfAborted();
     if (this.sidebandOpen) return;
-    const closed = new Error("The phone voice session closed before handover finished.");
+    const closed = new Error("The phone voice session closed before it was ready.");
     if (this.finished) throw closed;
     return new Promise<void>((resolve, reject) => {
       const cleanup = (): void => {

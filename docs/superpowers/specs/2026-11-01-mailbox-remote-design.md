@@ -159,12 +159,15 @@ browser, S3, OpenAI.
    your phone", and answers the phone. Both sessions are billed during that overlap. The phone's
    session is briefed with the retained conversation like any new session. If the replacement
    fails before the laptop close starts, the laptop call stays live. If the phone drops during
-   that close, the move is not announced. A failed voice setup answers with
+   that close, the move is not announced. If the answer cannot be delivered after the laptop
+   closes, the phone call can also end. Even with no laptop call, a phone must connect its
+   sideband before the bridge accepts it. A failed voice setup answers with
    `outcome: { refused: "start-failed" }`. The accepted offer has one 30-second budget for
-   preparation, queueing and voice setup, leaving time within the phone's 60-second wait to
-   deliver the answer. The phone explains a failed start and
-   asks for a fresh link. If another phone holds the call, the laptop answers with
-   `outcome: { refused: "busy" }` and the phone says another phone has this call. A phone that
+   preparation, queueing, voice creation and sideband readiness. The budget stops at commit,
+   leaving time within the phone's 60-second wait to deliver the answer. The phone explains a
+   failed start and asks for a fresh link if the mailbox write completes in time. If another
+   phone holds the call, the laptop answers with `outcome: { refused: "busy" }` and the phone
+   says another phone has this call. A phone that
    reads an answer addressed to another `clientId` knows another holder of the link took it, and
    says "This link is already in use on another phone. Ask for a new link on the laptop." Moving a call back from the phone to the laptop is not supported yet.
 5. **Connect.** The page polls GET `answer` once a second (for up to 60 seconds), decrypts,

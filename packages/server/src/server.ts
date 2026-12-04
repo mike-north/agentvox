@@ -221,7 +221,7 @@ export class CallSetupCancelledError extends Error {
   }
 }
 
-/** Bounds phone preparation and queueing so the bridge can answer within the phone's 60-second wait. */
+/** Bounds phone preparation, queueing and voice setup within the phone's 60-second answer wait. */
 const PHONE_SETUP_TIMEOUT_MS = 30_000;
 
 /** The reason a call start or placement is refused once the bridge has agreed to stop. */
@@ -495,6 +495,7 @@ export class AgentVoxServer {
         return this.#live?.trySend(command) ?? false;
       },
       hangUp: () => this.#endVoiceForAgent(),
+      onHangUpScheduled: () => { this.#cancelSetups({ phoneOnly: true }); },
       ui: (event) => {
         this.#broadcast(event);
       },
@@ -1287,7 +1288,11 @@ export class AgentVoxServer {
         if (wasCancelled(setup)) throw new CallSetupCancelledError();
         if (!requested) {
           requested = true;
-          commit = commitInvitation;
+          commit = (moving) => {
+            // Closing the laptop commits the move. Only explicit cancellation may interrupt it.
+            deadline?.removeEventListener("abort", expire);
+            commitInvitation?.(moving);
+          };
           if (deadline === undefined) {
             this.#prepareCallState();
             this.#publishStatus();
@@ -1359,9 +1364,10 @@ export class AgentVoxServer {
     if (index !== -1) this.#setups.splice(index, 1);
   }
 
-  /** Marks every call set-up requested so far cancelled; each closes its session as soon as it opens. */
-  #cancelSetups(): void {
+  /** Cancels pending starts. Spoken hang-up stops phone setup immediately to preserve playout. */
+  #cancelSetups({ phoneOnly = false }: { readonly phoneOnly?: boolean } = {}): void {
     for (const setup of this.#setups) {
+      if (phoneOnly && setup.clientId?.startsWith(MAILBOX_OWNER_PREFIX) !== true) continue;
       setup.cancelled = true;
       setup.cancelPreparation();
     }
@@ -1382,7 +1388,6 @@ export class AgentVoxServer {
       throw new Error("The laptop call changed while preparing the phone call.");
     }
     if (isPhone && !movingToPhone) {
-      commit?.(false);
       if (this.#pendingCall() === setup) {
         this.#prepareCallState();
         this.#publishStatus();
@@ -1414,18 +1419,22 @@ export class AgentVoxServer {
     const handover = { ready: false };
     const rememberReady = (): void => { handover.ready = true; };
     let movedToPhone = false;
-    if (movingToPhone && !wasCancelled(setup)) {
+    if (isPhone && !wasCancelled(setup)) {
       live.on("started", rememberReady);
       try {
         await live.waitForSideband(setup.voiceSignal);
         setup.voiceSignal.throwIfAborted();
-        if (!live.sidebandOpen) throw new Error("The phone voice session closed before handover finished.");
-        const laptop = this.#live;
+        // Offers that arrive during playout must respect the same hang-up as already pending ones.
+        if (this.#delegation.hangUpScheduled) throw new CallSetupCancelledError();
+        if (!live.sidebandOpen) throw new Error("The phone voice session closed before it was ready.");
+        const laptop = movingToPhone ? this.#live : null;
         movedToPhone = laptop !== null && !this.#closeRequests.has(laptop);
         commit?.(movedToPhone);
-        if (movedToPhone) setup.handover = this.#shellCall;
-        setup.closingLaptop = laptop !== null;
-        await this.#moveCallToPhone();
+        if (laptop !== null) {
+          if (movedToPhone) setup.handover = this.#shellCall;
+          setup.closingLaptop = true;
+          await this.#moveCallToPhone();
+        }
       } catch (err) {
         await live.close();
         throw err;
@@ -1445,7 +1454,7 @@ export class AgentVoxServer {
       await live.close();
       throw new CallSetupCancelledError();
     }
-    if (movingToPhone && !live.sidebandOpen) {
+    if (isPhone && !live.sidebandOpen) {
       await live.close();
       throw new Error("The phone voice session closed before handover finished.");
     }

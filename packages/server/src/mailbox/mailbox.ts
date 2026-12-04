@@ -1079,6 +1079,8 @@ export class MailboxService {
         reservation.release();
         this.#preparing.delete(reservation);
         reservation = null;
+        // The deadline releases the call, but the phone can learn why only if this write
+        // completes. It may be waiting on the same credentials as call-channel preparation.
         try {
           await this.#putAnswer(p, { attempt: offer.attempt, to: offer.clientId, outcome: { refused: "start-failed" } });
         } catch (err) {

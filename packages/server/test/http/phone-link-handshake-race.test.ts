@@ -42,6 +42,9 @@ interface OfferOptions {
   readonly replaceLaptop?: boolean;
   readonly laptopGate?: ReturnType<typeof gate>;
   readonly phoneSidebandConnecting?: boolean;
+  readonly hangUpBeforeOffer?: boolean;
+  readonly credentials?: ReturnType<typeof gate>;
+  readonly refusalWrite?: ReturnType<typeof gate>;
   /** Holds voice creation after signing, when the accepted call is still starting. */
   readonly voiceGate?: ReturnType<typeof gate>;
   /** A replacement phone can prepare while the cancelled offer's storage remains held. */
@@ -54,6 +57,12 @@ interface OfferOptions {
 async function heldOffer(options: OfferOptions = {}) {
   const fake = fakeStore();
   const signing = gate();
+  let offered = false;
+  const waitForCredentials = async (): Promise<void> => {
+    if (!offered || options.credentials === undefined) return;
+    signing.enter();
+    await options.credentials.waiting;
+  };
   const failed = gate();
   const events: EmitInput<EventKind>[] = [];
   let voiceCreates = 0;
@@ -72,7 +81,7 @@ async function heldOffer(options: OfferOptions = {}) {
     socketValidationSupported: () => Promise.resolve(false),
     resolveBoundSession: resolveSession,
     resolveListedSession: resolveSession,
-    ...(options.phoneSidebandConnecting === true ? { connectingSideband: 2 } : {}),
+    ...(options.phoneSidebandConnecting === true ? { connectingSideband: options.laptop === true ? 2 : 1 } : {}),
     createSession: async (_params, _credentials, signal) => {
       const create = ++voiceCreates;
       const isLaptop = create === 1 && (options.laptop === true || options.laptopGate !== undefined);
@@ -102,12 +111,21 @@ async function heldOffer(options: OfferOptions = {}) {
       if (event.kind === "call.moved-to-phone") moves.push(event.kind);
     },
     exit: () => undefined,
-    mailbox: { store: { ...fake.store, async presign(method, key, ttlMs, contentType, versionId) {
+    mailbox: { store: { ...fake.store, async credentialExpiry() {
+      await waitForCredentials();
+      return fake.store.credentialExpiry();
+    }, async putObject(key, body, contentType) {
+      if (offered && key.endsWith("/answer")) {
+        options.refusalWrite?.enter();
+        await waitForCredentials();
+      }
+      return fake.store.putObject(key, body, contentType);
+    }, async presign(method, key, ttlMs, contentType, versionId) {
       if (method === "GET" && key.endsWith("/status")) {
         heldStatus ??= key;
         if (options.holdOnlyFirst !== true || key === heldStatus) {
           signing.enter();
-          await signing.waiting;
+          if (options.credentials === undefined) await signing.waiting;
           if (options.failure === "signing") throw new Error("synthetic signing failure");
         }
       }
@@ -122,6 +140,7 @@ async function heldOffer(options: OfferOptions = {}) {
     options.voiceGate?.release();
     options.laptopGate?.release();
     signing.release();
+    options.credentials?.release();
     releaseLaptopClose?.();
     await server.close();
     await laptop?.catch(() => undefined);
@@ -172,6 +191,8 @@ async function heldOffer(options: OfferOptions = {}) {
     void laptop.catch(() => undefined);
     await vi.waitFor(() => { expect(events.some((event) => event.kind === "call.replaced")).toBe(true); });
   }
+  if (options.hangUpBeforeOffer === true) speakHangUp(voiceEvent);
+  offered = true;
   const exchange = phone.exchange("v=0 synthetic phone", "synthetic-phone");
   pending.exchange = exchange;
   pending.expire = phone.elapseAnswerWait;
@@ -318,15 +339,22 @@ it("a failed phone voice start leaves the laptop call live and muted", async () 
   await expect(h.exchange).rejects.toBeInstanceOf(PhoneStartFailedError);
 });
 
-it("bug: the accepted-offer deadline leaves the phone waiting when channel signing stalls", async () => {
+it("releases the expired setup while shared credentials still block its refusal write", async () => {
   const deadline = new AbortController();
+  const credentials = gate();
+  const refusalWrite = gate();
   vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
-  const h = await heldOffer({ laptop: true });
+  const h = await heldOffer({ laptop: true, credentials, refusalWrite });
   deadline.abort();
-  await expect(h.exchange).rejects.toBeInstanceOf(PhoneStartFailedError);
+  await refusalWrite.entered;
   expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "laptop" });
   expect(h.voiceCreates()).toBe(1);
   expect(h.moves).toEqual([]);
+  expect(h.fake.objects.has(`calls/${h.phone.link.id}/answer`)).toBe(false);
+  await h.server.createVoiceSession({ sdpOffer: "v=0 later laptop", clientId: "later-laptop", userName: null });
+  expect(h.voiceCreates()).toBe(2);
+  credentials.release();
+  await expect(h.exchange).rejects.toBeInstanceOf(PhoneStartFailedError);
 });
 
 it("returns a failed-start refusal when the phone create deadline expires", async () => {
@@ -353,6 +381,57 @@ it("bug: a phone sideband disconnect before readiness keeps the laptop live and 
   expect(h.server.stateStore.state.muted).toBe(true);
   expect(h.moves).toEqual([]);
 }, 2_000);
+
+it("bug: an idle phone is accepted before its connecting sideband fails", async () => {
+  const h = await heldOffer({ phoneSidebandConnecting: true });
+  const wentLive = vi.fn();
+  const unsubscribe = h.server.stateStore.subscribe(({ state }) => {
+    if (state.call.phase === "live" && state.call.media === "phone") wentLive();
+  });
+  cleanups.push(() => { unsubscribe(); return Promise.resolve(); });
+  h.signing.release();
+  await vi.waitFor(() => { expect(h.sidebandCount()).toBe(1); });
+  h.disconnectSideband();
+  await expect(h.exchange).rejects.toBeInstanceOf(PhoneStartFailedError);
+  expect(wentLive).not.toHaveBeenCalled();
+  expect(h.server.stateStore.state.call.phase).toBe("idle");
+});
+
+/** The voice service confirms the user's request while the laptop holds the call. */
+function speakHangUp(voiceEvent: (event: unknown, sideband: number) => void): void {
+  voiceEvent({ type: "session.input_transcript.delta", event_id: "i1", delta: "Hang up please.", start_ms: 0, end_ms: 1 }, 0);
+  voiceEvent({ type: "session.output_transcript.delta", event_id: "o1", delta: `${HANG_UP_PHRASE}. `, start_ms: 2, end_ms: 10_000 }, 0);
+}
+
+it("bug: opening the phone during spoken hang-up playout takes over the laptop", async () => {
+  const h = await heldOffer({ laptop: true, phoneSidebandConnecting: true });
+  h.signing.release();
+  await vi.waitFor(() => { expect(h.sidebandCount()).toBe(2); });
+  speakHangUp(h.voiceEvent);
+  expect(h.events.some((event) => event.kind === "hangup.scheduled")).toBe(true);
+  expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "laptop" });
+  h.openSideband();
+  await expect(h.exchange).rejects.toBeInstanceOf(PhoneStartFailedError);
+  await vi.waitFor(() => {
+    expect(h.events).toContainEqual(expect.objectContaining({ kind: "call.ended", data: { by: "agent" } }));
+  }, { timeout: 2_000 });
+  expect(h.server.stateStore.state.call.phase).toBe("idle");
+  expect(h.moves).toEqual([]);
+});
+
+it("bug: a phone offered during spoken hang-up playout can still take over the laptop", async () => {
+  const h = await heldOffer({ laptop: true, phoneSidebandConnecting: true, hangUpBeforeOffer: true });
+  expect(h.events.some((event) => event.kind === "hangup.scheduled")).toBe(true);
+  h.signing.release();
+  await vi.waitFor(() => { expect(h.sidebandCount()).toBe(2); });
+  expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "laptop" });
+  h.openSideband();
+  await expect(h.exchange).rejects.toBeInstanceOf(PhoneStartFailedError);
+  await vi.waitFor(() => {
+    expect(h.events).toContainEqual(expect.objectContaining({ kind: "call.ended", data: { by: "agent" } }));
+  }, { timeout: 2_000 });
+  expect(h.moves).toEqual([]);
+});
 
 it("moves the call once the phone sideband opens, before the phone applies the answer", async () => {
   const h = await heldOffer({ laptop: true, phoneSidebandConnecting: true });
@@ -430,6 +509,22 @@ it("bug: a phone handover keeps a mute requested for the next queued laptop call
   await local;
   expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "laptop" });
   expect(h.server.stateStore.state.muted).toBe(true);
+});
+
+it.each(["hang-up", "shutdown"] as const)("a committed phone setup still honors %s", async (action) => {
+  const h = await heldOffer({ laptop: true });
+  const releaseClose = h.holdLaptopClose();
+  h.signing.release();
+  await vi.waitFor(() => { expect(h.server.stateStore.state.call.phase).toBe("ending"); });
+  const end = action === "hang-up" ? h.send("call.hangUp") : h.server.close();
+  try {
+    await expect(h.exchange).rejects.toMatchObject({ name: action === "hang-up" ? "PhoneStartFailedError" : "LaptopStoppingError" });
+  } finally {
+    releaseClose();
+    await end;
+  }
+  expect(h.moves).toEqual([]);
+  expect(h.server.stateStore.state.call.phase).toBe("idle");
 });
 
 it("refuses a phone whose sideband closes while the laptop's handover is finishing", async () => {
