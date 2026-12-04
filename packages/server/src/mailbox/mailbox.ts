@@ -969,7 +969,7 @@ export class MailboxService {
         this.#emit({
           level: "info",
           kind: "mailbox.handing-over",
-          msg: "moving the laptop's call to the phone",
+          msg: "closing the laptop voice session for phone handover",
           ids: { mailbox: p.id },
           data: {},
         });

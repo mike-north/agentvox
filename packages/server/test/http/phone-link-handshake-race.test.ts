@@ -9,6 +9,7 @@
 import { bridgeEnvelopeSchema, commandResultSchemas } from "@agtvox/contracts";
 import { afterEach, expect, it, vi } from "vitest";
 import { NoAnswerError, PhoneStartFailedError } from "../../src/web/mailbox-transport.js";
+import { HANG_UP_PHRASE } from "../../src/openai/trigger-phrases.js";
 import { openMailboxState } from "../../src/mailbox/call-objects.js";
 import { FAKE_SDP_ANSWER, startBridge } from "../conformance/bridge-fixture.js";
 import { fakeStore } from "../mailbox/fake-store.js";
@@ -37,6 +38,8 @@ interface OfferOptions {
   readonly resolving?: ReturnType<typeof gate>;
   readonly choice?: "session.bind" | "call.place" | "remoteLink.mintForSession";
   readonly laptop?: boolean;
+  readonly laptopGate?: ReturnType<typeof gate>;
+  readonly phoneSidebandConnecting?: boolean;
   /** Holds voice creation after signing, when the accepted call is still starting. */
   readonly voiceGate?: ReturnType<typeof gate>;
   /** A replacement phone can prepare while the cancelled offer's storage remains held. */
@@ -51,6 +54,7 @@ async function heldOffer(options: OfferOptions = {}) {
   const signing = gate();
   const failed = gate();
   let voiceCreates = 0;
+  const moves: string[] = [];
   let heldStatus: string | null = null;
   /** Both platform resolution paths refer to the same synthetic session and gate. */
   const resolveSession = async (sessionId: string) => {
@@ -61,17 +65,23 @@ async function heldOffer(options: OfferOptions = {}) {
     return { sessionId, socketPath: "/tmp/synthetic-handshake.sock",
       token: null, label: sessionId, cwd: "/synthetic-handshake", interrupt: { kind: "none" as const } };
   };
-  const { server, port, holdClose, dropCall } = await startBridge(0, {
+  const { server, port, holdClose, dropCall, sidebandCount, openSideband, disconnectSideband, voiceEvent } = await startBridge(0, {
     socketValidationSupported: () => Promise.resolve(false),
     resolveBoundSession: resolveSession,
     resolveListedSession: resolveSession,
+    ...(options.phoneSidebandConnecting === true ? { connectingSideband: 2 } : {}),
     createSession: async (_params, _credentials, signal) => {
-      voiceCreates++;
-      if (options.voiceGate !== undefined && (options.laptop !== true || voiceCreates > 1)) {
+      const create = ++voiceCreates;
+      const isLaptop = create === 1 && (options.laptop === true || options.laptopGate !== undefined);
+      if (isLaptop && options.laptopGate !== undefined) {
+        options.laptopGate.enter();
+        await options.laptopGate.waiting;
+      }
+      if (!isLaptop && options.voiceGate !== undefined) {
         options.voiceGate.enter();
         await options.voiceGate.waiting;
       }
-      if (options.laptop !== true || voiceCreates > 1) {
+      if (!isLaptop) {
         if (options.failure === "voice") throw new Error("synthetic voice failure");
         if (options.failure === "voice-timeout") {
           if (signal === undefined) throw new Error("phone create has no deadline");
@@ -81,9 +91,12 @@ async function heldOffer(options: OfferOptions = {}) {
           });
         }
       }
-      return { session: { id: `live_${String(voiceCreates)}` }, transport: { type: "webrtc", sdp: FAKE_SDP_ANSWER } };
+      return { session: { id: `live_${String(create)}` }, transport: { type: "webrtc", sdp: FAKE_SDP_ANSWER } };
     },
-    emit: (event) => { if (event.kind === "mailbox.answer-failed") failed.enter(); },
+    emit: (event) => {
+      if (event.kind === "mailbox.answer-failed") failed.enter();
+      if (event.kind === "call.moved-to-phone") moves.push(event.kind);
+    },
     exit: () => undefined,
     mailbox: { store: { ...fake.store, async presign(method, key, ttlMs, contentType, versionId) {
       if (method === "GET" && key.endsWith("/status")) {
@@ -99,12 +112,15 @@ async function heldOffer(options: OfferOptions = {}) {
   });
   let releaseLaptopClose: (() => void) | undefined;
   const pending: { exchange?: Promise<string>; expire?: () => Promise<void>; choice?: ReturnType<typeof send> } = {};
+  let laptop: ReturnType<typeof server.createVoiceSession> | undefined;
   cleanups.push(async () => {
     options.resolving?.release();
     options.voiceGate?.release();
+    options.laptopGate?.release();
     signing.release();
     releaseLaptopClose?.();
     await server.close();
+    await laptop?.catch(() => undefined);
     await pending.choice;
     await pending.expire?.();
     await pending.exchange?.catch(() => undefined);
@@ -120,6 +136,11 @@ async function heldOffer(options: OfferOptions = {}) {
         command: { type: "command", id: `race-${String(++sequence)}`, name, args } }),
     });
     return bridgeEnvelopeSchema.parse(await response.json());
+  }
+  if (options.laptopGate !== undefined) {
+    laptop = server.createVoiceSession({ sdpOffer: "v=0 laptop", clientId: "laptop-page", userName: null });
+    void laptop.catch(() => undefined);
+    await options.laptopGate.entered;
   }
   if (options.laptop === true) {
     await server.createVoiceSession({ sdpOffer: "v=0 laptop", clientId: "laptop-page", userName: null });
@@ -147,6 +168,7 @@ async function heldOffer(options: OfferOptions = {}) {
   void exchange.catch(() => undefined);
   await signing.entered;
   return { server, fake, phone, exchange, send, signing, failed, laterChoice, voiceCreates: () => voiceCreates, dropCall,
+    laptop, moves, sidebandCount, openSideband, disconnectSideband, voiceEvent,
     holdLaptopClose: () => {
       releaseLaptopClose = holdClose();
       return releaseLaptopClose;
@@ -268,9 +290,9 @@ it("a failed phone voice start leaves the laptop call live and muted", async () 
 
 it("returns a failed-start refusal when the phone create deadline expires", async () => {
   const voiceGate = gate();
-  const h = await heldOffer({ failure: "voice-timeout", laptop: true, voiceGate });
   const deadline = new AbortController();
   const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
+  const h = await heldOffer({ failure: "voice-timeout", laptop: true, voiceGate });
   h.signing.release();
   await voiceGate.entered;
   expect(timeout).toHaveBeenCalledExactlyOnceWith(30_000);
@@ -280,9 +302,103 @@ it("returns a failed-start refusal when the phone create deadline expires", asyn
   expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "laptop" });
 });
 
+it("bug: a phone sideband disconnect before readiness keeps the laptop live and muted", async () => {
+  const h = await heldOffer({ laptop: true, phoneSidebandConnecting: true });
+  h.signing.release();
+  await vi.waitFor(() => { expect(h.sidebandCount()).toBe(2); });
+  h.disconnectSideband();
+  await expect(h.exchange).rejects.toBeInstanceOf(PhoneStartFailedError);
+  expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "laptop" });
+  expect(h.server.stateStore.state.muted).toBe(true);
+  expect(h.moves).toEqual([]);
+}, 2_000);
+
+it("moves the call once the phone sideband opens, before the phone applies the answer", async () => {
+  const h = await heldOffer({ laptop: true, phoneSidebandConnecting: true });
+  h.signing.release();
+  await vi.waitFor(() => { expect(h.sidebandCount()).toBe(2); });
+  expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "laptop" });
+  expect(h.moves).toEqual([]);
+  h.openSideband();
+  expect(await h.exchange).toBe(FAKE_SDP_ANSWER);
+  expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "phone" });
+  expect(h.moves).toEqual(["call.moved-to-phone"]);
+});
+
+it("bug: a phone offer expires behind a stalled laptop create and cannot take over later", async () => {
+  const laptopGate = gate();
+  const deadline = new AbortController();
+  const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
+  const h = await heldOffer({ laptopGate });
+  h.signing.release();
+  expect.soft(timeout).toHaveBeenCalledExactlyOnceWith(30_000);
+  await new Promise<void>((resolve) => { setImmediate(resolve); });
+  deadline.abort();
+  await vi.waitFor(() => { expect(h.server.stateStore.state.call.media).toBe("laptop"); });
+  await expect(h.exchange).rejects.toBeInstanceOf(PhoneStartFailedError);
+  await h.phone.elapseAnswerWait();
+  laptopGate.release();
+  await h.laptop;
+  // A later start drains the setup queue, including any accidentally retained phone start.
+  await h.server.createVoiceSession({ sdpOffer: "v=0 another laptop", clientId: "later-laptop", userName: null });
+  expect(h.voiceCreates()).toBe(2);
+  expect(h.moves).toEqual([]);
+});
+
+it("bug: spoken hang-up cancels an accepted phone while its voice create is pending", async () => {
+  const voiceGate = gate();
+  const h = await heldOffer({ laptop: true, voiceGate });
+  h.signing.release();
+  await voiceGate.entered;
+  h.voiceEvent({ type: "session.input_transcript.delta", event_id: "i1", delta: "Hang up please.", start_ms: 0, end_ms: 1 });
+  h.voiceEvent({ type: "session.output_transcript.delta", event_id: "o1", delta: `${HANG_UP_PHRASE}. `, start_ms: 2, end_ms: 3 });
+  await vi.waitFor(() => { expect(h.server.stateStore.state.call.phase).toBe("idle"); });
+  voiceGate.release();
+  await expect(h.exchange).rejects.toBeInstanceOf(PhoneStartFailedError);
+  expect(h.server.stateStore.state.call.phase).toBe("idle");
+  expect(h.moves).toEqual([]);
+});
+
+it("bug: a queued phone handover starts unmuted when the laptop opens ahead of it", async () => {
+  const laptopGate = gate();
+  const voiceGate = gate();
+  const h = await heldOffer({ laptopGate, voiceGate });
+  h.signing.release();
+  // Let the phone finish signing and request voice while the laptop create is still held.
+  await new Promise<void>((resolve) => { setImmediate(resolve); });
+  laptopGate.release();
+  await h.laptop;
+  await voiceGate.entered;
+  expect(await h.send("call.setMuted", { muted: true })).toMatchObject({ type: "ack" });
+  expect(h.server.stateStore.state.muted).toBe(true);
+  voiceGate.release();
+  await h.exchange;
+  expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "phone" });
+  expect(h.server.stateStore.state.muted).toBe(false);
+});
+
+it("bug: a phone handover keeps a mute requested for the next queued laptop call", async () => {
+  const voiceGate = gate();
+  const h = await heldOffer({ laptop: true, voiceGate });
+  h.signing.release();
+  await voiceGate.entered;
+  const local = h.server.createVoiceSession({ sdpOffer: "v=0 later laptop", clientId: "later-laptop", userName: null });
+  expect(await h.send("call.setMuted", { muted: true })).toMatchObject({ type: "ack" });
+  voiceGate.release();
+  await h.exchange;
+  await local;
+  expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "laptop" });
+  expect(h.server.stateStore.state.muted).toBe(true);
+});
+
 it("refuses a phone whose sideband closes while the laptop's handover is finishing", async () => {
   const h = await heldOffer({ laptop: true });
   const releaseClose = h.holdLaptopClose();
+  const reportedPhone = vi.fn();
+  const unsubscribe = h.server.stateStore.subscribe(({ state }) => {
+    if (state.call.media === "phone") reportedPhone();
+  });
+  cleanups.push(() => { unsubscribe(); return Promise.resolve(); });
   h.signing.release();
   await vi.waitFor(() => {
     expect(h.server.stateStore.state.call.phase).toBe("ending");
@@ -291,6 +407,8 @@ it("refuses a phone whose sideband closes while the laptop's handover is finishi
   h.dropCall("synthetic phone disconnect");
   releaseClose();
   await expect(h.exchange).rejects.toBeInstanceOf(PhoneStartFailedError);
+  expect(h.moves).toEqual([]);
+  expect(reportedPhone).not.toHaveBeenCalled();
   expect(h.server.stateStore.state.call.phase).toBe("idle");
 });
 

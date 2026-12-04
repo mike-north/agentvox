@@ -121,6 +121,7 @@ export function buildSessionConfig(
 
 /** Events a sideband connection produces, in the shape {@link LiveVoiceSession} consumes. */
 export interface SidebandEvents {
+  readonly open: [];
   /** Every decoded server event, including `error` events from the API. */
   readonly event: [ConnectServerEvent];
   /** Transport-level failure (socket error, undecodable frame); not an API `error` event. */
@@ -186,6 +187,7 @@ export function boundCloseReason(reason: string): string {
 
 /** Events emitted by {@link LiveVoiceSession}. */
 export interface LiveSessionEvents {
+  readonly sidebandOpen: [];
   readonly started: [SessionStartedEvent];
   /** The voice model asked for backend work; the event carries no request text. */
   readonly delegation: [DelegationCreatedEvent];
@@ -277,6 +279,7 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
     this.sdpAnswer = init.sdpAnswer;
     this.#sideband = init.sideband;
     this.#closeTimeoutMs = init.closeTimeoutMs ?? CLOSE_TIMEOUT_MS;
+    this.#sideband.on("open", () => { this.emit("sidebandOpen"); });
     this.#sideband.on("event", (event) => {
       this.#handle(event);
     });
@@ -293,6 +296,46 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
   /** Whether the sideband or the service has already ended this session. */
   get finished(): boolean {
     return this.#finished;
+  }
+
+  /** The bridge can control the replacement before the phone receives its SDP answer. */
+  get sidebandOpen(): boolean {
+    return this.#canSendAppend();
+  }
+
+  /**
+   * Waits for the control socket. The media session can emit session.started only after the
+   * phone applies the SDP answer, so that event cannot gate the handover.
+   */
+  async waitForSideband(signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted();
+    if (this.sidebandOpen) return;
+    const closed = new Error("The phone voice session closed before handover finished.");
+    if (this.finished) throw closed;
+    return new Promise<void>((resolve, reject) => {
+      const cleanup = (): void => {
+        this.off("sidebandOpen", open);
+        this.off("closed", disconnect);
+        this.off("disconnected", disconnect);
+        signal.removeEventListener("abort", abort);
+      };
+      const open = (): void => {
+        cleanup();
+        resolve();
+      };
+      const disconnect = (): void => {
+        cleanup();
+        reject(closed);
+      };
+      const abort = (): void => {
+        cleanup();
+        reject(new Error("Waiting for the phone sideband was cancelled.", { cause: signal.reason }));
+      };
+      this.on("sidebandOpen", open);
+      this.on("closed", disconnect);
+      this.on("disconnected", disconnect);
+      signal.addEventListener("abort", abort, { once: true });
+    });
   }
 
   /**
@@ -475,6 +518,7 @@ class SidebandAdapter extends TypedEmitter<SidebandEvents> implements SidebandLi
   constructor(ws: SidebandWS) {
     super();
     this.#ws = ws;
+    ws.socket.once("open", () => { this.emit("open"); });
     ws.on("event", (event) => {
       this.emit("event", event);
     });

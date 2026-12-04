@@ -153,13 +153,16 @@ browser, S3, OpenAI.
    read the SDP and the call's channel. The link is therefore a credential for joining only: once
    a phone has joined, no other holder of the link has a URL to the call-time objects or a key that
    opens or forges them. If a laptop page holds a call when the
-   offer arrives, the bridge opens the phone's GPT-Live session first. Once it opens, the bridge
-   tells the laptop page the call moved (the page shows "Call moved to your phone" and drops its
-   media), closes the laptop session, then answers the phone. Both sessions are billed during
-   that overlap. The phone's session is briefed with the retained conversation like any new
-   session. If the phone's voice session fails to open, the bridge leaves any laptop call running
-   and answers with `outcome: { refused: "start-failed" }`. Voice creation gets 30 seconds so the
-   bridge has time to deliver that refusal within the phone's 60-second answer wait. The phone explains the failure and
+   offer arrives, the bridge opens the phone's GPT-Live session first. Once the phone sideband
+   connects, the bridge closes the laptop session. If the phone still holds its sideband when
+   the close finishes, the bridge gives it call ownership, tells the laptop page "Call moved to
+   your phone", and answers the phone. Both sessions are billed during that overlap. The phone's
+   session is briefed with the retained conversation like any new session. If the replacement
+   fails before the laptop close starts, the laptop call stays live. If the phone drops during
+   that close, the move is not announced. A failed voice setup answers with
+   `outcome: { refused: "start-failed" }`. The accepted offer has one 30-second budget for
+   preparation, queueing and voice setup, leaving time within the phone's 60-second wait to
+   deliver the answer. The phone explains a failed start and
    asks for a fresh link. If another phone holds the call, the laptop answers with
    `outcome: { refused: "busy" }` and the phone says another phone has this call. A phone that
    reads an answer addressed to another `clientId` knows another holder of the link took it, and
