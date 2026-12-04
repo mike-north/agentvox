@@ -157,7 +157,7 @@ export interface MailboxServiceOptions {
    * ordinary Call/bind guard and hang-up own the reservation just like any voice setup.
    * No voice session opens until its `answerOffer` is called after storage preparation.
    */
-  readonly reserveCall: (call: PhoneCallRequest) => ReservedPhoneCall;
+  readonly reserveCall: (call: PhoneCallRequest, mailboxId: string) => ReservedPhoneCall;
   /**
    * Who holds the live call. A laptop call is handed to the phone whose offer arrives
    * ({@link ReservedPhoneCall.handOver}); a call a phone already holds is never taken over, so minting is refused
@@ -985,7 +985,7 @@ export class MailboxService {
       }
       // Acceptance already owns the bound session. Reserving synchronously lets the shared
       // Call/bind guard protect it while storage yields, without opening a billed voice session.
-      reservation = this.#opts.reserveCall(call);
+      reservation = this.#opts.reserveCall(call, p.id);
       const { release, cancellation } = reservation;
       const expiry = setTimeout(release, Math.max(0, Date.parse(p.expiresAt) + this.#timings.offerPollMs - this.#now()));
       expiry.unref();
@@ -1063,7 +1063,7 @@ export class MailboxService {
     } catch (err) {
       // A stop agreed while this offer was being answered rejects the session: tell the phone why
       // rather than leaving it to wait out its answer timeout.
-      if (this.#opts.stopping() && !this.#stopped) {
+      if (this.#opts.stopping()) {
         await this.#refuseStopping(p, offer).catch(() => undefined);
         return;
       }
