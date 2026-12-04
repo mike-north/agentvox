@@ -82,6 +82,9 @@ HOLD_FULL="Not spoken: four replies are already waiting behind a permission ques
 HAS_TRIGGER="Not spoken: the text contains a phrase the voice agent acts on (stopping Claude, hanging up, or a permission answer); nobody heard it. Say the same thing in other words."
 TOKEN_REFUSED="Not spoken: this reply did not carry the reply token for the current call. Use the token from the latest Agent Vox message in this conversation; subagents never speak, so report to the main agent. Put your reply in the terminal. If every reply is refused, this session's Agent Vox plugin or MCP server is older than the bridge: update Agent Vox, then restart the Claude Code session."
 TIMEOUT_SECONDS=5
+SAY_OK=0
+SAY_FAILED=1
+SAY_USAGE_ERROR=2
 # The `say` schema's limit and refusal wording: SAY_MAX_CHARS, SAY_EMPTY_MESSAGE and
 # sayTooLongMessage in @agtvox/contracts `tools.ts` (the UAT pins them together).
 SAY_MAX_CHARS=900
@@ -116,6 +119,9 @@ usage() {
 Run `vox say --help`, `vox start --help`, `vox probe --help`, `vox link --help`,
 `vox doctor --help`, `vox stop --help` or `vox mcp --help` for a subcommand'\''s details.
 
+For Bash-only voice, install the voice-shell-session skill with
+`npx skills add mike-north/agentvox`.
+
 Environment: VOX_PORT (default 7331), CLAUDE_CODE_SESSION_ID (set by Claude Code)'
 }
 
@@ -149,12 +155,12 @@ not fit, so shorten it, or keep the detail in the terminal.
 
 The text must not contain a reply token: the token is never read aloud.
 
-Exit status: 0 when the bridge took the text, and also when it reports the text was not spoken
-(no live call, another session, a reply held behind a permission question or refused) or when no
-bridge is running (Claude carries on in the terminal); 1 when the bridge rejected the text for another reason or did not answer; 2
-for a usage error, including empty or over-long text, which is checked before anything is sent,
-and text too long for the voice model, which the bridge refuses.
-
+Exit codes:'
+  printf '  %s %s\n' \
+    "${SAY_OK}" "Reply outcome reported, including an unspoken reply or absent bridge." \
+    "${SAY_FAILED}" "Bridge request failed or was rejected." \
+    "${SAY_USAGE_ERROR}" "Invalid arguments or reply text."
+  printf '%s\n' '
 Environment: VOX_PORT (default 7331), CLAUDE_CODE_SESSION_ID (set by Claude Code)'
 }
 
@@ -184,7 +190,7 @@ usage_error() {
 say_usage_error() {
   echo "vox: $1" >&2
   say_usage >&2
-  exit 2
+  exit "${SAY_USAGE_ERROR}"
 }
 
 # Sets TEXT_POINTS to the length of $1 in Unicode code points, the unit the schema's `.max()` and
@@ -258,7 +264,7 @@ post() {
   # The endpoint is trusted only inside directories owned by this user.
   if [ -z "${HOME:-}" ] || [ ! -O "${HOME}/.agentvox" ] || [ ! -O "${HOME}/.agentvox/run" ]; then
     if [ "${SANDBOX_RUNTIME:-}" = "1" ]; then echo "${SANDBOX_REFUSED}"; else echo "${NOT_RUNNING}"; fi
-    exit 0
+    exit "${SAY_OK}"
   fi
   local out rc
   out=$(curl -q -s --noproxy '*' --unix-socket "${HOME}/.agentvox/run/${PORT}.sock" --max-time "${TIMEOUT_SECONDS}" -w $'\n%{http_code}' -X POST \
@@ -266,9 +272,9 @@ post() {
   rc=$?
   case ${rc} in
     0) ;;
-    7) if [ "${SANDBOX_RUNTIME:-}" = "1" ]; then echo "${SANDBOX_REFUSED}"; else echo "${NOT_RUNNING}"; fi; exit 0 ;;
-    28) echo "Agent Vox did not respond in time" >&2; exit 1 ;;
-    *) echo "Agent Vox request failed (curl exit ${rc})" >&2; exit 1 ;;
+    7) if [ "${SANDBOX_RUNTIME:-}" = "1" ]; then echo "${SANDBOX_REFUSED}"; else echo "${NOT_RUNNING}"; fi; exit "${SAY_OK}" ;;
+    28) echo "Agent Vox did not respond in time" >&2; exit "${SAY_FAILED}" ;;
+    *) echo "Agent Vox request failed (curl exit ${rc})" >&2; exit "${SAY_FAILED}" ;;
   esac
   local status=${out##*$'\n'} body=${out%$'\n'*}
   if [ "${status}" != "200" ]; then
@@ -282,11 +288,11 @@ post() {
       "${TOKEN_REFUSAL_HEAD}"*'"}')
         local reason=${body#'{"error":"text: '}
         echo "vox: ${reason%'"}'}" >&2
-        exit 2
+        exit "${SAY_USAGE_ERROR}"
         ;;
     esac
     echo "Agent Vox rejected the call (${status}): ${body}" >&2
-    exit 1
+    exit "${SAY_FAILED}"
   fi
   RESPONSE_BODY=${body}
 }
@@ -301,7 +307,7 @@ cmd_say() {
   local reply_token="" request_id=""
   while [ $# -gt 0 ]; do
     case $1 in
-      -h | --help) say_usage; exit 0 ;;
+      -h | --help) say_usage; exit "${SAY_OK}" ;;
       --session)
         [ $# -ge 2 ] || say_usage_error "say: --session needs the session id"
         [ -n "$2" ] || say_usage_error "say: --session needs the session id"
@@ -340,7 +346,7 @@ cmd_say() {
     [ -n "${request_id}" ] || say_usage_error "say needs the request ID from listen"
   fi
   # A set VOX_PORT that is not a port refuses here, before anything is read or sent.
-  PORT=$(bridge_port "${VOX_PORT-7331}") || exit 2
+  PORT=$(bridge_port "${VOX_PORT-7331}") || exit "${SAY_USAGE_ERROR}"
   BASE="http://127.0.0.1:${PORT}/api/tools"
   # Same text as bridgeNotRunningMessage (src/bridge-port.ts), which the MCP tool returns: MCP and CLI parity.
   NOT_RUNNING="Agent Vox is not running on port ${PORT}; start it with /agentvox:vox"
@@ -353,11 +359,11 @@ cmd_say() {
     # Missing text is a usage mistake, so it shows the usage; too-long text needs only the reason.
     [ "${SAY_PROBLEM}" = "${SAY_EMPTY}" ] && say_usage_error "${SAY_PROBLEM}"
     echo "vox: ${SAY_PROBLEM}" >&2
-    exit 2
+    exit "${SAY_USAGE_ERROR}"
   fi
   if ! check_say_token "${text}"; then
     echo "vox: ${SAY_PROBLEM}" >&2
-    exit 2
+    exit "${SAY_USAGE_ERROR}"
   fi
   check_reply_token_length "${reply_token}" || say_usage_error "say: --reply-token exceeds 64 characters"
   local token_args=()

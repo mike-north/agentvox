@@ -266,8 +266,12 @@ Claude's work in the first session carries on.
 
 ## Voice without the plugin
 
-An agent with Bash can use Agent Vox without a Claude Code plugin or MCP server. Install and build
-`agentvox` in the environment where the agent runs, then start a headless session.
+Install [`voice-shell-session`](agent-plugins/agentvox/skills/voice-shell-session/SKILL.md) to give
+your Bash-capable agent the full voice loop. Run `npx skills add mike-north/agentvox` and select
+`voice-shell-session`. The skill works without the Claude Code plugin or an MCP server.
+
+Install and build `agentvox` in the environment where the agent runs, then start a headless
+session.
 
 ```bash
 vox session start --json

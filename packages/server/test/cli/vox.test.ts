@@ -34,6 +34,7 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import {
   CommandDispatcher,
   CommandRefusal,
@@ -98,6 +99,73 @@ import { FORMER_BUILT_IN_USER_NAME } from "../support/former-user-name.js";
 const SCRIPT = fileURLToPath(new URL("../../bin/vox", import.meta.url));
 let shellAdapter: ShellAgentAdapter | null = null;
 
+describe("voice-shell-session skill", () => {
+  const skill = readFileSync(new URL("../../../../agent-plugins/agentvox/skills/voice-shell-session/SKILL.md", import.meta.url), "utf8");
+  const actions = ["session start", "listen", "say", "session end"];
+
+  it("bug: the skill names commands or flags that the installed vox CLI refuses", async () => {
+    const opts = { command: installFixture({ built: true }), env: NODE_SUBCOMMAND_ENV, timeoutMs: 12_000 };
+    const commands = [...skill.matchAll(/`(vox [^`\n]+)`|^ *(vox [^`\n]+)$/gm)].map((match) => {
+      const example = match[1] ?? match[2] ?? "";
+      // Examples use plain arguments and quoted single-word substitutions. Execute their argv
+      // directly so this test checks the CLI without executing shell syntax from a Markdown file.
+      return example.trim().replace(/ +&$/, "").split(/ +/).slice(1);
+    });
+    const usedFlags = commands.flat();
+    for (const [flag] of skill.matchAll(/--[a-z][a-z-]*/g)) expect(usedFlags).toContain(flag);
+    const actionOf = (args: readonly string[]): string => args.slice(0, args[0] === "session" ? 2 : 1).join(" ");
+    expect([...new Set(commands.map(actionOf))]).toEqual(actions);
+
+    const wrongSession = "10000000-0000-4000-8000-000000000001";
+    const requestId = "skill-request";
+    const reply = "The release is ready.";
+    let sessionId: string | undefined;
+    for (const command of commands) {
+      const action = actionOf(command);
+      const follow = command.includes("--follow");
+      const args = command.map((arg) => {
+        if (arg === '"$session_id"') {
+          if (sessionId === undefined) throw new Error("The skill must start the session before using its ID.");
+          return follow ? wrongSession : sessionId;
+        }
+        if (arg === '"$request_id"') return requestId;
+        if (arg === '"$reply"') return reply;
+        return arg;
+      });
+      if (action === "listen" && !follow) {
+        if (shellAdapter === null) throw new Error("Start did not bind a shell session.");
+        await shellAdapter.post({ id: requestId, exchange: [{ speaker: "user", text: "Check the release." }] });
+      }
+      const result = await run(args, opts);
+      expect(result.code, `vox ${args.join(" ")}\n${result.stderr}`).toBe(follow ? 5 : 0);
+      if (action === "session start") {
+        const parsed = z.object({ sessionId: z.uuid(), link: z.url() }).parse(JSON.parse(result.stdout));
+        sessionId = parsed.sessionId;
+      }
+      if (action === "listen" && !follow) expect(result.stdout).toContain(`Request: ${requestId}\n`);
+    }
+    expect(commands.some((args) => actionOf(args) === "listen" && args.includes("--follow"))).toBe(true);
+    expect(events).toEqual([{ sessionId, shellSessionId: sessionId, requestId, text: reply }]);
+    expect(shellAdapter?.closed).toBe(true);
+  }, 30_000);
+
+  it("bug: the skill's exit-code table drifts from the CLI's status definitions", async () => {
+    const opts = { command: installFixture({ built: true }), env: NODE_SUBCOMMAND_ENV, timeoutMs: 12_000 };
+    const expected: string[][] = [];
+    for (const action of actions) {
+      const help = await run([...action.split(" "), "--help"], opts);
+      expect(help.code, help.stderr).toBe(0);
+      const codes = help.stdout.split("Exit codes:\n")[1] ?? "";
+      const statuses = [...codes.matchAll(/^ {2}(\d+) (.+)$/gm)];
+      expect(statuses.length, `vox ${action} --help must list exit codes`).toBeGreaterThan(0);
+      for (const [, code, meaning] of statuses) expected.push([action, code ?? "", meaning ?? ""]);
+    }
+    const table = skill.split("\n").filter((line) => line.startsWith("|")).slice(2);
+    expect(table.map((row) => row.split("|").slice(1, -1).map((cell) => cell.trim().replace(/^`|`$/g, ""))))
+      .toEqual(expected);
+  }, 30_000);
+});
+
 describe("shell session CLI", () => {
   it.each([{ flag: ["--request", ""] }, { flag: ["--request="] }])("bug: legacy say silently drops an explicitly empty request ID ($flag)", async ({ flag }) => {
     expect((await run(["say", ...flag, "Done."])).code).toBe(2);
@@ -111,7 +179,10 @@ describe("shell session CLI", () => {
   });
 
   it("bug: top-level help omits the MCP listen and doctor tools", async () => {
-    expect((await run(["--help"])).stdout).toContain("run the stdio MCP server for `say`, `listen`, and `doctor`");
+    const help = (await run(["--help"])).stdout;
+    expect(help).toContain("run the stdio MCP server for `say`, `listen`, and `doctor`");
+    expect(help).toContain("voice-shell-session skill");
+    expect(help).toContain("npx skills add mike-north/agentvox");
   });
 
   it("starts, listens to the oldest request, and ends by exact ID", async () => {
