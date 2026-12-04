@@ -27,6 +27,7 @@
  *
  * The terminal is ended by the id `hc run` returned for it, never by a pattern.
  */
+import { EMPTY_MESSAGE, NOT_DIGITS_MESSAGE, OUT_OF_RANGE_MESSAGE } from "../../src/bridge-port.js";
 import { randomUUID } from "node:crypto";
 import { copyFileSync, cpSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
@@ -100,10 +101,10 @@ function isInert(rel: string): boolean {
  * with the reason. A change to one of these lines fails the copy until it is looked at again.
  */
 export const KNOWN_DEFAULTS: readonly { readonly file: string; readonly line: string; readonly why: string }[] = [
-  { file: "scripts/start-bridge.sh", line: 'PORT=$(bridge_port "${VOX_PORT-7331}") || exit 2', why: "the default when VOX_PORT is unset; the session's VOX_PORT is the run's port" },
-  ...["is empty.", "has characters other than digits.", "is outside 1 to 65535."].map((what) => ({
+  { file: "scripts/start-bridge.sh", line: `DEFAULT_PORT='${String(LIVE_BRIDGE_PORT)}'`, why: "the default when VOX_PORT is unset; the session's VOX_PORT is the run's port" },
+  ...Object.entries({ PORT_EMPTY: EMPTY_MESSAGE, PORT_NOT_DIGITS: NOT_DIGITS_MESSAGE, PORT_OUT_OF_RANGE: OUT_OF_RANGE_MESSAGE }).map(([name, message]) => ({
     file: "scripts/start-bridge.sh",
-    line: `echo "vox: VOX_PORT ${what} Use a whole number from 1 to 65535, or unset it to use 7331." >&2`,
+    line: `${name}='${message}'`,
     why: "an error message naming the default, which refuses rather than connects",
   })),
 ];

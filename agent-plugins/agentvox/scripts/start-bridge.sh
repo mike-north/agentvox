@@ -25,21 +25,29 @@ if [ -z "${SESSION_ID}" ]; then
   exit 2
 fi
 
+# BEGIN GENERATED VOX CONTRACTS
+# Run pnpm generate:contracts to update this block.
+DEFAULT_PORT='7331'
+PORT_EMPTY='VOX_PORT is empty. Use a whole number from 1 to 65535, or unset it to use 7331.'
+PORT_NOT_DIGITS='VOX_PORT has characters other than digits. Use a whole number from 1 to 65535, or unset it to use 7331.'
+PORT_OUT_OF_RANGE='VOX_PORT is outside 1 to 65535. Use a whole number from 1 to 65535, or unset it to use 7331.'
+# END GENERATED VOX CONTRACTS
+
 # The bridge's port from VOX_PORT, by the one rule every `vox` client applies: only an unset variable is
 # the default 7331; a value made only of digits, from 1 to 65535 (leading zeros read as decimal),
 # names that port; anything else is refused, because falling back to 7331 could start or reuse the
 # bridge of a live call meant for another port. VOX_PORT becomes part of the health-check URL and
 # of the port the bridge binds, so anything else must never reach either. Prints the port; on a
-# refusal prints why to stderr and returns 1. The messages are the ones in
-# packages/server/src/bridge-port.ts (the UAT pins them together).
+# refusal prints why to stderr and returns 1. The messages are generated from src/bridge-port.ts.
 bridge_port() {
+  local LC_ALL=C
   if [ -z "$1" ]; then
-    echo "vox: VOX_PORT is empty. Use a whole number from 1 to 65535, or unset it to use 7331." >&2
+    printf 'vox: %s\n' "${PORT_EMPTY}" >&2
     return 1
   fi
   case $1 in
     *[!0-9]*)
-      echo "vox: VOX_PORT has characters other than digits. Use a whole number from 1 to 65535, or unset it to use 7331." >&2
+      printf 'vox: %s\n' "${PORT_NOT_DIGITS}" >&2
       return 1
       ;;
   esac
@@ -49,11 +57,11 @@ bridge_port() {
   if [ -n "${digits}" ] && [ "${#digits}" -le 5 ] && [ "${digits}" -le 65535 ]; then
     echo "${digits}"
   else
-    echo "vox: VOX_PORT is outside 1 to 65535. Use a whole number from 1 to 65535, or unset it to use 7331." >&2
+    printf 'vox: %s\n' "${PORT_OUT_OF_RANGE}" >&2
     return 1
   fi
 }
-PORT=$(bridge_port "${VOX_PORT-7331}") || exit 2
+PORT=$(bridge_port "${VOX_PORT-$DEFAULT_PORT}") || exit 2
 BASE="http://127.0.0.1:${PORT}"
 SOCKET="${HOME}/.agentvox/run/${PORT}.sock"
 LOG_DIR="${HOME}/.agentvox"

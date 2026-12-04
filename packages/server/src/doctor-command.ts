@@ -55,7 +55,7 @@ import { accessSync, constants as fsConstants, existsSync, readFileSync, statSyn
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { parseArgs } from "node:util";
-import { BRIDGE_RUN_DIR, DELIVERY_STATES, bridgeSocketPath, bridgeStateSchema, phoneLinkReadinessSchema } from "@agtvox/contracts";
+import { BRIDGE_RUN_DIR, DELIVERY_STATES, SHELL_STATUS_PATH, bridgeSocketPath, bridgeStateSchema, phoneLinkReadinessSchema, shellStatusSchema } from "@agtvox/contracts";
 import { z } from "zod";
 import { bridgeNotRunningMessage, isConnectionFailure } from "./bridge-port.js";
 import {
@@ -409,12 +409,25 @@ export async function inspectBridge(
     );
   }
   const { snapshot, raw } = polled;
+  let shellLine: string | null = null;
+  if (snapshot.state.session?.agent === "shell") {
+    try {
+      const response = await fetchImpl(`http://127.0.0.1:${String(port)}${SHELL_STATUS_PATH}`, { signal: AbortSignal.timeout(DOCTOR_TIMEOUT_MS) });
+      const rawStatus: unknown = await response.json();
+      const status = shellStatusSchema.safeParse(rawStatus);
+      if (response.ok && status.success && status.data.shell !== null) {
+        const shell = status.data.shell;
+        shellLine = `Shell: id ${shell.id}, listen ${shell.waiting ? "waiting" : "not waiting"}, ${String(shell.queued)} queued`;
+      } else shellLine = "Shell: status unavailable";
+    } catch { shellLine = "Shell: status unavailable"; }
+  }
   const bucket = snapshot.state.features.remoteLinks ? await bucketLines(env, location.home, readBucketSettings) : [];
   const signing = snapshot.state.features.remoteLinks ? [await phoneLinkSigningLine(fetchImpl)] : [];
   return {
     ok: true,
     report: [
       formatReport(port, snapshot, bridgeIdentity, unknownFieldNames(raw), nameNotUsed, socketAnswer),
+      ...(shellLine === null ? [] : [shellLine]),
       ...signing,
       ...bucket,
       ...configLines(location, snapshot.state.features.voice?.missing ?? []),

@@ -22,6 +22,12 @@
 export { estimateSayTokens, SAY_TOKEN_BUDGET, SAY_TOKEN_LIMIT, SAY_TOKEN_REFUSAL_PREFIX, SAY_TOKEN_WEIGHTS, sayTooManyTokensMessage } from "./say-tokens.js";
 export {
   doctorInputSchema,
+  DEFAULT_LISTEN_TIMEOUT,
+  SHELL_SESSION_ID_RE,
+  shellSessionIdSchema,
+  listenInputSchema,
+  listenResultSchema,
+  type ListenResult,
   SAY_EMPTY_MESSAGE,
   SAY_MAX_CHARS,
   REPLY_TOKEN_FIELD_MAX_CHARS,
@@ -31,6 +37,7 @@ export {
   sayResultSchema,
   sayShape,
   sayTokenRefusalSchema,
+  sayReplyUnavailableSchema,
   sayTooLongMessage,
   type SayOutcome,
 } from "./tools.js";
@@ -184,3 +191,5 @@ export { DELEGATION_RE, DELEGATION_TAG_RE, ENVELOPE_RE, EXCHANGE_RE, envelopeTag
 export { SURFACE_SNAPSHOT_PATH, SURFACE_COMMANDS_PATH, REPLY_TOKEN_PATH, SESSION_REPORT_PATH, SESSION_RETIREMENT_PATH, REQUEST_CLAIM_PATH, REQUEST_DELIVERED_PATH, REQUEST_DROPPED_PATH, CONTEXT_CLAIM_PATH, CONTEXT_RECEIPT_PATH, CONTEXT_FALLBACK_PATH, SESSION_ID_HEADER, CALL_DROP_HEADER, TOKEN_GENERATION_HEADER } from "./plugin-routes.js";
 
 export { receivedPollingSnapshotSchema, surfaceAnswerSchema, type PollingAnswer, type PollingSnapshot } from "./surface-polling.js";
+
+export { SHELL_LIFECYCLE_PATHS, SHELL_INVITATION_PATH, SHELL_STATUS_PATH, LISTEN_PATH, LISTEN_DELIVERY_PATHS, LISTEN_RECEIPT_PATH, shellStatusSchema } from "./shell-routes.js";

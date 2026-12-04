@@ -65,7 +65,10 @@ export function bridgePortFromEnv(env: NodeJS.ProcessEnv): number {
  * `isError` (Claude just carries on) and `vox say` prints the same text (MCP and CLI parity);
  * `vox link` reports it as its error.
  */
-export function bridgeNotRunningMessage(port: number): string {
+export function bridgeNotRunningMessage(port: number, shellReply = false): string {
+  if (shellReply) {
+    return `Agent Vox is not running on port ${String(port)}. Give the reply in the terminal and keep it pending. If the session returns, retry the same request ID and saved reply. See steps 5 and 6 of the voice-shell-session skill.`;
+  }
   return `Agent Vox is not running on port ${String(port)}; start it with /agentvox:vox`;
 }
 

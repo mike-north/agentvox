@@ -150,7 +150,7 @@ describe("the scratch plugin copy", () => {
     const root = fakePluginCheckout(HOOK_LINE, BUNDLE_PORT_LINE);
     writeFileSync(
       join(root, "agent-plugins/agentvox/scripts/start-bridge.sh"),
-      `#!/bin/bash\n# comment 7331\nPORT=$(bridge_port "\${VOX_PORT-7331}") || exit 2\n  echo "vox: VOX_PORT is now invalid; unset it to use 7331." >&2\n`,
+      `#!/bin/bash\n# comment 7331\nDEFAULT_PORT='7331'\n  echo "vox: VOX_PORT is now invalid; unset it to use 7331." >&2\n`,
     );
     appendFileSync(join(root, "agent-plugins/agentvox/scripts/start-bridge.sh"), 'SOCKET="${HOME}/.agentvox/run/${PORT}.sock"\nLOG_DIR="${HOME}/.agentvox"\n');
     writeFileSync(join(root, "agent-plugins/agentvox/scripts/token.sh"), `echo "7331 vrt_SecretTok-1_x ${"x".repeat(300)}"\n`);
@@ -174,7 +174,7 @@ describe("the scratch plugin copy", () => {
     writeFileSync(join(root, "agent-plugins/agentvox/hooks/surface.test.ts"), 'const BRIDGE = "http://127.0.0.1:7331";\n');
     writeFileSync(
       join(root, "agent-plugins/agentvox/scripts/start-bridge.sh"),
-      '    echo "vox: VOX_PORT is empty. Use a whole number from 1 to 65535, or unset it to use 7331." >&2\nPORT=$(bridge_port "${VOX_PORT-7331}") || exit 2\n',
+      "PORT_EMPTY='VOX_PORT is empty. Use a whole number from 1 to 65535, or unset it to use 7331.'\nDEFAULT_PORT='7331'\n",
     );
     appendFileSync(join(root, "agent-plugins/agentvox/scripts/start-bridge.sh"), 'SOCKET="${HOME}/.agentvox/run/${PORT}.sock"\nLOG_DIR="${HOME}/.agentvox"\n');
     expect(() => {
@@ -184,7 +184,7 @@ describe("the scratch plugin copy", () => {
 
   it("names the offending lines of a file, with their numbers, and skips comment lines", () => {
     expect(livePortMentions("x.ts", "// 7331\n * 7331\nconst p = 7331;\n", 7331)).toEqual([{ line: 3, text: "const p = 7331;" }]);
-    const known = 'PORT=$(bridge_port "${VOX_PORT-7331}") || exit 2\n';
+    const known = "DEFAULT_PORT='7331'\n";
     expect(livePortMentions("scripts/start-bridge.sh", known, 7331)).toEqual([]);
     // A known line is known in its own file only, and a changed line is no longer known.
     expect(livePortMentions("scripts/other.sh", known, 7331)).toHaveLength(1);

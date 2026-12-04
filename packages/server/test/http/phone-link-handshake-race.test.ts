@@ -8,6 +8,7 @@
  */
 import { bridgeEnvelopeSchema, commandResultSchemas } from "@agtvox/contracts";
 import { afterEach, expect, it, vi } from "vitest";
+import type { EmitInput, EventKind } from "../../src/observability/events.js";
 import { NoAnswerError } from "../../src/web/mailbox-transport.js";
 import { openMailboxState } from "../../src/mailbox/call-objects.js";
 import { FAKE_SDP_ANSWER, startBridge } from "../conformance/bridge-fixture.js";
@@ -50,6 +51,7 @@ async function heldOffer(options: OfferOptions = {}) {
   const fake = fakeStore();
   const signing = gate();
   const failed = gate();
+  const events: EmitInput<EventKind>[] = [];
   let voiceCreates = 0;
   let heldStatus: string | null = null;
   /** Both platform resolution paths refer to the same synthetic session and gate. */
@@ -74,7 +76,10 @@ async function heldOffer(options: OfferOptions = {}) {
       if (options.failure === "voice") throw new Error("synthetic voice failure");
       return { session: { id: `live_${String(voiceCreates)}` }, transport: { type: "webrtc", sdp: FAKE_SDP_ANSWER } };
     },
-    emit: (event) => { if (event.kind === "mailbox.answer-failed") failed.enter(); },
+    emit: (event) => {
+      events.push(event);
+      if (event.kind === "mailbox.answer-failed") failed.enter();
+    },
     exit: () => undefined,
     mailbox: { store: { ...fake.store, async presign(method, key, ttlMs, contentType, versionId) {
       if (method === "GET" && key.endsWith("/status")) {
@@ -135,7 +140,7 @@ async function heldOffer(options: OfferOptions = {}) {
   pending.expire = phone.elapseAnswerWait;
   void exchange.catch(() => undefined);
   await signing.entered;
-  return { server, fake, phone, exchange, send, signing, failed, laterChoice, voiceCreates: () => voiceCreates };
+  return { server, fake, phone, exchange, send, signing, failed, laterChoice, events, voiceCreates: () => voiceCreates };
 }
 
 it.each(["session.bind", "call.place", "remoteLink.mintForSession"])("bug: %s cannot retarget an accepted phone offer while call-channel signing waits", async (name) => {
@@ -169,9 +174,29 @@ it.each(["signing", "voice"] as const)("a failed %s preparation releases its res
   const h = await heldOffer({ failure });
   h.signing.release();
   await h.failed.entered;
+  const starts = h.events.filter((event) => event.kind === "voice.start-failed");
+  expect(starts).toHaveLength(failure === "voice" ? 1 : 0);
+  if (failure === "voice") {
+    const answers = h.events.filter((event) => event.kind === "mailbox.answer-failed");
+    expect(answers).toHaveLength(1);
+    const mailbox = answers[0]?.ids?.mailbox;
+    expect(mailbox).toEqual(expect.any(String));
+    expect(starts[0]?.ids?.mailbox).toBe(mailbox);
+  }
   await vi.waitFor(() => { expect(h.server.stateStore.state.call.phase).toBe("idle"); });
   expect(await h.send("call.place", { sessionId: "later-session" })).toMatchObject({ type: "ack", result: { outcome: "placing" } });
   expect(h.server.boundSession?.sessionId).toBe("later-session");
+});
+
+it("a phone hung up during OpenAI creation records no voice failure after a late rejection", async () => {
+  const voiceGate = gate();
+  const h = await heldOffer({ failure: "voice", voiceGate });
+  h.signing.release();
+  await voiceGate.entered;
+  expect(await h.send("call.hangUp")).toMatchObject({ type: "ack" });
+  voiceGate.release();
+  await h.failed.entered;
+  expect(h.events.filter((event) => event.kind === "voice.start-failed")).toHaveLength(0);
 });
 
 it("bug: hang-up releases preparation, and late signing cannot resurrect the phone on a later session", async () => {
@@ -192,7 +217,7 @@ it("bug: stopping the mailbox releases preparation and discards late signing", a
   await h.server.close();
   expect(h.server.stateStore.state.call.phase).toBe("idle");
   h.signing.release();
-  await h.failed.entered;
+  await expect(h.exchange).rejects.toThrow(/stopping/i);
   expect(h.voiceCreates()).toBe(0);
   expect(h.phone.call()).toBeNull();
   expect(h.server.stateStore.state.call.phase).toBe("idle");
