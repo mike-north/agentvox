@@ -2,8 +2,8 @@
  * Composes a real Agent Vox bridge for one loop run, on a test port, from a chosen checkout.
  *
  * It mirrors `runServer` in `src/cli.ts` (event log, settings, listen, bind). The event log goes
- * to the run's directory. Tier A injects a voice stand-in through `liveSessionDeps`. The standby
- * option and sideband observer exist only for the Tier B probes pending a product decision.
+ * to the run's directory. Tier A injects a voice stand-in through `liveSessionDeps`. Named Tier B
+ * probes can override the idle timeout and observe the real sideband through the same seam.
  *
  * The bridge's code is loaded from `checkout` (by default this one), so the loop on one branch can
  * exercise another branch's bridge without stacking on it. Types come from this checkout; the
@@ -123,12 +123,15 @@ export async function startBridge(opts: StartBridgeOptions): Promise<RunningBrid
   const probeDeps: LiveSessionDeps | null = probeLive !== null
     ? {
         createSession: (params, credentials) => {
-          if (opts.standbyProbe !== undefined && (params.session.wake_policy?.type !== "speech" || params.session.idle_timeout_s !== opts.standbyProbe.idleTimeoutS)) {
-            throw new Error("the checkout did not apply the standby probe's creation settings");
-          }
           const client = probeLive.createOpenAiClient(credentials.apiKey, credentials.projectId);
-          if (opts.voiceInstructions === undefined) return client.live.create(params);
-          return client.live.create({ ...params, session: { ...params.session, instructions: `${params.session.instructions ?? ""}\n${opts.voiceInstructions}` } });
+          return client.live.create({
+            ...params,
+            session: {
+              ...params.session,
+              ...(opts.standbyProbe === undefined ? {} : { wake_policy: { type: "speech" }, idle_timeout_s: opts.standbyProbe.idleTimeoutS }),
+              ...(opts.voiceInstructions === undefined ? {} : { instructions: `${params.session.instructions ?? ""}\n${opts.voiceInstructions}` }),
+            },
+          });
         },
         connect: (id) => {
           if (voice.openaiApiKey === null) throw new Error("missing voice credentials");
@@ -148,7 +151,6 @@ export async function startBridge(opts: StartBridgeOptions): Promise<RunningBrid
     ...(opts.mailbox === undefined ? {} : { mailboxStore: opts.mailbox.store }),
     ...(opts.liveSessionDeps === null ? { rereadVoiceSettings: () => env.rereadVoiceSettings(process.env) } : {}),
     ...(probeDeps === null ? {} : { liveSessionDeps: probeDeps }),
-    ...(opts.standbyProbe === undefined ? {} : { standby: opts.standbyProbe }),
   };
   const server = new Server(options);
   const port = await server.listen();

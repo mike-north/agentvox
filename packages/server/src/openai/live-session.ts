@@ -10,7 +10,6 @@
  * delegation router depends on. The sideband connection is injected as a {@link SidebandLike} so
  * the session logic is testable without a network; {@link connectSideband} is the only code that
  * touches the real SDK socket.
- * The standby creation option exists only for the call-loop probe pending a product decision.
  *
  * @see https://developers.openai.com/api/docs/guides/live-delegation
  * @see https://developers.openai.com/api/docs/guides/voice-server-controls?api=live

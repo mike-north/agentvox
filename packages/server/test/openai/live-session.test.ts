@@ -418,7 +418,7 @@ describe("buildSessionConfig", () => {
     expect(config.audio).toEqual({ output: { voice: "marin" } });
   });
 
-  it("omits both standby fields by default", () => {
+  it("omits both wire fields when standby is disabled", () => {
     expect(config).not.toHaveProperty("wake_policy");
     expect(config).not.toHaveProperty("idle_timeout_s");
   });

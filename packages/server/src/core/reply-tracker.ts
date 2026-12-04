@@ -302,6 +302,7 @@ interface Pending {
 export class ReplyTracker {
   readonly #deps: ReplyTrackerDeps;
   #pending: Pending[] = [];
+  #voicePaused = false;
   /** Where the model's latest sentence ended; null before it has spoken. */
   #lastVoiceEndMs: number | null = null;
 
@@ -458,8 +459,16 @@ export class ReplyTracker {
     }
   }
 
+  /** Quiet during standby is no evidence against a reply. Start a fresh window when inference resumes. */
+  setVoicePaused(paused: boolean): void {
+    if (this.#voicePaused === paused) return;
+    this.#voicePaused = paused;
+    for (const entry of this.#pending) this.#arm(entry);
+  }
+
   /** The call ended: nothing pending can be heard now. */
   callEnded(): void {
+    this.#voicePaused = false;
     this.#lastVoiceEndMs = null;
     for (const entry of [...this.#pending]) this.#settle(entry, { kind: "unheard", reply: entry.reply, why: "call-ended" });
   }
@@ -520,6 +529,7 @@ export class ReplyTracker {
 
   #arm(entry: Pending): void {
     entry.cancel();
+    if (this.#voicePaused) return;
     entry.cancel = this.#deps.setTimer(() => {
       this.#settle(entry, this.#quietVerdict(entry));
     }, this.#deps.windowMs ?? DEFAULT_REPLY_HEARD_WINDOW_MS);

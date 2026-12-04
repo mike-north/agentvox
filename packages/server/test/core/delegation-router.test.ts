@@ -6,6 +6,7 @@
  *
  * @see https://developers.openai.com/api/docs/guides/live-delegation
  * @see https://developers.openai.com/api/docs/guides/live-prompting
+ * @see https://developers.openai.com/api/docs/guides/live-conversations
  * @see ../../../../docs/superpowers/specs/2026-10-30-voice-claude-design.md
  */
 import type {
@@ -3589,6 +3590,60 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
       h.voice.length = 0;
     }
 
+    it("leaves a new permission in the terminal when standby prevents an audible question", () => {
+      const h = harness();
+      const decisions: PermissionDecision[] = [];
+      h.router.onVoiceStandby(true);
+      h.router.onAgentEvent(permissionEvent("p-standby", decisions));
+      expect(decisions).toEqual([{ behavior: "passthrough" }]);
+      expect(h.voice).toEqual([]);
+      expect(kinds(h, "permission.fell-through").map((event) => event.data)).toEqual([{ reason: "voice-standby" }]);
+      expect(kinds(h, "voice.append-while-paused")).toMatchObject([
+        { ids: { permission: "p-standby" }, data: { purpose: "permission-question", sent: false } },
+      ]);
+      h.router.onVoiceStandby(false);
+      expect(h.voice).toEqual([]);
+    });
+
+    it("keeps a late say traceable until speech wakes the call, without a duplicate append", () => {
+      const h = harness();
+      h.router.onVoiceStandby(true);
+      expect(h.router.acceptSay(REPLY)).toBe("sent");
+      expect(h.voice).toEqual([{ kind: "commentary", delegationId: null, content: REPLY }]);
+      expect(kinds(h, "voice.append-while-paused").map((e) => e.data)).toEqual([
+        { purpose: "say", chars: REPLY.length, sent: true },
+      ]);
+      expect(h.timers.filter((t) => t.ms === REPLY_WINDOW_MS && !t.cancelled)).toEqual([]);
+
+      h.nowMs += REPLY_WINDOW_MS * 2;
+      h.router.onVoiceStandby(false);
+      expect(h.timers.filter((t) => t.ms === REPLY_WINDOW_MS && !t.cancelled)).toHaveLength(1);
+      h.router.onInputTranscript(inputDelta("Are you there?", 14_000, 14_500));
+      h.router.onOutputTranscript(outputDelta(REPLY + " ", 15_000, 16_000));
+      expect(kinds(h, "request.reply-voiced")).toHaveLength(1);
+      expect(kinds(h, "request.reply-unheard")).toEqual([]);
+      expect(h.voice).toHaveLength(1);
+    });
+
+    it("cancels the existing reply window when a call enters standby", () => {
+      const h = harness();
+      h.router.acceptSay(REPLY);
+      const armed = h.timers.filter((t) => t.ms === REPLY_WINDOW_MS && !t.cancelled);
+      expect(armed).toHaveLength(1);
+      h.router.onVoiceStandby(true);
+      expect(armed[0]?.cancelled).toBe(true);
+      expect(h.timers.filter((t) => t.ms === REPLY_WINDOW_MS && !t.cancelled)).toEqual([]);
+
+      h.router.onVoiceEnded();
+      expect(kinds(h, "request.reply-unheard").map((e) => e.data)).toEqual([
+        { why: "call-ended", reoffered: false },
+      ]);
+      h.router.onVoiceStarted(2_000_000, null);
+      h.router.acceptSay(REPLY);
+      expect(h.timers.filter((t) => t.ms === REPLY_WINDOW_MS && !t.cancelled)).toHaveLength(1);
+      expect(kinds(h, "voice.append-while-paused")).toEqual([]);
+    });
+
     it("sends a reply written while a newer request waits framed with the user's newer words, and records it stale (bug: a stale reply spoken as current)", async () => {
       const h = harness();
       await speak(h, "d_a");
@@ -3964,6 +4019,22 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
         fire(h, 9_000);
         expect(decisions).toEqual([{ behavior: "passthrough" }]);
         expect(h.events.filter((e) => e.kind === "permission.released").map((e) => e.data)).toEqual([{ why: "no voice session took the question" }]);
+      });
+
+      it("releases a waiting question to the terminal if its call is paused when the question comes due", async () => {
+        const h = harness();
+        await replyBeingSpoken(h);
+        const decisions: PermissionDecision[] = [];
+        h.router.onAgentEvent(permissionEvent("abcde", decisions));
+        expect(decisions).toEqual([]);
+        h.router.onVoiceStandby(true);
+        h.nowMs += 9_000;
+        fire(h, 9_000);
+        expect(decisions).toEqual([{ behavior: "passthrough" }]);
+        expect(questionSent(h)).toBe(false);
+        expect(kinds(h, "voice.append-while-paused")).toMatchObject([
+          { ids: { permission: "abcde", request: "d_a" }, data: { purpose: "permission-question", sent: false } },
+        ]);
       });
 
       /** The user's words, beginning now and lasting half a second (the clock moves to their end). */
@@ -5984,6 +6055,28 @@ describe("a lost microphone", () => {
     const h = harness();
     h.router.onMicrophoneReport(true);
     expect(lossNotes(h)).toEqual([{ kind: "commentary", delegationId: null, content: MICROPHONE_LOST_NOTE }]);
+  });
+
+  it("logs the loss once in standby, since a lost microphone cannot wake the model", () => {
+    const h = harness();
+    h.router.onVoiceStandby(true);
+    h.router.onMicrophoneReport(true);
+    h.router.onMicrophoneReport(true);
+    expect(lossNotes(h)).toEqual([]);
+    expect(h.events.filter((e) => e.kind === "voice.append-while-paused").map((e) => e.data)).toEqual([
+      { purpose: "microphone-lost", chars: MICROPHONE_LOST_NOTE.length, sent: false },
+    ]);
+    h.router.onVoiceStandby(false);
+    expect(lossNotes(h)).toEqual([{ kind: "commentary", delegationId: null, content: MICROPHONE_LOST_NOTE }]);
+  });
+
+  it("does not announce a recovered microphone loss on wake", () => {
+    const h = harness();
+    h.router.onVoiceStandby(true);
+    h.router.onMicrophoneReport(true);
+    h.router.onMicrophoneReport(false);
+    h.router.onVoiceStandby(false);
+    expect(lossNotes(h)).toEqual([]);
   });
 
   it("says nothing more while the microphone stays lost", () => {

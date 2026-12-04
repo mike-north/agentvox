@@ -652,6 +652,9 @@ function defaultSetTimer(fn: () => void, ms: number): () => void {
   };
 }
 
+/** Why a spoken append was sent, for diagnosing commentary delayed by standby. */
+type VoiceAppendPurpose = EmitInput<"voice.append-while-paused">["data"]["purpose"];
+
 export class DelegationRouter {
   readonly #deps: DelegationRouterDeps;
   readonly #assembler = new TranscriptAssembler();
@@ -761,6 +764,8 @@ export class DelegationRouter {
   #gap: { -readonly [K in keyof GapFacts]: GapFacts[K] } | null = null;
   /** Each voice session is briefed once; only a failed nonempty handoff leaves facts unconsumed. */
   #recapSent = false;
+  /** Whether the current call has reported standby without a subsequent wake. */
+  #voicePaused = false;
   /** Whether the call's microphone holder last reported its microphone lost. */
   #microphoneLost = false;
   /**
@@ -1357,10 +1362,20 @@ export class DelegationRouter {
     this.#seenCodewords.clear();
     this.#noteCodewordsShown(instructions);
     this.#dropUnheard("call-ended");
+    this.#voicePaused = false;
+    this.#replies.setVoicePaused(false);
     this.#recapActive = true;
     this.#recapSent = false;
     this.#microphoneLost = false;
     this.#microphoneLossTold = false;
+  }
+
+  /** Tracks the current call's standby transitions and gives pending replies time to be heard after speech wakes it. */
+  onVoiceStandby(paused: boolean): void {
+    if (this.#isClosed() || this.#voicePaused === paused) return;
+    this.#voicePaused = paused;
+    this.#replies.setVoicePaused(paused);
+    if (!paused) this.#tellMicrophoneLoss();
   }
 
   /**
@@ -1468,6 +1483,7 @@ export class DelegationRouter {
     this.#dropUnheard("call-ended");
     this.#microphoneLost = false;
     this.#microphoneLossTold = false;
+    this.#voicePaused = false;
     this.#endedByDrop = end.dropped ? [] : null;
     try {
       this.#replies.callEnded();
@@ -1574,22 +1590,32 @@ export class DelegationRouter {
    * lets the next loss be told. Mute is not consulted: a muted user still learns the mic is gone.
    * A note the voice session did not take (its sideband not yet accepting appends) is not counted
    * as told: the loss is kept, and told when the session reports ready ({@link onVoiceReady}),
-   * still once in all.
+   * still once in all. Standby holds the warning in the router so recovery can discard it.
    */
   onMicrophoneReport(lost: boolean): void {
     if (this.#isClosed()) return;
+    const changed = this.#microphoneLost !== lost;
     this.#microphoneLost = lost;
     if (!lost) {
       this.#microphoneLossTold = false;
       return;
+    }
+    if (changed && this.#voicePaused) {
+      this.#emit({
+        level: "warn",
+        kind: "voice.append-while-paused",
+        msg: "microphone loss warning held in standby; speech is needed to wake the voice model",
+        data: { purpose: "microphone-lost", chars: MICROPHONE_LOST_NOTE.length, sent: false },
+      });
     }
     this.#tellMicrophoneLoss();
   }
 
   /** Sends the one note for the current loss, if the microphone is lost and it is not yet told. */
   #tellMicrophoneLoss(): void {
-    if (!this.#microphoneLost || this.#microphoneLossTold) return;
-    this.#microphoneLossTold = this.#voice({ kind: "commentary", delegationId: null, content: MICROPHONE_LOST_NOTE });
+    // A recovered microphone can wake inference. Keep the loss here so that wake cannot play an outdated warning.
+    if (this.#voicePaused || !this.#microphoneLost || this.#microphoneLossTold) return;
+    this.#microphoneLossTold = this.#voice({ kind: "commentary", delegationId: null, content: MICROPHONE_LOST_NOTE }, "microphone-lost");
   }
 
   /**
@@ -2335,7 +2361,7 @@ export class DelegationRouter {
     // model never began it or is saying it now, voiced if it began and stopped. That holds even
     // when the voice then refuses this reply. A cut reply's re-offer is left pending.
     this.#replies.supersede(target?.id ?? null);
-    if (!this.#voice({ kind: "commentary", delegationId: this.#keyFor(target?.id ?? null), content })) return false;
+    if (!this.#voice({ kind: "commentary", delegationId: this.#keyFor(target?.id ?? null), content }, "say")) return false;
     this.#supersedeHeldReoffers(target?.id ?? null);
     this.#replies.offer({
       requestId: target?.id ?? null,
@@ -2459,7 +2485,7 @@ export class DelegationRouter {
       : stale
         ? staleReplyCommentary(reply.text, saidSince, this.#user())
         : reofferedReplyCommentary(reply.text, saidSince, this.#user());
-    if (!this.#voice({ kind: "commentary", delegationId: this.#keyFor(reply.requestId), content })) {
+    if (!this.#voice({ kind: "commentary", delegationId: this.#keyFor(reply.requestId), content }, "reply-reoffer")) {
       this.#replyUnheard(reply, "quiet");
       if (afterDrop) this.#emitReleased(reply, "voice-refused");
       return;
@@ -2534,16 +2560,17 @@ export class DelegationRouter {
     }
     const delegationId = this.requestInScope();
     // A reply being spoken finishes first: the model drops it to ask a question sent mid-speech.
-    const waitForReply = this.#speakingReply();
-    if (!waitForReply && !this.#voice(this.#permissionAnnouncement(event.description, delegationId))) {
-      // No voice session: nobody can say the phrase, so do not hold the terminal dialog's twin.
+    const waitForReply = !this.#voicePaused && this.#speakingReply();
+    if (!waitForReply && !this.#announcePermission(event.id, event.description, delegationId)) {
+      const paused = this.#voicePaused;
+      // Without an audible question, leave the decision with the terminal dialog.
       this.#answerPermission(event.id, { behavior: "passthrough" });
       this.#emit({
         level: "info",
         kind: "permission.fell-through",
-        msg: "no voice session; falling through to terminal",
+        msg: paused ? "voice in standby; falling through to terminal" : "no voice session; falling through to terminal",
         ids: { permission: event.id, ...this.#requestIds(delegationId) },
-        data: { reason: "no-voice" },
+        data: { reason: paused ? "voice-standby" : "no-voice" },
       });
       return;
     }
@@ -2622,13 +2649,20 @@ export class DelegationRouter {
     return codeword;
   }
 
-  /** What the voice model is told a permission request is: the action, and that it should ask. */
-  #permissionAnnouncement(description: string, delegationId: string | null): VoiceCommand {
-    return {
-      kind: "commentary",
-      delegationId: this.#keyFor(delegationId),
-      content: `Claude wants to ${reportedText(description, MAX_ACTION_DESCRIPTION_CHARS)}. Ask ${this.#user().name} whether to allow it.`,
-    };
+  /** A question that cannot be asked now cannot establish the speech window for a voice verdict. */
+  #announcePermission(permissionId: string, description: string, delegationId: string | null): boolean {
+    const content = `Claude wants to ${reportedText(description, MAX_ACTION_DESCRIPTION_CHARS)}. Ask ${this.#user().name} whether to allow it.`;
+    if (this.#voicePaused) {
+      this.#emit({
+        level: "warn",
+        kind: "voice.append-while-paused",
+        msg: "permission question cannot be asked in standby; the terminal can take the decision",
+        ids: { permission: permissionId, ...this.#requestIds(delegationId) },
+        data: { purpose: "permission-question", chars: content.length, sent: false },
+      });
+      return false;
+    }
+    return this.#voice({ kind: "commentary", delegationId: this.#keyFor(delegationId), content }, "permission-question");
   }
 
   /** The instructions that put the pending permission's question and its answer phrases. */
@@ -2713,15 +2747,16 @@ export class DelegationRouter {
   /**
    * The reply is over (or the cap ran out, `capped`): the voice model is sent the question it held
    * back, and only speech from now on can answer it. With no voice session to take it, the
-   * permission goes to the terminal, as it would have at once.
+   * permission goes to the terminal, as it would have at once. Standby also leaves the terminal
+   * in charge when the question cannot be asked.
    */
   #askAfterWait(capped: boolean): void {
     const wait = this.#questionWait;
     const pending = this.#pending;
     this.#cancelQuestionWait();
     if (wait === null || pending === null || pending.asked) return;
-    if (!this.#voice(this.#permissionAnnouncement(pending.description, pending.delegationId))) {
-      this.#releasePermissionToTerminal("no voice session took the question");
+    if (!this.#announcePermission(pending.requestId, pending.description, pending.delegationId)) {
+      this.#releasePermissionToTerminal(this.#voicePaused ? "voice was in standby when the question came due" : "no voice session took the question");
       this.#playHeldSays();
       return;
     }
@@ -2817,7 +2852,7 @@ export class DelegationRouter {
         kind: "commentary",
         delegationId: this.#keyFor(this.requestInScope()),
         content: "Claude is waiting for a permission answer in the terminal.",
-      });
+      }, "permission-notice");
       return;
     }
     this.#logNotice(message);
@@ -3107,7 +3142,7 @@ export class DelegationRouter {
         kind: "commentary",
         delegationId,
         content: `Stopping Claude failed: ${reportedText(err instanceof Error ? err.message : String(err), MAX_STOP_ERROR_CHARS)}.`,
-      });
+      }, "stop-failure");
     }
   }
 
@@ -3135,7 +3170,7 @@ export class DelegationRouter {
    * thinking: instructions are the bridge's own prompts, and a permission's carry its one-time
    * codeword.
    */
-  #voice(raw: VoiceCommand): boolean {
+  #voice(raw: VoiceCommand, purpose: VoiceAppendPurpose = "request-update"): boolean {
     // The one exit to the voice model, and the backstop for its mask: Claude's text reaches it in
     // several appends (a permission's description, a progress step, a turn's excerpt), each masked
     // where it is cut, since a mask after a cut no longer finds a token the cut ran through.
@@ -3174,11 +3209,21 @@ export class DelegationRouter {
     }
     const quoted = command.kind === "instructions" ? "" : this.#quote(command.content, 80, ":");
     const data = { kind: command.kind, chars: command.content.length };
+    const paused = this.#voicePaused;
     if (!this.#deps.sendVoice(command)) {
       this.#emit({ level: "warn", kind: "voice.command.dropped", msg: `voice offline; dropped ${command.kind}${quoted}`, ids, data });
       return false;
     }
     this.#emit({ level: "info", kind: "voice.command.sent", msg: `voice <- ${command.kind}${quoted}`, ids, data });
+    if (paused && command.kind === "commentary") {
+      this.#emit({
+        level: "warn",
+        kind: "voice.append-while-paused",
+        msg: "commentary sent in standby; speech is needed to wake the voice model",
+        ids,
+        data: { purpose, chars: data.chars, sent: true },
+      });
+    }
     this.#noteCodewordsShown(command.content);
     return true;
   }

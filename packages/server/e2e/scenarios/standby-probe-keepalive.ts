@@ -34,6 +34,7 @@ const scenario: Scenario = {
     const start = Date.now();
     const beforeHold = ctx.bridge.events.at(-1)?.seq ?? handover.seq;
     const initialState = ctx.bridge.events.findLast((e) => e.kind === "voice.resumed" || e.kind === "voice.paused");
+    const startedActive = initialState?.kind !== "voice.paused";
     const sent = new Map<string, number>();
     for (let offset = 0; offset < HOLD_MS; offset += INTERVAL_MS) {
       await until(ctx, start + offset);
@@ -53,10 +54,10 @@ const scenario: Scenario = {
     const heardSpeech = probe.received.some(({ at: received, event }) => received >= start && received < end && event.type === "session.input_transcript.delta");
     const bridgeAppends = probe.bridgeAppends.filter((append) => append.at >= start && append.at < end);
     const onCadence = sent.size === HOLD_MS / INTERVAL_MS && [...sent.values()].every((time, index) => Math.abs(time - start - index * INTERVAL_MS) < 500);
-    ctx.note(`State at gate: ${initialState?.kind ?? "unobserved"}; thinking commands handed to the sideband at ${[...sent.values()].map((time) => `+${String(time - start)} ms`).join(", ") || "none"}; ${String(acknowledged.size)} correlated acknowledgements by end of hold.`);
+    ctx.note(`State at gate: ${initialState?.kind ?? "active from session start"}; thinking commands handed to the sideband at ${[...sent.values()].map((time) => `+${String(time - start)} ms`).join(", ") || "none"}; ${String(acknowledged.size)} correlated acknowledgements by end of hold.`);
     ctx.note(pause === undefined ? "No session.paused observed during the hold." : `Session paused during hold at ${pause.ts} (+${String(at(pause) - start)} ms).`);
-    if (initialState?.kind !== "voice.resumed" || !onCadence || rejected || heardSpeech || bridgeAppends.length > 0 || !observedThrough(ctx, end)) {
-      ctx.noVerdict("the thinking cadence covered a hold that started active", "confounded", `state at start: ${initialState?.kind ?? "unobserved"}; sends on cadence: ${String(onCadence)}; rejection observed: ${String(rejected)}; input transcript during hold: ${String(heardSpeech)}; other bridge appends: ${bridgeAppends.map((append) => append.type).join(", ") || "none"}; call outlasted window: ${String(observedThrough(ctx, end))}`);
+    if (!startedActive || !onCadence || rejected || heardSpeech || bridgeAppends.length > 0 || !observedThrough(ctx, end)) {
+      ctx.noVerdict("the thinking cadence covered a hold that started active", "confounded", `state at start: ${initialState?.kind ?? "active from session start"}; sends on cadence: ${String(onCadence)}; rejection observed: ${String(rejected)}; input transcript during hold: ${String(heardSpeech)}; other bridge appends: ${bridgeAppends.map((append) => append.type).join(", ") || "none"}; call outlasted window: ${String(observedThrough(ctx, end))}`);
     } else {
       ctx.check("measured standby during the full thinking cadence", true, "six thinking appends during the 30 s gate hold");
     }

@@ -378,6 +378,13 @@ export interface EventCatalogue {
   "voice.paused": { readonly eventId: string; readonly clientEventId: string | null };
   /** GPT-Live reported waking inference (session.resumed). The envelope stamps receipt time. */
   "voice.resumed": { readonly eventId: string; readonly clientEventId: string | null };
+
+  /** Standby prevented immediate speech for a commentary append, whether or not it was sent. */
+  "voice.append-while-paused": {
+    readonly purpose: "microphone-lost" | "say" | "reply-reoffer" | "permission-question" | "permission-notice" | "stop-failure" | "request-update";
+    readonly chars: number;
+    readonly sent: boolean;
+  };
   /**
    * A call could not start at OpenAI. `status` is the HTTP status OpenAI answered with, null when
    * it was not reached; OpenAI's own error text is never recorded (a 401 echoes a masked key).
@@ -481,7 +488,7 @@ export interface EventCatalogue {
   /** A deferred permission question was sent, `waitedMs` after the request (`capped`: the reply ran past the wait). */
   "permission.question-asked": { readonly waitedMs: number; readonly capped: boolean };
   /** A permission went straight to the terminal. */
-  "permission.fell-through": { readonly reason: "another-pending" | "no-voice" };
+  "permission.fell-through": { readonly reason: "another-pending" | "no-voice" | "voice-standby" };
   /** No voice verdict came within the hold; the terminal prompt takes over. */
   "permission.expired": { readonly holdMs: number };
   /** The voice agent allowed or denied the permission. */
