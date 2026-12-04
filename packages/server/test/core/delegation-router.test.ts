@@ -38,7 +38,9 @@ import { HANDOVER_NOTE_PHRASES } from "../../src/core/handover-notes.js";
 import { MICROPHONE_LOST_NOTE } from "../../src/core/microphone-notes.js";
 import type { AgentEvent, DelegatedRequest, PermissionDecision, SurfaceEventBody, VoiceCommand } from "@agtvox/contracts";
 import type { AgentAdapter } from "../../src/bridge/agent-adapter.js";
+import { ShellAgentAdapter } from "../../src/shell/adapter.js";
 import { attributeUtteranceDelays, attributeUtteranceLog } from "../../src/observability/utterance-attribution.js";
+import type { ScheduleTimer } from "../../src/util/timers.js";
 
 /** A handed-over request reduced to its id and the user's words, as most cases check it. */
 interface RequestWords {
@@ -161,7 +163,7 @@ function inFlightIds(h: Harness): string[] {
 }
 
 function harness(
-  opts: { correlateAppends?: boolean; logTranscript?: boolean; sink?: EventSink; pickCodeword?: (avoid: ReadonlySet<string>) => string } = {},
+  opts: { correlateAppends?: boolean; logTranscript?: boolean; sink?: EventSink; pickCodeword?: (avoid: ReadonlySet<string>) => string; onSendVoice?: (h: Harness) => void; setTimer?: ScheduleTimer } = {},
 ): Harness {
   heldDecisions.clear();
   const h: Harness = {
@@ -221,10 +223,11 @@ function harness(
   };
   h.agent = agent;
   h.router = new DelegationRouter({
-    agent: () => (h.agentBound ? agent : null),
+    agent: () => (h.agentBound ? h.agent : null),
     sendVoice: (command) => {
       if (!h.voiceUp) return false;
       h.voice.push(command);
+      opts.onSendVoice?.(h);
       return opts.correlateAppends === true ? `vc_${String(h.voice.length)}` : true;
     },
     hangUp: () => {
@@ -246,13 +249,13 @@ function harness(
       opts.sink?.(event);
     },
     now: () => h.nowMs,
-    setTimer: (fn, ms) => {
+    setTimer: opts.setTimer ?? ((fn, ms) => {
       const entry = { fn, ms, cancelled: false };
       h.timers.push(entry);
       return () => {
         entry.cancelled = true;
       };
-    },
+    }),
     pickCodeword: opts.pickCodeword ?? (() => "maple"),
     // Requests are handed over at once here; waiting for the user's turn to end has its own
     // tests (test/core/request-cut.test.ts).
@@ -335,6 +338,76 @@ function toolUsed(summary: string): AgentEvent {
 async function flushMicrotasks(): Promise<void> {
   await new Promise((r) => setTimeout(r, 0));
 }
+
+describe("router timer registration", () => {
+  const deps = {
+    agent: () => null,
+    sendVoice: () => false,
+    hangUp: () => Promise.resolve(),
+    ui: () => undefined,
+    now: () => 1_000_000,
+  };
+
+  it("reads the quiet delay and scheduler when the transcript arms the timer", () => {
+    const previous = vi.fn<ScheduleTimer>(() => () => undefined);
+    const current = vi.fn<ScheduleTimer>(() => () => undefined);
+    const options = { ...deps, quietFlushMs: 123, setTimer: previous };
+    const router = new DelegationRouter(options);
+    router.onVoiceStarted(1_000_000, null);
+    options.quietFlushMs = 321;
+    options.setTimer = current;
+
+    router.onOutputTranscript(outputDelta("Some words", 10, 20));
+
+    expect(previous).not.toHaveBeenCalled();
+    expect(current.mock.calls.map(([, ms]) => ms)).toContain(321);
+    expect(current.mock.calls.map(([, ms]) => ms)).not.toContain(123);
+    router.close();
+  });
+
+  it("registers a timer after its scheduler returns, even if the scheduler closes the router", () => {
+    const cancel = vi.fn();
+    const hangUp = vi.fn(deps.hangUp);
+    let fire: (() => void) | undefined;
+    const router = new DelegationRouter({
+      ...deps,
+      hangUp,
+      quietFlushMs: 123,
+      setTimer: (fn, ms) => {
+        if (ms !== 123) return () => undefined;
+        fire = fn;
+        router.close();
+        return cancel;
+      },
+    });
+    router.onVoiceStarted(1_000_000, null);
+
+    router.onOutputTranscript(outputDelta("Hanging up", 10, 20));
+
+    expect(fire).toBeDefined();
+    expect(cancel).not.toHaveBeenCalled();
+    fire?.();
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(hangUp).not.toHaveBeenCalled();
+  });
+
+  // Pins a known defect: the router reads its cancellation handle before the
+  // scheduler has returned it. Tracked in #279; fixing that changes this expectation on purpose.
+  it("currently throws ReferenceError when a scheduler fires before returning its cancellation handle (known defect, #279)", () => {
+    const router = new DelegationRouter({
+      ...deps,
+      quietFlushMs: 123,
+      setTimer: (fn, ms) => {
+        if (ms === 123) fn();
+        return () => undefined;
+      },
+    });
+    router.onVoiceStarted(1_000_000, null);
+
+    expect(() => { router.onOutputTranscript(outputDelta("Some words", 10, 20)); }).toThrow(ReferenceError);
+    router.close();
+  });
+});
 
 describe("DelegationRouter", () => {
   it("attributes a slow context-only utterance to bridge delay without waiting for a request", async () => {
@@ -1499,6 +1572,40 @@ describe("DelegationRouter", () => {
       expect(note).toMatch(/do not say it is done, noted or added/i);
     });
 
+    it("bug: the first unarmed shell request is described as waiting behind earlier work", async () => {
+      const h = harness();
+      const shell = new ShellAgentAdapter("shell-session");
+      h.agent = shell;
+      shell.events.subscribe((event) => { h.router.onAgentEvent(event); });
+      h.router.onInputTranscript(inputDelta("run the checks", 100, 600));
+      await h.router.onDelegation(delegation("d_1", 700));
+      expect(shell.queuedCount).toBe(1);
+      expect(h.voice[0]?.content).toContain("queued until the shell agent listens");
+      expect(h.voice[0]?.content).not.toContain("still working");
+      const result = await shell.listen("shell-session", 0);
+      if (result.outcome !== "request") throw new Error("expected a reservation");
+      expect(shell.validateDelivery(result.deliveryId)).toBe(true);
+      expect(shell.queuedCount).toBe(0);
+      expect(h.events.filter((event) => event.kind === "request.entered")).toHaveLength(0);
+      expect(shell.beginOutput(result.deliveryId)).toBe(true);
+      shell.confirmOutput(result.deliveryId);
+      expect(h.events.filter((event) => event.kind === "request.entered")).toHaveLength(1);
+      shell.close();
+    });
+
+    it("bug: a shell listener awaiting validation is described as unarmed", async () => {
+      const h = harness();
+      const shell = new ShellAgentAdapter("shell-session");
+      h.agent = shell;
+      shell.events.subscribe((event) => { h.router.onAgentEvent(event); });
+      const pending = shell.listen("shell-session", 1000);
+      h.router.onInputTranscript(inputDelta("run the checks", 100, 600));
+      await h.router.onDelegation(delegation("d_1", 700));
+      expect(h.voice[0]?.content).toContain("A shell listener was waiting. Receipt is unconfirmed.");
+      expect(await pending).toMatchObject({ outcome: "request" });
+      shell.close();
+    });
+
     // A queued request's acknowledgement says it waits, in place of the ordinary one: one line,
     // in the first person, and nothing more when the model has already acknowledged it.
     it("asks for the queued acknowledgement in place of the usual one, only if none was given", async () => {
@@ -2363,6 +2470,33 @@ describe("DelegationRouter", () => {
       expect(h.voice.at(-1)).toMatchObject({ kind: "instructions" });
       // The hook receiver answers the HTTP response itself on timeout; the router must not.
       expect(decisions).toEqual([]);
+    });
+
+    it("arms, fires and cancels permission holds with an unbound injected scheduler", () => {
+      vi.useFakeTimers();
+      try {
+        const h = harness({
+          setTimer: function (this: undefined, fn, ms) {
+            expect(this).toBeUndefined();
+            const handle = setTimeout(fn, ms);
+            return () => { clearTimeout(handle); };
+          },
+        });
+
+        h.router.onAgentEvent(permissionEvent("first", []));
+        expect(h.router.pendingPermission()?.requestId).toBe("first");
+        expect(vi.getTimerCount()).toBe(1);
+        vi.advanceTimersByTime(20_000);
+        expect(h.router.pendingPermission()).toBeNull();
+
+        h.router.onAgentEvent(permissionEvent("second", []));
+        expect(h.router.pendingPermission()?.requestId).toBe("second");
+        expect(vi.getTimerCount()).toBe(1);
+        h.router.close();
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("skips the duplicate permission_prompt notification while a request is pending", () => {
@@ -3889,6 +4023,21 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
       expect(kinds(h, "voice.append-while-paused")).toEqual([]);
     });
 
+    it("does not re-offer a reply when sending it closes the router", async () => {
+      let closeOnSend = false;
+      const h = harness({ onSendVoice: ({ router }) => { if (closeOnSend) router.close(); } });
+      await aTakenUp(h);
+      closeOnSend = true;
+
+      expect(h.router.acceptSay(REPLY)).toBe("sent");
+      h.nowMs += REPLY_WINDOW_MS + 1;
+      for (const timer of h.timers.filter((timer) => timer.ms === REPLY_WINDOW_MS && !timer.cancelled)) {
+        timer.fn();
+      }
+
+      expect(h.voice.map(({ content }) => content)).toEqual([REPLY]);
+    });
+
     it("sends a reply written while a newer request waits framed with the user's newer words, and records it stale (bug: a stale reply spoken as current)", async () => {
       const h = harness();
       await speak(h, "d_a");
@@ -5304,7 +5453,7 @@ describe("voice lines in spoken requests (bug: follow-up answers arrived without
     expect(h.handed).toEqual([{ id: "d_1", exchange: [{ speaker: "user", text: "Run the tests, then the lint." }] }]);
   });
 
-  it("re-delegating with no new words once the request has ended repeats it without the voice lines since", async () => {
+  it("bug: Claude re-delegation after completion creates a second actionable request ID", async () => {
     const h = harness();
     h.router.onInputTranscript(inputDelta("Run the tests.", 1000, 2000));
     await h.router.onDelegation(delegation("d_1", 2100));
@@ -5312,7 +5461,8 @@ describe("voice lines in spoken requests (bug: follow-up answers arrived without
     h.router.onAgentEvent({ kind: "turn.finished", finalText: "Done." });
     h.router.onOutputTranscript(outputDelta("Should I?", 2200, 2700));
     await h.router.onDelegation(delegation("d_2", 2800));
-    expect(h.handed[1]).toEqual({ id: "d_2", exchange: [{ speaker: "user", text: "Run the tests." }] });
+    expect(h.handed.map((request) => request.id)).toEqual(["d_1"]);
+    expect(h.voice.find((note) => note.delegationId === "d_2")?.content).toContain("Nothing new was handed over");
   });
 
   it("asks for a word-less delegation far from any speech to be repeated, even while a request is in flight", async () => {

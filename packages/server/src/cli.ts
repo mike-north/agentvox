@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * Node side of the `vox` command line (`bin/vox` hands `vox start`, `vox probe`, `vox link` and
- * `vox doctor` to this module). Four commands:
+ * Node side of the `vox` command line (`bin/vox` hands Node commands here). The bridge startup,
+ * inspection and shell session commands meet at this entry point.
  *
  *  - `start [--session <name|id|pid>] [--port N] [--user <name>] [--no-open]` (also the default
  *    when no command is given) starts the bridge server bound to a Claude Code session and opens
@@ -34,7 +34,12 @@
  * The bridge and the session code (the AWS and OpenAI SDKs behind them) are loaded only by the
  * command that runs them, so `--help` and `--version` answer without paying for them.
  */
+import { isRecord } from "./util/record.js";
+import { optional } from "./util/optional.js";
+import { errorMessage } from "./util/error-message.js";
 import type { EventSink } from "./observability/events.js";
+import { agentToolEnvironment, PHONE_LINK_REFUSAL } from "./link-command.js";
+import { runShellCommand } from "./shell/command.js";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -152,6 +157,7 @@ interface ParsedCli {
   /** `--user` as given (read once `.env` has been read, which may supply the name instead). */
   readonly user: string | undefined;
   readonly open: boolean;
+  readonly shellId?: string;
 }
 
 /** A request for one command's help page. */
@@ -172,6 +178,7 @@ function parseCli(argv: readonly string[]): ParsedCli | HelpRequest | "version" 
       voice: { type: "string" },
       user: { type: "string" },
       "no-open": { type: "boolean" },
+      "shell-id": { type: "string" },
       version: { type: "boolean", short: "v" },
       help: { type: "boolean", short: "h" },
     },
@@ -184,8 +191,8 @@ function parseCli(argv: readonly string[]): ParsedCli | HelpRequest | "version" 
   if (first !== undefined && first !== "probe" && first !== "start") throw new Error(`unknown command: ${first}`);
   if (command === "start" && rest.length > 0) throw new Error(`unexpected argument: ${rest.join(" ")}`);
   const text = command === "probe" ? rest.join(" ") : "";
-  const port = values.port === undefined ? DEFAULT_CONFIG.port : Number.parseInt(values.port, 10);
-  if (!Number.isInteger(port) || port <= 0) throw new Error(`invalid --port: ${values.port ?? ""}`);
+  const port = parseBridgePort(values.port);
+  if (!port.ok) throw new Error(`invalid --port: ${values.port ?? ""}`);
   return {
     command,
     text,
@@ -193,10 +200,11 @@ function parseCli(argv: readonly string[]): ParsedCli | HelpRequest | "version" 
     socket: values.socket,
     sessionId: values["session-id"],
     cwd: values.cwd ?? process.cwd(),
-    port,
+    port: port.port,
     voice: values.voice ?? DEFAULT_CONFIG.voice,
     user: values.user,
     open: values["no-open"] !== true,
+    ...optional({ shellId: values["shell-id"] }),
   };
 }
 
@@ -208,14 +216,14 @@ async function resolveBoundSession(cli: ParsedCli, runCommand?: RunCommand, emit
   const { boundSessionFromEnv, resolveSession } = await import("./claude/sessions.js");
   if (process.env["VOX_SESSION_HANDOFF"] === "1") {
     const { socketValidationSupported, validateSessionSocket } = await import("./claude/session-report.js");
-    if (!(await socketValidationSupported())) return resolveSession(cli.sessionId, { cwd: cli.cwd, ...(runCommand === undefined ? {} : { runCommand }), ...(emit === undefined ? {} : { emit }) });
+    if (!(await socketValidationSupported())) return resolveSession(cli.sessionId, { cwd: cli.cwd, ...optional({ runCommand, emit }) });
     const socket = process.env["CLAUDE_CODE_MESSAGING_SOCKET"];
     const token = process.env["CLAUDE_CODE_MESSAGING_TOKEN"];
     if (!socket || !token || !cli.sessionId) throw new Error("Can't identify this session's inbox. Check the session and try again.");
-    await validateSessionSocket(socket, runCommand === undefined ? {} : { runCommand });
+    await validateSessionSocket(socket, optional({ runCommand }));
     return boundSessionFromEnv(
       { CLAUDE_CODE_MESSAGING_SOCKET: socket, CLAUDE_CODE_MESSAGING_TOKEN: token },
-      { sessionId: cli.sessionId, cwd: cli.cwd, ...(runCommand === undefined ? {} : { runCommand }) },
+      { sessionId: cli.sessionId, cwd: cli.cwd, ...optional({ runCommand }) },
     );
   }
   if (cli.socket !== undefined) {
@@ -225,12 +233,12 @@ async function resolveBoundSession(cli: ParsedCli, runCommand?: RunCommand, emit
         CLAUDE_CODE_MESSAGING_TOKEN: process.env["CLAUDE_CODE_MESSAGING_TOKEN"],
       },
       {
-        ...(cli.sessionId !== undefined ? { sessionId: cli.sessionId } : {}),
+        ...optional({ sessionId: cli.sessionId }),
         cwd: cli.cwd,
       },
     );
   }
-  return resolveSession(cli.session, { cwd: cli.cwd, ...(runCommand === undefined ? {} : { runCommand }), ...(emit === undefined ? {} : { emit }) });
+  return resolveSession(cli.session, { cwd: cli.cwd, ...optional({ runCommand, emit }) });
 }
 
 /**
@@ -268,7 +276,7 @@ async function runProbe(cli: ParsedCli): Promise<void> {
       src: "cli",
       kind: "probe.posting",
       msg: `posting to ${session.label} via ${session.socketPath}`,
-      ...(session.sessionId === null ? {} : { ids: { session: session.sessionId } }),
+      ...optional({ ids: session.sessionId === null ? undefined : { session: session.sessionId } }),
       data: { label: session.label, socket: session.socketPath },
     });
     const { postToSession } = await import("./claude/inbox.js");
@@ -278,7 +286,7 @@ async function runProbe(cli: ParsedCli): Promise<void> {
       src: "cli",
       kind: "probe.posted",
       msg: result.reply === "" ? "posted; no reply bytes" : `reply: ${result.reply.trim()}`,
-      ...(session.sessionId === null ? {} : { ids: { session: session.sessionId } }),
+      ...optional({ ids: session.sessionId === null ? undefined : { session: session.sessionId } }),
       data: { replyBytes: Buffer.byteLength(result.reply) },
     });
   } finally {
@@ -359,14 +367,35 @@ async function runServer(cli: ParsedCli): Promise<void> {
   };
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);
-  let session: BoundSession;
+  process.once("SIGHUP", shutdown);
+  // The detached shell child stays provisionally owned until the parent delivers its join URL.
+  // IPC also reports an abrupt parent exit without signalling a bridge that may hold a call.
+  const ownedShellId = process.send === undefined ? undefined : cli.shellId;
+  let listening = false;
+  let committed = false;
+  const abandon = (): void => {
+    if (listening && !committed && ownedShellId !== undefined && server.abandonStartup(ownedShellId)) shutdown();
+  };
+  if (ownedShellId !== undefined) {
+    process.once("disconnect", abandon);
+    process.on("message", (value: unknown) => {
+      if (!isRecord(value) ||
+          value["type"] !== "shell-commit" || value["sessionId"] !== ownedShellId) return;
+      committed = true;
+      if (process.connected) process.disconnect();
+    });
+  }
+  let session: BoundSession | null = null;
   try {
-    session = await resolveBoundSession(cli, commands.run, events.emit);
+    if (cli.shellId === undefined) session = await resolveBoundSession(cli, commands.run, events.emit);
   } catch (err) {
     // A stop that arrived mid-lookup ended the lookup; the shutdown it started exits the process.
     if (lifecycle.stopping) return;
     await events.close();
     throw err;
+  }
+  if (cli.shellId !== undefined && !(await server.startShellSession(cli.shellId))) {
+    throw new Error("Could not bind the requested startup shell session");
   }
   let port: number;
   try {
@@ -379,8 +408,14 @@ async function runServer(cli: ParsedCli): Promise<void> {
     await summaries.flush();
     process.exit(1);
   }
-  // Bound right after listening: no request is served before this continuation runs, and the
-  // log opens with the bridge starting rather than with the session it binds.
+  listening = true;
+  if (ownedShellId !== undefined) {
+    if (process.connected) process.send?.({ type: "shell-ready", sessionId: ownedShellId }, (err) => { if (err) abandon(); });
+    else abandon();
+    if (lifecycle.stopping) return;
+  }
+  // A shell child commits its binding before listening. The ordinary startup log opens before
+  // recording the Claude binding.
   const version = readPackageVersion();
   const socket = server.socketPath;
   events.emit({
@@ -392,7 +427,7 @@ async function runServer(cli: ParsedCli): Promise<void> {
   });
   const { socketValidationSupported } = await import("./claude/session-report.js");
   const moduleReported = process.env["VOX_SESSION_HANDOFF"] === "1" && await socketValidationSupported();
-  server.bindSession(session, { moduleReported, listingBased: !moduleReported && cli.socket === undefined });
+  if (session !== null) server.bindSession(session, { moduleReported, listingBased: !moduleReported && cli.socket === undefined });
   const url = companionPageUrl(port, userName);
   events.emit({ level: "info", src: "cli", kind: "bridge.page-url", msg: `companion page: ${url}`, data: { url } });
   events.emit({
@@ -457,8 +492,8 @@ async function runLink(argv: readonly string[]): Promise<void> {
   }
   // Claude Code marks its tool children. The terminal stays available, but minting from
   // that inherited agent environment must be requested through the direct user command.
-  if (process.env["CLAUDECODE"] !== undefined && process.env["CLAUDECODE"] !== "") {
-    process.stderr.write("vox: phone links must be requested by typing /agentvox:link yourself in the session.\n");
+  if (agentToolEnvironment(process.env)) {
+    process.stderr.write(`vox: ${PHONE_LINK_REFUSAL}\n`);
     process.exitCode = 1;
     return;
   }
@@ -543,6 +578,10 @@ async function runStop(argv: readonly string[]): Promise<void> {
 
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
+  if (argv[0] === "session" || argv[0] === "listen") {
+    process.exitCode = await runShellCommand(argv);
+    return;
+  }
   if (argv[0] === "stop") {
     await runStop(argv.slice(1));
     return;
@@ -569,6 +608,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((err: unknown) => {
-  process.stderr.write(`vox: ${err instanceof Error ? err.message : String(err)}\n`);
+  process.stderr.write(`vox: ${errorMessage(err)}\n`);
   process.exit(1);
 });

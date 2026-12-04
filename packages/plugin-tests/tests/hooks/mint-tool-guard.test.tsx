@@ -16,6 +16,7 @@ const start = { cwd: "/repo", surface: "terminal", isInteractive: true } as cons
 /** Direct mint expressions a model may otherwise issue through its Bash tool. */
 const MINTS = [
   "vox link",
+  "curl --unix-socket /synthetic/bridge.sock http://127.0.0.1/api/shell/invitation -d '{}'",
   "vox link --user Ada",
   "/usr/local/bin/vox link",
   '"/path with spaces/vox" link',
@@ -59,6 +60,7 @@ for (const command of MINTS) {
 
 for (const command of [
   "vox doctor",
+  "vox session start --port 47981",
   "vox say 'Type /agentvox:link to get a phone link.'",
   "pnpm test",
   "rg 'remoteLink.mint' packages",

@@ -33,6 +33,7 @@ fi
 # refusal prints why to stderr and returns 1. The messages are the ones in
 # packages/server/src/bridge-port.ts (the UAT pins them together).
 bridge_port() {
+  local LC_ALL=C
   if [ -z "$1" ]; then
     echo "vox: VOX_PORT is empty. Use a whole number from 1 to 65535, or unset it to use 7331." >&2
     return 1

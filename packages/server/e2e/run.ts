@@ -28,6 +28,7 @@
  *
  * @see ../../../docs/superpowers/specs/2026-11-10-call-test-loop.md
  */
+import { errorMessage } from "../src/util/error-message.js";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -154,7 +155,7 @@ async function bounded(notes: string[], what: string, step: () => Promise<unknow
       }),
     ]);
   } catch (err) {
-    notes.push(`teardown: ${what}: ${err instanceof Error ? err.message : String(err)}`);
+    notes.push(`teardown: ${what}: ${errorMessage(err)}`);
   } finally {
     clearTimeout(timer);
   }
@@ -233,7 +234,7 @@ function finish(owned: Owned): Promise<Finished> {
           }),
         ]);
       } catch (err) {
-        gone = err instanceof Error ? err.message : String(err);
+        gone = errorMessage(err);
       }
       checks.push({
         name: "the run's LocalStack bucket was deleted",
@@ -360,7 +361,7 @@ async function bindWhenListed(bridge: RunningBridge, session: ScratchSession): P
     try {
       return await bridge.bind(session.sessionId);
     } catch (err) {
-      if (Date.now() > deadline) throw new Error(`could not bind the scratch session: ${err instanceof Error ? err.message : String(err)}`);
+      if (Date.now() > deadline) throw new Error(`could not bind the scratch session: ${errorMessage(err)}`);
       await new Promise((r) => setTimeout(r, 1000));
     }
   }
@@ -693,7 +694,7 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, opt
       clearTimeout(hardStop);
     }
   } catch (err) {
-    error = err instanceof Error ? err.message : String(err);
+    error = errorMessage(err);
   }
   const scenarioEnded = Date.now();
   controller.abort(new Error("the scenario is over"));
@@ -724,7 +725,7 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, opt
     try {
       checks.push({ name, ok: true, evidence: (await owned.session.proveAfterRun()).join("; ") });
     } catch (err) {
-      checks.push({ name, ok: false, evidence: err instanceof Error ? err.message : String(err) });
+      checks.push({ name, ok: false, evidence: errorMessage(err) });
     }
   }
   if (owned.standIn !== null) {
@@ -938,7 +939,7 @@ main().then(
     exitAfterReport(typeof process.exitCode === "number" ? process.exitCode : 0);
   },
   (err: unknown) => {
-    process.stderr.write(`e2e:call: ${err instanceof Error ? err.message : String(err)}\n`);
+    process.stderr.write(`e2e:call: ${errorMessage(err)}\n`);
     process.exitCode = 2;
     // A run past its deadline has had its bounded teardown, its commands killed (none can start
     // again) and its lock released; nothing is left for the grace to wait for, so it exits now.
