@@ -184,8 +184,8 @@ function parseCli(argv: readonly string[]): ParsedCli | HelpRequest | "version" 
   if (first !== undefined && first !== "probe" && first !== "start") throw new Error(`unknown command: ${first}`);
   if (command === "start" && rest.length > 0) throw new Error(`unexpected argument: ${rest.join(" ")}`);
   const text = command === "probe" ? rest.join(" ") : "";
-  const port = values.port === undefined ? DEFAULT_CONFIG.port : Number.parseInt(values.port, 10);
-  if (!Number.isInteger(port) || port <= 0) throw new Error(`invalid --port: ${values.port ?? ""}`);
+  const port = parseBridgePort(values.port);
+  if (!port.ok) throw new Error(`invalid --port: ${values.port ?? ""}`);
   return {
     command,
     text,
@@ -193,7 +193,7 @@ function parseCli(argv: readonly string[]): ParsedCli | HelpRequest | "version" 
     socket: values.socket,
     sessionId: values["session-id"],
     cwd: values.cwd ?? process.cwd(),
-    port,
+    port: port.port,
     voice: values.voice ?? DEFAULT_CONFIG.voice,
     user: values.user,
     open: values["no-open"] !== true,

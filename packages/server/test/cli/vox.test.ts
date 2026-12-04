@@ -1836,13 +1836,35 @@ describe("vox node subcommands, reached through a PATH symlink", () => {
  * @see https://url.spec.whatwg.org/#urlencoded-serializing
  */
 describe("vox start with unusable session listing", () => {
-  it("prints a plain unavailable message without the subprocess output or a stack", async () => {
+  /** Keeps these startup checks from reaching listen, even if the CLI accepts an invalid port. */
+  function startWithoutSession(args: readonly string[]): Promise<RunResult> {
     const bin = mkdtempSync(join(tmpdir(), "vox-claude-"));
     writeFileSync(join(bin, "claude"), "#!/bin/sh\nprintf 'private non-json text'\n", { mode: 0o755 });
-    const res = await run(["start", "--session", "session-x", "--no-open"], {
+    return run(["start", ...args, "--session", "session-x", "--no-open"], {
       command: installFixture({ built: true }),
       env: { ...NODE_SUBCOMMAND_ENV, PATH: `${bin}:${NODE_PATH}` },
     });
+  }
+
+  it.each(["7331abc", "80.5", "1e4", "70000", "65536"])(
+    "rejects invalid --port %s before starting the bridge",
+    async (value) => {
+      const res = await startWithoutSession(["--port", value]);
+
+      expect(res.code).toBe(1);
+      expect(res.stdout).toBe("");
+      expect(res.stderr).toBe(`vox: invalid --port: ${value}\n`);
+    },
+  );
+
+  it("accepts the highest port, including leading zeros", async () => {
+    const res = await startWithoutSession(["--port", "065535"]);
+
+    expect(res.stderr).toBe("vox: Could not list Claude Code sessions here. Session listing may be turned off in this environment.\n");
+  });
+
+  it("prints a plain unavailable message without the subprocess output or a stack", async () => {
+    const res = await startWithoutSession([]);
     expect(res.code).not.toBe(0);
     expect(res.stderr).toBe("vox: Could not list Claude Code sessions here. Session listing may be turned off in this environment.\n");
   });
