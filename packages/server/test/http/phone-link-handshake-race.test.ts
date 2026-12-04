@@ -8,7 +8,7 @@
  */
 import { bridgeEnvelopeSchema, commandResultSchemas } from "@agtvox/contracts";
 import { afterEach, expect, it, vi } from "vitest";
-import { NoAnswerError } from "../../src/web/mailbox-transport.js";
+import { NoAnswerError, PhoneStartFailedError } from "../../src/web/mailbox-transport.js";
 import { openMailboxState } from "../../src/mailbox/call-objects.js";
 import { FAKE_SDP_ANSWER, startBridge } from "../conformance/bridge-fixture.js";
 import { fakeStore } from "../mailbox/fake-store.js";
@@ -33,7 +33,7 @@ afterEach(async () => {
 
 /** The failure or concurrent operation that this fixture must make observable. */
 interface OfferOptions {
-  readonly failure?: "signing" | "voice";
+  readonly failure?: "signing" | "voice" | "voice-timeout";
   readonly resolving?: ReturnType<typeof gate>;
   readonly choice?: "session.bind" | "call.place" | "remoteLink.mintForSession";
   readonly laptop?: boolean;
@@ -61,17 +61,26 @@ async function heldOffer(options: OfferOptions = {}) {
     return { sessionId, socketPath: "/tmp/synthetic-handshake.sock",
       token: null, label: sessionId, cwd: "/synthetic-handshake", interrupt: { kind: "none" as const } };
   };
-  const { server, port } = await startBridge(0, {
+  const { server, port, holdClose, dropCall } = await startBridge(0, {
     socketValidationSupported: () => Promise.resolve(false),
     resolveBoundSession: resolveSession,
     resolveListedSession: resolveSession,
-    createSession: async () => {
+    createSession: async (_params, _credentials, signal) => {
       voiceCreates++;
-      if (options.voiceGate !== undefined) {
+      if (options.voiceGate !== undefined && (options.laptop !== true || voiceCreates > 1)) {
         options.voiceGate.enter();
         await options.voiceGate.waiting;
       }
-      if (options.failure === "voice") throw new Error("synthetic voice failure");
+      if (options.laptop !== true || voiceCreates > 1) {
+        if (options.failure === "voice") throw new Error("synthetic voice failure");
+        if (options.failure === "voice-timeout") {
+          if (signal === undefined) throw new Error("phone create has no deadline");
+          signal.throwIfAborted();
+          await new Promise<never>((_resolve, reject) => {
+            signal.addEventListener("abort", () => reject(new Error("synthetic create timeout")), { once: true });
+          });
+        }
+      }
       return { session: { id: `live_${String(voiceCreates)}` }, transport: { type: "webrtc", sdp: FAKE_SDP_ANSWER } };
     },
     emit: (event) => { if (event.kind === "mailbox.answer-failed") failed.enter(); },
@@ -88,11 +97,13 @@ async function heldOffer(options: OfferOptions = {}) {
       return fake.store.presign(method, key, ttlMs, contentType, versionId);
     } }, timings: FAST_MAILBOX_TIMINGS },
   });
+  let releaseLaptopClose: (() => void) | undefined;
   const pending: { exchange?: Promise<string>; expire?: () => Promise<void>; choice?: ReturnType<typeof send> } = {};
   cleanups.push(async () => {
     options.resolving?.release();
     options.voiceGate?.release();
     signing.release();
+    releaseLaptopClose?.();
     await server.close();
     await pending.choice;
     await pending.expire?.();
@@ -135,7 +146,12 @@ async function heldOffer(options: OfferOptions = {}) {
   pending.expire = phone.elapseAnswerWait;
   void exchange.catch(() => undefined);
   await signing.entered;
-  return { server, fake, phone, exchange, send, signing, failed, laterChoice, voiceCreates: () => voiceCreates };
+  return { server, fake, phone, exchange, send, signing, failed, laterChoice, voiceCreates: () => voiceCreates, dropCall,
+    holdLaptopClose: () => {
+      releaseLaptopClose = holdClose();
+      return releaseLaptopClose;
+    },
+  };
 }
 
 it.each(["session.bind", "call.place", "remoteLink.mintForSession"])("bug: %s cannot retarget an accepted phone offer while call-channel signing waits", async (name) => {
@@ -233,6 +249,49 @@ it("a failed phone preparation preserves the existing laptop call and its mute",
   await h.failed.entered;
   expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "laptop" });
   expect(h.server.stateStore.state.muted).toBe(true);
+});
+
+it("a failed phone voice start leaves the laptop call live and muted", async () => {
+  const voiceGate = gate();
+  const h = await heldOffer({ failure: "voice", laptop: true, voiceGate });
+  h.signing.release();
+  await voiceGate.entered;
+  expect.soft(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "laptop" });
+  expect.soft(h.server.stateStore.state.muted).toBe(true);
+  voiceGate.release();
+  await h.failed.entered;
+  expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "laptop" });
+  expect(h.server.stateStore.state.muted).toBe(true);
+  expect(await h.server.endVoice("laptop-page")).toBe(true);
+  await expect(h.exchange).rejects.toBeInstanceOf(PhoneStartFailedError);
+});
+
+it("returns a failed-start refusal when the phone create deadline expires", async () => {
+  const voiceGate = gate();
+  const h = await heldOffer({ failure: "voice-timeout", laptop: true, voiceGate });
+  const deadline = new AbortController();
+  const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
+  h.signing.release();
+  await voiceGate.entered;
+  expect(timeout).toHaveBeenCalledExactlyOnceWith(30_000);
+  voiceGate.release();
+  deadline.abort();
+  await expect(h.exchange).rejects.toBeInstanceOf(PhoneStartFailedError);
+  expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "laptop" });
+});
+
+it("refuses a phone whose sideband closes while the laptop's handover is finishing", async () => {
+  const h = await heldOffer({ laptop: true });
+  const releaseClose = h.holdLaptopClose();
+  h.signing.release();
+  await vi.waitFor(() => {
+    expect(h.server.stateStore.state.call.phase).toBe("ending");
+    expect(h.voiceCreates()).toBe(2);
+  });
+  h.dropCall("synthetic phone disconnect");
+  releaseClose();
+  await expect(h.exchange).rejects.toBeInstanceOf(PhoneStartFailedError);
+  expect(h.server.stateStore.state.call.phase).toBe("idle");
 });
 
 it("a later local start keeps setup order and remains the final call after phone preparation", async () => {

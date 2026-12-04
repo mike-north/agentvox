@@ -165,7 +165,7 @@ export interface MailboxServiceOptions {
    */
   readonly liveCall: () => LiveCall;
   /**
-   * Ends the laptop's call so a phone can take it over, telling the laptop page the call moved.
+   * Ends the laptop's call once the phone session has opened, telling the laptop page it moved.
    * Resolves once the laptop's session is closed.
    */
   readonly handOver: () => Promise<void>;
@@ -229,8 +229,8 @@ export type PhoneCallRequest = VoiceCallRequest & { readonly clientId: string };
  * @internal
  */
 export interface ReservedPhoneCall {
-  /** Opens this reserved call, yielding its SDP answer; refuses after cancellation. */
-  readonly answerOffer: () => Promise<string>;
+  /** Opens the phone session, then runs handover before publishing it as the live call. */
+  readonly answerOffer: (handOver?: () => Promise<void>) => Promise<string>;
   /** Whether a hang-up or release invalidated this offer's still-pending work. */
   readonly isCancelled: () => boolean;
   /** Cancels unfinished setup without waiting for storage; a successful start makes it a no-op. */
@@ -924,14 +924,15 @@ export class MailboxService {
 
   /**
    * Seals and uploads the answer: stopping once the bridge has agreed to stop, busy when a phone
-   * already holds the call, otherwise the session's SDP. A laptop call is handed over first, so
-   * the call moves to the phone; never once a stop is agreed, which the laptop's call then ends by.
+   * already holds the call, start-failed when voice setup fails, otherwise the session's SDP.
+   * A laptop call is handed over only once its replacement session has opened.
    */
   async #answer(p: PendingMailbox, offer: MailboxOffer): Promise<void> {
     const call: PhoneCallRequest = { sdpOffer: offer.sdp, clientId: offer.clientId, userName: offer.user ?? null };
     const replyKey = fromBase64Url(offer.replyKey);
     let reservation: ReservedPhoneCall | null = null;
     let expiry: ReturnType<typeof setTimeout> | undefined;
+    let opening = false;
     try {
       if (this.#opts.stopping()) {
         await this.#refuseStopping(p, offer);
@@ -957,7 +958,14 @@ export class MailboxService {
         await this.#refuseStopping(p, offer);
         return;
       }
-      if (this.#opts.liveCall() === "laptop") {
+      if (this.#opts.liveCall() === "phone") {
+        await this.#refuseBusy(p, offer);
+        return;
+      }
+      clearTimeout(expiry);
+      opening = true;
+      const answerSdp = await reservation.answerOffer(async () => {
+        if (this.#opts.liveCall() !== "laptop") return;
         this.#emit({
           level: "info",
           kind: "mailbox.handing-over",
@@ -966,16 +974,8 @@ export class MailboxService {
           data: {},
         });
         await this.#opts.handOver();
-      }
-      // Checked again after the hand-over: a phone may have taken the call meanwhile. A laptop
-      // session still closing is fine, since opening the phone's session replaces it.
-      if (this.#opts.liveCall() === "phone") {
-        await this.#refuseBusy(p, offer);
-        return;
-      }
-      if (reservation.isCancelled()) throw new Error("The phone call was cancelled while preparing its channel.");
-      clearTimeout(expiry);
-      const answerSdp = await reservation.answerOffer();
+      });
+      opening = false;
       this.#preparing.delete(reservation);
       // The session is up from here on, whether or not the phone ever receives the answer.
       this.#answeredMailboxId = p.id;
@@ -1022,6 +1022,23 @@ export class MailboxService {
         ids: { mailbox: p.id },
         data: { error, cause },
       });
+      if (opening && reservation !== null) {
+        reservation.release();
+        this.#preparing.delete(reservation);
+        reservation = null;
+        try {
+          await this.#putAnswer(p, { attempt: offer.attempt, to: offer.clientId, outcome: { refused: "start-failed" } });
+        } catch (err) {
+          const { message: error, cause } = describeMailboxFailure(err);
+          this.#emit({
+            level: "error",
+            kind: "mailbox.answer-upload-failed",
+            msg: `uploading the failed-start refusal failed: ${error}`,
+            ids: { mailbox: p.id },
+            data: { error, cause },
+          });
+        }
+      }
     } finally {
       clearTimeout(expiry);
       if (reservation !== null) {

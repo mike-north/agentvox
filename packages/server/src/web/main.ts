@@ -44,7 +44,7 @@ import { nextSeek } from "./seek.js";
 import { WAVE_VERTICES, waveRingPath } from "./wave-ring.js";
 import { deriveCallView, whoIsSpeaking, type CallFacts, type CallView, type NodeId } from "./call-view.js";
 import { createElement, requireElement } from "./dom.js";
-import { LaptopBusyError, LaptopStoppingError, LinkSpentError, LinkTakenError, spentLinkTransport } from "./mailbox-transport.js";
+import { LaptopBusyError, LaptopStoppingError, LinkSpentError, LinkTakenError, PhoneStartFailedError, spentLinkTransport } from "./mailbox-transport.js";
 import { qrModules, qrPath } from "./qr.js";
 import { TranscriptLog, type TranscriptChange, type TranscriptRole } from "./transcript.js";
 import { peerTransitionReporter } from "./peer-report.js";
@@ -1047,6 +1047,7 @@ const voice = new VoiceClient(
     return transport.exchange(sdp, clientId, signal).catch((err: unknown) => {
       if (err instanceof LaptopBusyError) update({ linkRefused: "busy" });
       if (err instanceof LaptopStoppingError) update({ linkRefused: "stopping" });
+      if (err instanceof PhoneStartFailedError) update({ linkRefused: "start-failed" });
       if (err instanceof LinkTakenError) update({ linkRefused: "taken" });
       throw err;
     });

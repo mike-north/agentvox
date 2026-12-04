@@ -135,6 +135,15 @@ describe("deriveCallView screens", () => {
     });
   });
 
+  it("shows the failed phone start and asks for a fresh link", () => {
+    const refused: CallFacts = { ...IDLE_LOCAL, mode: "remote", bridge: null, linkSpent: true, linkRefused: "start-failed" };
+    expect(deriveCallView(refused).screen).toEqual({
+      kind: "ended",
+      title: "Couldn't start the call on your phone",
+      detail: "Ask for a new link on the laptop.",
+    });
+  });
+
   it("tells the phone the link is in use on another phone when the answer was addressed to another phone", () => {
     const taken: CallFacts = { ...IDLE_LOCAL, mode: "remote", bridge: null, linkSpent: true, linkRefused: "taken" };
     expect(deriveCallView(taken).screen).toEqual({

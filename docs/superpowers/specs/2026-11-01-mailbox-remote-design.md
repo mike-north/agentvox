@@ -153,10 +153,14 @@ browser, S3, OpenAI.
    read the SDP and the call's channel. The link is therefore a credential for joining only: once
    a phone has joined, no other holder of the link has a URL to the call-time objects or a key that
    opens or forges them. If a laptop page holds a call when the
-   offer arrives, the bridge hands it over first: it tells that page the call moved (the page
-   shows "Call moved to your phone" and drops its media), ends the laptop's GPT-Live session, and
-   then answers the phone, whose new session is briefed with the retained conversation like any
-   new session. If another phone holds the call instead, the laptop answers with
+   offer arrives, the bridge opens the phone's GPT-Live session first. Once it opens, the bridge
+   tells the laptop page the call moved (the page shows "Call moved to your phone" and drops its
+   media), closes the laptop session, then answers the phone. Both sessions are billed during
+   that overlap. The phone's session is briefed with the retained conversation like any new
+   session. If the phone's voice session fails to open, the bridge leaves any laptop call running
+   and answers with `outcome: { refused: "start-failed" }`. Voice creation gets 30 seconds so the
+   bridge has time to deliver that refusal within the phone's 60-second answer wait. The phone explains the failure and
+   asks for a fresh link. If another phone holds the call, the laptop answers with
    `outcome: { refused: "busy" }` and the phone says another phone has this call. A phone that
    reads an answer addressed to another `clientId` knows another holder of the link took it, and
    says "This link is already in use on another phone. Ask for a new link on the laptop." Moving a call back from the phone to the laptop is not supported yet.

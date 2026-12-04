@@ -145,8 +145,9 @@ function harness(overrides: { fake?: FakeStore; store?: MailboxStore } = {}): Ha
     let cancelled = false;
     let opened = false;
     return {
-      answerOffer: async () => {
+      answerOffer: async (handOver) => {
         const result = await answerOffer(request);
+        await handOver?.();
         opened = true;
         return result;
       },
@@ -629,21 +630,43 @@ describe("MailboxService polling", () => {
     expect(h.answerOffer).toHaveBeenCalledOnce();
   });
 
-  it("hands a live laptop call over before answering the phone's offer", async () => {
+  it("opens the phone session before handing over a live laptop call", async () => {
     const h = harness();
     const link = linkOf((await h.service.mint()).link);
     h.call.live = "laptop";
+    let finishOpening: (sdp: string) => void = () => undefined;
+    h.answerOffer.mockReturnValueOnce(new Promise((resolve) => { finishOpening = resolve; }));
     await putOffer(h.fake, link, offerJson({ sdp: "v=0\r\n", clientId: "client-1" }));
     await tick();
+    await vi.waitFor(() => { expect(h.answerOffer).toHaveBeenCalledOnce(); });
+    expect.soft(h.handOver).not.toHaveBeenCalled();
+    finishOpening("answer");
     const answerKey = `calls/${link.id}/answer`;
     await vi.waitFor(() => {
       expect(h.fake.objects.has(answerKey)).toBe(true);
     });
     expect(h.handOver).toHaveBeenCalledOnce();
-    expect(h.handOver.mock.invocationCallOrder[0]).toBeLessThan(h.answerOffer.mock.invocationCallOrder[0] ?? 0);
+    expect(h.answerOffer.mock.invocationCallOrder[0]).toBeLessThan(h.handOver.mock.invocationCallOrder[0] ?? 0);
     expect(await acceptedSdp(h.fake, link)).toBe("answer");
     expect(h.service.status()).toEqual({ pending: null, remoteLive: true });
     h.service.noteCallEnded();
+  });
+
+  it.each(["laptop", "none"] as const)("seals a failed-start refusal when the live call is %s", async (live) => {
+    const h = harness();
+    h.call.live = live;
+    h.answerOffer.mockRejectedValueOnce(new Error("synthetic voice create failure"));
+    const link = linkOf((await h.service.mint()).link);
+    await putOffer(h.fake, link, offerJson({ sdp: "v=0\r\n", clientId: "client-1" }));
+    await tick();
+    await vi.waitFor(() => {
+      expect(h.fake.objects.has(`calls/${link.id}/answer`)).toBe(true);
+    });
+    expect(await outerAnswer(h.fake, link)).toEqual({
+      attempt: 1, to: "client-1", outcome: { refused: "start-failed" },
+    });
+    expect(h.handOver).not.toHaveBeenCalled();
+    expect(h.call.live).toBe(live);
   });
 
   // Regression: an offer in the stop window made the mailbox hand the laptop's call over (telling

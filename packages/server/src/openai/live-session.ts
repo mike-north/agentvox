@@ -247,7 +247,7 @@ export interface LiveSessionDeps {
    * Creates the session. `credentials` are the ones the call is made with: OpenAI's own client was
    * built with them already, and a stand-in uses them to answer as OpenAI would (a refused key).
    */
-  readonly createSession: (params: LiveCreateParams, credentials: LiveCredentials) => PromiseLike<LiveCreateResponse>;
+  readonly createSession: (params: LiveCreateParams, credentials: LiveCredentials, signal?: AbortSignal) => PromiseLike<LiveCreateResponse>;
   readonly connect: (sessionId: string) => SidebandLike;
 }
 
@@ -290,6 +290,11 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
     });
   }
 
+  /** Whether the sideband or the service has already ended this session. */
+  get finished(): boolean {
+    return this.#finished;
+  }
+
   /**
    * Creates the Live session from the browser's SDP offer and attaches the sideband.
    * Rejects if OpenAI refuses the offer or configuration.
@@ -297,6 +302,7 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
   static async create(
     opts: CreateLiveSessionOptions,
     deps?: LiveSessionDeps,
+    signal?: AbortSignal,
   ): Promise<LiveVoiceSession> {
     const credentials: LiveCredentials = { apiKey: opts.apiKey, projectId: opts.projectId ?? null };
     const resolved = deps ?? openAiDeps(credentials.apiKey, credentials.projectId);
@@ -306,6 +312,7 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
         transport: { type: "webrtc", sdp: opts.sdpOffer },
       },
       credentials,
+      signal,
     );
     return new LiveVoiceSession({
       sessionId: created.session.id,
@@ -456,7 +463,7 @@ export function createOpenAiClient(apiKey: string, projectId: string | null): Op
 function openAiDeps(apiKey: string, projectId: string | null): LiveSessionDeps {
   const client = createOpenAiClient(apiKey, projectId);
   return {
-    createSession: (params) => client.live.create(params),
+    createSession: (params, _credentials, signal) => client.live.create(params, signal === undefined ? undefined : { signal }),
     connect: (sessionId) => connectSideband(client, sessionId),
   };
 }
