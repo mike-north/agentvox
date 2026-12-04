@@ -58,6 +58,7 @@ import { parseArgs } from "node:util";
 import { BRIDGE_RUN_DIR, DELIVERY_STATES, HEALTH_PATH, SHELL_STATUS_PATH, bridgeSocketPath, bridgeStateSchema, phoneLinkReadinessSchema, shellStatusSchema } from "@agtvox/contracts";
 import { z } from "zod";
 import { bridgeNotRunningMessage, isConnectionFailure } from "./bridge-port.js";
+import { DEFAULT_PORT } from "./config.js";
 import {
   configuredUserName,
   ignoredProjectEnvFiles,
@@ -97,7 +98,7 @@ each time, allow the permission rule Bash(vox doctor:*) (or mcp__vox__doctor for
 Exit status: 0 when the bridge answered; 1 when no bridge is running on the port or its answer
 was not a state snapshot, with the reason on stderr; 2 for a usage error.
 
-Environment: VOX_PORT (default 7331)
+Environment: VOX_PORT (default ${String(DEFAULT_PORT)})
 `;
 
 /** A mistake in how `vox doctor` was called; exits 2 with the usage. */

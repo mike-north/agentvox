@@ -32,6 +32,7 @@ import {
   type SurfaceIdentity,
 } from "@agtvox/contracts";
 import { bridgeNotRunningMessage, isConnectionFailure } from "./bridge-port.js";
+import { DEFAULT_PORT } from "./config.js";
 import { userNameSetting } from "./core/user-name.js";
 import { SURFACE_COMMANDS_PATH } from "./http/commands-api.js";
 import { socketFetch } from "./socket-http.js";
@@ -74,7 +75,7 @@ Options:
 Exit status: 0 when the link was printed; 1 when no bridge is running on the port or the
 bridge did not mint a link, with the reason on stderr; 2 for a usage error.
 
-Environment: VOX_PORT (default 7331), VOX_USER_NAME
+Environment: VOX_PORT (default ${String(DEFAULT_PORT)}), VOX_USER_NAME
 `;
 
 /** A mistake in how `vox link` was called; exits 2 with the usage. */

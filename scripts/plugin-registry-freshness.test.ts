@@ -142,10 +142,12 @@ import { SAY_RESULT_TEXT, sayInputSchema, sayRefusalOutcomeOf } from "../contrac
 import { parseBridgePort } from "./src/bridge-port.js";
 const tooLong = sayInputSchema.safeParse({ text: "a".repeat(901) });
 const refusal = sayRefusalOutcomeOf(403, { ok: false, outcome: "test-token-refused", error: "Fixture response detail" });
+const unavailable = sayRefusalOutcomeOf(503, { ok: false, outcome: "test-reply-unavailable", error: "Fixture response detail" });
 const port = parseBridgePort("abc");
 console.log(JSON.stringify({
   tooLong: tooLong.success ? [] : tooLong.error.issues.map((issue) => issue.message),
   refusal: refusal === undefined ? null : SAY_RESULT_TEXT[refusal],
+  unavailable: unavailable === undefined ? null : SAY_RESULT_TEXT[unavailable],
   port: port.ok ? null : port.message,
 }));
 `;
@@ -159,11 +161,15 @@ function mutateDefinition(file: string, original: string, changed: string): void
 
 const TOKEN_REFUSED_TEXT =
   "Not spoken: this reply did not carry the reply token for the current call. Use the token from the latest Agent Vox message in this conversation; subagents never speak, so report to the main agent. Put your reply in the terminal. If every reply is refused, this session's Agent Vox plugin or MCP server is older than the bridge: update Agent Vox, then restart the Claude Code session.";
+const REPLY_UNAVAILABLE_TEXT =
+  "Not spoken yet: the call could not accept this reply. Keep it pending and retry the same request ID and saved reply.";
 const PORT_NOT_DIGITS_AT_48123 =
   "VOX_PORT has characters other than digits. Use a whole number from 1 to 65535, or unset it to use 48123.";
 
-// Each shared value is mutated at its single definition only: a consumer that kept its own copy
-// (a schema literal, a pasted message, Bash wording) would keep the old value and fail below.
+// Each shared value is mutated at its single definition only, so a generated shell client or a
+// shared function that kept its own copy (a schema literal, a pasted message, Bash wording) keeps
+// the old value and fails below. The route and the MCP tool are not run here: they call the shared
+// functions probed below, and a literal of their own fails the typecheck once the outcome changes.
 it("regenerated shell clients follow changed routes, port, allow rule, refusal outcomes and say wording", async () => {
   const root = copyOfMarketplace();
   const env = validationEnvironment("");
@@ -246,11 +252,7 @@ it("regenerated shell clients follow changed routes, port, allow rule, refusal o
 
   for (const [status, outcome, message] of [
     ["403", "test-token-refused", TOKEN_REFUSED_TEXT],
-    [
-      "503",
-      "test-reply-unavailable",
-      "Not spoken yet: the call could not accept this reply. Keep it pending and retry the same request ID and saved reply.",
-    ],
+    ["503", "test-reply-unavailable", REPLY_UNAVAILABLE_TEXT],
   ] as const) {
     const result = await run("/bin/bash", [join(root, vox), "say", "hello"], root, {
       ...callerEnv,
@@ -283,6 +285,7 @@ it("regenerated shell clients follow changed routes, port, allow rule, refusal o
   expect(JSON.parse(probe.stdout)).toEqual({
     tooLong: ["say text has 901 characters; the limit is 900"],
     refusal: TOKEN_REFUSED_TEXT,
+    unavailable: REPLY_UNAVAILABLE_TEXT,
     port: PORT_NOT_DIGITS_AT_48123,
   });
 }, 90_000);

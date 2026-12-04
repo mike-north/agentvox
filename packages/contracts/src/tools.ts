@@ -150,8 +150,8 @@ export const SAY_REPLY_UNAVAILABLE_OUTCOME = "reply-unavailable";
  * voice agent speaks it (stopping Claude, hanging up, or the pending permission's answer), so it
  * was not spoken. `reply-token-refused`: a call is live, but the say did not carry its reply token
  * (missing, wrong or retired), so it did not come through the bound session's main agent and was
- * not spoken; the bridge answers it with HTTP 403, so a client too old to know the outcome shows
- * the text as a rejection rather than as sent.
+ * not spoken. It and `reply-unavailable` travel as rejections ({@link SAY_REFUSAL_HTTP_STATUS}), so
+ * a client too old to know them shows the text as a rejection rather than as sent.
  */
 export const SAY_OUTCOMES = [
   "sent",

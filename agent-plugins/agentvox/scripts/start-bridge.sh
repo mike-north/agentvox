@@ -35,8 +35,8 @@ HEALTH_PATH='/api/health'
 # END GENERATED VOX CONTRACTS
 
 # The bridge's port from VOX_PORT, by the one rule every `vox` client applies: only an unset variable is
-# the default 7331; a value made only of digits, from 1 to 65535 (leading zeros read as decimal),
-# names that port; anything else is refused, because falling back to 7331 could start or reuse the
+# the default port (DEFAULT_PORT); a value made only of digits, from 1 to 65535 (leading zeros read as decimal),
+# names that port; anything else is refused, because falling back to the default could start or reuse the
 # bridge of a live call meant for another port. VOX_PORT becomes part of the health-check URL and
 # of the port the bridge binds, so anything else must never reach either. Prints the port; on a
 # refusal prints why to stderr and returns 1. The messages are generated from src/bridge-port.ts.

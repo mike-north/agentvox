@@ -19,6 +19,7 @@ import { connect } from "node:net";
 import { parseArgs } from "node:util";
 import { BRIDGE_STOP_PATH, stopBridgeResponseSchema, type StopBlockingPhase } from "@agtvox/contracts";
 import { isConnectionFailure } from "./bridge-port.js";
+import { DEFAULT_PORT } from "./config.js";
 import { sandboxUnreachableMessage } from "./doctor-command.js";
 import { socketFetch } from "./socket-http.js";
 import { bridgeSocketPath } from "@agtvox/contracts";
@@ -55,7 +56,7 @@ because of a call, cannot be stopped this way (an older bridge), could not be re
 Claude Code's sandbox (it may well be running), or is still listening after the wait, with the
 reason on stderr; 2 for a usage error.
 
-Environment: VOX_PORT (default 7331)
+Environment: VOX_PORT (default ${String(DEFAULT_PORT)})
 `;
 
 /** A mistake in how `vox stop` was called; exits 2 with the usage. */
