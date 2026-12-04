@@ -179,7 +179,7 @@ export { contextClaimSchema, contextClaimedSchema, contextFallbackReasonSchema, 
 export { phoneLinkFailureCauseSchema, phoneLinkReadinessSchema, type PhoneLinkFailureCause } from "./phone-link-readiness.js";
 export { mailboxFailureCauseSchema, type MailboxFailureCause } from "./mailbox-failure.js";
 
-export { DELEGATION_RE, DELEGATION_TAG_RE, ENVELOPE_RE, EXCHANGE_RE, envelopeTag, quotedLine, quotedTurnLead, requestHeader, UNNAMED_SPEAKER, userLineLabel, VOICE_LINE_LABEL } from "./claude-envelope.js";
+export { DELEGATION_RE, DELEGATION_TAG_RE, ENVELOPE_RE, EXCHANGE_RE, envelopeTag, quotedLine, quotedTurnText, requestHeader, UNNAMED_SPEAKER, userLineLabel, VOICE_LINE_LABEL } from "./claude-envelope.js";
 
 export { SURFACE_SNAPSHOT_PATH, SURFACE_COMMANDS_PATH, REPLY_TOKEN_PATH, SESSION_REPORT_PATH, SESSION_RETIREMENT_PATH, REQUEST_CLAIM_PATH, REQUEST_DELIVERED_PATH, REQUEST_DROPPED_PATH, CONTEXT_CLAIM_PATH, CONTEXT_RECEIPT_PATH, CONTEXT_FALLBACK_PATH, SESSION_ID_HEADER, CALL_DROP_HEADER, TOKEN_GENERATION_HEADER } from "./plugin-routes.js";
 

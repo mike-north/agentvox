@@ -29,13 +29,19 @@ export function requestHeader(id: string, who: string): string {
 }
 
 /** The lead on one labelled, quoted turn. */
-export function quotedTurnLead(label: string): string {
+function quotedTurnLead(label: string): string {
   return label + LABEL_SEPARATOR + QUOTE;
 }
 
 /** One normalized transcript line with an optional speaker label. */
 export function quotedLine(text: string, label?: string): string {
   return (label === undefined ? QUOTE : quotedTurnLead(label)) + text + QUOTE;
+}
+
+/** Reads the words from one quoted turn belonging to the requested speaker. */
+export function quotedTurnText(line: string, label: string): string | null {
+  const lead = quotedTurnLead(label);
+  return line.startsWith(lead) && line.endsWith(QUOTE) ? line.slice(lead.length, -QUOTE.length) : null;
 }
 
 /** Quotes the literal portions of the envelope for use in a regular expression. */

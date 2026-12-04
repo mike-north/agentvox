@@ -5,6 +5,6 @@ export {
   ENVELOPE_RE, EXCHANGE_RE, REPLY_TOKEN_PATH, REQUEST_CLAIM_PATH, REQUEST_DELIVERED_PATH, REQUEST_DROPPED_PATH,
   SESSION_ID_HEADER, SESSION_REPORT_PATH, SESSION_RETIREMENT_PATH, SURFACE_COMMANDS_PATH, SURFACE_SNAPSHOT_PATH,
   TOKEN_GENERATION_HEADER, UNNAMED_SPEAKER, commandResultSchemas, contextClaimedSchema, maskReplyTokens,
-  quotedTurnLead, receivedPollingSnapshotSchema, replyTokenAnswerSchema, sayNoticeSchema, surfaceAnswerSchema,
+  quotedTurnText, receivedPollingSnapshotSchema, replyTokenAnswerSchema, sayNoticeSchema, surfaceAnswerSchema,
   userLineLabel,
 } from "@agtvox/contracts";

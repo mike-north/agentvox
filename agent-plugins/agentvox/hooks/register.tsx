@@ -71,7 +71,7 @@
 import { atom, read, update } from "claude-code";
 import type { EngineInterface, Register, Timer } from "claude-code";
 
-import { SESSION_ID_HEADER, SESSION_REPORT_PATH, SESSION_RETIREMENT_PATH, REQUEST_CLAIM_PATH, REQUEST_DELIVERED_PATH, REQUEST_DROPPED_PATH, CONTEXT_CLAIM_PATH, CONTEXT_RECEIPT_PATH, CONTEXT_FALLBACK_PATH, CALL_DROP_HEADER, TOKEN_GENERATION_HEADER, DELEGATION_RE, ENVELOPE_RE, EXCHANGE_RE, quotedTurnLead, UNNAMED_SPEAKER, userLineLabel } from "./contracts.generated.js";
+import { SESSION_ID_HEADER, SESSION_REPORT_PATH, SESSION_RETIREMENT_PATH, REQUEST_CLAIM_PATH, REQUEST_DELIVERED_PATH, REQUEST_DROPPED_PATH, CONTEXT_CLAIM_PATH, CONTEXT_RECEIPT_PATH, CONTEXT_FALLBACK_PATH, CALL_DROP_HEADER, TOKEN_GENERATION_HEADER, DELEGATION_RE, ENVELOPE_RE, EXCHANGE_RE, quotedTurnText, UNNAMED_SPEAKER, userLineLabel } from "./contracts.generated.js";
 import type { VoiceStatus } from "../types";
 import { CANCEL, CONFIRM, ConfirmationButtons } from "./confirmation-buttons";
 import { SPINNER_FRAMES, SPINNER_MS, spinnerFrame } from "./spinner";
@@ -1362,11 +1362,11 @@ function spokenRequest(text: string): { who: string; said: string } | null {
   const exchange = EXCHANGE_RE.exec(text)?.groups;
   if (exchange === undefined) return null;
   const who = exchange["who"] ?? UNNAMED_SPEAKER;
-  const lead = quotedTurnLead(userLineLabel(who));
+  const label = userLineLabel(who);
   const said = (exchange["lines"] ?? "")
     .split("\n")
-    .filter((line) => line.startsWith(lead) && line.endsWith('"'))
-    .map((line) => line.slice(lead.length, -1))
+    .map((line) => quotedTurnText(line, label))
+    .filter((line) => line !== null)
     .join(" ");
   return { who, said };
 }

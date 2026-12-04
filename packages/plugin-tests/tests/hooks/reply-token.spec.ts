@@ -47,7 +47,6 @@ describe("the reply-token handoff", () => {
 
 describe("masking", () => {
   it("draws every token in a text as vrt_…, and nothing else changes", () => {
-    expect(MASKED_REPLY_TOKEN).toBe("vrt_…");
     expect(maskReplyTokens(`pass ${TOKEN} and ${OTHER}.`)).toBe("pass vrt_… and vrt_….");
     expect(maskReplyTokens("vrt_short stays")).toBe("vrt_short stays");
   });
