@@ -8,7 +8,7 @@
 **Talk to your Claude Code session. It talks back, and keeps working while you do.**
 
 Agent Vox puts a full-duplex voice conversation in front of a Claude Code session you can see and
-type into. A realtime voice model (OpenAI GPT-Live, `gpt-live-1`) holds the conversation and hands
+type into. A realtime voice model (OpenAI GPT-Live, `gpt-live-1.1`) holds the conversation and hands
 real work to your session. Claude does it in your terminal and tells you the result out loud in a
 few sentences at most, while diffs, JSON and file lists stay on screen. You can interrupt at any time,
 approve Claude's permission prompts by voice, and watch a live visualiser and transcript in a
