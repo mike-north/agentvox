@@ -385,7 +385,7 @@ describe("router timer registration", () => {
     expect(hangUp).not.toHaveBeenCalled();
   });
 
-  // Known defect, kept as it is on main: the router reads its cancellation handle before the
+  // Pins a known defect: the router reads its cancellation handle before the
   // scheduler has returned it. Tracked in #279; fixing that changes this expectation on purpose.
   it("currently throws ReferenceError when a scheduler fires before returning its cancellation handle (known defect, #279)", () => {
     const router = new DelegationRouter({

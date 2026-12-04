@@ -53,7 +53,7 @@ describe("context handoff", () => {
 });
 
 describe("context handoff receipt timer", () => {
-  // On main the receipt wait is a plain setTimeout: referenced, and cleared when its row settles.
+  // The receipt wait keeps the process alive until its row settles, and is cleared when it does.
   it("is a referenced timer, cleared when the handoff closes", async () => {
     const schedule = vi.spyOn(globalThis, "setTimeout");
     const clear = vi.spyOn(globalThis, "clearTimeout");
