@@ -14,6 +14,7 @@
  * @see https://developers.openai.com/api/docs/models/gpt-live-1.1 (GPT-Live model identifier)
  * @see https://platform.openai.com/docs/guides/error-codes (401 for a refused key, 403 for access)
  */
+import { ServerResponse } from "node:http";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -28,6 +29,7 @@ import { DEFAULT_CONFIG } from "../../src/config.js";
 import { MICROPHONE_LOST_NOTE } from "../../src/core/microphone-notes.js";
 import { rereadVoiceSettings } from "../../src/env-file.js";
 import { SURFACE_COMMANDS_PATH } from "../../src/http/commands-api.js";
+import { SurfaceSocket } from "../../src/http/surface-socket.js";
 import type { LiveSessionDeps, SidebandClose, SidebandEvents, SidebandLike } from "../../src/openai/live-session.js";
 import type { EmitInput, EventKind } from "../../src/observability/events.js";
 import { AgentVoxServer } from "../../src/server.js";
@@ -484,6 +486,57 @@ describe("POST /api/surface/commands", () => {
     }
     await until(() => sidebands[0]?.open === false, "the late session to close");
     expect(state().call.phase).toBe("idle");
+  });
+
+  it.each([false, true])("handles a disconnected promoted start with replacement=%s", async (replace) => {
+    let holdResponse!: (response: ServerResponse) => void;
+    const atWrite = new Promise<ServerResponse>((resolve) => { holdResponse = resolve; });
+    const end = vi.spyOn(ServerResponse.prototype, "end").mockImplementationOnce(function (this: ServerResponse) {
+      holdResponse(this);
+      return this;
+    });
+    const broadcast = vi.spyOn(SurfaceSocket.prototype, "broadcastEvent");
+    const controller = new AbortController();
+    const start = fetch(`${baseUrl}${SURFACE_COMMANDS_PATH}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", connection: "close" },
+      body: JSON.stringify({
+        surface: P1,
+        command: { type: "command", id: "unfinished", name: "call.start", args: { sdpOffer: "v=0 offer" } },
+      }),
+      signal: controller.signal,
+    });
+    const aborted = expect(start).rejects.toMatchObject({ name: "AbortError" });
+    try {
+      const response = await atWrite;
+      end.mockRestore();
+      expect(response.writableFinished).toBe(false);
+      expect(state().call.phase).toBe("live");
+      if (replace) {
+        const replacement = await postJson(`${baseUrl}${SURFACE_COMMANDS_PATH}`, {
+          surface: P1,
+          command: { type: "command", id: "replacement", name: "call.start", args: { sdpOffer: "v=0 replacement" } },
+        }, { connection: "close" });
+        expect(replacement.body).toMatchObject({ type: "ack" });
+        expect(sidebands[0]?.open).toBe(false);
+      }
+      const closed = new Promise<void>((resolve) => { response.once("close", resolve); });
+      controller.abort();
+      await aborted;
+      await closed;
+      if (replace) {
+        expect(state().call.phase).toBe("live");
+        expect(sidebands[1]?.open).toBe(true);
+      } else {
+        await until(() => state().call.phase === "idle", "the promoted call to end");
+        expect(sidebands[0]?.open).toBe(false);
+      }
+      expect(broadcast).not.toHaveBeenCalledWith({ kind: "call.ended", by: "page-lost" });
+    } finally {
+      end.mockRestore();
+      broadcast.mockRestore();
+      controller.abort();
+    }
   });
 
   it("lets the latest start win while an earlier set-up is still pending", async () => {

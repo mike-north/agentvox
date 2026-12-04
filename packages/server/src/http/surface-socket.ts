@@ -10,7 +10,8 @@
  *  - after `hello` it gets the full `state`, and again after every change of the state store;
  *  - each `command` goes to the dispatcher as a `connection` transport, and its `ack` or
  *    `rejected` goes to this connection only, so a command's result (an SDP answer, a minted link)
- *    never reaches another surface;
+ *    never reaches another surface. The first connection to send a call start owns its answer
+ *    lifetime. Replaying the command can retrieve its outcome without transferring that lifetime;
  *  - `event`s go to every greeted connection;
  *  - a frame that is not JSON or not an envelope closes it `4003`, an oversized one `1009`
  *    (enforced by `ws` itself). Either way only that connection closes;
@@ -84,6 +85,8 @@ export interface SurfaceSocketDeps {
 /** One surface's connection. */
 interface Connection {
   readonly ws: WebSocket;
+  /** Starts whose SDP answers still need to be written to this connection. */
+  readonly starts: Set<AbortController>;
   /** Whether this client can validate the call-drop state extension. */
   readonly dropSignal: boolean;
   /** Who it is, once it said `hello`; null until then. */
@@ -153,7 +156,7 @@ export class SurfaceSocket {
   }
 
   #accept(ws: WebSocket, dropSignal: boolean): void {
-    const conn: Connection = { ws, dropSignal, surface: null, helloTimer: null, missedPongs: 0 };
+    const conn: Connection = { ws, starts: new Set(), dropSignal, surface: null, helloTimer: null, missedPongs: 0 };
     this.#connections.add(conn);
     conn.helloTimer = setTimeout(() => {
       this.#closeConnection(conn, SOCKET_CLOSE.noHello, "no hello in time");
@@ -206,8 +209,24 @@ export class SurfaceSocket {
       return;
     }
     const { id, name, args } = envelope.data;
-    void this.#deps.dispatch(surface, { id, name, args }, "connection").then((answer) => {
-      this.#send(conn, answer);
+    if (name !== "call.start") {
+      void this.#deps.dispatch(surface, { id, name, args }, "connection").then((answer) => {
+        this.#send(conn, answer);
+      });
+      return;
+    }
+    const response = new AbortController();
+    conn.starts.add(response);
+    void this.#deps.dispatch(surface, { id, name, args }, "connection", response.signal).then((answer) => {
+      if (conn.ws.readyState !== conn.ws.OPEN) {
+        conn.starts.delete(response);
+        response.abort();
+        return;
+      }
+      conn.ws.send(JSON.stringify(answer), (error) => {
+        conn.starts.delete(response);
+        if (error) response.abort();
+      });
     });
   }
 
@@ -242,6 +261,8 @@ export class SurfaceSocket {
       ids: { surface: surface.id },
       data: { code },
     });
+    for (const response of conn.starts) response.abort();
+    conn.starts.clear();
     const open = (this.#surfaces.get(surface.id) ?? 1) - 1;
     if (open > 0) {
       this.#surfaces.set(surface.id, open);

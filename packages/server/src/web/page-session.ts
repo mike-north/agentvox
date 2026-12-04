@@ -17,9 +17,9 @@
  *  - A page opened from a remote link has no bridge to ask: it starts its call on load, unless its
  *    one-shot link is already spent. During its call, mailbox state can end its media but never
  *    starts another call.
- *  - A deferring tab whose other call ends within the handover window is a reload taking over
- *    (the old page's hang-up was still in flight), so it becomes the active tab; after the
- *    window, the call simply ended elsewhere and the tab closes.
+ *  - A deferring tab becomes active when the other tab's setup ends before it goes live.
+ *    If the other call went live, an end within the handover window is treated as a reload;
+ *    after the window, the tab shows that the call ended elsewhere and closes.
  *  - A call placed from a session (`call.placement` waiting) is started by the active local page
  *    that sees it with no call of its own, on its first state or any later one: that is how
  *    pressing Call in a session reaches an open page. Each placement is started at most once, so
@@ -111,6 +111,8 @@ export class PageSession {
   #decided = false;
   /** When this tab started deferring to another; null while it is the active tab. */
   #duplicateSince: number | null = null;
+  /** Whether the call this tab deferred to was established in this bridge run. */
+  #duplicateEstablished = false;
   /** The bridge run the last state came from; null before the first state. */
   #run: string | null = null;
   /** Revisions only order snapshots within one bridge run. */
@@ -202,6 +204,7 @@ export class PageSession {
     if (restarted) {
       if (this.#run !== null) this.#retiredRuns.add(this.#run);
       this.#ownedLocalCall = null;
+      this.#duplicateEstablished = false;
       // A different process cannot confirm how the previous process's call ended.
       this.#provisionalLocalLoss = null;
     }
@@ -250,25 +253,29 @@ export class PageSession {
   /** Starting and deferring are local-page decisions; a phone's link already chose its call. */
   #localState(state: BridgeState): PageSessionEffect[] {
     const otherCallUp = state.call.phase !== "idle";
+    const established = state.call.phase === "live" || state.call.phase === "ending";
     const placed = this.#newPlacement(state);
     if (!this.#decided) {
       this.#decided = true;
       if (this.#localCall !== "idle") return [];
       if (otherCallUp) {
         this.#duplicateSince = this.#now();
+        this.#duplicateEstablished = established;
         return [{ kind: "show-duplicate" }];
       }
       return this.#take(placed) ? [{ kind: "start-call" }] : [];
     }
 
-    if (this.#duplicateSince !== null && !otherCallUp) {
+    if (this.#duplicateSince !== null) {
+      this.#duplicateEstablished ||= established;
+      if (otherCallUp) return [];
       const handover = this.#now() - this.#duplicateSince < this.#handoverMs;
       this.#duplicateSince = null;
       if (this.#take(placed)) return [{ kind: "leave-duplicate" }, { kind: "start-call" }];
-      if (handover) return [{ kind: "leave-duplicate" }];
+      if (handover || !this.#duplicateEstablished) return [{ kind: "leave-duplicate" }];
       return [{ kind: "leave-duplicate" }, { kind: "close-tab", message: CALL_ENDED_IN_OTHER_TAB }];
     }
-    if (this.#duplicateSince === null && this.#localCall === "idle" && this.#take(placed)) return [{ kind: "start-call" }];
+    if (this.#localCall === "idle" && this.#take(placed)) return [{ kind: "start-call" }];
     return [];
   }
 

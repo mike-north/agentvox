@@ -342,6 +342,35 @@ describe("the surface socket on the assembled bridge", () => {
     expect(server.stateStore.state.call.phase).toBe("live");
   });
 
+  it("closes the sender's abandoned setup even while another socket shares its surface id", async () => {
+    const entered = gate();
+    const create = gate();
+    await startBridge(() => {
+      entered.release();
+      return create.promise;
+    });
+    const sender = await connect(P1);
+    const watcher = await connect(P1);
+    sender.command("abandoned", "call.start", { sdpOffer: "v=0 offer" });
+    try {
+      await entered.promise;
+      await watcher.next("state", (frame) => frame.state.call.phase === "connecting");
+      sender.close();
+      await vi.waitFor(() => {
+        expect(events.some((event) => event.kind === "surface.closed" && event.ids?.surface === P1.id)).toBe(true);
+      });
+    } finally {
+      create.release();
+    }
+    await vi.waitFor(() => { expect(sidebands[0]?.open).toBe(false); });
+    await watcher.next("state", (frame) => frame.state.call.phase === "idle", 1);
+    // A fresh state reply also drains any earlier broadcasts on the surviving connection.
+    const from = watcher.frames.length;
+    watcher.hello(P1);
+    await watcher.next("state", () => true, from);
+    expect(watcher.frames.some((frame) => frame.type === "state" && frame.state.call.phase === "live")).toBe(false);
+  });
+
   it("replays the page-loss rejection without opening another session", async () => {
     const entered = gate();
     const create = gate();

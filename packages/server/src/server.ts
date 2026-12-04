@@ -244,8 +244,10 @@ interface CallSetup {
   readonly clientId: string | null;
   /** The call this setup was authorized to continue by handover. */
   handover: symbol | undefined;
-  /** An HTTP response owns this setup independently of sockets with the same surface id. */
+  /** A command response owns this setup independently of its surface id. */
   readonly hasResponseLifetime: boolean;
+  /** The session this setup promoted, if its answer is still tied to a response. */
+  promoted?: LiveVoiceSession;
   /** The first reason the request lost authority to open a call. */
   cancellation?: CallSetupCancelledError;
   /** Wakes any preparation gate so cancelled storage cannot block the setup queue. */
@@ -558,7 +560,7 @@ export class AgentVoxServer {
     });
     this.#surfaces = new SurfaceSocket({
       store: this.#stateStore,
-      dispatch: (surface, command, transport) => this.#dispatcher.dispatch(surface, command, transport),
+      dispatch: (surface, command, transport, responseSignal) => this.#dispatcher.dispatch(surface, command, transport, responseSignal),
       emit: this.#emit,
       onSurfaceSeen: (id) => {
         this.#emit({ level: "info", src: "surface", kind: "page.socket.opened", msg: "surface socket opened", ids: { surface: id }, data: {} });
@@ -1096,6 +1098,11 @@ export class AgentVoxServer {
   /** Ends `live`, telling every surface and the event log the same `by`. */
   async #hangUpLive(live: LiveVoiceSession, by: HangUpSource | BridgeHangUpCause): Promise<void> {
     this.#broadcast({ kind: "call.ended", by });
+    this.#recordCallEnding(by);
+    await this.#closeLive(live, by);
+  }
+
+  #recordCallEnding(by: HangUpSource | BridgeHangUpCause): void {
     this.#emit({
       level: "info",
       src: "bridge",
@@ -1103,7 +1110,6 @@ export class AgentVoxServer {
       msg: HANG_UP_MESSAGES[by],
       data: { by },
     });
-    await this.#closeLive(live, by);
   }
 
   /**
@@ -1193,6 +1199,11 @@ export class AgentVoxServer {
       setup.cancellation ??= new CallSetupCancelledError(PAGE_LOST_SETUP_MESSAGE);
       setup.releasePreparation();
     }
+    this.#recordLostSetup(clientId);
+    this.#publishState();
+  }
+
+  #recordLostSetup(clientId: string): void {
     this.#emit({
       level: "info",
       src: "bridge",
@@ -1205,7 +1216,6 @@ export class AgentVoxServer {
     if (this.#callPhase() === "idle") {
       this.#emit({ level: "info", src: "bridge", kind: "call.ended", msg: "call setup ended because its page was lost", data: { by: "page-lost" } });
     }
-    this.#publishState();
   }
 
   /** Whether the page holds a surface socket. */
@@ -1241,14 +1251,14 @@ export class AgentVoxServer {
     if (this.#shell?.closed === true) throw new CallSetupCancelledError("The shell session ended. Hang up its call before starting another.");
     const reservation = this.#reserveVoiceSession(call, undefined, responseSignal !== undefined);
     if (responseSignal === undefined) return reservation.start();
-    const cancel = (): void => {
-      reservation.release(new CallSetupCancelledError(PAGE_LOST_SETUP_MESSAGE));
-    };
+    // The transport keeps this signal alive until it finishes writing the answer.
+    const cancel = reservation.abandonResponse;
     responseSignal.addEventListener("abort", cancel, { once: true });
     try {
       return await reservation.start();
-    } finally {
+    } catch (error) {
       responseSignal.removeEventListener("abort", cancel);
+      throw error;
     }
   }
 
@@ -1256,12 +1266,14 @@ export class AgentVoxServer {
    * Claims a starting call before any asynchronous preparation. Every caller uses the same
    * setup list, so session choice, published phase and hang-up all see the claim immediately.
    * Releasing only this setup lets failed or expired storage work finish harmlessly later.
-   * A successful start transfers ownership to the live call; later release is a no-op.
+   * A successful start transfers ownership to the live call. Preparation can no longer release it,
+   * but an unanswered command can still close the exact session its setup promoted.
    */
   #reserveVoiceSession(call: VoiceCallRequest, mailboxId?: string, hasResponseLifetime = false): {
     readonly start: () => Promise<{ sdpAnswer: string; sessionId: string }>;
     readonly cancellation: AbortSignal;
     readonly release: (reason?: CallSetupCancelledError) => void;
+    readonly abandonResponse: () => void;
     readonly handOver: (laptop: LiveVoiceSession | null) => Promise<void>;
   } {
     if (this.#stopping) throw new BridgeStoppingError();
@@ -1287,6 +1299,14 @@ export class AgentVoxServer {
     // placement alone: storage may fail before a hand-over is possible.
     this.#publishState();
     let requested = false;
+    const release = (reason = new CallSetupCancelledError()): void => {
+      // Preparation no longer owns cancellation once its voice start succeeded.
+      if (opened) return;
+      setup.cancellation ??= reason;
+      this.#forgetSetup(setup);
+      setup.releasePreparation();
+      this.#publishState();
+    };
     return {
       start: () => {
         if (setup.cancellation !== undefined) return Promise.reject(setup.cancellation);
@@ -1310,13 +1330,19 @@ export class AgentVoxServer {
         await this.#moveCallToPhone();
       },
       cancellation: cancellation.signal,
-      release: (reason = new CallSetupCancelledError()) => {
-        // Preparation no longer owns cancellation once its voice start succeeded.
-        if (opened) return;
-        setup.cancellation ??= reason;
-        this.#forgetSetup(setup);
-        setup.releasePreparation();
-        this.#publishState();
+      release,
+      abandonResponse: () => {
+        const live = setup.promoted;
+        if (live !== undefined) {
+          if (this.#live !== live || this.#closeRequests.has(live)) return;
+          // Shared state reflects the close. There is no media holder to notify, and a
+          // call-ended event could interrupt another page that is still preparing an offer.
+          this.#recordCallEnding("page-lost");
+          void this.#closeLive(live, "page-lost");
+        } else if (setup.cancellation === undefined) {
+          release(new CallSetupCancelledError(PAGE_LOST_SETUP_MESSAGE));
+          if (call.clientId !== null) this.#recordLostSetup(call.clientId);
+        }
       },
     };
   }
@@ -1547,6 +1573,7 @@ export class AgentVoxServer {
       data: { createMs, user, boundTo: bound?.label ?? null },
     });
     this.#emit({ level: "debug", src: "bridge", kind: "call.summary-coverage", msg: "call summary facts recorded", data: {} });
+    if (setup.hasResponseLifetime) setup.promoted = live;
     this.#forgetSetup(setup);
     this.#publishStatus();
     return { sdpAnswer: live.sdpAnswer, sessionId: live.sessionId };

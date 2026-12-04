@@ -10,7 +10,7 @@
  */
 import { describe, expect, it } from "vitest";
 import type { BridgeState } from "@agtvox/contracts";
-import { PageSession, type PageSessionEffect } from "../../src/web/page-session.js";
+import { HANDOVER_MS, PageSession, type PageSessionEffect } from "../../src/web/page-session.js";
 
 const IDLE: BridgeState = {
   call: { phase: "idle", media: null, placement: null },
@@ -128,6 +128,26 @@ describe("PageSession while duplicate", () => {
     const { session, advance } = localPage();
     session.handle({ type: "state", rev: nextRev(session), run: "r1", state: LIVE });
     advance(3_000);
+    expect(session.handle({ type: "state", rev: nextRev(session), run: "r1", state: IDLE })).toEqual([
+      { kind: "leave-duplicate" },
+      { kind: "close-tab", message: CLOSE_MESSAGE },
+    ]);
+  });
+
+  it("keeps Start call available when the other tab's setup is cancelled after the handover window", () => {
+    const { session, advance } = localPage();
+    const connecting: BridgeState = { ...IDLE, call: { phase: "connecting", media: "laptop", placement: null } };
+    expect(session.handle({ type: "state", rev: nextRev(session), run: "r1", state: connecting })).toEqual([{ kind: "show-duplicate" }]);
+    advance(HANDOVER_MS + 1);
+    expect(session.handle({ type: "state", rev: nextRev(session), run: "r1", state: IDLE })).toEqual([{ kind: "leave-duplicate" }]);
+  });
+
+  it("closes after the window if the other tab's connecting call became live", () => {
+    const { session, advance } = localPage();
+    const connecting: BridgeState = { ...LIVE, call: { ...LIVE.call, phase: "connecting" } };
+    session.handle({ type: "state", rev: nextRev(session), run: "r1", state: connecting });
+    session.handle({ type: "state", rev: nextRev(session), run: "r1", state: LIVE });
+    advance(HANDOVER_MS + 1);
     expect(session.handle({ type: "state", rev: nextRev(session), run: "r1", state: IDLE })).toEqual([
       { kind: "leave-duplicate" },
       { kind: "close-tab", message: CLOSE_MESSAGE },
