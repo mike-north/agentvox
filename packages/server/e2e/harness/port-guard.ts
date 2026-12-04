@@ -69,7 +69,6 @@
  *
  * @see https://code.claude.com/docs/en/hooks (hook input, exit code 2, CLAUDE_ENV_FILE)
  */
-import { errorMessage } from "../../src/util/error-message.ts";
 import { appendFileSync, readFileSync } from "node:fs";
 import { connect } from "node:net";
 import { isAbsolute, resolve, sep } from "node:path";
@@ -619,7 +618,7 @@ async function main(configPath: string): Promise<void> {
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new Error("the hook payload is not an object");
     payload = parsed as Record<string, unknown>;
   } catch (err) {
-    process.stderr.write(`port guard: ${errorMessage(err)}; refusing\n`);
+    process.stderr.write(`port guard: ${err instanceof Error ? err.message : String(err)}; refusing\n`);
     process.exit(2);
   }
   const sessionId = field(payload, "session_id");
