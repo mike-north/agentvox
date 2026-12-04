@@ -444,6 +444,8 @@ export function createOpenAiClient(apiKey: string, projectId: string | null): Op
   return new OpenAI({
     apiKey,
     baseURL: OPENAI_BASE_URL,
+    // SDK debug output can include request bodies and headers outside the event log.
+    logLevel: "off",
     ...(projectId !== null ? { project: projectId } : {}),
   });
 }

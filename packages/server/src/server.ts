@@ -53,7 +53,7 @@ import { detectInterruptCapability, sendEscape } from "./claude/interrupt.js";
 import { focusPage } from "./host/browser-tabs.js";
 import { watchSessionPresence, type WatchPresenceOptions } from "./claude/session-presence.js";
 import { SessionResolutionError } from "./claude/sessions.js";
-import { startFailureReason, startFailureStatus } from "./openai/start-failure.js";
+import { startFailureDetail, startFailureReason, startFailureStatus } from "./openai/start-failure.js";
 import { redact } from "./observability/redact.js";
 import type { ServerConfig, VoiceSettings } from "./config.js";
 import { DelegationRouter } from "./core/delegation-router.js";
@@ -1063,9 +1063,10 @@ export class AgentVoxServer {
       sessionLabel: bound?.label ?? "Claude Code",
       cwd: bound?.cwd ?? null,
     });
+    const projectId = this.#voiceSettings.openaiProjectId;
     const live = await LiveVoiceSession.create({
       apiKey,
-      projectId: this.#voiceSettings.openaiProjectId,
+      projectId,
       model: this.#opts.config.liveModel,
       voice: this.#opts.config.voice,
       instructions,
@@ -1075,6 +1076,15 @@ export class AgentVoxServer {
       // it again, so a corrected setting works without a restart.
       const status = startFailureStatus(err);
       if (status === 401 || status === 403) this.#voiceSettingsRefused = true;
+      const detail = startFailureDetail(err, { apiKey, projectId, sdpOffer });
+      this.#emit({
+        level: "error",
+        src: "voice",
+        kind: "voice.start-failed",
+        msg: `the call could not start at OpenAI${status === null ? "" : ` (HTTP ${String(status)})`}`,
+        ids: clientId === null ? {} : { surface: clientId },
+        data: { status, ...(detail === undefined ? {} : { detail }) },
+      });
       throw err;
     });
     if (wasCancelled(setup)) {
@@ -1773,16 +1783,6 @@ export class AgentVoxServer {
           if (err instanceof CallSetupCancelledError || err instanceof BridgeStoppingError) {
             throw new CommandRefusal("not-allowed-now", err.message);
           }
-          // OpenAI's error text never travels on: our own words, and the status alone in the log.
-          const status = startFailureStatus(err);
-          this.#emit({
-            level: "error",
-            src: "voice",
-            kind: "voice.start-failed",
-            msg: `the call could not start at OpenAI${status === null ? "" : ` (HTTP ${String(status)})`}`,
-            ids: { surface: surface.id },
-            data: { status },
-          });
           throw new CommandRefusal("failed", startFailureReason(err));
         }
       },

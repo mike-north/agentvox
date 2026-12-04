@@ -1,26 +1,64 @@
 /**
- * Why a call could not start at OpenAI, in our own words, for the surface that asked.
- *
- * OpenAI's error text is never relayed: its 401 body echoes a masked form of the API key (its
- * first and last characters), and anything it sends is outside our control. So the reason is
- * chosen from the HTTP status alone, names the `.env` setting to check where one applies, and
- * carries the status so the person (or `vox doctor`'s reader) can tell the cases apart. The
- * upstream text stays out of every surface and every log line built from this reason. A 401 or 403
- * says to press Call again once `.env` is fixed: the next Call reads it again after either.
- *
- * It describes a start that failed; it is not the place for refusals the bridge decides itself
- * (a missing key, a call hung up while it was set up), which have their own messages.
+ * Classifies call-start failures for the requesting surface and extracts bounded provider detail
+ * for local diagnostics. The surface gets bridge-written copy based on the HTTP status, since
+ * OpenAI's body is untrusted and can echo credentials or request content.
  *
  * @see https://platform.openai.com/docs/guides/error-codes
  * @see ../../../../AGENTS.md ("Secrets stay on the laptop")
  */
 import { APIConnectionError, APIError } from "openai";
+import type { OpenAiStartErrorDetail } from "../observability/events.js";
+import { redact } from "../observability/redact.js";
 
 /** The HTTP status OpenAI answered a failed start with; null when it was not reached or `err` is not OpenAI's. */
 export function startFailureStatus(err: unknown): number | null {
   if (!(err instanceof APIError) || err instanceof APIConnectionError) return null;
   const status: unknown = err.status;
   return typeof status === "number" ? status : null;
+}
+
+/**
+ * The SDK exposes the parsed error object separately from its exception message and headers.
+ * Redact before truncating so a cut through a credential cannot leave an unrecognized prefix.
+ */
+export function startFailureDetail(
+  err: unknown,
+  request: { readonly apiKey: string; readonly projectId: string | null; readonly sdpOffer: string },
+): OpenAiStartErrorDetail | undefined {
+  if (!(err instanceof APIError) || startFailureStatus(err) === null) return undefined;
+  const body: unknown = err.error;
+  if (typeof body !== "object" || body === null || Array.isArray(body)) return undefined;
+
+  const confidential = [
+    request.apiKey,
+    request.projectId,
+    request.sdpOffer,
+    ...request.sdpOffer.split(/\r\n|\n|\r/),
+  ].filter((value): value is string => value !== null && value !== "");
+  const fields = body as Record<string, unknown>;
+  const detail: { -readonly [K in keyof OpenAiStartErrorDetail]: OpenAiStartErrorDetail[K] } = {};
+  for (const field of ["type", "code", "param", "message"] as const) {
+    const value = fields[field];
+    if (value === null && (field === "code" || field === "param")) {
+      detail[field] = null;
+    } else if (typeof value === "string") {
+      detail[field] = safeDetailText(value, confidential);
+    }
+  }
+  return Object.keys(detail).length === 0 ? undefined : detail;
+}
+
+function safeDetailText(value: string, confidential: readonly string[]): string {
+  // Reject oversized fields before scanning them. The SDK has already consumed the HTTP body.
+  if (value.length > 16_384) return "[oversized provider detail]";
+  if (confidential.some((part) => value.includes(part)) ||
+      /\b(?:authorization|openai-(?:project|organization)|x-stainless-[\w-]+|user-agent|content-(?:type|length)|idempotency-key)\s*["']?\s*[:=]|\bv=0(?:\r|\n|\\[rn])/i.test(value)) {
+    return "[redacted]";
+  }
+  const singleLine = value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ");
+  const redacted = String(redact(singleLine));
+  // Keep the ellipsis separate so sink redaction cannot mistake it for a masked key suffix.
+  return redacted.length > 500 ? `${redacted.slice(0, 498).replace(/\p{Cs}/gu, "�")} …` : redacted;
 }
 
 /** The reason a failed call start reports, from `err` (what opening the voice session threw). */
