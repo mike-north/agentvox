@@ -51,7 +51,8 @@ export class ShellAgentAdapter implements AgentAdapter {
   matches(id: string | null): boolean { return !this.#closed && id === this.id; }
 
   /** Pins the issuing call before capture waits for the user's final speech fragments. */
-  capture(id: string, call: symbol): { ready: () => boolean; release: () => void } {
+  capture(id: string, call: symbol): { ready: () => boolean; release: () => void } | undefined {
+    if (this.#captures.has(id)) return undefined;
     const capture = { call, ready: false };
     this.#captures.set(id, capture);
     return {

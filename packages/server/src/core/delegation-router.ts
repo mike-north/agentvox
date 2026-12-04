@@ -2123,12 +2123,12 @@ export class DelegationRouter {
     const record = this.#inFlight(requestId);
     if (record === null || record.state === "taken-up") return;
     const agent = this.#deps.agent();
-    const attemptStartedAtMs = this.#attemptStartedAt(record);
+    const attemptElapsedMs = (): number => this.#now() - this.#attemptStartedAt(record);
+    const sinceHandover = (): string => this.#sinceHandover(record);
     const result = this.#delivery.onConfirmLapsed(requestId, {
       windowMs,
-      attemptStartedAtMs,
-      attemptElapsedMs: this.#now() - attemptStartedAtMs,
-      sinceHandover: this.#sinceHandover(record),
+      get attemptElapsedMs() { return attemptElapsedMs(); },
+      get sinceHandover() { return sinceHandover(); },
       busySilenceMs: this.#sessionBusy ? this.#now() - this.#lastSessionActivityAt : null,
       ...(this.#deps.busySilenceMs === undefined ? {} : { busyLimitMs: this.#deps.busySilenceMs }),
     });
@@ -2140,9 +2140,7 @@ export class DelegationRouter {
           return;
         }
         this.#emit({ level: "info", kind: "request.confirm-extended", msg: result.why, ids: { request: requestId }, data: { sinceHandoverMs, windowMs: result.windowMs } });
-        this.#armWindow(requestId, result.expiresAtMs === undefined
-          ? result.windowMs
-          : Math.max(0, Math.min(result.windowMs, result.expiresAtMs - this.#now())));
+        this.#armWindow(requestId, result.refreshWindow === true ? undefined : result.windowMs);
         return;
       case "stopped-following":
         if (!this.#ledger.stopFollowing(requestId)) return;

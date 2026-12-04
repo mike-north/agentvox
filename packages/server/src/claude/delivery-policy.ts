@@ -35,18 +35,18 @@ export function claudeDeliveryPolicy(transport: {
         };
         return {
           kind: "extend", windowMs: Math.min(facts.windowMs, remaining),
-          expiresAtMs: facts.attemptStartedAtMs + CLAIMED_REQUEST_START_BOUND_MS,
+          refreshWindow: true,
           why: "claimed prompt still awaits take-up; extending within its delivery bound",
         };
       }
       const silence = facts.busySilenceMs;
       if (silence !== null && silence < (facts.busyLimitMs ?? DEFAULT_BUSY_SILENCE_MS)) return {
-        kind: "extend", windowMs: facts.windowMs,
+        kind: "extend", windowMs: facts.windowMs, refreshWindow: true,
         why: `not confirmed ${facts.sinceHandover}, but the session is mid-turn; waiting another ${String(facts.windowMs)} ms`,
       };
       return {
         kind: "undelivered", reason: "idle", withdraw: true,
-        why: `not confirmed ${facts.sinceHandover} and the session is idle`,
+        get why() { return `not confirmed ${facts.sinceHandover} and the session is idle`; },
         ...(silence === null ? {} : { presumedIdleMs: silence }),
       };
     },

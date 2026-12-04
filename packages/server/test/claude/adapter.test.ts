@@ -1126,7 +1126,7 @@ describe("Claude Code delivery policy", () => {
   const request = { id: "d_policy", exchange: [{ speaker: "user" as const, text: "run the tests" }] };
   const window = { id: request.id, windowMs: 10_000 };
   const facts = {
-    attemptStartedAtMs: 1_000, attemptElapsedMs: 10_000, windowMs: 10_000, sinceHandover: "10000 ms after handover",
+    attemptElapsedMs: 10_000, windowMs: 10_000, sinceHandover: "10000 ms after handover",
     busySilenceMs: null, busyLimitMs: 600_000,
   };
 
@@ -1148,7 +1148,7 @@ describe("Claude Code delivery policy", () => {
     expect(adapter.deliveryPolicy.onInterrupted(request.id)).toBeNull();
     expect(adapter.deliveryPolicy.confirmWindowMs(window, 598_000)).toBe(2_000);
     expect(adapter.deliveryPolicy.onConfirmLapsed(request.id, { ...facts, attemptElapsedMs: 598_000 })).toMatchObject({
-      kind: "extend", windowMs: 2_000, expiresAtMs: 601_000,
+      kind: "extend", windowMs: 2_000, refreshWindow: true,
     });
     expect(adapter.deliveryPolicy.confirmWindowMs(window, 600_000)).toBe(0);
     expect(adapter.deliveryPolicy.onConfirmLapsed(request.id, { ...facts, attemptElapsedMs: 600_000, busySilenceMs: 0 })).toMatchObject({

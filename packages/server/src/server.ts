@@ -1413,6 +1413,7 @@ export class AgentVoxServer {
         return;
       }
       const capture = shellCall === undefined ? undefined : this.#shell?.capture(event.delegation.id, shellCall);
+      if (shellCall !== undefined && capture === undefined) return;
       void this.#delegation.onDelegation(event, capture).finally(() => capture?.release());
     });
     // When the user or the voice model last spoke in this call, for reading how long a dropped

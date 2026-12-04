@@ -1135,6 +1135,41 @@ describe("DelegationRouter", () => {
       }
     });
 
+    it("bug: adopting claim-based delivery in the extension sink leaves an uncapped timer", async () => {
+      const h = harness({
+        sink: (event) => {
+          if (event.kind === "request.confirm-extended") {
+            Object.assign(h.agent, adapterDelivery((id) => h.agent.withdraw(id), true));
+          }
+        },
+      });
+      await delegate(h);
+      h.nowMs += 595_000;
+      h.router.onAgentEvent(toolUsed("fixture activity"));
+      confirmTimer(h)?.fn();
+
+      expect(h.events.find((event) => event.kind === "request.confirm-extended")).toMatchObject({
+        data: { windowMs: 10_000 },
+      });
+      expect(h.timers.filter((timer) => !timer.cancelled).map((timer) => timer.ms)).toEqual([5_000]);
+    });
+
+    it("bug: a slow withdrawal event leaves the undelivered message with stale elapsed time", async () => {
+      const h = harness();
+      Object.assign(h.agent, adapterDelivery(() => {
+        h.nowMs += 200;
+        return true;
+      }, true));
+      await delegate(h);
+      h.nowMs += 10_000;
+      confirmTimer(h)?.fn();
+
+      expect(h.events.find((event) => event.kind === "request.undelivered")).toMatchObject({
+        msg: "not confirmed 10200 ms after handover; withdrawn before submission",
+        data: { sinceHandoverMs: 10_200 },
+      });
+    });
+
     it("extends the window after foreground tool activity without a turn-start report", async () => {
       const h = harness();
       await delegate(h);
@@ -1199,6 +1234,19 @@ describe("DelegationRouter", () => {
         expect(h.events.find((e) => e.kind === "request.stopped-following")).toMatchObject({
           data: { reason: "start-timeout" },
         });
+      });
+
+      it("bug: a backward clock correction in the extension sink leaves a shortened timer", async () => {
+        const h = await claimed((event) => {
+          if (event.kind === "request.confirm-extended") h.nowMs -= 60_000;
+        });
+        advance(h, 595_000);
+
+        expect(inFlightIds(h)).toEqual(["d_1"]);
+        expect(h.events.find((event) => event.kind === "request.confirm-extended")).toMatchObject({
+          data: { windowMs: 5_000 },
+        });
+        expect(h.timers.filter((timer) => !timer.cancelled).map((timer) => timer.ms)).toEqual([10_000]);
       });
 
       it.each(["gone", "refused"])("tells one never-started outcome immediately when %s", async (signal) => {

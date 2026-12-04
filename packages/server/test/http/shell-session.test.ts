@@ -256,6 +256,30 @@ async function queueRequest(h: Awaited<ReturnType<typeof fixture>>, id = "d_orig
   await expect.poll(() => h.server.shellStatus()?.queued).toBe(queued);
 }
 
+it("bug: a duplicate shell delegation drops the request while final speech is arriving", async () => {
+  const h = await fixture();
+  await h.bind();
+  await h.call();
+  h.voiceEvent({ event_id: "ev_ready", type: "session.started", session: { id: "live_1" } });
+  const delegation = { id: "d_duplicate", target: "client", type: "delegation" };
+  h.voiceEvent({ event_id: "ev_original", type: "session.delegation.created", offset_ms: 1600, delegation });
+  h.voiceEvent({ event_id: "ev_duplicate", type: "session.delegation.created", offset_ms: 1600, delegation });
+  h.voiceEvent({ event_id: "ev_final", type: "session.input_transcript.delta",
+    delta: "Check the release", start_ms: 1000, end_ms: 1500 });
+
+  await expect.poll(() => h.server.shellStatus()?.queued, { timeout: 3000 }).toBe(1);
+  const result = listenResultSchema.parse((await h.listen()).body);
+  if (result.outcome !== "request") throw new Error("expected shell delivery");
+  expect(result.request.id).toBe("d_duplicate");
+  expect(result.request.exchange.filter((line) => line.speaker === "user").map((line) => line.text))
+    .toEqual(["Check the release"]);
+  const attempt = { sessionId: SHELL, deliveryId: result.deliveryId };
+  expect((await h.post("/api/tools/listen/validate", attempt)).status).toBe(200);
+  expect((await h.post("/api/tools/say", { session: SHELL, requestId: result.request.id, text: "The release is ready." })).body)
+    .toMatchObject({ outcome: "sent" });
+  expect((await h.listen()).body).toEqual({ outcome: "timeout" });
+});
+
 it.each(["queued", "completed"])("bug: re-delegating captured words gives a %s shell request another actionable ID", async (state) => {
   const h = await fixture();
   await h.bind();

@@ -27,10 +27,10 @@ export interface AgentEventSource {
 
 /** Confirmation facts supplied by the owner of the ledger and clock. */
 export interface ConfirmationFacts {
-  /** Start of this attempt in the router's clock, including when an offer is retried. */
-  readonly attemptStartedAtMs: number;
+  /** Time elapsed in this delivery attempt, including time spent checking withdrawal. */
   readonly attemptElapsedMs: number;
   readonly windowMs: number;
+  /** Handover age when the disposition is reported. */
   readonly sinceHandover: string;
   /** Elapsed time since the last activity while the session is counted busy, or null while idle. An open turn is not required. */
   readonly busySilenceMs: number | null;
@@ -41,8 +41,8 @@ export type ConfirmationDisposition =
   | {
       readonly kind: "extend";
       readonly windowMs: number | null;
-      /** Absolute deadline in the router's clock for following a bounded attempt. */
-      readonly expiresAtMs?: number;
+      /** Recompute the timer from the current policy and attempt after reporting the extension. */
+      readonly refreshWindow?: true;
       readonly why: string;
     }
   | { readonly kind: "undelivered"; readonly reason: "idle"; readonly why: string; readonly withdraw: boolean; readonly presumedIdleMs?: number }

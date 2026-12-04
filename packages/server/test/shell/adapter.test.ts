@@ -166,10 +166,10 @@ describe("ShellAgentAdapter", () => {
     const oldCall = Symbol("old call");
     const currentCall = Symbol("current call");
     const issued = adapter.capture("first", oldCall);
-    expect(issued.ready()).toBe(true);
+    expect(issued?.ready()).toBe(true);
     await adapter.post(request("first"));
     const waiting = adapter.capture("next", currentCall);
-    expect(waiting.ready()).toBe(true);
+    expect(waiting?.ready()).toBe(true);
     await adapter.post(request("next"));
     const capturing = adapter.capture("unfinished", currentCall);
     const listen = await adapter.listen("session-a", 0);
@@ -189,7 +189,7 @@ describe("ShellAgentAdapter", () => {
         { id: "next", call: currentCall, notice: { kind: "dropped", text: "The request about “next” was dropped from the queue." } },
       ],
     });
-    expect(capturing.ready()).toBe(false);
+    expect(capturing?.ready()).toBe(false);
     adapter.close();
   });
 
