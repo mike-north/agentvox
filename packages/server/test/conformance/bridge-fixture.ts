@@ -47,6 +47,7 @@ class FakeSideband implements SidebandLike {
   /** While true, a `session.close` is remembered rather than acted on, holding a hang-up in "ending". */
   held = false;
   #closeRequested = false;
+  readonly sent: ConnectClientEvent[] = [];
   readonly #onClose: (() => void)[] = [];
   readonly #onEvent: ((event: unknown) => void)[] = [];
 
@@ -58,6 +59,7 @@ class FakeSideband implements SidebandLike {
   }
 
   send(event: ConnectClientEvent): void {
+    this.sent.push(event);
     if (event.type !== "session.close") return;
     if (this.held) this.#closeRequested = true;
     else this.close();
@@ -69,9 +71,13 @@ class FakeSideband implements SidebandLike {
     if (this.#closeRequested) this.close();
   }
 
+  event(event: unknown): void {
+    for (const listener of this.#onEvent) listener(event);
+  }
+
   /** Ends from the service side, without a person asking for it. */
   drop(reason: string): void {
-    for (const listener of this.#onEvent) listener({ type: "session.closed", reason });
+    this.event({ type: "session.closed", reason });
   }
 
   close(): void {
@@ -102,6 +108,11 @@ export const FAKE_SDP_ANSWER = "v=0 answer";
 export interface StartedBridge {
   readonly server: AgentVoxServer;
   readonly port: number;
+  /** Delivers a scripted service event to the latest call. */
+  readonly voiceEvent: (event: unknown) => void;
+  readonly setVoiceWritable: (writable: boolean) => void;
+  /** Appends handed to the latest voice transport. */
+  readonly voiceSends: () => readonly ConnectClientEvent[];
   /** Ends the latest call from the service side, as the model's network would. */
   readonly dropCall: (reason: string) => void;
   /**
@@ -143,6 +154,13 @@ export async function startBridge(port: number, extras: BridgeExtras = {}): Prom
   return {
     server,
     port: await server.listen(),
+    voiceEvent: (event) => sidebands.at(-1)?.event(event),
+    setVoiceWritable: (writable) => {
+      const sideband = sidebands.at(-1);
+      if (sideband === undefined) throw new Error("no call transport");
+      sideband.isOpen = writable;
+    },
+    voiceSends: () => sidebands.at(-1)?.sent ?? [],
     dropCall: (reason) => sidebands.at(-1)?.drop(reason),
     holdClose: () => {
       const sideband = sidebands.at(-1);

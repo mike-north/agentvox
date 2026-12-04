@@ -189,6 +189,7 @@ describe("agentEventSchema", () => {
       | "agent.idle"
       | "agent.notice"
       | "agent.changed"
+      | "request.offered"
       | "request.taken-up"
       | "request.dropped"
       | "request.reoffered"

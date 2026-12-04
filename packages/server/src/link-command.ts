@@ -42,6 +42,13 @@ import { socketFetch } from "./socket-http.js";
  */
 const LINK_TIMEOUT_MS = 20_000;
 
+/** Claude tool children inherit this marker. */
+export function agentToolEnvironment(env: NodeJS.ProcessEnv): boolean {
+  return Boolean(env["CLAUDECODE"]);
+}
+
+export const PHONE_LINK_REFUSAL = "phone links must be requested by typing /agentvox:link yourself in the session.";
+
 /** `vox link --help`. */
 export const LINK_HELP = `Usage:
   vox link [options]

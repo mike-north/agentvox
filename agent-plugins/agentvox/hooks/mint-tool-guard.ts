@@ -15,6 +15,7 @@ const MINT_NAME = /\bremoteLink\.mint(?:ForSession)?\b/;
 
 /** The ordinary one-request transport, including bodies supplied through a pipe. */
 const COMMAND_PATH = new URL(SURFACE_COMMANDS_URL).pathname;
+const SHELL_INVITATION_PATH = /\/api\/shell\/invitation\b/;
 
 /** Programs commonly used to send an explicit HTTP, socket or WebSocket request. */
 const REQUEST_PROGRAMS = new Set(["curl", "wget", "http", "https", "node", "nodejs", "python", "python3", "ruby", "perl", "php", "deno", "bun", "nc", "ncat", "socat", "websocat", "wscat"]);
@@ -94,10 +95,12 @@ export function isMintBashCommand(command: unknown): boolean {
     const words = raw.map(wordValue);
     const at = programAt(words);
     const program = words[at]?.split("/").at(-1) ?? "";
+    // Session start itself verifies a fresh, owned bridge before minting in an agent environment.
     if ((program === "vox" || program === "agentvox") && words[at + 1] === "link") return true;
     if (REQUEST_PROGRAMS.has(program)) {
       const request = raw.join(" ");
-      if (MINT_NAME.test(request)) return true;
+      if (MINT_NAME.test(request) || SHELL_INVITATION_PATH.test(request)) return true;
+      if (STDIN_REQUEST_PROGRAMS.has(program) && SHELL_INVITATION_PATH.test(command)) return true;
       // A visible piped JSON body belongs to the request reading stdin, not to its producer.
       if (STDIN_REQUEST_PROGRAMS.has(program) && MINT_NAME.test(command)) return true;
       const readsStdin = words.some(word => word === "@-" || /^-d@-$/.test(word) || /^--data(?:-binary|-raw)?=@-$/.test(word));

@@ -25,7 +25,7 @@
 import { commandEnvelopeSchema, surfaceIdentitySchema } from "@agtvox/contracts";
 import { z } from "zod";
 import type { CommandDispatcher } from "../bridge/commands.js";
-import { registerLocalPost } from "./api.js";
+import { disconnectSignal, registerLocalPost } from "./api.js";
 import { sendJson, type Router } from "./router.js";
 import type { SurfacePolling } from "./surface-polling.js";
 
@@ -77,15 +77,8 @@ export function registerCommandRoutes(router: Router, deps: CommandRoutesDeps): 
       sendJson(res, 200, await deps.dispatch(surface, command, "connection"));
       return;
     }
-    const response = new AbortController();
-    const onClose = (): void => { response.abort(); };
-    if (res.destroyed) response.abort();
-    else res.once("close", onClose);
-    try {
-      const result = await deps.dispatch(surface, command, "connection", response.signal);
-      if (!response.signal.aborted) sendJson(res, 200, result);
-    } finally {
-      res.off("close", onClose);
-    }
+    const signal = disconnectSignal(res);
+    const result = await deps.dispatch(surface, command, "connection", signal);
+    if (!signal.aborted && !res.destroyed) sendJson(res, 200, result);
   });
 }
