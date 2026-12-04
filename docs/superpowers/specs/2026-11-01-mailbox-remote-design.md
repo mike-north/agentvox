@@ -152,20 +152,22 @@ browser, S3, OpenAI.
    outer layer and see which phone and attempt it answers; only the phone that sent the offer can
    read the SDP and the call's channel. The link is therefore a credential for joining only: once
    a phone has joined, no other holder of the link has a URL to the call-time objects or a key that
-   opens or forges them. If a laptop page holds a call when the
-   offer arrives, the bridge opens the phone's GPT-Live session first. Once the phone sideband
-   connects, the bridge closes the laptop session. If the phone still holds its sideband when
-   the close finishes, the bridge gives it call ownership, tells the laptop page "Call moved to
-   your phone", and answers the phone. Both sessions are billed during that overlap. The phone's
-   session is briefed with the retained conversation like any new session. If the replacement
-   fails before the laptop close starts, the laptop call stays live. If the phone drops during
-   that close, the move is not announced. If the answer cannot be delivered after the laptop
-   closes, the phone call can also end. Even with no laptop call, a phone must connect its
-   sideband before the bridge accepts it. A failed voice setup answers with
-   `outcome: { refused: "start-failed" }`. The accepted offer has one 30-second budget for
-   preparation, queueing, voice creation and sideband readiness. The budget stops at commit,
-   leaving time within the phone's 60-second wait to deliver the answer. The phone explains a
-   failed start and asks for a fresh link if the mailbox write completes in time. If another
+   opens or forges them. If a laptop page holds a call when the offer arrives, the bridge opens
+   the phone's GPT-Live session first. Once the phone sideband connects, the bridge publishes the
+   sealed SDP while the laptop still owns the call. The bridge starts closing the laptop session
+   when the provider reports that the phone's media session has started. If the phone still
+   holds its sideband when the close finishes, the bridge gives it call ownership and the laptop
+   page leaves “Call moved to your phone” visible. Both sessions are billed during setup overlap
+   and both devices can briefly have media connected. The phone's session is briefed with the
+   retained conversation like any new session. A failed write, failed SDP application or expired
+   setup before commit preserves the laptop call. A phone drop during the final laptop close can
+   end both calls, and the laptop sees an ordinary ending. Spoken hang-up cancels existing phone
+   reservations and refuses new ones during playout. The laptop's Hang up button asks the bridge
+   to cancel setup before ending the call. An idle phone must connect its sideband before the
+   bridge accepts it. The accepted offer has one 30-second budget for preparation, queueing,
+   voice creation, sideband readiness and, for a handover, answer delivery and phone media
+   readiness. The budget stops at commit. A phone that can still read a failed-start refusal
+   sees an explanation and asks for a fresh link. If another
    phone holds the call, the laptop answers with `outcome: { refused: "busy" }` and the phone
    says another phone has this call. A phone that
    reads an answer addressed to another `clientId` knows another holder of the link took it, and

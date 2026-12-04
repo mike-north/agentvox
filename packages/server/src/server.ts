@@ -522,13 +522,14 @@ export class AgentVoxServer {
             // Read at mint time, so a page rebuilt while the bridge runs is picked up.
             pageHtml: () => readFile(join(opts.publicDir, "remote.html")),
             reserveCall: (call, mailboxId) => {
+              if (this.#delegation.hangUpScheduled) return null;
               const reserved = this.#reserveVoiceSession(
                 { ...call, clientId: MAILBOX_OWNER_PREFIX + call.clientId },
                 mailboxId,
                 AbortSignal.timeout(PHONE_SETUP_TIMEOUT_MS),
               );
               return {
-                answerOffer: async (commit) => (await reserved.start(commit)).sdpAnswer,
+                answerOffer: async (commit, publishStagedAnswer) => (await reserved.start(commit, publishStagedAnswer)).sdpAnswer,
                 cancellation: reserved.cancellation,
                 release: reserved.release,
               };
@@ -1157,7 +1158,7 @@ export class AgentVoxServer {
   }
 
   /**
-   * Closes the laptop session after the phone sideband opens. The move is reported when the
+   * Closes the laptop session after the phone media starts. The move is reported when the
    * phone takes ownership, since its sideband can still drop while the laptop is closing.
    */
   async #moveCallToPhone(): Promise<void> {
@@ -1234,7 +1235,7 @@ export class AgentVoxServer {
    * A successful start transfers ownership to the live call; later release is a no-op.
    */
   #reserveVoiceSession(call: VoiceCallRequest, mailboxId?: string, deadline?: AbortSignal): {
-    readonly start: (commit?: (moving: boolean) => void) => Promise<{ sdpAnswer: string; sessionId: string }>;
+    readonly start: (commit?: (moving: boolean) => void, publishStagedAnswer?: (sdp: string) => Promise<void>) => Promise<{ sdpAnswer: string; sessionId: string }>;
     readonly cancellation: AbortSignal;
     readonly release: () => void;
   } {
@@ -1260,9 +1261,10 @@ export class AgentVoxServer {
     // Release wakes a cancelled setup so failed preparation cannot hold every later call.
     let opened = false;
     let commit: ((moving: boolean) => void) | undefined;
+    let publishStagedAnswer: ((sdp: string) => Promise<void>) | undefined;
     const started = this.#callSetups.then(async () => {
       await prepared;
-      const result = await this.#startVoiceSession(call, setup, mailboxId, commit);
+      const result = await this.#startVoiceSession(call, setup, mailboxId, commit, publishStagedAnswer);
       opened = true;
       return result;
     });
@@ -1284,10 +1286,11 @@ export class AgentVoxServer {
     if (deadline?.aborted === true) expire();
     let requested = false;
     return {
-      start: async (commitInvitation) => {
+      start: async (commitInvitation, publish) => {
         if (wasCancelled(setup)) throw new CallSetupCancelledError();
         if (!requested) {
           requested = true;
+          publishStagedAnswer = publish;
           commit = (moving) => {
             // Closing the laptop commits the move. Only explicit cancellation may interrupt it.
             deadline?.removeEventListener("abort", expire);
@@ -1326,9 +1329,9 @@ export class AgentVoxServer {
   }
 
   /** One call set-up; never runs concurrently with another (see {@link createVoiceSession}). */
-  async #startVoiceSession(call: VoiceCallRequest, setup: CallSetup, mailboxId: string | undefined, commit: ((moving: boolean) => void) | undefined): Promise<{ sdpAnswer: string; sessionId: string }> {
+  async #startVoiceSession(call: VoiceCallRequest, setup: CallSetup, mailboxId: string | undefined, commit: ((moving: boolean) => void) | undefined, publishStagedAnswer: ((sdp: string) => Promise<void>) | undefined): Promise<{ sdpAnswer: string; sessionId: string }> {
     try {
-      return await this.#openVoiceSession(call, setup, mailboxId !== undefined, commit);
+      return await this.#openVoiceSession(call, setup, mailboxId !== undefined, commit, publishStagedAnswer);
     } catch (err) {
       const provider = err instanceof OpenAiCreateError ? err : undefined;
       const status = provider?.status ?? null;
@@ -1374,7 +1377,7 @@ export class AgentVoxServer {
     this.#publishState();
   }
 
-  async #openVoiceSession(call: VoiceCallRequest, setup: CallSetup, isPhone: boolean, commit: ((moving: boolean) => void) | undefined): Promise<{ sdpAnswer: string; sessionId: string }> {
+  async #openVoiceSession(call: VoiceCallRequest, setup: CallSetup, isPhone: boolean, commit: ((moving: boolean) => void) | undefined, publishStagedAnswer: ((sdp: string) => Promise<void>) | undefined): Promise<{ sdpAnswer: string; sessionId: string }> {
     const { sdpOffer, clientId, userName } = call;
     if (setup.cancelled) throw new CallSetupCancelledError();
     // A start that replaces a live call keeps the settings that call holds.
@@ -1415,16 +1418,16 @@ export class AgentVoxServer {
       instructions,
       sdpOffer,
     }, this.#opts.liveSessionDeps, isPhone ? setup.voiceSignal : undefined);
-    // The replacement can report readiness while the laptop is still closing.
-    const handover = { ready: false };
-    const rememberReady = (): void => { handover.ready = true; };
     let movedToPhone = false;
     if (isPhone && !wasCancelled(setup)) {
-      live.on("started", rememberReady);
       try {
         await live.waitForSideband(setup.voiceSignal);
+        if (movingToPhone && this.#live !== null) {
+          if (publishStagedAnswer === undefined) throw new Error("The phone has no answer channel.");
+          await publishStagedAnswer(live.sdpAnswer);
+          await live.waitForMedia(setup.voiceSignal);
+        }
         setup.voiceSignal.throwIfAborted();
-        // Offers that arrive during playout must respect the same hang-up as already pending ones.
         if (this.#delegation.hangUpScheduled) throw new CallSetupCancelledError();
         if (!live.sidebandOpen) throw new Error("The phone voice session closed before it was ready.");
         const laptop = movingToPhone ? this.#live : null;
@@ -1438,8 +1441,6 @@ export class AgentVoxServer {
       } catch (err) {
         await live.close();
         throw err;
-      } finally {
-        live.off("started", rememberReady);
       }
     }
     if (wasCancelled(setup)) {
@@ -1455,6 +1456,10 @@ export class AgentVoxServer {
       throw new CallSetupCancelledError();
     }
     if (isPhone && !live.sidebandOpen) {
+      if (movedToPhone) {
+        this.#broadcast({ kind: "call.ended", by: "phone-link-failed" });
+        this.#emit({ level: "info", src: "bridge", kind: "call.ended", msg: "phone disconnected during handover", data: { by: "phone-link-failed" } });
+      }
       await live.close();
       throw new Error("The phone voice session closed before handover finished.");
     }
@@ -1600,7 +1605,7 @@ export class AgentVoxServer {
       data: { createMs, user, boundTo: bound?.label ?? null },
     });
     this.#emit({ level: "debug", src: "bridge", kind: "call.summary-coverage", msg: "call summary facts recorded", data: {} });
-    if (handover.ready) onReady();
+    if (live.mediaStarted) onReady();
     this.#forgetSetup(setup);
     this.#publishStatus();
     return { sdpAnswer: live.sdpAnswer, sessionId: live.sessionId };

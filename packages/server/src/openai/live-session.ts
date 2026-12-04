@@ -271,6 +271,7 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
   #closePromise: Promise<void> | null = null;
   #resolveClose: (() => void) | null = null;
   #finished = false;
+  #mediaStarted = false;
   /** Transport errors emitted synchronously by SDK send must count as refused handoffs. */
   #transportErrors = 0;
 
@@ -304,23 +305,34 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
     return this.#canSendAppend();
   }
 
-  /**
-   * Waits for the control socket. The media session can emit session.started only after the
-   * phone applies the SDP answer, so that event cannot gate the handover.
-   */
+  /** The provider confirmed the WebRTC session started. */
+  get mediaStarted(): boolean {
+    return this.#mediaStarted;
+  }
+
+  /** Waits for the control socket so the bridge can close an unsuccessful setup. */
   async waitForSideband(signal: AbortSignal): Promise<void> {
+    await this.#waitUntil("sidebandOpen", signal);
+  }
+
+  /** Waits for provider confirmation that the phone established media with its SDP answer. */
+  async waitForMedia(signal: AbortSignal): Promise<void> {
+    await this.#waitUntil("started", signal);
+  }
+
+  async #waitUntil(event: "sidebandOpen" | "started", signal: AbortSignal): Promise<void> {
     signal.throwIfAborted();
-    if (this.sidebandOpen) return;
+    if (event === "sidebandOpen" ? this.sidebandOpen : this.mediaStarted && !this.finished) return;
     const closed = new Error("The phone voice session closed before it was ready.");
     if (this.finished) throw closed;
     return new Promise<void>((resolve, reject) => {
       const cleanup = (): void => {
-        this.off("sidebandOpen", open);
+        this.off(event, ready);
         this.off("closed", disconnect);
         this.off("disconnected", disconnect);
         signal.removeEventListener("abort", abort);
       };
-      const open = (): void => {
+      const ready = (): void => {
         cleanup();
         resolve();
       };
@@ -330,9 +342,9 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
       };
       const abort = (): void => {
         cleanup();
-        reject(new Error("Waiting for the phone sideband was cancelled.", { cause: signal.reason }));
+        reject(new Error("Waiting for the phone voice session was cancelled.", { cause: signal.reason }));
       };
-      this.on("sidebandOpen", open);
+      this.on(event, ready);
       this.on("closed", disconnect);
       this.on("disconnected", disconnect);
       signal.addEventListener("abort", abort, { once: true });
@@ -460,6 +472,7 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
   #handle(event: ConnectServerEvent): void {
     switch (event.type) {
       case "session.started":
+        this.#mediaStarted = true;
         this.emit("started", event);
         break;
       case "session.delegation.created":

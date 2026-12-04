@@ -23,7 +23,7 @@ vi.mock(import("../../src/mailbox/mailbox.js"), async (importOriginal) => {
       constructor(options: MailboxServiceOptions) {
         super({ ...options, reserveCall: (call, mailboxId) => {
           const reservation = options.reserveCall(call, mailboxId);
-          observed.reservations.push(reservation);
+          if (reservation !== null) observed.reservations.push(reservation);
           return reservation;
         } });
         observed.options.push(options);
@@ -87,7 +87,8 @@ it("bug: release after a successful start is a no-op on the reservation and live
   const options = observed.options.at(-1);
   if (options === undefined) throw new Error("mailbox collaborator unavailable");
   const reservation = options.reserveCall({ sdpOffer: "v=0 synthetic", clientId: "reservation-phone", userName: null }, "reservation-mailbox");
-  expect(await reservation.answerOffer()).toBe(FAKE_SDP_ANSWER);
+  if (reservation === null) throw new Error("phone was refused");
+  expect(await reservation.answerOffer(() => undefined, () => Promise.resolve())).toBe(FAKE_SDP_ANSWER);
   expect(reservation.cancellation.aborted).toBe(false);
   reservation.release();
   reservation.release();

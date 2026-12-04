@@ -34,6 +34,7 @@ let fake: FakeStore;
 let server: AgentVoxServer;
 let baseUrl: string;
 let dropCall: (reason: string) => void;
+let voiceEvent: (event: unknown) => void;
 let events: EmitInput<EventKind>[];
 let connection: MailboxConnection | null;
 
@@ -50,6 +51,7 @@ beforeEach(async () => {
   });
   server = started.server;
   dropCall = started.dropCall;
+  voiceEvent = started.voiceEvent;
   baseUrl = `http://127.0.0.1:${String(started.port)}`;
 });
 
@@ -85,7 +87,11 @@ interface Followed {
 async function phoneOnCall(legacyOffer = false): Promise<{ phone: FakePhone; link: string; followed: Followed; conn: MailboxConnection }> {
   const link = await mint();
   const phone = await openOnPhone(fake, link, legacyOffer);
+  const takingOver = server.stateStore.state.call.media === "laptop";
   expect(await phone.exchange(PHONE_SDP, "phone-client-1")).toBe(FAKE_SDP_ANSWER);
+  if (takingOver) {
+    voiceEvent({ type: "session.started", event_id: "phone-media-started", session: { id: "live_2" } });
+  }
   const followed: Followed = { states: [], links: [] };
   const conn = phone.connect({
     onState: (state, rev) => followed.states.push({ state, rev }),

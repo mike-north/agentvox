@@ -148,7 +148,7 @@ function harness(overrides: { fake?: FakeStore; store?: MailboxStore } = {}): Ha
       answerOffer: async (commit) => {
         const result = await answerOffer(request);
         const moving = call.live === "laptop";
-        commit?.(moving);
+        commit(moving);
         if (moving) await handOver();
         opened = true;
         return result;
@@ -1782,6 +1782,7 @@ describe("accepted offer preparation lifetime", () => {
     const result = h.reserveCall.mock.results[0];
     if (result?.type !== "return") throw new Error("no accepted offer reservation");
     const reserved = result.value;
+    if (reserved === null) throw new Error("phone was refused");
     expect(reserved.cancellation.aborted).toBe(false);
     await vi.advanceTimersByTimeAsync(MAILBOX_URL_TTL_MS + OFFER_POLL_MS);
     expect(reserved.cancellation.aborted).toBe(true);

@@ -125,12 +125,18 @@ export class PageSession {
   #bridgeDropped = false;
   /** A phone media observation that must not outrank a final authenticated bridge ending. */
   #pendingMediaDrop: CallDropReason | null = null;
+  #awaitingLocalEnding = false;
   /** The placements this page has started a call for, by id. */
   readonly #placementsTaken = new Set<string>();
 
   constructor(opts: { now: () => number; handoverMs?: number }) {
     this.#now = opts.now;
     this.#handoverMs = opts.handoverMs ?? HANDOVER_MS;
+  }
+
+  /** Whether released laptop media still awaits the bridge's final disposition. */
+  get awaitingLocalEnding(): boolean {
+    return this.#awaitingLocalEnding;
   }
 
   /** Records `input` and returns what the page must do about it, in order. */
@@ -143,6 +149,10 @@ export class PageSession {
       case "no-state-yet":
         return this.#noStateYet();
       case "local-call":
+        if (input.phase === "idle" && this.#ownedLocalCall !== null && this.#localCall === "live") {
+          this.#awaitingLocalEnding = this.#provisionalLocalLoss === null;
+          this.#provisionalLocalLoss = this.#ownedLocalCall;
+        }
         this.#localCall = input.phase;
         if (input.phase === "connecting" || input.phase === "idle") this.#callAcknowledged = false;
         if (input.phase === "live") this.#callAcknowledged = true;
@@ -150,6 +160,7 @@ export class PageSession {
         if (input.phase === "connecting") {
           this.#pendingMediaDrop = null;
           this.#provisionalLocalLoss = null;
+          this.#awaitingLocalEnding = false;
         }
         if (input.phase === "idle" && this.#pendingMediaDrop !== null) {
           const fallback = this.#pendingMediaDrop;
@@ -170,6 +181,7 @@ export class PageSession {
           : [{ kind: "release-call", dropped }];
       }
       case "confirmed-ending":
+        this.#awaitingLocalEnding = false;
         this.#ownedLocalCall = null;
         this.#provisionalLocalLoss = null;
         return [];
@@ -201,7 +213,7 @@ export class PageSession {
     }
     this.#run = run;
     this.#rev = rev;
-    if (restarted && this.#localCall !== "idle") return [{ kind: "end-local-call", why: "bridge-restarted" }];
+    if (restarted && (this.#localCall !== "idle" || this.#awaitingLocalEnding)) return [{ kind: "end-local-call", why: "bridge-restarted" }];
 
     const clearDrop: PageSessionEffect[] = !restarted && this.#bridgeDropped && state.call.dropped === undefined
       ? [{ kind: "clear-call-drop" }] : [];
@@ -215,21 +227,31 @@ export class PageSession {
     if (provisional !== null && provisional.run === run && rev > provisional.rev) {
       if (state.call.dropped !== undefined) {
         this.#provisionalLocalLoss = null;
+        this.#awaitingLocalEnding = false;
         return [...clearDrop, { kind: "release-call", dropped: state.call.dropped }];
       }
-      if (state.call.media === "phone" && state.call.phase !== "idle") {
+      if (state.call.media === "phone" && state.call.phase === "live") {
         this.#provisionalLocalLoss = null;
         return [...clearDrop, { kind: "end-local-call", why: "moved-to-phone" }];
       }
-      if ((state.call.phase === "idle" && state.call.placement === null) || state.call.phase === "ending") {
+      if (state.call.phase === "idle" && state.call.placement === null) {
         this.#provisionalLocalLoss = null;
         return [...clearDrop, { kind: "close-tab", message: "You can close this tab." }];
       }
     }
     if (this.#localCall !== "idle" && this.#callAcknowledged) {
-      if (state.call.dropped !== undefined) return [...clearDrop, { kind: "release-call", dropped: state.call.dropped }];
-      if (state.call.phase === "ending") return [...clearDrop, { kind: "end-call" }];
-      if (state.call.phase === "idle" && state.call.placement === null) return [...clearDrop, { kind: "release-call", dropped: null }];
+      if (state.call.dropped !== undefined) {
+        this.#ownedLocalCall = null;
+        return [...clearDrop, { kind: "release-call", dropped: state.call.dropped }];
+      }
+      if (state.call.phase === "ending") {
+        if (!this.#remote && this.#ownedLocalCall !== null) return [...clearDrop, { kind: "release-call", dropped: null }];
+        return [...clearDrop, { kind: "end-call" }];
+      }
+      if (state.call.phase === "idle" && state.call.placement === null) {
+        this.#ownedLocalCall = null;
+        return [...clearDrop, { kind: "release-call", dropped: null }];
+      }
     }
     return [...clearDrop, ...(this.#remote ? [] : this.#localState(state))];
   }

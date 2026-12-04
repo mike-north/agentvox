@@ -180,14 +180,15 @@ it("bug: ending the session during a committed hand-over strands the laptop and 
   const exchange = phone.exchange("v=0 current", "new-phone");
   void exchange.catch(() => undefined);
   try {
+    expect(await exchange).toBe(FAKE_SDP_ANSWER);
+    h.voiceEvent({ event_id: "ev_phone_ready", type: "session.started", session: { id: "live_2" } });
     await moving.promise;
     expect((await h.end()).status).toBe(200);
     expect((await h.listen()).status).toBe(409);
   } finally {
     release();
   }
-  expect(await exchange).toBe(FAKE_SDP_ANSWER);
-  expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "phone" });
+  await vi.waitFor(() => { expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "phone" }); });
   expect(h.server.stateStore.state.session?.id).toBe(SHELL);
 });
 
@@ -392,6 +393,8 @@ it("keeps shell replies on the laptop while the phone sideband is connecting", a
   expect(h.voiceSends(0)).toContainEqual(append);
   h.openSideband();
   expect(await exchange).toBe(FAKE_SDP_ANSWER);
+  h.voiceEvent({ event_id: "ev_phone_ready", type: "session.started", session: { id: "live_2" } });
+  await vi.waitFor(() => { expect(h.server.stateStore.state.call.media).toBe("phone"); });
   expect(h.voiceSends(1)).not.toContainEqual(append);
 });
 
@@ -416,6 +419,8 @@ it("bug: the setup deadline can drop a committed phone and its inherited shell r
   try {
     await vi.waitFor(() => { expect(h.sidebandCount()).toBe(2); });
     h.openSideband();
+    expect(await exchange).toBe(FAKE_SDP_ANSWER);
+    h.voiceEvent({ event_id: "ev_phone_ready", type: "session.started", session: { id: "live_2" } });
     await moving.promise;
     expect(timeout).toHaveBeenCalledExactlyOnceWith(30_000);
     deadline.abort();
@@ -424,7 +429,7 @@ it("bug: the setup deadline can drop a committed phone and its inherited shell r
     timeout.mockRestore();
     release();
   }
-  expect(await exchange).toBe(FAKE_SDP_ANSWER);
+  await vi.waitFor(() => { expect(h.server.stateStore.state.call.media).toBe("phone"); });
   expect((await h.post("/api/tools/say", reply)).body).toMatchObject({ outcome: "sent" });
   expect(h.voiceSends()).toContainEqual(expect.objectContaining({ type: "session.commentary.append", content: reply.text }));
 });
@@ -916,13 +921,14 @@ it("bug: ending a shell session during a committed handover loses the caller's q
   const exchange = phone.exchange("v=0 handover", "continuing-phone");
   void exchange.catch(() => undefined);
   try {
+    expect(await exchange).toBe(FAKE_SDP_ANSWER);
+    h.voiceEvent({ event_id: "ev_phone_ready", type: "session.started", session: { id: "live_2" } });
     await moving.promise;
     expect((await h.end()).status).toBe(200);
   } finally {
     release();
   }
-  expect(await exchange).toBe(FAKE_SDP_ANSWER);
-  h.voiceEvent({ event_id: "ev_phone_ready", type: "session.started", session: { id: "live_2" } });
+  await vi.waitFor(() => { expect(h.server.stateStore.state.call.media).toBe("phone"); });
   expect(h.voiceSends()).toContainEqual(expect.objectContaining({
     content: expect.stringContaining("The request about “Check the release” was dropped from the queue.") as unknown,
   }));
