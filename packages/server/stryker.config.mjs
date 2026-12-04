@@ -25,8 +25,7 @@ export default {
   tsconfigFile: "../../tsconfig.base.json",
   disableTypeChecks: false,
   ignorePatterns: [
-    "dist",
-    "e2e",
+    // The call loop's own tests; its harness and scenarios stay, because unit tests import them.
     "test/e2e",
     // This suite launches the Claude plugin engine using fixtures outside the package.
     "test/http/say-notices.test.ts",
