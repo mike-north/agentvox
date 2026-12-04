@@ -14,7 +14,7 @@ import { createServer, type Server as NetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ConnectClientEvent, ConnectServerEvent } from "openai/resources/live/sideband/sideband";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONFIG } from "../src/config.js";
 import { UNHEARD_TRIGGER_GRACE_MS } from "../src/core/delegation-router.js";
 import type { SidebandEvents, SidebandLike } from "../src/openai/live-session.js";
@@ -57,6 +57,9 @@ let baseUrl: string;
 let sideband: ScriptedSideband;
 
 beforeEach(async () => {
+  const wallClock = Date.now;
+  let sdpElapsedMs = 0;
+  vi.spyOn(Date, "now").mockImplementation(() => wallClock() + sdpElapsedMs);
   dir = await mkdtemp(join(tmpdir(), "agentvox-consent-"));
   const socketPath = join(dir, "4242.sock");
   inbox = createServer((socket) => {
@@ -73,8 +76,10 @@ beforeEach(async () => {
     home: privateHome(),
     presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) } },
     liveSessionDeps: {
-      createSession: () =>
-        Promise.resolve({ session: { id: "live_1" }, transport: { type: "webrtc", sdp: "v=0 answer" } }),
+      createSession: () => {
+        sdpElapsedMs += 2_000;
+        return Promise.resolve({ session: { id: "live_1" }, transport: { type: "webrtc", sdp: "v=0 answer" } });
+      },
       connect: () => sideband,
     },
   });
@@ -88,6 +93,7 @@ afterEach(async () => {
   await server.close();
   await new Promise<void>((done) => inbox.close(() => { done(); }));
   await rm(dir, { recursive: true, force: true });
+  vi.restoreAllMocks();
 });
 
 /** The decision answer Claude Code reads from a PermissionRequest hook's body. */
@@ -142,7 +148,7 @@ function modelAsksToRunTests(): void {
 }
 
 describe("a spoken approval counts only after the user answered", () => {
-  it("returns the hook to the terminal when the voice model approves with no user speech since the question", async () => {
+  it("leaves the hook held when the voice model approves with no user speech since the question", async () => {
     const held = requestPermission("rm -rf ~/work");
     const phrase = await approvalPhraseSent();
     // Something steered the model into the phrase; the user said nothing after the question.
@@ -153,26 +159,29 @@ describe("a spoken approval counts only after the user answered", () => {
       start_ms: 5000,
       end_ms: 5600,
     });
-    expect(await answerWithin(held, UNHEARD_TRIGGER_GRACE_MS + 300)).toEqual({});
+    expect(await answerWithin(held, UNHEARD_TRIGGER_GRACE_MS + 300)).toBe("still held");
   });
 
-  it("still allows when the user answered after the question", async () => {
+  it("allows a quick answer to a paraphrased question after a two-second SDP exchange", async () => {
     const held = requestPermission("pnpm test");
     const phrase = await approvalPhraseSent();
-    modelAsksToRunTests();
+    sideband.emit({
+      type: "session.output_transcript.delta", event_id: "question", delta: "Is it okay if I run the test suite? ",
+      start_ms: 100, end_ms: 1_400,
+    });
     sideband.emit({
       type: "session.input_transcript.delta",
       event_id: "i1",
       delta: "Yes, go ahead.",
-      start_ms: 4000,
-      end_ms: 4600,
+      start_ms: 1_500,
+      end_ms: 1_900,
     });
     sideband.emit({
       type: "session.output_transcript.delta",
       event_id: "o1",
       delta: `${phrase}. `,
-      start_ms: 5000,
-      end_ms: 5600,
+      start_ms: 2_000,
+      end_ms: 2_600,
     });
     const answer = await answerWithin(held, 1000);
     expect(answer).not.toBe("still held");

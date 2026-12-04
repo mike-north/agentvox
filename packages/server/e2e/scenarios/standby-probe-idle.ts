@@ -60,9 +60,13 @@ const scenario: Scenario = {
       return;
     }
 
+    const beforeClip = await ctx.chrome.outboundMicrophoneStats();
     const { startedAt: followupAt } = await ctx.chrome.startMicrophoneClip(followup);
     const end = followupAt + FOLLOWUP_OBSERVATION_MS;
     await until(ctx, end);
+    const afterClip = await ctx.chrome.outboundMicrophoneStats();
+    const followupSent = beforeClip !== null && afterClip !== null && beforeClip.trackId === afterClip.trackId
+      && afterClip.packets > beforeClip.packets && afterClip.energy > beforeClip.energy;
     noteStartup(ctx, probe, speechAt, end);
     const transcripts = probe.received.flatMap(({ at, event }, index) =>
       (event.type === "session.input_transcript.delta" || event.type === "session.output_transcript.delta") && event.delta.trim() !== ""
@@ -94,8 +98,8 @@ const scenario: Scenario = {
     const completed = !ctx.capReached() && observedThrough(ctx, end);
     if (delegated || appended || lateInput || lateOutput || !completed) {
       ctx.noVerdict("the idle observation completed without other activity", "confounded", `delegation observed: ${String(delegated)}; bridge append observed: ${String(appended)}; late input during silence: ${String(lateInput)}; output within one idle timeout of follow-up: ${String(lateOutput)}; call outlasted window: ${String(completed)}`);
-    } else if (!greetingHeard || !greetingAnswered || !followupHeard) {
-      ctx.noVerdict("the greeting and follow-up exercised the voice model", "not exercised", `greeting transcribed: ${String(greetingHeard)}; greeting answered: ${String(greetingAnswered)}; follow-up transcribed: ${String(followupHeard)}`);
+    } else if (!greetingHeard || !greetingAnswered || (!followupHeard && !followupSent)) {
+      ctx.noVerdict("the greeting and follow-up exercised the voice model", "not exercised", `greeting transcribed: ${String(greetingHeard)}; greeting answered: ${String(greetingAnswered)}; follow-up transcribed: ${String(followupHeard)}; outbound clip evidence: ${String(followupSent)}`);
     } else {
       ctx.check("measured standby after small talk without delegation", true, "observed 25 s of silence and 8 s from the follow-up clip");
       const firstResumeAfterPause = pause === undefined ? undefined : probe.received.slice(pauseIndex + 1)

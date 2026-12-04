@@ -3668,10 +3668,10 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
       const h = harness({ correlateAppends: true });
       h.router.acceptSay(REPLY);
       const original = h.timers.find((timer) => timer.ms === REPLY_WINDOW_MS);
-      if (acceptedFirst) h.router.onVoiceAppendSettled("vc_1", true);
+      if (acceptedFirst) h.router.onVoiceAppendSettled("vc_1");
       h.router.onVoiceStandby(true);
       expect(original?.cancelled).toBe(true);
-      if (!acceptedFirst) h.router.onVoiceAppendSettled("vc_1", true);
+      if (!acceptedFirst) h.router.onVoiceAppendSettled("vc_1");
       h.nowMs += 2 * REPLY_WINDOW_MS;
       expect(h.timers.filter((timer) => timer.ms === REPLY_WINDOW_MS && !timer.cancelled)).toEqual([]);
       expect(h.voice).toHaveLength(1);
@@ -3680,32 +3680,88 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
     });
 
     it.each([
-      { inputFirst: true, epochUncertainty: 0 },
-      { inputFirst: false, epochUncertainty: 0 },
-      { inputFirst: false, epochUncertainty: 500 },
-    ])("cannot use a late wake transcript for a new permission ($inputFirst, $epochUncertainty ms skew)", ({ inputFirst, epochUncertainty }) => {
+      { continuationFirst: false, permissionAfterFragments: false },
+      { continuationFirst: true, permissionAfterFragments: false },
+      { continuationFirst: true, permissionAfterFragments: true },
+    ])("keeps wake fragments out of a new verdict ($continuationFirst continuation first, $permissionAfterFragments permission after fragments)", ({ continuationFirst, permissionAfterFragments }) => {
       const h = harness();
-      h.router.onVoiceStarted(h.nowMs, null, "", h.nowMs - epochUncertainty);
       const decisions: PermissionDecision[] = [];
       h.router.onVoiceStandby(true);
       h.nowMs += 3_000;
       h.router.onVoiceStandby(false);
-      h.nowMs += 200;
+      const sinceResumeMs = permissionAfterFragments ? 700 : 200;
+      h.nowMs += sinceResumeMs;
+      const onset = inputDelta("yes", 2_900, 3_300);
+      const continuation = inputDelta(" hello", 3_400, 3_600);
+      const fragments = continuationFirst ? [continuation, onset] : [onset, continuation];
+      if (permissionAfterFragments) for (const fragment of fragments) h.router.onInputTranscript(fragment);
       h.router.onAgentEvent(permissionEvent("p-after-wake", decisions));
-      const wake = inputDelta("yes", 2_900 + epochUncertainty, 3_300 + epochUncertainty);
-      const transcribeWake = (): void => {
-        h.router.onInputTranscript(wake);
-        h.router.onInputTranscript(inputDelta(" hello", 3_400 + epochUncertainty, 3_600 + epochUncertainty));
-      };
-      if (inputFirst) transcribeWake();
-      h.router.onOutputTranscript(outputDelta("May I run the tests? ", 3_500 + epochUncertainty, 4_000 + epochUncertainty));
-      h.router.onOutputTranscript(outputDelta("Approving maple. ", 4_100 + epochUncertainty, 4_500 + epochUncertainty));
-      if (!inputFirst) transcribeWake();
-      for (const timer of h.timers.filter((t) => t.ms === UNHEARD_TRIGGER_GRACE_MS && !t.cancelled)) timer.fn();
+      if (!permissionAfterFragments) for (const fragment of fragments) h.router.onInputTranscript(fragment);
+      h.router.onOutputTranscript(outputDelta("May I run the tests? ", 3_500, 4_000));
+      h.router.onOutputTranscript(outputDelta("Approving maple. ", 4_100, 4_500));
+      expect(h.voice).toEqual([]);
+      expect(decisions).toEqual([]);
+      const remainingMs = 10_000 - sinceResumeMs;
+      const cap = h.timers.find((timer) => timer.ms === remainingMs && !timer.cancelled);
+      expect(cap).toBeDefined();
+      h.nowMs += remainingMs;
+      cap?.fn();
       expect(decisions).toEqual([{ behavior: "passthrough" }]);
       expect(kinds(h, "permission.released")).toMatchObject([
-        { ids: { permission: "p-after-wake" }, data: { why: "no user speech beginning after the question was established" } },
+        { ids: { permission: "p-after-wake" }, data: { why: "GPT-Live did not confirm the end of the wake utterance" } },
       ]);
+      h.router.onAgentEvent(permissionEvent("p-late-wake", decisions));
+      expect(decisions).toEqual([{ behavior: "passthrough" }, { behavior: "passthrough" }]);
+      expect(h.voice).toEqual([]);
+    });
+
+    it("bounds the wait when no wake transcript arrives", () => {
+      const h = harness();
+      const decisions: PermissionDecision[] = [];
+      h.router.onVoiceStandby(true);
+      h.router.onVoiceStandby(false);
+      h.router.onAgentEvent(permissionEvent("p-no-wake-transcript", decisions));
+      expect(decisions).toEqual([]);
+      expect(h.voice).toEqual([]);
+      const cap = h.timers.find((timer) => timer.ms === 10_000 && !timer.cancelled);
+      expect(cap).toBeDefined();
+      h.nowMs += 10_000;
+      cap?.fn();
+      expect(decisions).toEqual([{ behavior: "passthrough" }]);
+      expect(h.voice).toEqual([]);
+    });
+
+    it("holds an acknowledged reply across pause despite the previous sentence's tail", () => {
+      const h = harness({ correlateAppends: true });
+      h.router.onOutputTranscript(outputDelta("The earlier sentence", 100, 300));
+      h.router.acceptSay(REPLY);
+      h.router.onVoiceAppendSettled("vc_1");
+      h.router.onOutputTranscript(outputDelta(" mentioned the parser. ", 300, 500));
+      const heardWindow = h.timers.findLast((timer) => timer.ms === REPLY_WINDOW_MS);
+      h.nowMs += 1_999;
+      h.router.onVoiceStandby(true);
+      expect(heardWindow?.cancelled).toBe(true);
+      expect(kinds(h, "voice.append-crossed-pause")).toMatchObject([
+        { level: "debug", data: { clientEventId: "vc_1", purpose: "say" } },
+      ]);
+      h.router.onVoiceStandby(false);
+      expect(h.timers.filter((timer) => timer.ms === REPLY_WINDOW_MS && !timer.cancelled)).toHaveLength(1);
+    });
+
+    it.each([true, false])("settles a rejected reply during standby (sent before pause: %s)", (beforePause) => {
+      const h = harness({ correlateAppends: true });
+      if (beforePause) h.router.acceptSay(REPLY);
+      h.router.onVoiceStandby(true);
+      if (!beforePause) h.router.acceptSay(REPLY);
+      h.router.onVoiceAppendSettled("unrelated", { code: "invalid_event" });
+      expect(kinds(h, "request.reply-unheard")).toEqual([]);
+      h.router.onVoiceAppendSettled("vc_1", { code: "invalid_event" });
+      expect(kinds(h, "request.reply-unheard")).toMatchObject([
+        { data: { why: "append-rejected", reoffered: false, rejectionCode: "invalid_event" } },
+      ]);
+      h.router.onVoiceStandby(false);
+      expect(h.timers.filter((timer) => timer.ms === REPLY_WINDOW_MS && !timer.cancelled)).toEqual([]);
+      expect(h.voice).toHaveLength(1);
     });
 
     it("keeps the original heard window when an older append loses its acknowledgement", () => {
@@ -3767,10 +3823,11 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
     it("keeps the active reply's original timer when a call enters standby", () => {
       const h = harness({ correlateAppends: true });
       h.router.acceptSay(REPLY);
-      h.router.onVoiceAppendSettled("vc_1", true);
+      h.router.onVoiceAppendSettled("vc_1");
       h.router.onOutputTranscript(outputDelta("The parser", 1_000, 1_400));
       const armed = h.timers.filter((t) => t.ms === REPLY_WINDOW_MS && !t.cancelled);
       expect(armed).toHaveLength(1);
+      h.nowMs += 2_001;
       h.router.onVoiceStandby(true);
       h.router.onInputTranscript(inputDelta("Are you there?", 1500, 1900));
       expect(armed[0]?.cancelled).toBe(false);
@@ -5713,41 +5770,45 @@ describe("spoken consent the bridge enforces itself", () => {
   }
 
   describe("a verdict needs the user's speech after the question", () => {
-    it("returns the permission to the terminal when the model approves with no user speech since the question", () => {
+    it("leaves the permission pending when the model approves with no user speech since the question", () => {
       const h = harness();
       h.router.onVoiceStarted(h.nowMs, null);
       // The user spoke before the question, which does not answer it.
       h.router.onInputTranscript(inputDelta("run the tests please", 100, 900));
       const decisions: PermissionDecision[] = [];
       h.router.onAgentEvent(permissionEvent("abcde", decisions));
-      modelAsksPermission(h);
       h.router.onOutputTranscript(outputDelta(`${approvalPhrase("maple")}. `, 5000, 5600));
       for (const t of graceTimers(h)) t.fn();
-      expect(decisions).toEqual([{ behavior: "passthrough" }]);
-      expect(h.router.pendingPermission()).toBeNull();
+      expect(decisions).toEqual([]);
+      expect(h.router.pendingPermission()?.requestId).toBe("abcde");
       expect(h.events.map((e) => e.kind)).toContain("voice.trigger-ignored");
     });
 
-    it("returns the permission to the terminal on a denial with no user speech since the question", () => {
+    it("leaves the permission pending on a denial with no user speech since the question", () => {
       const h = harness();
       const decisions: PermissionDecision[] = [];
       h.router.onAgentEvent(permissionEvent("abcde", decisions));
-      modelAsksPermission(h);
       h.router.onOutputTranscript(outputDelta("Denying maple. ", 5000, 5600));
       for (const t of graceTimers(h)) t.fn();
-      expect(decisions).toEqual([{ behavior: "passthrough" }]);
-      expect(h.router.pendingPermission()).toBeNull();
+      expect(decisions).toEqual([]);
+      expect(h.router.pendingPermission()?.requestId).toBe("abcde");
     });
 
-    it.each(["paraphrased", "missing"])("approves an active call's answer with a %s question transcript", (transcript) => {
+    it.each(["paraphrased", "missing"])("approves a quick answer after a two-second SDP exchange with a %s question transcript", (transcript) => {
       const h = harness();
+      const createStartedAt = h.nowMs;
+      h.nowMs += 2_000;
+      h.router.onVoiceStarted(h.nowMs, null);
       const decisions: PermissionDecision[] = [];
       h.router.onAgentEvent(permissionEvent("abcde", decisions));
+      // The server audio clock began partway through the SDP exchange.
+      const questionAt = h.nowMs - (createStartedAt + 1_750);
       if (transcript === "paraphrased") {
-        h.router.onOutputTranscript(outputDelta("Is it okay if I run the test suite? ", 1_000, 2_000));
+        h.router.onOutputTranscript(outputDelta("Is it okay if I run the test suite? ", questionAt + 100, questionAt + 1_400));
       }
-      h.router.onInputTranscript(inputDelta("yes, go ahead", 4_000, 4_600));
-      h.router.onOutputTranscript(outputDelta(`${approvalPhrase("maple")}. `, 5_000, 5_600));
+      h.nowMs += 1_500;
+      h.router.onInputTranscript(inputDelta("Yes, go ahead", questionAt + 1_500, questionAt + 1_900));
+      h.router.onOutputTranscript(outputDelta(`${approvalPhrase("maple")}. `, questionAt + 2_000, questionAt + 2_600));
       expect(decisions).toEqual([{ behavior: "allow" }]);
     });
 
@@ -5788,7 +5849,7 @@ describe("spoken consent the bridge enforces itself", () => {
         h.router.onInputTranscript(inputDelta(fragment, 4000, 4100));
         h.router.onOutputTranscript(outputDelta(`${approvalPhrase("maple")}. `, 5000, 5600));
         for (const t of graceTimers(h)) t.fn();
-        expect(decisions, JSON.stringify(fragment)).toEqual([{ behavior: "passthrough" }]);
+        expect(decisions, JSON.stringify(fragment)).toEqual([]);
       }
     });
 
@@ -5877,13 +5938,22 @@ describe("spoken consent the bridge enforces itself", () => {
       h.router.onVoiceStarted(h.nowMs - 60_000, null);
       const decisions: PermissionDecision[] = [];
       h.router.onAgentEvent(permissionEvent("abcde", decisions));
-      modelAsksPermission(h, 60_000);
       h.router.onInputTranscript(inputDelta("run the tests", 10_000, 10_600));
       h.router.onOutputTranscript(outputDelta(`${approvalPhrase("maple")}. `, 61_000, 61_600));
       h.router.onInputTranscript(inputDelta("and the linter", 11_000, 11_600));
       for (const t of graceTimers(h)) t.fn();
-      expect(decisions).toEqual([{ behavior: "passthrough" }]);
-      expect(h.router.pendingPermission()).toBeNull();
+      expect(decisions).toEqual([]);
+      expect(h.router.pendingPermission()?.requestId).toBe("abcde");
+    });
+
+    it("still counts an answer that began just before the question reached the bridge's clock", () => {
+      const h = harness();
+      h.router.onVoiceStarted(h.nowMs - 60_000, null);
+      const decisions: PermissionDecision[] = [];
+      h.router.onAgentEvent(permissionEvent("abcde", decisions));
+      h.router.onInputTranscript(inputDelta("yes", 59_000, 60_400));
+      h.router.onOutputTranscript(outputDelta(`${approvalPhrase("maple")}. `, 61_000, 61_600));
+      expect(decisions).toEqual([{ behavior: "allow" }]);
     });
 
     it("never lets a late approval for one permission answer the next one", () => {
@@ -6256,16 +6326,33 @@ describe("a lost microphone", () => {
     const h = harness({ correlateAppends: true });
     h.router.onMicrophoneReport(true);
     expect(lossNotes(h)).toHaveLength(1);
-    h.router.onVoiceAppendSettled("vc_1", true);
+    h.router.onVoiceAppendSettled("vc_1");
     h.router.onVoiceStandby(true);
     if (recoveredFirst) h.router.onMicrophoneReport(false);
+    expect(h.voice.slice(1)).toHaveLength(recoveredFirst ? 1 : 0);
     h.router.onVoiceStandby(false);
+    expect(h.voice.slice(1)).toHaveLength(1);
     if (!recoveredFirst) h.router.onMicrophoneReport(false);
     expect(h.voice.slice(1)).toEqual([{
       kind: "instructions",
       delegationId: null,
       content: "The microphone is back. Do not mention the microphone loss or give the earlier warning.",
     }]);
+  });
+
+  it("corrects at pause when the microphone has already recovered and the warning was unspoken", () => {
+    const h = harness();
+    h.router.onMicrophoneReport(true);
+    h.router.onMicrophoneReport(false);
+    expect(h.voice).toHaveLength(1);
+    h.router.onVoiceStandby(true);
+    expect(h.voice.slice(1)).toEqual([{
+      kind: "instructions",
+      delegationId: null,
+      content: "The microphone is back. Do not mention the microphone loss or give the earlier warning.",
+    }]);
+    h.router.onVoiceStandby(false);
+    expect(h.voice).toHaveLength(2);
   });
 
   it("does not correct a microphone warning already confirmed spoken before standby", () => {

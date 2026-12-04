@@ -110,7 +110,7 @@ other input: one report, one note to the voice model, the shared spoken line), `
 (`-stale`, `-dropped` and `-dropped-asked`: the user's words quoted back with a trigger phrase
 named, not spoken; Tier B runs the two `-dropped` ones, whose second call follows one the run ends
 as a lost page would, and in `-dropped-asked` the user then asks what their question was),
-`standby-probe-reply` (Tier B measures a held reply appended in standby, before and after speech),
+`standby-probe-reply` (Tier B measures a terminal reply appended after a completed delegation and standby, before and after speech),
 `standby-probe-keepalive` (Tier B measures idle pauses while sending thinking appends),
 `standby-probe-idle` (Tier B measures idle pauses after small talk without a delegation), and
 `phone-link`,

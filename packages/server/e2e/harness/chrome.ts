@@ -12,7 +12,7 @@
 import type { ChildProcess } from "node:child_process";
 import WebSocket from "ws";
 import { launchChrome, stopProcessGroup } from "./headless-chrome.js";
-import { PLAY_INTO_MICROPHONE, SILENT_MICROPHONE_SCRIPT } from "./silent-microphone.js";
+import { OUTBOUND_MICROPHONE_STATS, PLAY_INTO_MICROPHONE, SILENT_MICROPHONE_SCRIPT } from "./silent-microphone.js";
 
 /** How long one DevTools call may go unanswered before it fails; no call the loop makes takes close to this. */
 export const DEVTOOLS_CALL_TIMEOUT_MS = 30_000;
@@ -202,6 +202,15 @@ export class HeadlessChrome {
       throw new Error("page: no silent microphone to play into");
     }
     return { seconds: result.seconds, startedAt: result.startedAt };
+  }
+
+  /** Samples the silent microphone's source energy and the packets sent from its WebRTC sender. */
+  async outboundMicrophoneStats(): Promise<{ trackId: string; packets: number; energy: number } | null> {
+    const stats = await this.page.evaluate(`globalThis[${JSON.stringify(OUTBOUND_MICROPHONE_STATS)}]()`) as {
+      trackId?: unknown; packets?: unknown; energy?: unknown;
+    } | null;
+    if (typeof stats?.trackId !== "string" || typeof stats.packets !== "number" || typeof stats.energy !== "number") return null;
+    return { trackId: stats.trackId, packets: stats.packets, energy: stats.energy };
   }
 
   /** Waits until `expression` is truthy in the page, failing with `what` after `timeoutMs`. */

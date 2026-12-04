@@ -259,6 +259,24 @@ describe("the hops that were silent", () => {
     expect((await until("voice.error")).data).toMatchObject({ code: "delegation_not_found", clientEventId: "vc_1" });
   });
 
+  it("settles a standby say when the sideband reports its rejection with a nested client event ID", async () => {
+    bindFixture();
+    const url = await baseUrl();
+    await server.createVoiceSession({ sdpOffer: "v=0 offer", clientId: "tab-1", userName: null });
+    sideband.emit({ type: "session.paused", event_id: "pause" });
+    expect(await postJson(`${url}/api/tools/say`, { replyToken: TEST_REPLY_TOKEN, text: "Standby reply.", sessionId: SESSION_ID })).toBe(200);
+    sideband.emit({
+      type: "error",
+      event_id: "reject",
+      error: { client_event_id: "vc_1", type: "invalid_request_error", code: "delegation_not_found", message: "no such delegation" },
+    });
+    expect(await until("request.reply-unheard")).toMatchObject({
+      ids: { call: "live_1", session: SESSION_ID },
+      data: { why: "append-rejected", rejectionCode: "delegation_not_found", reoffered: false },
+    });
+    expect((await until("voice.error")).data).toMatchObject({ clientEventId: "vc_1" });
+  });
+
   it("records the reason the voice model's session closed", async () => {
     bindFixture();
     await server.createVoiceSession({ sdpOffer: "v=0 offer", clientId: "tab-1", userName: null });

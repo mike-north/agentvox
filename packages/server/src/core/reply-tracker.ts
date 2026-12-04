@@ -185,7 +185,8 @@ export type ReplyVerdict =
    * bridge before its end with nobody speaking over it (`cut`), or the call ended first
    * (`call-ended`).
    */
-  | { readonly kind: "unheard"; readonly reply: TrackedReply; readonly why: "quiet" | "cut" | "call-ended" };
+  | { readonly kind: "unheard"; readonly reply: TrackedReply; readonly why: "quiet" | "cut" | "call-ended" }
+  | { readonly kind: "unheard"; readonly reply: TrackedReply; readonly why: "append-rejected"; readonly code: string };
 
 export interface ReplyTrackerDeps {
   readonly now: () => number;
@@ -483,10 +484,16 @@ export class ReplyTracker {
   /** An offer near the pause boundary may only get inference time after wake. */
   holdAcrossPause(ids: ReadonlySet<string>): void {
     for (const entry of this.#pending) {
-      if (entry.said !== null || entry.clientEventId === null || !ids.has(entry.clientEventId)) continue;
+      if (entry.clientEventId === null || !ids.has(entry.clientEventId)) continue;
       entry.waitingForResume = true;
       entry.cancel();
     }
+  }
+
+  /** An explicit rejection settles the correlated offer even while inference is paused. */
+  rejectAppend(clientEventId: string, code: string): void {
+    const entry = this.#pending.find((candidate) => candidate.clientEventId === clientEventId);
+    if (entry !== undefined) this.#settle(entry, { kind: "unheard", reply: entry.reply, why: "append-rejected", code });
   }
 
   /** The call ended: nothing pending can be heard now. */

@@ -1096,7 +1096,7 @@ export class AgentVoxServer {
     this.#callOwner = clientId;
     this.#clearOwnerGoneTimer();
     // The session's 0 ms is (close enough to) now: the SDP exchange just completed.
-    this.#delegation.onVoiceStarted(Date.now(), userName, instructions, createStartedAt);
+    this.#delegation.onVoiceStarted(Date.now(), userName, instructions);
     live.on("started", () => {
       const sinceCreateMs = Date.now() - createStartedAt;
       this.#emit({
@@ -1137,15 +1137,16 @@ export class AgentVoxServer {
       if (this.#live === live) this.#delegation.onOutputTranscript(event);
     });
     live.on("appendAccepted", (id) => {
-      if (this.#live === live) this.#delegation.onVoiceAppendSettled(id, true);
+      if (this.#live === live) this.#delegation.onVoiceAppendSettled(id);
     });
     live.on("error", (error) => {
-      if (this.#live === live && error.source === "server" && error.event.client_event_id !== undefined) {
-        this.#delegation.onVoiceAppendSettled(error.event.client_event_id, false);
+      const clientEventId = error.source === "server" ? error.event.error.client_event_id ?? error.event.client_event_id : undefined;
+      if (this.#live === live && error.source === "server" && clientEventId !== undefined) {
+        this.#delegation.onVoiceAppendSettled(clientEventId, error.event.error);
       }
       const message =
         error.source === "server"
-          ? `${error.event.error.code}: ${error.event.error.message}${error.event.client_event_id === undefined ? "" : ` (answering ${error.event.client_event_id})`}`
+          ? `${error.event.error.code}: ${error.event.error.message}${clientEventId === undefined ? "" : ` (answering ${clientEventId})`}`
           : error.error.message;
       this.#emit({
         level: "error",
@@ -1159,7 +1160,7 @@ export class AgentVoxServer {
                 source: "server",
                 code: error.event.error.code,
                 message: error.event.error.message,
-                clientEventId: error.event.client_event_id ?? null,
+                clientEventId: clientEventId ?? null,
               }
             : { source: "client", code: null, message: error.error.message, clientEventId: null },
       });

@@ -327,7 +327,7 @@ export interface EventCatalogue {
    * speaking over it (`cut`), or the call ended (`call-ended`). Recorded only: nothing is shown
    * or spoken for it, unless a dropped call ended on it and it is kept (`request.reply-kept`).
    */
-  "request.reply-unheard": { readonly why: "quiet" | "cut" | "call-ended" | "re-bound"; readonly reoffered: boolean };
+  "request.reply-unheard": { readonly why: "quiet" | "cut" | "call-ended" | "re-bound" | "append-rejected"; readonly reoffered: boolean; readonly rejectionCode?: string };
   /**
    * The call dropped (it ended without the user choosing to: not a hang-up, a replacement or a
    * handoff) on this reply before it was spoken, and it was the latest such reply, offered only
@@ -492,7 +492,7 @@ export interface EventCatalogue {
   /** A deferred permission question was sent, `waitedMs` after the request (`capped`: the reply ran past the wait). */
   "permission.question-asked": { readonly waitedMs: number; readonly capped: boolean };
   /** A permission went straight to the terminal. */
-  "permission.fell-through": { readonly reason: "another-pending" | "no-voice" | "voice-standby" };
+  "permission.fell-through": { readonly reason: "another-pending" | "no-voice" | "voice-standby" | "wake-transcript-unconfirmed" };
   /** No voice verdict came within the hold; the terminal prompt takes over. */
   "permission.expired": { readonly holdMs: number };
   /** The voice agent allowed or denied the permission. */

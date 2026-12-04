@@ -90,8 +90,10 @@ export class StandbySideband {
   /** Require matching server acceptance in the observation window and no explicit rejection. */
   acceptedAppend(id: string | null | undefined, kind: "thinking" | "commentary", from: number, through: number, rejectThrough = through): boolean {
     if (id == null) return false;
-    const events = this.received.filter(({ at, event }) =>
-      at >= from && at < rejectThrough && event.client_event_id === id);
+    const events = this.received.filter(({ at, event }) => {
+      const clientEventId = event.type === "error" ? event.error.client_event_id ?? event.client_event_id : event.client_event_id;
+      return at >= from && at < rejectThrough && clientEventId === id;
+    });
     return events.some(({ at, event }) => at < through && event.type === `session.${kind}.appended`)
       && !events.some(({ event }) => event.type === "error");
   }
