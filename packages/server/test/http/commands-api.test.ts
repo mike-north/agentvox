@@ -1315,7 +1315,7 @@ describe("call.reportMicrophone", () => {
     );
   }
 
-  it("requests speech standby and waits for the live sideband to resume before announcing an ongoing loss", async () => {
+  it.each([true, false])("requests speech standby and discards a held mic warning when recovery precedes resume: %s", async (recoveredFirst) => {
     await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     expect(requestedStandby).toEqual([{ wakePolicy: { type: "speech" }, idleTimeout: 15 }]);
     const sideband = sidebands[0];
@@ -1328,8 +1328,14 @@ describe("call.reportMicrophone", () => {
       ids: { call: "live_1" },
       data: { purpose: "microphone-lost", sent: false },
     });
+    if (recoveredFirst) await send(P1, "call.reportMicrophone", { lost: false });
     sideband.receive({ type: "session.resumed", event_id: "resume-1" });
-    expect(lossNotes(sideband)).toHaveLength(1);
+    if (!recoveredFirst) await send(P1, "call.reportMicrophone", { lost: false });
+    expect(lossNotes(sideband)).toEqual([]);
+    expect(events.filter((event) => event.kind === "voice.microphone-warning-discarded")).toMatchObject([{
+      ids: { call: "live_1" },
+      data: { reason: recoveredFirst ? "microphone-recovered" : "call-resumed" },
+    }]);
   });
 
   it("speaks a lost microphone once, even while the call is muted", async () => {

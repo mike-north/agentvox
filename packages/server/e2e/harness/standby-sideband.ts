@@ -87,13 +87,22 @@ export class StandbySideband {
     ];
   }
 
+  /** Require matching server acceptance in the observation window and no explicit rejection. */
+  acceptedAppend(id: string | null | undefined, kind: "thinking" | "commentary", from: number, through: number, rejectThrough = through): boolean {
+    if (id == null) return false;
+    const events = this.received.filter(({ at, event }) =>
+      at >= from && at < rejectThrough && event.client_event_id === id);
+    return events.some(({ at, event }) => at < through && event.type === `session.${kind}.appended`)
+      && !events.some(({ event }) => event.type === "error");
+  }
+
   /** True when the note was handed to the open transport without a synchronous send failure. */
-  sendThinking(request: string, id: string): boolean {
+  sendThinking(request: string | null, id: string): boolean {
     const sideband = this.#sideband;
     if (sideband?.isOpen !== true) return false;
     const errors = this.#transportErrors;
     try {
-      sideband.send({ type: "session.thinking.append", delegation_id: request, event_id: id, content: "Claude is still working." });
+      sideband.send({ type: "session.thinking.append", delegation_id: request, event_id: id, content: "The call remains open." });
     } catch {
       return false;
     }

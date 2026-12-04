@@ -25,7 +25,7 @@ import type { PrivateSocketRefusalReason } from "../private-socket.js";
  * the grace window, the user's speech began after it, the permission it answered was settled or
  * replaced, or the call ended or the bridge was re-bound while it waited.
  */
-export type TriggerIgnoredWhy = "no-speech" | "spoke-after" | "settled" | "call-ended" | "re-bound";
+export type TriggerIgnoredWhy = "question-unconfirmed" | "no-speech" | "spoke-after" | "settled" | "call-ended" | "re-bound";
 
 /**
  * Which part of the bridge recorded an event: the observability design's sources, with its `ui`
@@ -327,7 +327,7 @@ export interface EventCatalogue {
    * speaking over it (`cut`), or the call ended (`call-ended`). Recorded only: nothing is shown
    * or spoken for it, unless a dropped call ended on it and it is kept (`request.reply-kept`).
    */
-  "request.reply-unheard": { readonly why: "quiet" | "cut" | "call-ended"; readonly reoffered: boolean };
+  "request.reply-unheard": { readonly why: "quiet" | "cut" | "call-ended" | "re-bound"; readonly reoffered: boolean };
   /**
    * The call dropped (it ended without the user choosing to: not a hang-up, a replacement or a
    * handoff) on this reply before it was spoken, and it was the latest such reply, offered only
@@ -380,6 +380,8 @@ export interface EventCatalogue {
   "voice.resumed": { readonly eventId: string; readonly clientEventId: string | null };
 
   /** Standby prevented immediate speech for a commentary append, whether or not it was sent. */
+  "voice.append-crossed-pause": { readonly clientEventId: string; readonly purpose: string };
+  "voice.microphone-warning-discarded": { readonly reason: "call-resumed" | "microphone-recovered" };
   "voice.append-while-paused": {
     readonly purpose: "microphone-lost" | "say" | "reply-reoffer" | "permission-question" | "permission-notice" | "stop-failure" | "request-update";
     readonly chars: number;
@@ -440,7 +442,7 @@ export interface EventCatalogue {
     readonly why: TriggerIgnoredWhy;
   };
   /** The bridge sent the voice model an append. */
-  "voice.command.sent": { readonly kind: VoiceCommandKind; readonly chars: number };
+  "voice.command.sent": { readonly kind: VoiceCommandKind; readonly chars: number; readonly clientEventId?: string };
   /** No voice session was up to take an append. */
   "voice.command.dropped": { readonly kind: VoiceCommandKind; readonly chars: number };
   /**

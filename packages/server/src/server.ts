@@ -1054,7 +1054,6 @@ export class AgentVoxServer {
     if (this.#live !== null) {
       this.#emit({ level: "info", src: "bridge", kind: "call.replaced", msg: "closing previous voice session", data: {} });
       await this.#closeLive(this.#live, "replaced");
-      this.#live = null;
     }
     const bound = this.boundSession;
     const createStartedAt = Date.now();
@@ -1108,7 +1107,7 @@ export class AgentVoxServer {
         ids: { call: live.sessionId },
         data: { sinceCreateMs },
       });
-      this.#delegation.onVoiceReady();
+      if (this.#live === live) this.#delegation.onVoiceReady();
     });
     for (const transition of ["paused", "resumed"] as const) {
       live.on(transition, (event) => {
@@ -1124,20 +1123,26 @@ export class AgentVoxServer {
       });
     }
     live.on("delegation", (event) => {
-      void this.#delegation.onDelegation(event);
+      if (this.#live === live) void this.#delegation.onDelegation(event);
     });
     // When the user or the voice model last spoke in this call, for reading how long a dropped
     // call had been quiet (an idle teardown) versus mid-conversation (a lost connection).
     let lastVoiceActivityAt: number | null = null;
     live.on("inputTranscript", (event) => {
       lastVoiceActivityAt = Date.now();
-      this.#delegation.onInputTranscript(event);
+      if (this.#live === live) this.#delegation.onInputTranscript(event);
     });
     live.on("outputTranscript", (event) => {
       lastVoiceActivityAt = Date.now();
-      this.#delegation.onOutputTranscript(event);
+      if (this.#live === live) this.#delegation.onOutputTranscript(event);
+    });
+    live.on("appendAccepted", (id) => {
+      if (this.#live === live) this.#delegation.onVoiceAppendSettled(id);
     });
     live.on("error", (error) => {
+      if (this.#live === live && error.source === "server" && error.event.client_event_id !== undefined) {
+        this.#delegation.onVoiceAppendSettled(error.event.client_event_id);
+      }
       const message =
         error.source === "server"
           ? `${error.event.error.code}: ${error.event.error.message}${error.event.client_event_id === undefined ? "" : ` (answering ${error.event.client_event_id})`}`
@@ -1194,6 +1199,9 @@ export class AgentVoxServer {
       });
       this.#publishStatus();
     };
+    live.on("closeTimedOut", () => {
+      ended("close-timeout");
+    });
     live.on("closed", (event) => {
       this.#emit({
         level: "info",

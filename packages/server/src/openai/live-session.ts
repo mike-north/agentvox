@@ -196,6 +196,8 @@ export function boundCloseReason(reason: string): string {
 /** Events emitted by {@link LiveVoiceSession}. */
 export interface LiveSessionEvents {
   readonly started: [SessionStartedEvent];
+  readonly closeTimedOut: [];
+  readonly appendAccepted: [string];
   readonly paused: [ConnectServerEvent.SessionPaused];
   readonly resumed: [ConnectServerEvent.SessionResumed];
   /** The voice model asked for backend work; the event carries no request text. */
@@ -214,10 +216,10 @@ export interface LiveSessionEvents {
 
 type Listener<Args extends readonly unknown[]> = (...args: Args) => void;
 
-/** A transition may drive probe timing only when its wire correlation fields are valid. */
+/** Only validated standby transitions may change permission routing and reply timing. */
 function hasTransitionIds(event: { readonly event_id: unknown; readonly client_event_id?: unknown }): boolean {
-  return typeof event.event_id === "string"
-    && (event.client_event_id === undefined || typeof event.client_event_id === "string");
+  return typeof event.event_id === "string" && event.event_id.length > 0
+    && (event.client_event_id === undefined || (typeof event.client_event_id === "string" && event.client_event_id.length > 0));
 }
 
 /**
@@ -351,13 +353,13 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
    * cannot accept replies even while their socket is open. Success proves local handoff only:
    * the API supplies no acknowledgement that the user heard the resulting audio.
    */
-  trySend(command: VoiceCommand): boolean {
+  trySend(command: VoiceCommand): string | false {
     if (!this.#canSendAppend()) return false;
     const errorsBefore = this.#transportErrors;
     try {
-      this.send(command);
+      const id = this.send(command);
       // The SDK reports synchronous send failures through its error channel instead of throwing.
-      return this.#transportErrors === errorsBefore && this.#canSendAppend();
+      return this.#transportErrors === errorsBefore && this.#canSendAppend() ? id : false;
     } catch {
       // A transport that failed during handoff must not turn a dropped reply into success.
       return false;
@@ -392,6 +394,7 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
         return;
       }
       const timer = setTimeout(() => {
+        this.emit("closeTimedOut");
         this.#finish();
       }, this.#closeTimeoutMs);
       this.#resolveClose = () => {
@@ -417,7 +420,11 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
   }
 
   #handle(event: ConnectServerEvent): void {
+    if (this.#finished) return;
     switch (event.type) {
+      case "session.commentary.appended":
+        if (typeof event.client_event_id === "string") this.emit("appendAccepted", event.client_event_id);
+        break;
       case "session.started":
         this.emit("started", event);
         break;

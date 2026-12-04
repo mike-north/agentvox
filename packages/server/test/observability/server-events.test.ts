@@ -13,10 +13,10 @@ import { createServer, type Server as NetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ConnectClientEvent, ConnectServerEvent } from "openai/resources/live/sideband/sideband";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import type { EmitInput, EventKind } from "../../src/observability/events.js";
-import type { SidebandEvents, SidebandLike } from "../../src/openai/live-session.js";
+import { CLOSE_TIMEOUT_MS, type SidebandEvents, type SidebandLike } from "../../src/openai/live-session.js";
 import { AgentVoxServer } from "../../src/server.js";
 import { TEST_REPLY_TOKEN } from "../http/helpers.js";
 import { privateHome } from "../support/private-home.js";
@@ -25,6 +25,8 @@ import { privateHome } from "../support/private-home.js";
 class FakeSideband implements SidebandLike {
   /** The fake transport accepts appends immediately unless a test holds it connecting. */
   isOpen = true;
+  delayClose = false;
+  readonly sent: ConnectClientEvent[] = [];
   readonly #listeners = new Map<keyof SidebandEvents, ((...args: never[]) => void)[]>();
 
   on<K extends keyof SidebandEvents>(event: K, listener: (...args: SidebandEvents[K]) => void): void {
@@ -34,11 +36,16 @@ class FakeSideband implements SidebandLike {
   }
 
   send(event: ConnectClientEvent): void {
-    if (event.type === "session.close") this.close();
+    this.sent.push(event);
+    if (event.type === "session.close" && !this.delayClose) this.close();
   }
 
   close(): void {
-    for (const l of this.#listeners.get("close") ?? []) l();
+    if (!this.delayClose) this.disconnect();
+  }
+
+  disconnect(): void {
+    for (const l of this.#listeners.get("close") ?? []) l({ code: 1000, reason: "", unsent: 0 } as never);
   }
 
   emit(event: ConnectServerEvent): void {
@@ -266,6 +273,52 @@ describe("the hops that were silent", () => {
     expect(events.filter((event) => event.kind === "voice.paused" || event.kind === "voice.resumed")).toMatchObject([
       { kind: "voice.paused", src: "voice", ids: { call: "live_1" }, data: { eventId: "p1", clientEventId: null } },
       { kind: "voice.resumed", src: "voice", ids: { call: "live_1" }, data: { eventId: "r1", clientEventId: "c1" } },
+    ]);
+  });
+
+  it("does not carry a standby reply into a replacement when the old socket closes late", async () => {
+    bindFixture();
+    const url = await baseUrl();
+    const call = { sdpOffer: "v=0 offer", clientId: "tab-1", userName: null };
+    await server.createVoiceSession(call);
+    const old = sideband;
+    old.emit({ type: "session.paused", event_id: "pause" });
+    expect(await postJson(`${url}/api/tools/say`, { replyToken: TEST_REPLY_TOKEN, text: "Original reply.", sessionId: SESSION_ID })).toBe(200);
+    await until("voice.append-while-paused");
+    old.delayClose = true;
+    sideband = new FakeSideband();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const replacing = server.createVoiceSession(call);
+      await vi.waitFor(() => {
+        expect(old.sent.some((event) => event.type === "session.close")).toBe(true);
+      });
+      await vi.advanceTimersByTimeAsync(CLOSE_TIMEOUT_MS);
+      await replacing;
+      old.emit({ type: "session.closed", event_id: "late-close", reason: "close_requested", session: { id: "live_1" }, usage: {} } as unknown as ConnectServerEvent);
+      old.disconnect();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(events.filter((event) => event.kind === "voice.ended")).toHaveLength(1);
+      expect(events.filter((event) => event.kind === "voice.closed")).toHaveLength(0);
+      expect(events.filter((event) => event.kind === "request.reply-unheard").map((event) => event.data)).toEqual([
+        { why: "call-ended", reoffered: false },
+      ]);
+      expect(sideband.sent.filter((event) => event.type === "session.commentary.append")).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a malformed transition from changing production reply timing", async () => {
+    bindFixture();
+    const url = await baseUrl();
+    await server.createVoiceSession({ sdpOffer: "v=0 offer", clientId: "tab-1", userName: null });
+    sideband.emit({ type: "session.paused", event_id: "" });
+    expect(await postJson(`${url}/api/tools/say`, { replyToken: TEST_REPLY_TOKEN, text: "Active reply.", sessionId: SESSION_ID })).toBe(200);
+    expect(events.filter((event) => event.kind === "voice.append-while-paused")).toEqual([]);
+    sideband.emit({ type: "session.paused", event_id: "valid" });
+    expect(events.filter((event) => event.kind === "voice.append-crossed-pause")).toMatchObject([
+      { data: { purpose: "say", clientEventId: "vc_1" } },
     ]);
   });
 

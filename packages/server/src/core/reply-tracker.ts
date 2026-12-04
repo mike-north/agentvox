@@ -299,6 +299,7 @@ interface Pending {
   readonly userWords: Set<string>;
   /** Whether the model was in standby at the offer and has yet to resume inference. */
   waitingForResume: boolean;
+  readonly clientEventId: string | null;
   cancel: () => void;
 }
 
@@ -323,7 +324,7 @@ export class ReplyTracker {
    * that was cut off). A reply still pending for the same request is dealt with first, as
    * {@link supersede} says.
    */
-  offer(reply: Omit<TrackedReply, "offeredAt">, options: { readonly cut?: boolean } = {}): void {
+  offer(reply: Omit<TrackedReply, "offeredAt">, options: { readonly cut?: boolean; readonly clientEventId?: string | null } = {}): void {
     this.supersede(reply.requestId);
     const entry: Pending = {
       reply: { ...reply, offeredAt: this.#deps.now() },
@@ -336,6 +337,7 @@ export class ReplyTracker {
       cutReoffer: reply.reoffer && options.cut === true,
       userWords: suppliedWords(`${reply.askedWith} ${reply.staleSince ?? ""} ${reply.quotedSince}`),
       waitingForResume: this.#voicePaused,
+      clientEventId: options.clientEventId ?? null,
       cancel: () => undefined,
     };
     this.#pending.push(entry);
@@ -478,6 +480,15 @@ export class ReplyTracker {
     }
   }
 
+  /** An unacknowledged offer at the pause boundary may only get inference time after wake. */
+  holdAcrossPause(ids: ReadonlySet<string>): void {
+    for (const entry of this.#pending) {
+      if (entry.said !== null || entry.clientEventId === null || !ids.has(entry.clientEventId)) continue;
+      entry.waitingForResume = true;
+      entry.cancel();
+    }
+  }
+
   /** The call ended: nothing pending can be heard now. */
   callEnded(): void {
     this.#voicePaused = false;
@@ -540,6 +551,8 @@ export class ReplyTracker {
   }
 
   #arm(entry: Pending): void {
+    // Late transcripts in standby cannot extend an established heard window.
+    if (this.#voicePaused && !entry.waitingForResume) return;
     entry.cancel();
     if (entry.waitingForResume) return;
     entry.cancel = this.#deps.setTimer(() => {

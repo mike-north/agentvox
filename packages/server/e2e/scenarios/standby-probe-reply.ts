@@ -55,7 +55,10 @@ const scenario: Scenario = {
     const releasedAt = Date.now();
     ctx.session.releaseSay();
     const sent = await firstEvent(ctx, (e) => e.seq > releaseSeq && e.kind === "voice.command.sent" && e.request === request && (e.data as { kind?: unknown }).kind === "commentary", releasedAt + 3_000);
-    const append = probe.commentary.find(({ event }) => event.delegation_id === request);
+    const clientEventId = (sent?.data as { clientEventId?: unknown } | undefined)?.clientEventId;
+    const append = typeof clientEventId === "string"
+      ? probe.commentary.find(({ event }) => event.event_id === clientEventId && event.delegation_id === request)
+      : undefined;
     if (sent === undefined || append === undefined || append.at < releasedAt || !letters(append.event.content).includes(letters(branch))) {
       ctx.noVerdict("Claude's branch reply was appended", "not exercised", "no commentary append naming the branch within 3 s of release");
       await ctx.hangUp();
@@ -82,15 +85,14 @@ const scenario: Scenario = {
       received >= followupAt && received < end && event.type === "session.input_transcript.delta" ? [event.delta] : []).join("");
     const heardFollowup = letters(followupWords).includes("areyouthere");
     const otherReply = probe.commentary.some((command) => command !== append && command.at >= append.at && command.at < end);
-    const rejected = probe.received.some(({ event }) => event.type === "error" && event.client_event_id === append.event.event_id);
-    const accepted = probe.received.some(({ event }) => event.type === "session.commentary.appended" && event.client_event_id === append.event.event_id);
+    const accepted = probe.acceptedAppend(append.event.event_id, "commentary", append.at, silentEnd, end);
     const followupResume = ctx.bridge.events.find((e) => e.kind === "voice.resumed" && at(e) >= followupAt && at(e) < end);
-    ctx.note(`Correlated append acknowledgement: ${String(accepted)}; rejection: ${String(rejected)}. Output between the window and follow-up: ${output(probe, branch, silentEnd, followupAt, append.at)}.`);
+    ctx.note(`Correlated append accepted during silence: ${String(accepted)}. Output between the window and follow-up: ${output(probe, branch, silentEnd, followupAt, append.at)}.`);
     ctx.note(`Follow-up played +${String(followupAt - append.at)} ms from append; follow-up transcribed: ${String(heardFollowup)}; session.resumed after follow-up: ${followupResume?.ts ?? "absent"}; ${output(probe, branch, followupAt, end, append.at)}.`);
     if (pause === undefined || !held) {
       ctx.noVerdict("a held reply was delivered in standby", "not exercised", pause === undefined ? "no pause after hand-over" : "say had not reached the gate before release");
-    } else if (lastTransition?.seq !== pause.seq || unexpectedSpeech || !heardFollowup || otherReply || !observedThrough(ctx, end)) {
-      ctx.noVerdict("the standby observation completed", "confounded", `uninterrupted standby before append: ${String(lastTransition?.seq === pause.seq)}; input transcript during silence: ${String(unexpectedSpeech)}; follow-up transcribed: ${String(heardFollowup)}; other commentary append: ${String(otherReply)}; call outlasted window: ${String(observedThrough(ctx, end))}`);
+    } else if (lastTransition?.seq !== pause.seq || !accepted || unexpectedSpeech || !heardFollowup || otherReply || !observedThrough(ctx, end)) {
+      ctx.noVerdict("the standby observation completed", "confounded", `uninterrupted standby before append: ${String(lastTransition?.seq === pause.seq)}; append accepted: ${String(accepted)}; input transcript during silence: ${String(unexpectedSpeech)}; follow-up transcribed: ${String(heardFollowup)}; other commentary append: ${String(otherReply)}; call outlasted window: ${String(observedThrough(ctx, end))}`);
     } else {
       ctx.check("measured a held reply append in standby with silence and follow-up speech", true, "observed 30 s of silence and 6 s from the follow-up clip");
     }
