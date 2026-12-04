@@ -128,7 +128,6 @@ import {
   MAX_TOOL_NAME_CHARS,
   permissionPhraseInstructions,
   permissionQuestionInstructions,
-  permissionQuestion,
   cutReplyCommentary,
   droppedReplyCommentary,
   reofferedReplyCommentary,
@@ -360,11 +359,6 @@ interface SentenceSpan {
   readonly endMs: number;
 }
 
-/** Case and punctuation vary between the question prompt and its spoken transcript. */
-function questionWords(text: string): string {
-  return (text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).join(" ");
-}
-
 interface PendingPermission {
   readonly requestId: string;
   readonly codeword: string;
@@ -374,14 +368,13 @@ interface PendingPermission {
    * asked nothing, so nothing about the question is withdrawn from it either.
    */
   readonly asked: boolean;
-  /** Audio must follow the completed question on the call's own timeline. */
-  questionEndMs: number | null;
   readonly speechMark: number;
   /**
-   * When the bridge handed off the question. The call timeline can lag this wall clock by the
-   * transcript grace period, so check both timing and transcript arrival.
+   * Absolute time the question was put, less {@link UNHEARD_TRIGGER_GRACE_MS}: speech that began
+   * earlier, whenever its transcript lands, was not an answer to it. The tolerance absorbs the
+   * gap between the bridge's clock and the voice session's timeline.
    */
-  readonly questionSentAt: number;
+  readonly speechFloorMs: number;
   readonly toolName: string;
   readonly description: string;
   readonly delegationId: string | null;
@@ -459,6 +452,10 @@ export const MAX_HELD_SAYS = 4;
  * answered it; this covers that lag and no more, so a phrase nobody prompted is ignored quickly.
  */
 export const UNHEARD_TRIGGER_GRACE_MS = 1_500;
+
+/** Only a recent append can plausibly have reached the server at the standby boundary. */
+const APPEND_PAUSE_RACE_MS = 2_000;
+
 /**
  * How many of Claude's recent `say` texts are remembered, so the voice model re-speaking one is
  * kept out of the next spoken request's voice lines.
@@ -772,6 +769,7 @@ export class DelegationRouter {
   /** Whether the current call has reported standby without a subsequent wake. */
   #voicePaused = false;
   readonly #unacknowledgedCommentary = new Map<string, {
+    readonly sentAt: number;
     readonly purpose: VoiceAppendPurpose;
     readonly ids: CorrelationIds;
   }>();
@@ -1392,20 +1390,35 @@ export class DelegationRouter {
       }
       return;
     }
-    this.#replies.holdAcrossPause(new Set(this.#unacknowledgedCommentary.keys()));
-    for (const [clientEventId, { purpose, ids }] of this.#unacknowledgedCommentary) {
-      this.#emit({
-        level: "warn",
-        kind: "voice.append-crossed-pause",
-        msg: "standby arrived before commentary acceptance; inference ordering is unknown",
-        ids,
-        data: { clientEventId, purpose },
-      });
+    const crossedPause = new Set<string>();
+    const now = this.#now();
+    for (const [clientEventId, { purpose, ids, sentAt }] of this.#unacknowledgedCommentary) {
+      const ageMs = now - sentAt;
+      if (ageMs <= APPEND_PAUSE_RACE_MS) {
+        crossedPause.add(clientEventId);
+        this.#emit({
+          level: "warn",
+          kind: "voice.append-crossed-pause",
+          msg: "standby arrived before commentary acceptance; inference ordering is unknown",
+          ids,
+          data: { clientEventId, purpose },
+        });
+      } else {
+        this.#emit({
+          level: "warn",
+          kind: "voice.append-ack-missing-at-pause",
+          msg: "commentary acknowledgement missing at standby, keeping the original timing",
+          ids,
+          data: { clientEventId, purpose, ageMs },
+        });
+      }
     }
+    this.#replies.holdAcrossPause(crossedPause);
     this.#unacknowledgedCommentary.clear();
-    if (this.#pending !== null) {
-      const released = this.#releasePermissionToTerminal("the call entered standby before a voice decision");
-      if (released?.asked === true) this.#permissionNowInTerminal(released.delegationId);
+    // Wake speech belongs to the resumed call. Release both sent and deferred questions here.
+    const released = this.#releasePermissionToTerminal("the call entered standby before a voice decision");
+    if (released !== null) {
+      if (released.asked) this.#permissionNowInTerminal(released.delegationId);
       this.#playHeldSays();
     }
   }
@@ -2657,9 +2670,8 @@ export class DelegationRouter {
       description: event.description,
       codeword,
       asked: !waitForReply,
-      questionEndMs: null,
       speechMark: this.#callSpeech.length,
-      questionSentAt: this.#now(),
+      speechFloorMs: this.#now() - UNHEARD_TRIGGER_GRACE_MS,
       delegationId,
       cancelTimer: () => {
         cancelTimer();
@@ -2822,9 +2834,8 @@ export class DelegationRouter {
     const asked: PendingPermission = {
       ...pending,
       asked: true,
-      questionEndMs: null,
       speechMark: this.#callSpeech.length,
-      questionSentAt: this.#now(),
+      speechFloorMs: this.#now() - UNHEARD_TRIGGER_GRACE_MS,
     };
     this.#pending = asked;
     // The question cuts into the reply it waited for, if the model was still telling it; that
@@ -2958,26 +2969,13 @@ export class DelegationRouter {
       ids: this.#requestIds(),
       data: this.#logTranscript() ? { text: said } : { chars: sentence.length },
     });
-    const pending = this.#pending;
-    if (pending?.asked === true && pending.questionEndMs === null && !this.#voicePaused
-      && span.startMs >= pending.questionSentAt - UNHEARD_TRIGGER_GRACE_MS
-      && sentence.trimEnd().endsWith("?")) {
-      const expected = questionWords(permissionQuestion(pending.description));
-      if (questionWords(sentence) === expected && questionWords(stamped.arrivedSince(pending.questionSentAt)) === expected) {
-        pending.questionEndMs = span.endMs;
-      }
-    }
     const trigger = detectTrigger(
       sentence,
       this.#pending ? { codeword: this.#pending.codeword } : null,
     );
     if (trigger === null) return;
+    const anchor = this.#speechAnchor();
     const permissionId = trigger.kind === "approve" || trigger.kind === "deny" ? (this.#pending?.requestId ?? null) : null;
-    if (permissionId !== null && (pending?.questionEndMs == null || this.#voicePaused)) {
-      this.#triggerIgnored(trigger, permissionId, "question-unconfirmed");
-      return;
-    }
-    const anchor = this.#speechAnchor(permissionId !== null);
     // The first fragment since the anchor decides, as it does for a transcript that lands late:
     // speech that began before the phrase ended answers it, speech that began after does not.
     const firstHeard = this.#callSpeech.slice(anchor.mark).find((startMs) => startMs >= anchor.floorMs);
@@ -3009,13 +3007,14 @@ export class DelegationRouter {
   }
 
   /**
-   * A permission answer must begin after its confirmed question, including when transcripts
-   * arrive out of audio order. A pending permission also scopes unrelated spoken triggers.
+   * Where speech that can back a trigger phrase begins: after the pending permission's question
+   * was put (by arrival, and by audio start less a tolerance), or else anywhere in this call.
    */
-  #speechAnchor(isVerdict: boolean): SpeechAnchor {
+  #speechAnchor(): SpeechAnchor {
     const pending = this.#pending;
-    if (isVerdict) return { mark: 0, floorMs: pending?.questionEndMs ?? Number.POSITIVE_INFINITY };
-    return { mark: pending?.speechMark ?? 0, floorMs: pending === null ? Number.NEGATIVE_INFINITY : pending.questionSentAt - UNHEARD_TRIGGER_GRACE_MS };
+    return pending === null
+      ? { mark: 0, floorMs: Number.NEGATIVE_INFINITY }
+      : { mark: pending.speechMark, floorMs: pending.speechFloorMs };
   }
 
   /**
@@ -3062,7 +3061,6 @@ export class DelegationRouter {
 
   #triggerIgnored(trigger: Trigger, permissionId: string | null, why: TriggerIgnoredWhy): void {
     const reason = {
-      "question-unconfirmed": "the permission question was not confirmed spoken",
       "no-speech": "no user speech was transcribed",
       "spoke-after": "the user's next speech began after it",
       settled: "its permission was settled meanwhile",
@@ -3288,6 +3286,7 @@ export class DelegationRouter {
     const quoted = command.kind === "instructions" ? "" : this.#quote(command.content, 80, ":");
     const data = { kind: command.kind, chars: command.content.length };
     const paused = this.#voicePaused;
+    const sentAt = this.#now();
     const sent = this.#deps.sendVoice(command);
     if (!sent) {
       this.#emit({ level: "warn", kind: "voice.command.dropped", msg: `voice offline; dropped ${command.kind}${quoted}`, ids, data });
@@ -3295,7 +3294,7 @@ export class DelegationRouter {
     }
     if (typeof sent === "string") {
       onSent?.(sent);
-      if (command.kind === "commentary" && !paused) this.#unacknowledgedCommentary.set(sent, { purpose, ids });
+      if (command.kind === "commentary" && !paused) this.#unacknowledgedCommentary.set(sent, { purpose, ids, sentAt });
     }
     this.#emit({ level: "info", kind: "voice.command.sent", msg: `voice <- ${command.kind}${quoted}`, ids, data: {
       ...data, ...(typeof sent === "string" ? { clientEventId: sent } : {}),

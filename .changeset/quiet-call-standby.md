@@ -8,7 +8,5 @@ still working on a pending voice delegation, the model stays active for the repl
 Replies sent during standby get a chance to be heard when the call wakes. Replies
 sent while the call was active can still be marked unheard after it goes quiet.
 
-A permission still pending when standby begins goes back to the terminal. A
-spoken decision requires a transcript of the completed question before the
-user answers. Speech that wakes a call cannot decide a permission from before
-the pause.
+A permission still pending when standby begins goes back to the terminal.
+Speech that wakes a call cannot decide a permission from before the pause.

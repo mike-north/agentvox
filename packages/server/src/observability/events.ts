@@ -25,7 +25,7 @@ import type { PrivateSocketRefusalReason } from "../private-socket.js";
  * the grace window, the user's speech began after it, the permission it answered was settled or
  * replaced, or the call ended or the bridge was re-bound while it waited.
  */
-export type TriggerIgnoredWhy = "question-unconfirmed" | "no-speech" | "spoke-after" | "settled" | "call-ended" | "re-bound";
+export type TriggerIgnoredWhy = "no-speech" | "spoke-after" | "settled" | "call-ended" | "re-bound";
 
 /**
  * Which part of the bridge recorded an event: the observability design's sources, with its `ui`
@@ -379,8 +379,10 @@ export interface EventCatalogue {
   /** GPT-Live reported waking inference (session.resumed). The envelope stamps receipt time. */
   "voice.resumed": { readonly eventId: string; readonly clientEventId: string | null };
 
-  /** Standby prevented immediate speech for a commentary append, whether or not it was sent. */
+  /** A recent commentary remained unacknowledged when standby arrived. */
   "voice.append-crossed-pause": { readonly clientEventId: string; readonly purpose: string };
+  /** An older commentary lacked an acknowledgement at standby and kept its original timing. */
+  "voice.append-ack-missing-at-pause": { readonly clientEventId: string; readonly purpose: string; readonly ageMs: number };
   "voice.microphone-warning-discarded": { readonly reason: "call-resumed" | "microphone-recovered" };
   "voice.append-while-paused": {
     readonly purpose: "microphone-lost" | "say" | "reply-reoffer" | "permission-question" | "permission-notice" | "stop-failure" | "request-update";

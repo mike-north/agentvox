@@ -3617,19 +3617,52 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
       expect(h.voice).toEqual([]);
     });
 
-    it("cannot approve an immediate unspoken question with the utterance that wakes standby", () => {
-      const h = harness();
-      const decisions: PermissionDecision[] = [];
-      h.router.onAgentEvent(permissionEvent("p-boundary", decisions));
-      expect(h.voice.some((command) => command.content.includes(approvalPhrase("maple")))).toBe(true);
-      h.router.onVoiceStandby(true);
-      h.router.onVoiceStandby(false);
-      h.router.onInputTranscript(inputDelta("yes", 4000, 4500));
-      modelAsksPermission(h, 5000);
-      h.router.onOutputTranscript(outputDelta("Approving maple. ", 6000, 6500));
-      expect(decisions).toEqual([{ behavior: "passthrough" }]);
-      expect(kinds(h, "voice.said").at(-1)?.data).toEqual({ text: "Approving [codeword]." });
-    });
+    it.each(["immediate", "asked after deferral", "still deferred"])(
+      "releases a permission on pause (%s) before wake speech can approve it",
+      (path) => {
+        const h = harness({ correlateAppends: true });
+        const callStartedAt = h.nowMs;
+        const decisions: PermissionDecision[] = [];
+        if (path !== "immediate") {
+          h.router.acceptSay("The parser is fixed. The tests are still running.");
+          h.router.onOutputTranscript(outputDelta("The parser is fixed. ", 1_000, 2_000));
+        }
+        h.router.onAgentEvent(permissionEvent("p-boundary", decisions));
+        if (path !== "immediate") {
+          expect(kinds(h, "permission.question-deferred")).toHaveLength(1);
+          const cap = h.timers.find((timer) => timer.ms === 9_000 && !timer.cancelled);
+          if (cap === undefined) throw new Error("no wait cap armed");
+          if (path === "asked after deferral") {
+            h.nowMs += cap.ms;
+            cap.fn();
+          }
+        }
+        const questionSent = (): boolean => h.voice.some((command) => command.content.includes(approvalPhrase("maple")));
+        expect(questionSent()).toBe(path !== "still deferred");
+        expect(decisions).toEqual([]);
+
+        h.router.onVoiceStandby(true);
+        const pendingAtPause = h.router.pendingPermission();
+        const decisionsAtPause = [...decisions];
+        const waitStillArmed = h.timers.some((timer) => timer.ms === 9_000 && !timer.cancelled);
+
+        h.nowMs += 3_000;
+        h.router.onVoiceStandby(false);
+        const wakeAt = h.nowMs - callStartedAt;
+        h.router.onInputTranscript(inputDelta("yes", wakeAt, wakeAt + 500));
+        if (path !== "still deferred") modelAsksPermission(h, wakeAt + 600);
+        h.router.onOutputTranscript(outputDelta("Approving maple. ", wakeAt + 1_200, wakeAt + 1_700));
+        expect(decisions).toEqual([{ behavior: "passthrough" }]);
+        expect(decisionsAtPause).toEqual(decisions);
+        expect(pendingAtPause).toBeNull();
+        expect(waitStillArmed).toBe(false);
+        expect(kinds(h, "permission.released")).toMatchObject([
+          { ids: { permission: "p-boundary" }, data: { why: "the call entered standby before a voice decision" } },
+        ]);
+        expect(questionSent()).toBe(path !== "still deferred");
+        expect(kinds(h, "voice.said").at(-1)?.data).toEqual({ text: "Approving [codeword]." });
+      },
+    );
 
     it("holds a correlated reply that crossed the pause boundary until wake", () => {
       const h = harness({ correlateAppends: true });
@@ -3644,6 +3677,22 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
       expect(h.timers.filter((timer) => timer.ms === REPLY_WINDOW_MS && !timer.cancelled)).toEqual([]);
       h.router.onVoiceStandby(false);
       expect(h.timers.filter((timer) => timer.ms === REPLY_WINDOW_MS && !timer.cancelled)).toHaveLength(1);
+    });
+
+    it("keeps the original heard window when an older append loses its acknowledgement", () => {
+      const h = harness({ correlateAppends: true });
+      h.router.acceptSay(REPLY);
+      const original = h.timers.find((timer) => timer.ms === REPLY_WINDOW_MS);
+      h.nowMs += 2_001;
+      h.router.onVoiceStandby(true);
+      expect(original?.cancelled).toBe(false);
+      expect(kinds(h, "voice.append-crossed-pause")).toEqual([]);
+      expect(kinds(h, "voice.append-ack-missing-at-pause").map((event) => event.data)).toEqual([
+        { clientEventId: "vc_1", purpose: "say", ageMs: 2_001 },
+      ]);
+      h.nowMs += REPLY_WINDOW_MS - 2_001;
+      replyWindowRunsOut(h);
+      expect(kinds(h, "request.reply-reoffered")).toHaveLength(1);
     });
 
     it("keeps a standby reply tracked across a same-session rebind", () => {
@@ -5660,26 +5709,15 @@ describe("spoken consent the bridge enforces itself", () => {
       expect(h.router.pendingPermission()?.requestId).toBe("abcde");
     });
 
-    it("does not accept a verdict before output confirms this permission's specific question", () => {
+    it.each(["paraphrased", "missing"])("approves an active call's answer with a %s question transcript", (transcript) => {
       const h = harness();
       const decisions: PermissionDecision[] = [];
       h.router.onAgentEvent(permissionEvent("abcde", decisions));
-      h.router.onOutputTranscript(outputDelta("May I run pnpm lint? ", 1000, 1500));
-      h.router.onInputTranscript(inputDelta("yes", 2000, 2500));
-      h.router.onOutputTranscript(outputDelta("Approving maple. ", 3000, 3500));
-      expect(decisions).toEqual([]);
-      expect(h.events.filter((event) => event.kind === "voice.trigger-ignored").map((event) => event.data)).toEqual([
-        { trigger: "approve", why: "question-unconfirmed" },
-      ]);
-    });
-
-    it("approves when the user answered after the question", () => {
-      const h = harness();
-      const decisions: PermissionDecision[] = [];
-      h.router.onAgentEvent(permissionEvent("abcde", decisions));
-      modelAsksPermission(h);
-      h.router.onInputTranscript(inputDelta("yes, go ahead", 4000, 4600));
-      h.router.onOutputTranscript(outputDelta(`${approvalPhrase("maple")}. `, 5000, 5600));
+      if (transcript === "paraphrased") {
+        h.router.onOutputTranscript(outputDelta("Is it okay if I run the test suite? ", 1_000, 2_000));
+      }
+      h.router.onInputTranscript(inputDelta("yes, go ahead", 4_000, 4_600));
+      h.router.onOutputTranscript(outputDelta(`${approvalPhrase("maple")}. `, 5_000, 5_600));
       expect(decisions).toEqual([{ behavior: "allow" }]);
     });
 
@@ -5816,17 +5854,6 @@ describe("spoken consent the bridge enforces itself", () => {
       for (const t of graceTimers(h)) t.fn();
       expect(decisions).toEqual([]);
       expect(h.router.pendingPermission()?.requestId).toBe("abcde");
-    });
-
-    it("rejects an answer whose audio began before the confirmed question ended", () => {
-      const h = harness();
-      h.router.onVoiceStarted(h.nowMs - 60_000, null);
-      const decisions: PermissionDecision[] = [];
-      h.router.onAgentEvent(permissionEvent("abcde", decisions));
-      modelAsksPermission(h, 60_000);
-      h.router.onInputTranscript(inputDelta("yes", 59_000, 60_400));
-      h.router.onOutputTranscript(outputDelta(`${approvalPhrase("maple")}. `, 61_000, 61_600));
-      expect(decisions).toEqual([]);
     });
 
     it("never lets a late approval for one permission answer the next one", () => {

@@ -224,6 +224,21 @@ export class VoiceStandIn {
     const sideband = new StandInSideband((event) => {
       this.#recordCommand(event);
       if (event.type === "session.close") this.#closeCall(call, "close_requested");
+      if (event.type === "session.commentary.append" || event.type === "session.thinking.append" ||
+          event.type === "session.instructions.append") {
+        const at = Date.now() - call.startedAt;
+        const ack = {
+          type: `${event.type}ed` as const,
+          event_id: this.#eventId(),
+          start_ms: at,
+          end_ms: at,
+          ...(typeof event.event_id === "string" ? { client_event_id: event.event_id } : {}),
+        };
+        // Deliver on the sideband after send returns, so the bridge can register the command ID.
+        queueMicrotask(() => {
+          if (call.sideband.isOpen) this.#both(call, ack, false);
+        });
+      }
       // A keyed answer releases a pending delegation's hold. An append counts as speech only
       // when the scenario emits an output transcript for it.
       if (event.type === "session.commentary.append" && event.delegation_id != null &&
