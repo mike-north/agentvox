@@ -28,7 +28,7 @@ import {
   untrustedText,
 } from "../../src/openai/prompt.js";
 import { HANG_UP_PHRASE, SPOKEN_TRIGGER_PHRASE_NAMES, STOP_PHRASE, TRIGGER_PHRASE_NAMES, approvalPhrase, denialPhrase } from "../../src/openai/trigger-phrases.js";
-import { HANDOVER_NOTE_PHRASES } from "../../src/core/handover-notes.js";
+import { HANDOVER_NOTE_PHRASES } from "../../src/claude/handover-notes.js";
 import { MICROPHONE_NOTE_PHRASES } from "../../src/core/microphone-notes.js";
 import { FORMER_BUILT_IN_USER_NAME } from "../support/former-user-name.js";
 

@@ -5,31 +5,31 @@
  *
  *  - GPT-Live (voice): emits delegations and transcripts; accepts thinking/commentary/instruction
  *    appends.
- *  - The agent (work, today Claude Code): receives spoken requests through the bound session's
+ *  - The agent (work): receives spoken requests through the bound session's
  *    {@link AgentAdapter}, which owns how they reach the session and the envelope they travel in
  *    (the router hands over only the request's id and words); reports back as data-only
  *    {@link AgentEvent}s (turns, tools, permission holds, idleness, notices, `say`, requests taken
  *    up or dropped, and changes to its description such as the session going away). The server
- *    tells the router when it binds a session anew. The router never names an agent platform's
- *    own events or envelope.
+ *    tells the router when it binds a session anew. The adapter supplies delivery decisions and
+ *    wording. The router owns the ledger, its timers and when voice notes are sent.
  *  - The browser companion (eyes): receives status and captions.
  *
  * Invariants:
  *  - The user's raw speech is never parsed for consent or cancellation. Only the voice model's own
  *    spoken trigger phrases (see `openai/prompt.ts` and `core/triggers.ts`) resolve a permission,
- *    stop Claude, or hang up the call.
+ *    stop the agent, or hang up the call.
  *  - A trigger phrase counts only when the user has spoken since the voice model could last have
  *    been steered without them: since the pending permission's question was put to it, or since
  *    the call began. The model's words alone are never enough, since text that reached the model
  *    (a `say`, a tool name, a command) could have prompted them. Whether the user spoke is read
  *    only from the fact that a fragment of their speech was transcribed, never from what it says.
- *  - Text Claude asks the voice model to speak, and the excerpt of a turn that ended without a
+ *  - Text the agent asks the voice model to speak, and the excerpt of a turn that ended without a
  *    `say`, never contains a trigger phrase or the pending codeword, and while a permission
- *    waits for the user's answer Claude's replies are held, not spoken; they play in order once
+ *    waits for the user's answer the agent's replies are held, not spoken; they play in order once
  *    it is settled, and are dropped if the call or the binding ends first (a reply held when a call
  *    dropped is kept for the next call, like one the model never began). A held reply is never
  *    reported spoken unless it was handed to the voice model.
- *  - Text from outside the bridge (a tool name, a command, Claude's final text) enters an append
+ *  - Text from outside the bridge (a tool name, a command, the agent's final text) enters an append
  *    to the voice model only bounded and flattened to one line, and never in the append that
  *    carries the codeword.
  *  - No append to the voice model holds a reply token or part of one: text from outside the
@@ -47,7 +47,7 @@
  *    request was cut goes to the next one, never nowhere. A delegation that brings no words of its
  *    own, close to a turn whose words a request still in flight claimed, is that request delegated
  *    again: nothing new is handed over, and the voice model is told the request is already with
- *    Claude. One further from any turn waits for its words, which may still be in transit; if
+ *    the agent. One further from any turn waits for its words, which may still be in transit; if
  *    none arrive, the voice model is asked to have the user repeat it.
  *  - A delegation belongs to the binding it arrived in: one still waiting for the user's turn to
  *    end when the bridge is re-bound is never handed to the session bound since, and the voice
@@ -59,18 +59,14 @@
  *  - The last request a binding reports ended in that binding: a newly bound session starts with
  *    none, so no request of the previous session, nor how the re-bind ended it, reaches its state,
  *    not even in a state published while the bind is under way.
- *  - A spoken request is never silently lost. Handing it over proves nothing (a session hosted by
- *    the desktop app may drop it unseen), so the router waits for the session to report the
- *    request taken up (its UserPromptSubmit, or the plugin's `delivered` report; never a `say`,
- *    which may belong to an earlier turn): within its own short window of idle time, renewed for
- *    as long as a turn it may be queued behind is still running. A claimed host-owned prompt is
- *    followed only for a bounded delivery attempt. When nothing confirms it, the voice model is
- *    told what is known, without claiming a host-owned prompt cannot still start late.
+ *  - Handing over a request does not establish take-up. The adapter decides if confirmation has
+ *    a deadline and what the available evidence means at expiry. The router records the outcome
+ *    and tells the voice model what is known, including when the host may still start work later.
  *  - Only the end of a turn answers a request. A request belongs to the turn that took it up
- *    (Claude Code may fold a prompt queued mid-turn into the running turn, so one turn can take up
- *    several); that turn's Stop answers them all. A `say` never does: Claude may speak mid-turn,
+ *    (the agent may fold a prompt queued mid-turn into the running turn, so one turn can take up
+ *    several); that turn's Stop answers them all. A `say` never does: the agent may speak mid-turn,
  *    to ask a question or report progress, and keep working.
- *  - Claude's words, tools and permission requests belong to the current turn's most recently
+ *  - The agent's words, tools and permission requests belong to the current turn's most recently
  *    taken-up request. A request still waiting behind the turn is never their target, and a held
  *    permission keeps the request it was asked for.
  *  - No append is keyed to a request spoken in a call that has since ended: the voice session
@@ -79,14 +75,14 @@
  *    its turn visibly ends (Stop, an interrupt, an idle notification, a re-bind, the session
  *    going away, or a long silence); a re-bind or an unreachable session ends what was in flight
  *    there; a permission held for a voice verdict is released to the terminal once no voice can
- *    answer it or Claude Code stops waiting for one.
+ *    answer it or the agent stops waiting for one.
  *  - At most one permission request is pending at a time; a second one falls through to the
  *    terminal immediately, and so does one that arrives while no voice session is up.
  *  - A permission question never cuts off a reply being spoken: the voice model drops what it is
  *    saying to ask one sent mid-speech, so the question waits for that reply to finish (for a
  *    capped time) and only speech after it is put can answer it.
- *  - Nothing Claude produces is spoken verbatim except what it passes to `say`.
- *  - A `say` is never taken as heard on the voice model's acceptance alone. A reply Claude wrote
+ *  - Nothing the agent produces is spoken verbatim except what it passes to `say`.
+ *  - A `say` is never taken as heard on the voice model's acceptance alone. A reply the agent wrote
  *    while a newer spoken request waited is sent framed with the user's words since; every reply
  *    is followed until the model speaks it (`core/reply-tracker.ts`), and one never spoken while
  *    the call is up is offered once more, framed as it was first sent (as possibly out of date,
@@ -103,7 +99,7 @@
  *    session or the user ending the conversation lets it go. The verdicts are recorded at debug
  *    level, never shown or spoken.
  *  - Appends to the voice model are kept short (well under the 500-token cap).
- *  - Texts for the voice model and Claude name the user only by the name the current call
+ *  - Texts for the voice model and the agent name the user only by the name the current call
  *    carries (see `core/user-name.ts`), and say "the user" when it carries none.
  *  - A lost microphone is told to the voice model once per loss, as one spoken line
  *    (`core/microphone-notes.ts`): never again while it stays lost, again only after the call's
@@ -120,7 +116,6 @@ import { composeExchange } from "./exchange.js";
 import { CODEWORDS, pickCodeword } from "./codewords.js";
 import { SentenceSplitter, codewordsHeard, containsCodeword, containsTriggerPhrase, detectTrigger, nameTriggerPhrases, type StampedSentence, type Trigger } from "./triggers.js";
 import { TranscriptAssembler, type RequestCut } from "./turns.js";
-import { HANDED_OVER_ACK, QUEUED_ACK, STARTED_NOTE } from "./handover-notes.js";
 import { MICROPHONE_LOST_NOTE } from "./microphone-notes.js";
 import { DEFAULT_REPLY_HEARD_WINDOW_MS, ReplyTracker, type ReplyVerdict, type TrackedReply } from "./reply-tracker.js";
 import {
@@ -148,10 +143,9 @@ import type {
   SurfaceEventBody,
   VoiceCommand,
 } from "@agtvox/contracts";
-import type { AgentAdapter } from "../bridge/agent-adapter.js";
+import type { AgentAdapter, AgentPhrasebook, DeliveryPolicy, HandoverFacts, SettledDelivery, SettlementNotice, SettlementReason } from "../bridge/agent-adapter.js";
 import { RequestLedger, type EndedState, type RequestRecord, type RequestTransition } from "../bridge/request-ledger.js";
 import { maskReplyTokens, type CorrelationIds, type SayOutcome } from "@agtvox/contracts";
-import type { ShellAgentAdapter } from "../shell/adapter.js";
 import type { EmitInput, EntrySource, EventKind, EventSink, TriggerIgnoredWhy, UndeliveredReason } from "../observability/events.js";
 
 /**
@@ -175,11 +169,13 @@ export interface DelegationRouterDeps {
    * permission its verdict.
    */
   readonly agent: () => AgentAdapter | null;
+  readonly unboundPhrases: AgentPhrasebook;
+  readonly unboundDelivery: DeliveryPolicy;
   /** Hands an append to the live voice transport now; false if absent, connecting, closing or failed. */
   readonly sendVoice: (command: VoiceCommand) => boolean;
   /**
    * Ends the live call because the voice model spoke the hang-up phrase, by whichever path the
-   * call is on (laptop page or phone). Claude's work in the terminal is left running.
+   * call is on (laptop page or phone). The agent's work in the terminal is left running.
    */
   readonly hangUp: () => Promise<void>;
   /** Pushes a surface event (a caption or a log line) to every connected surface. */
@@ -199,7 +195,7 @@ export interface DelegationRouterDeps {
    */
   readonly emit?: EventSink;
   /**
-   * Whether events may quote spoken text: the user's request, what Claude had spoken and what the
+   * Whether events may quote spoken text: the user's request, what the agent had spoken and what the
    * voice model said. Defaults to true; false (`VOX_LOG_TRANSCRIPT=off`) records only lengths.
    */
   readonly logTranscript?: boolean;
@@ -216,12 +212,12 @@ export interface DelegationRouterDeps {
   /**
    * How long the session may stay idle after a request was handed over (or after the turn it
    * was queued behind ended) without reporting it taken up, before the router declares it lost.
-   * Each request has its own window. Defaults to {@link DEFAULT_DELIVERY_CONFIRM_MS}.
+   * Each request has its own window. The adapter supplies its default.
    */
   readonly deliveryConfirmMs?: number;
   /**
    * How long a session counted as busy may report nothing at all before the router stops
-   * trusting that its turn is still running. Defaults to {@link DEFAULT_BUSY_SILENCE_MS}.
+   * trusting that its turn is still running. The adapter supplies its default.
    */
   readonly busySilenceMs?: number;
   /** Clock and timer hooks, injectable for deterministic tests. */
@@ -261,7 +257,7 @@ export interface SpeechSettleTimings {
 }
 
 /**
- * Text Claude receives when the voice agent decided to stop it but no Escape path exists, naming
+ * Text the agent receives when the voice agent decided to stop it but no Escape path exists, naming
  * the call's user (`userName`, null when the call carries no name).
  */
 export function queuedStopMessage(userName: string | null): string {
@@ -276,7 +272,7 @@ export interface HeldPermission {
 }
 
 /**
- * What the router did with a reply Claude asked it to speak. `sent`: handed to the voice model now.
+ * What the router did with a reply the agent asked it to speak. `sent`: handed to the voice model now.
  * `no-live-call`: no voice session took it. `held-for-permission`: a permission is waiting for the
  * user's spoken answer, so the reply waits too and plays once that is settled, unless the call or
  * the binding ends first. `hold-full`: as many replies as the hold keeps are already waiting, so
@@ -400,7 +396,7 @@ const DEFAULT_PERMISSION_HOLD_MS = 60_000;
  * Longest a permission question waits for a reply the voice model is speaking to finish. The model
  * drops whatever it is saying to ask a permission question it is sent mid-speech, and never comes
  * back to the rest, so the bridge lets the reply end first. About as long as a
- * six-sentence reply takes to speak; it is taken from Claude Code's own hold, so a long reply leaves
+ * six-sentence reply takes to speak; it is taken from the agent's own hold, so a long reply leaves
  * less time to answer by voice, and the terminal dialog shows from the start either way.
  */
 export const DEFAULT_PERMISSION_QUESTION_WAIT_MS = 20_000;
@@ -426,7 +422,7 @@ const MAX_HANDOVER_ERROR_CHARS = 160;
 const MAX_REFUSAL_REASON_CHARS = 120;
 
 /**
- * Longest error message set into a spoken note that stopping Claude failed: the message is the
+ * Longest error message set into a spoken note that stopping the agent failed: the message is the
  * transport's, read aloud right after the user asked for the stop, so it is kept short.
  */
 const MAX_STOP_ERROR_CHARS = 120;
@@ -441,9 +437,9 @@ const MAX_STOP_ERROR_CHARS = 120;
 const MAX_CODEWORD_PICKS = 64;
 
 /**
- * How many of Claude's replies are held while a permission waits for the user's answer. Claude
+ * How many of the agent's replies are held while a permission waits for the user's answer. The agent
  * itself waits on the permission, so a held reply is rare (a subagent, or a caller that is not
- * Claude); the bound keeps a flood from piling up behind the question. The `hold-full` result text
+ * the agent); the bound keeps a flood from piling up behind the question. The `hold-full` result text
  * (`SAY_RESULT_TEXT` in `@agtvox/contracts`, copied by `vox say`) spells this number as a word, and a
  * test ties the two together.
  */
@@ -456,7 +452,7 @@ export const MAX_HELD_SAYS = 4;
  */
 export const UNHEARD_TRIGGER_GRACE_MS = 1_500;
 /**
- * How many of Claude's recent `say` texts are remembered, so the voice model re-speaking one is
+ * How many of the agent's recent `say` texts are remembered, so the voice model re-speaking one is
  * kept out of the next spoken request's voice lines.
  */
 const REMEMBERED_SAYS = 8;
@@ -493,105 +489,65 @@ interface SettleOutcome {
   readonly capped: boolean;
 }
 
-/** Why a request or the stop message cannot reach the agent: no session is bound. */
-const NO_SESSION_BOUND = "no Claude Code session is bound";
-
-/**
- * Default idle time a handed-over request may go unconfirmed. Long enough for the session's
- * plugin to poll the bridge, claim the request and submit it (a second or two) and for the
- * UserPromptSubmit hook to report in; short enough that the user is not left waiting in silence
- * when the request went nowhere. While a turn runs the window is renewed instead of expiring: a
- * request queued behind that turn, or waiting for its next tool boundary, enters only then.
- */
-export const DEFAULT_DELIVERY_CONFIRM_MS = 10_000;
-
-/**
- * Default bound on how long a busy session may stay silent (no hook, plugin report or `say`)
- * while a request waits behind its turn. Busy normally ends with the turn's Stop, but Claude Code
- * sends no Stop for a turn the user interrupts in the terminal, and a Stop can be lost; without a
- * bound, the confirmation window would then renew for ever and the request never be reported
- * lost. Ten minutes is the longest a single Bash tool call may run, so a turn that is merely
- * working on one long step is not cut short.
- */
-export const DEFAULT_BUSY_SILENCE_MS = 600_000;
-
-/**
- * Maximum follow-up for a claimed prompt that has not started, measured from its delivery
- * attempt, regardless of other session activity. Matches the allowance for one long tool call;
- * waiting longer would leave a discarded queue silent indefinitely. A proven unsubmitted claim
- * offered anew gets a fresh attempt. Expiry cannot cancel a host-owned prompt or rule out a late start.
- */
-export const CLAIMED_REQUEST_START_BOUND_MS = DEFAULT_BUSY_SILENCE_MS;
-
-/**
 /**
  * What the voice model is told about a request the bridge gives up on because it was re-bound to
  * a session before the session took the request up: whether it was in flight there or still
  * waiting to be handed over, it may not run.
  */
-function reboundTell(user: string): string {
-  return `Agent Vox was re-attached to a Claude Code session, so it no longer follows the request in progress; it may not have run. Tell ${user} and offer to send it again.`;
+function reboundTell(user: string, terms: AgentPhrasebook["terminology"]): string {
+  return `Agent Vox was re-attached to a ${terms.sessionName} session, so it no longer follows the request in progress; it may not have run. Tell ${user} and offer to send it again.`;
 }
 
 /**
  * What the voice model is told, silently, about a request the session already had when the bridge
- * was re-bound (`takenUp`: Claude had started on it; otherwise it was handed over and waits behind
- * Claude's current work): Claude goes on with it in that session's terminal, and the bridge no
+ * was re-bound (`takenUp`: the agent had started on it; otherwise it was handed over and waits behind
+ * the agent's current work): the agent goes on with it in that session's terminal, and the bridge no
  * longer follows it. Background only, since the re-bind was the user's own doing. Bound to the same
  * session again, a reply about it may still come, without the request's context; bound to another
  * session, its result appears only in the previous session's terminal, never on this call.
  */
-function stoppedFollowingNote(user: string, takenUp: boolean, sameSession: boolean): string {
+function stoppedFollowingNote(user: string, takenUp: boolean, sameSession: boolean, terms: AgentPhrasebook["terminology"]): string {
   const has = takenUp
-    ? "Claude already had it and goes on with it in its session's terminal"
-    : "Claude already has it waiting in its session and picks it up there after its current work";
+    ? `${terms.name} already had it and goes on with it in its session's ${terms.workspace}`
+    : `${terms.name} already has it waiting in its session and picks it up there after its current work`;
   const reply = sameSession
     ? "any reply about it may come without the request's context"
-    : "its result appears only in that session's terminal, not on this call";
+    : `its result appears only in that session's ${terms.workspace}, not on this call`;
   return `Background only, nothing to say now. Agent Vox has stopped following this request. ${has}; ${reply}. Mention it only if ${user} asks about it.`;
 }
 
 /**
  * What the next call's voice model is told, silently, when the move to this session left the
  * previous session's last request not yet started there: `withdrawn`, it will not run there;
- * `handed-over`, Claude there picks it up after its current work. Either way nothing about it comes
+ * `handed-over`, the agent there picks it up after its current work. Either way nothing about it comes
  * through this call: a handed-over request's result appears only in that session's terminal, and
  * the model must not offer to report it. Background only (the band and page already show it once);
  * it lets the model answer if asked. The label is a session's name from outside the bridge, so it
  * goes in as a description only.
  */
-function movedFromNote(label: string, status: MovedRequestStatus, user: string): string {
+function movedFromNote(label: string, status: MovedRequestStatus, user: string, terms: AgentPhrasebook["terminology"]): string {
   const session = reportedText(label, MAX_SESSION_LABEL_CHARS);
-  const before = `Background only, nothing to say now. Before this call, ${user}'s last spoken request in another Claude Code session, ${session},`;
+  const before = `Background only, nothing to say now. Before this call, ${user}'s last spoken request in another ${terms.sessionName} session, ${session},`;
   const fate =
     status === "withdrawn"
-      ? `did not reach Claude: it was withdrawn when the call moved here, so it will not run there, and nothing about it will come through this call.`
-      : `is still with Claude there: it was handed over before the call moved here, and Claude picks it up there after its current work. Its result appears only in ${session}'s terminal, not on this call.`;
+      ? `did not reach ${terms.name}: it was withdrawn when the call moved here, so it will not run there, and nothing about it will come through this call.`
+      : `is still with ${terms.name} there: it was handed over before the call moved here, and ${terms.name} picks it up there after its current work. Its result appears only in ${session}'s ${terms.workspace}, not on this call.`;
   return `${before} ${fate} Mention it only if ${user} asks about it.`;
 }
 
 /**
- * What the voice model is told when the turn that took a request up ends after Claude spoke: what
- * Claude said is the outcome, and nothing else is coming. Silent context, so nothing is repeated
- * aloud; it lets the model answer "is it done?" truthfully, since a `say` alone may have been a
- * mid-turn question or progress report.
- */
-const TURN_ENDED_AFTER_SAY =
-  "Claude finished its turn on this request. What it said is its result; if it asked a question or reported a problem, that is still open.";
-
-/**
- * The silent note that tells the voice model what Claude just did. It is background state for
+ * The silent note that tells the voice model what the agent just did. It is background state for
  * answering "how is it going", not a line to say: it carries no status phrase to repeat, and it
- * says outright that nothing is to be spoken unless asked. The step is named in Claude's past
+ * says outright that nothing is to be spoken unless asked. The step is named in the agent's past
  * tense, which reads like an outcome, so the note also says it is a step and the work is unfinished.
  * The step carries text from outside the bridge, set in through reportedText like every such text.
  *
  * @see https://developers.openai.com/api/docs/guides/live-prompting (thinking appends do not request speech)
  */
-function progressNote(summary: string, userName: string): string {
+function progressNote(summary: string, userName: string, terms: AgentPhrasebook["terminology"]): string {
   // The step names outside text (a command, a path, a tool), so it goes in as a report only.
   const step = reportedText(summary, MAX_ACTION_DESCRIPTION_CHARS);
-  return `Background only, nothing to say now. Latest step Claude took on this request: Claude ${step}. That is a step, not the result, and the work is not finished. Mention it only if ${userName} asks how it is going, and then in your own words.`;
+  return `Background only, nothing to say now. Latest step ${terms.name} took on this request: ${terms.name} ${step}. That is a step, not the result, and the work is not finished. Mention it only if ${userName} asks how it is going, and then in your own words.`;
 }
 
 /**
@@ -639,12 +595,6 @@ const TRANSITION_EVENTS = {
  * from ever stretching the hang-up past a short, sub-second wait.
  */
 export const HANG_UP_MAX_SPEECH_WAIT_MS = 600;
-
-/** Work retired when the shell session or bridge stops. */
-export interface ShellDisposition {
-  readonly kind: "dropped" | "uncertain" | "handed-off";
-  readonly text: string;
-}
 
 /**
  * Fixed allowance added after the phrase's audio ends, for the WebRTC jitter buffer and the
@@ -775,7 +725,7 @@ export class DelegationRouter {
    * while the microphone is lost and this is false.
    */
   #microphoneLossTold = false;
-  /** Whether Claude spoke (`say`) for one of the open turn's requests. */
+  /** Whether the agent spoke (`say`) for one of the open turn's requests. */
   #saidInTurn = false;
   /**
    * In-flight requests spoken in a call that has since ended. Appends about them are not sent:
@@ -798,7 +748,7 @@ export class DelegationRouter {
   /**
    * Codewords the voice model has been shown in this call, in its instructions or in any append
    * the router sent, so a permission's codeword is never one the model may read back from text it
-   * already holds: outside text (a refusal reason, an error, a step Claude took, a label, Claude's
+   * already holds: outside text (a refusal reason, an error, a step the agent took, a label, the agent's
    * own reply) can hold one by chance or by listing many. Taken from the text as it was sent, at the
    * one exit every append leaves by, so no builder has to report it. Starts empty with each call;
    * at most the whole codeword list.
@@ -851,7 +801,7 @@ export class DelegationRouter {
    */
   #sessionReachable = true;
   /**
-   * User name the latest call carries (null: none). Kept after the call ends, since Claude's
+   * User name the latest call carries (null: none). Kept after the call ends, since the agent's
    * work for that call may still finish and be reported in its words.
    */
   #userName: string | null = null;
@@ -903,7 +853,7 @@ export class DelegationRouter {
   }
 
   /**
-   * The session the call moved from, its last request and what the move did with it, when Claude
+   * The session the call moved from, its last request and what the move did with it, when the agent
    * had not started that request there; null otherwise.
    */
   movedFrom(): MovedFrom | null {
@@ -912,7 +862,7 @@ export class DelegationRouter {
   }
 
   /**
-   * The request Claude's words, tools and permission requests belong to right now: the current
+   * The request the agent's words, tools and permission requests belong to right now: the current
    * turn's most recently taken-up open request, or null. A request still waiting behind the turn
    * never is.
    */
@@ -921,7 +871,7 @@ export class DelegationRouter {
   }
 
   /**
-   * The name the latest call gives its user (null: none). Kept after the call ends, since Claude's
+   * The name the latest call gives its user (null: none). Kept after the call ends, since the agent's
    * work for that call may still finish; the adapter addresses spoken requests with it.
    */
   callUserName(): string | null {
@@ -1026,7 +976,7 @@ export class DelegationRouter {
    * that falls inside the user's turn first waits for that turn's last fragments
    * ({@link SpeechSettleTimings}), so the request ends where the user stopped.
    */
-  async onDelegation(event: DelegationCreatedEvent, call?: symbol): Promise<void> {
+  async onDelegation(event: DelegationCreatedEvent, capture?: { ready: () => boolean }): Promise<void> {
     if (this.#isClosed()) return;
     if (event.delegation.target !== "client") return;
     const id = event.delegation.id;
@@ -1042,7 +992,6 @@ export class DelegationRouter {
     });
     const binding = this.#bindings;
     const conversation = this.#conversation;
-    if (call !== undefined) this.#shellCaptures.set(id, call);
     const cutting = this.#cutChain.then(async () => {
       const cut = await this.#cutRequest(id, event.offset_ms, delegatedAt, binding);
       if (cut === null) return null;
@@ -1067,7 +1016,7 @@ export class DelegationRouter {
       () => undefined,
     );
     const prepared = await cutting;
-    if (call !== undefined && !this.#shellCaptures.delete(id)) return;
+    if (capture !== undefined && !capture.ready()) return;
     if (this.#isClosed()) return;
     if (prepared === null) {
       if (conversation !== this.#conversation) return;
@@ -1079,7 +1028,7 @@ export class DelegationRouter {
         ids: { request: id },
         data: {},
       });
-      if (call === undefined) this.#voiceAbout(id, "commentary", reboundTell(this.#user().name));
+      if (capture === undefined) this.#voiceAbout(id, "commentary", reboundTell(this.#user().name, this.#phrases.terminology));
       return;
     }
     const { cut, contextRows, intendedRows, completeContext, stored } = prepared;
@@ -1099,9 +1048,9 @@ export class DelegationRouter {
         this.#voiceAbout(id, "thinking", "These words already belonged to an earlier request. Nothing new was handed over. Do not promise another turn.");
         return;
       }
-      const shell = this.#deps.agent()?.describe().platform === "shell";
-      const notes = shell ? repeated.map((requestId) => this.#shellStatusNote(requestId)) : [];
-      this.#voiceAbout(id, "thinking", shell ? [...new Set(notes)].join(" ") : behind ? QUEUED_ACK : HANDED_OVER_ACK);
+      this.#voiceAbout(id, "thinking", this.#phrases.repeated(
+        repeated.map((requestId) => this.#handoverFacts(requestId, behind, false)), behind,
+      ));
       return;
     }
     const exchange = composeExchange(cut.turns, this.#spokenSays);
@@ -1132,7 +1081,7 @@ export class DelegationRouter {
         kind: "thinking",
         delegationId: id,
         content:
-          `No spoken request text was captured; ask ${this.#user().name} to repeat what they want ${this.#deps.agent()?.describe().platform === "shell" ? "the shell agent" : "Claude"} to do.`,
+          `No spoken request text was captured; ask ${this.#user().name} to repeat what they want ${this.#phrases.name} to do.`,
       });
       return;
     }
@@ -1147,7 +1096,7 @@ export class DelegationRouter {
     if (context === undefined) for (const utterance of utterances) this.#emit({ level: "debug", kind: "utterance.fallback", msg: "request carries conversation", ids: { request: id }, data: { utterance, atMs: this.#now() } });
     // Work ahead of it is a spoken request still in flight, or a turn the session is running for
     // anything else (a prompt typed in the terminal): either way the request waits for it.
-    const behindWork = this.#sessionBusy ? "running" : this.#ledger.inFlight().length > 0 || this.#deps.agent()?.readyForRequest === false ? "queued" : null;
+    const behindWork = this.#sessionBusy ? "running" : this.#ledger.inFlight().length > 0 || !this.#delivery.canReceiveNow() ? "queued" : null;
     const behind = behindWork !== null;
     for (const utterance of utterances) this.#emit({ level: "debug", kind: "utterance.queued", msg: "utterance request queued", ids: { request: id }, data: { utterance, atMs: this.#now(), behindWork } });
     if (this.#recapActive) this.#recapRequests.add(id);
@@ -1156,8 +1105,8 @@ export class DelegationRouter {
     const startedAt = this.#now();
     const agent = this.#deps.agent();
     try {
-      if (agent === null) throw new Error(NO_SESSION_BOUND);
-      await agent.post({ id, exchange, ...(context === undefined ? {} : { context }) }, call);
+      if (agent === null) throw new Error(`no ${this.#deps.unboundPhrases.sessionName} session is bound`);
+      await agent.post({ id, exchange, ...(context === undefined ? {} : { context }) });
       if (this.#isClosed()) return;
       const handoverMs = this.#now() - startedAt;
       // Quotes the user's words only, and only while the transcript is logged; the voice lines
@@ -1181,10 +1130,8 @@ export class DelegationRouter {
       if (record === null) return;
       // Read again after the hand-over, which takes time: a turn the session started meanwhile is
       // ahead of it too, and one taken up meanwhile (the turn ahead ended) is not waiting.
-      const shell = agent.describe().platform === "shell";
-      const queued = (shell || behind || this.#sessionBusy) && record.state !== "taken-up";
-      const note = shell ? this.#shellStatusNote(id, !behind) : queued ? QUEUED_ACK : HANDED_OVER_ACK;
-      if (this.#voiceAbout(id, "thinking", note) && queued) this.#toldQueued.add(id);
+      const note = agent.phrases.handover(this.#handoverFacts(id, behind || this.#sessionBusy, !behind));
+      if (this.#voiceAbout(id, "thinking", note.text) && note.queued) this.#toldQueued.add(id);
     } catch (err) {
       if (this.#isClosed()) return;
       const message = err instanceof Error ? err.message : String(err);
@@ -1201,25 +1148,30 @@ export class DelegationRouter {
         reason: "post-failed",
         why: "no path to the session accepted it",
         withdraw: false,
-        tell: `The request could not reach ${agent?.describe().platform === "shell" ? "the shell agent" : "Claude Code"}: ${reportedText(message, MAX_HANDOVER_ERROR_CHARS)}. Tell ${this.#user().name}.`,
+        tell: `The request could not reach ${(agent?.phrases ?? this.#deps.unboundPhrases).sessionName}: ${reportedText(message, MAX_HANDOVER_ERROR_CHARS)}. Tell ${this.#user().name}.`,
       });
     }
   }
 
-  #shellStatusNote(id: string, listenerWasWaiting = false): string {
-    const state = this.#inFlight(id)?.state;
-    if (state === "taken-up") return "The request was handed to the host transport. A reply is pending.";
-    if (this.#ledger.inFlight()[0]?.id !== id) return "The request is queued behind an earlier request awaiting its shell reply.";
-    if (this.#shellOffers.has(id)) {
-      return "The request is being offered to the shell agent. Receipt is unconfirmed.";
-    }
-    if (listenerWasWaiting) return "A shell listener was waiting. Receipt is unconfirmed.";
-    return "The request is queued until the shell agent listens. Tell the user it is still waiting.";
+  get #phrases(): AgentPhrasebook {
+    return this.#deps.agent()?.phrases ?? this.#deps.unboundPhrases;
+  }
+
+  get #delivery(): DeliveryPolicy {
+    return this.#deps.agent()?.deliveryPolicy ?? this.#deps.unboundDelivery;
+  }
+
+  #handoverFacts(id: string, behind: boolean, readyAtPost: boolean): HandoverFacts {
+    return {
+      id, behind, readyAtPost,
+      first: this.#ledger.inFlight()[0]?.id === id,
+      received: this.#inFlight(id)?.state === "taken-up",
+    };
   }
 
   /** A quiet interval makes the accumulated fragments available without waiting for a request. */
   #scheduleContext(): void {
-    if (this.#deps.agent()?.postContext === undefined) return;
+    if ((this.#deps.agent()?.context ?? null) === null) return;
     this.#cancelContextQuiet?.();
     this.#cancelContextQuiet = this.#setTimer(() => {
       this.#cancelContextQuiet = null;
@@ -1230,13 +1182,13 @@ export class DelegationRouter {
   /** Offers each new fragment once; a failed or uncertain receipt forces a full request. */
   #flushContext(): void {
     const agent = this.#deps.agent();
-    if (agent?.postContext === undefined) return;
+    const postContext = agent?.context ?? null;
+    if (postContext === null) return;
     this.#cancelContextQuiet?.();
     this.#cancelContextQuiet = null;
     const batch = this.#assembler.takeSettled();
     if (batch.turns.length === 0) return;
     const binding = this.#bindings;
-    const postContext = agent.postContext.bind(agent);
     for (const [index, turn] of batch.turns.entries()) {
       const sequence = ++this.#contextSequence;
       const utterance = `u-${String(++this.#nextUtterance)}`;
@@ -1403,7 +1355,7 @@ export class DelegationRouter {
     // A loss reported before the session could take appends is told now.
     this.#tellMicrophoneLoss();
     const moved = this.#movedFrom;
-    if (moved !== null && !moved.told && this.#voice({ kind: "thinking", delegationId: null, content: movedFromNote(moved.label, moved.status, this.#user().name) })) {
+    if (moved !== null && !moved.told && this.#voice({ kind: "thinking", delegationId: null, content: movedFromNote(moved.label, moved.status, this.#user().name, this.#phrases.terminology) })) {
       moved.told = true;
     }
     this.#sendRecap();
@@ -1418,6 +1370,7 @@ export class DelegationRouter {
     if (this.#recapSent) return;
     const requests = this.#ledger.inFlight().filter((r) => this.#recapRequests.has(r.id));
     const recap = buildRecap({
+      agentName: this.#phrases.terminology.name,
       turns: this.#assembler.turns(),
       sayText: this.#recapSay,
       openTurn: this.#openTurn !== null && this.#recapTurn,
@@ -1463,7 +1416,7 @@ export class DelegationRouter {
    * The voice session ended; drop voice-specific state but keep the transcript (see
    * {@link onVoiceStarted}). Use {@link endConversation} to forget the latter. A permission held
    * for a voice verdict goes to the terminal, since nobody is left to say the phrase. The requests
-   * in flight stay tracked until the agent finishes them: hanging up leaves Claude working, and
+   * in flight stay tracked until the agent finishes them: hanging up leaves the agent working, and
    * the user spoke them before they hung up. Their progress appends stay suppressed; a new call
    * can receive numeric lifecycle facts as silent background for catch-up when asked.
    * `dropped`: the call ended without the user choosing to end it (which endings count is the
@@ -1547,7 +1500,7 @@ export class DelegationRouter {
   }
 
   /**
-   * Claude sent a reply that no call could take, because none is live: it is neither spoken nor
+   * the agent sent a reply that no call could take, because none is live: it is neither spoken nor
    * kept, but it is newer than a reply kept from a dropped call, which therefore is not offered.
    */
   onSayWithoutCall(): void {
@@ -1556,7 +1509,7 @@ export class DelegationRouter {
   }
 
   /**
-   * Claude sent a newer reply: only the latest reply is offered after a drop, so a reply kept from
+   * the agent sent a newer reply: only the latest reply is offered after a drop, so a reply kept from
    * one, or its offer held behind a permission at the next call's start, is let go, whatever
    * request either answers.
    */
@@ -1579,7 +1532,7 @@ export class DelegationRouter {
   /** Records that `reply`, kept from a dropped call, will not be offered, because of `why`. */
   #emitReleased(reply: TrackedReply, why: "newer-reply" | "re-bound" | "conversation-ended" | "voice-refused"): void {
     const reasons = {
-      "newer-reply": "Claude sent a newer reply",
+      "newer-reply": `${this.#phrases.terminology.name} sent a newer reply`,
       "re-bound": "the bridge was bound to another session",
       "conversation-ended": "the conversation was ended",
       "voice-refused": "the voice session did not take it",
@@ -1624,11 +1577,11 @@ export class DelegationRouter {
    * The bridge was bound to a session: another one, or the same one again (`sameSession`).
    * `previous` is the binding it replaced, with its adapter still open: what the router knew about
    * that binding no longer holds, and its requests end there. Its busy state and turn are not the
-   * new binding's. A request the session had taken up ends `stopped-following` (Claude has it,
+   * new binding's. A request the session had taken up ends `stopped-following` (the agent has it,
    * and the voice model is told so silently). One it had not is withdrawn through the previous
    * adapter: taken back, it ends undelivered and the voice model is told it may not have run; one
    * the adapter had already handed over (claimed by the plugin, or posted to the inbox) cannot be
-   * taken back, so it too ends `stopped-following`, waiting for Claude there. A permission held for
+   * taken back, so it too ends `stopped-following`, waiting for the agent there. A permission held for
    * the previous binding goes to that session's terminal. Another session starts with no last
    * request, and no state published during the bind shows it one of the previous session's; the
    * same session keeps its own. When a move to another session leaves the previous session's last
@@ -1641,38 +1594,36 @@ export class DelegationRouter {
   /** A clear starts a new conversation while pending claims keep their original deadline. */
   onSessionCleared(): void {
     this.onSessionBound({ sameSession: false, previous: null, preservePending: true });
-    this.#voice({ kind: "instructions", delegationId: null, content: "The Claude Code session was cleared. Do not speak as if earlier work is still in this session. Do not announce the clear unless asked." });
+    this.#voice({ kind: "instructions", delegationId: null, content: `The ${this.#phrases.terminology.sessionName} session was cleared. Do not speak as if earlier work is still in this session. Do not announce the clear unless asked.` });
   }
 
-  /** Retires outstanding work and returns a disposition notice scoped to its originating call. */
-  settleShellSession(adapter: ShellAgentAdapter, call: symbol | undefined, reason: "shell-session-ended" | "bridge-stopping"): ShellDisposition[] {
+  /** Applies adapter teardown dispositions and returns notices for the issuing call. */
+  settleDelivery(policy: DeliveryPolicy, call: symbol | undefined, reason: SettlementReason): SettlementNotice[] {
     if (this.#isClosed()) return [];
-    const notices: ShellDisposition[] = [];
-    for (const [id, owner] of this.#shellCaptures) {
-      this.#emit({ level: "warn", kind: "request.undelivered", msg: "the shell request was dropped before speech capture finished",
-        ids: { request: id }, data: { reason, sinceHandoverMs: 0 } });
-      if (owner === call) notices.push({ kind: "dropped", text: "A spoken request that was still being captured was dropped." });
+    const notices: SettlementNotice[] = [];
+    const settlement = policy.settle(reason);
+    const deliveries = new Map<string, SettledDelivery>();
+    for (const delivery of settlement.deliveries) {
+      if (delivery.capturing === true) {
+        this.#emit({ level: "warn", kind: "request.undelivered", msg: delivery.why,
+          ids: { request: delivery.id }, data: { reason: settlement.reason, sinceHandoverMs: 0 } });
+        if (delivery.call === call && delivery.notice !== undefined) notices.push(delivery.notice);
+      } else {
+        deliveries.set(delivery.id, delivery);
+      }
     }
-    this.#shellCaptures.clear();
     this.#bindings += 1;
     this.#sessionBusy = false;
     this.#forgetTurn();
     this.#movedFrom = null;
     this.#releaseLeftByDrop("conversation-ended");
     for (const record of this.#ledger.inFlight()) {
-      const delivery = adapter.deliveryStatus(record.id);
-      if (adapter.ownsRequest(record.id, call)) {
-        const excerpt = reportedText(this.#requestWords.get(record.id) ?? "", 80);
-        const subject = excerpt === "" ? "A spoken request" : `The request about “${excerpt}”`;
-        const disposition = delivery === "queued" ? "was dropped from the queue."
-          : delivery === "uncertain" ? "may have reached the shell agent, but receipt was unconfirmed and no further reply will be spoken."
-          : "was handed to the host transport, but no further reply will be spoken.";
-        notices.push({ kind: delivery === "queued" ? "dropped" : delivery, text: `${subject} ${disposition}` });
-      }
-      if (record.state === "taken-up" || (delivery === "uncertain" && record.state === "delivered")) {
-        this.#stopFollowing(record, false, reason, delivery === "uncertain");
+      const delivery = deliveries.get(record.id);
+      if (call !== undefined && delivery?.call === call && delivery.notice !== undefined) notices.push(delivery.notice);
+      if (record.state === "taken-up" || (delivery?.receipt === "uncertain" && record.state === "delivered")) {
+        this.#stopFollowing(record, false, { reason: settlement.reason, why: delivery?.followWhy ?? settlement.followWhy });
       } else {
-        this.#undeliver(record.id, { reason, why: "the shell request was withdrawn", withdraw: false, tell: null });
+        this.#undeliver(record.id, { reason: settlement.reason, why: delivery?.withdrawWhy ?? settlement.withdrawWhy, withdraw: false, tell: null });
       }
     }
     this.#statusChanged();
@@ -1716,7 +1667,7 @@ export class DelegationRouter {
           reason: "re-bound",
           why: `not confirmed ${this.#sinceHandover(record)} when the bridge was re-bound${withdrawn ? "; withdrawn from the session" : ", before it was handed over"}`,
           withdraw: false,
-          tell: reboundTell(this.#user().name),
+          tell: reboundTell(this.#user().name, this.#phrases.terminology),
         });
       }
     } finally {
@@ -1765,9 +1716,9 @@ export class DelegationRouter {
           ids: { request: record.id },
           data: {},
         });
-        // Claude had it, so it is not "not received": it may not have finished.
+        // the agent had it, so it is not "not received": it may not have finished.
         if (this.#ledger.unfinish(record.id)) {
-          this.#voiceAbout(record.id, "commentary", `Claude Code's session is no longer running, so the request may not have finished. Tell ${this.#user().name}.`);
+          this.#voiceAbout(record.id, "commentary", `${this.#phrases.terminology.sessionName}'s session is no longer running, so the request may not have finished. Tell ${this.#user().name}.`);
           this.#outlivedCall.delete(record.id);
         }
       } else {
@@ -1858,16 +1809,16 @@ export class DelegationRouter {
         });
         if (event.requestId !== null) this.#onRequestReceived(event.requestId, "hook");
         return;
-      case "request.offered":
-        this.#shellOffers.add(event.requestId);
-        if (this.#toldQueued.has(event.requestId)) this.#voiceAbout(event.requestId, "thinking",
-          "Background only. The request was offered to the shell agent. Receipt is unconfirmed.");
+      case "request.offered": {
+        const offered = this.#phrases.offered;
+        if (offered !== null && this.#toldQueued.has(event.requestId)) this.#voiceAbout(event.requestId, "thinking", offered);
         return;
+      }
       case "request.taken-up":
         // The adapter has evidence of delivery to its session.
         this.#sessionBusy = true;
         this.#openTurnIfNone(this.#recapRequests.has(event.requestId));
-        this.#onRequestReceived(event.requestId, this.#deps.agent()?.describe().platform === "shell" ? "shell-output" : "plugin");
+        this.#onRequestReceived(event.requestId, this.#phrases.entrySource);
         return;
       case "request.reoffered":
         if (this.#inFlight(event.requestId)?.turn === null) {
@@ -1901,7 +1852,6 @@ export class DelegationRouter {
       }
       this.#earlyOutcomeWords.end(record.id);
       this.#toldQueued.delete(record.id);
-      this.#shellOffers.delete(record.id);
       // A request the bridge stopped following is not a delivery outcome any surface is shown.
       if (transition.state !== "stopped-following" && !this.#closingBinding) {
         this.#lastEndedInBinding = { id: record.id, delivery: transition.state };
@@ -1928,8 +1878,7 @@ export class DelegationRouter {
       case "answered": {
         const turn = record.turn ?? 0;
         const msg = transition.state === "answered" ? `answered: turn ${String(turn)} ended`
-          : this.#deps.agent()?.describe().platform === "shell" ? "handed to the host transport; waiting for a shell reply"
-          : `taken up in turn ${String(turn)}`;
+          : this.#phrases.entered(turn);
         this.#emit({ level: "info", kind: TRANSITION_EVENTS[transition.state], msg, ids, data: { turn }, durMs });
         return;
       }
@@ -1951,7 +1900,7 @@ export class DelegationRouter {
     return this.#ledger.inFlight().filter((r) => r.state === "queued" || r.state === "delivered");
   }
 
-  /** The current turn's most recently taken-up open request: whom Claude's activity belongs to. */
+  /** The current turn's most recently taken-up open request: whom the agent's activity belongs to. */
   #attributionTarget(): RequestRecord | null {
     return this.#openTurn === null ? null : this.#ledger.mostRecentlyTakenUp(this.#openTurn);
   }
@@ -1986,7 +1935,7 @@ export class DelegationRouter {
    * Ends the open turn and answers every request it took up; returns how many. `finalText` is the
    * turn's last assistant message when a Stop ended it, or null when the turn is known to be over
    * some other way (an idle notice, an interrupt, a long silence); only a Stop tells the voice
-   * model the turn finished: that what Claude said is its result, or, when it said nothing, how
+   * model the turn finished: that what the agent said is its result, or, when it said nothing, how
    * its written answer begins.
    */
   #closeTurn(finalText: string | null): number {
@@ -1997,68 +1946,46 @@ export class DelegationRouter {
     if (turn === null) return 0;
     const records = this.#ledger.openForTurn(turn);
     const last = this.#ledger.mostRecentlyTakenUp(turn);
-    const shell = this.#deps.agent()?.describe().platform === "shell";
+    const phrases = this.#phrases;
     for (const record of records) {
       this.#emit({
         level: "info",
         kind: "request.turn-ended",
-        msg: shell ? "The shell agent submitted a reply" : `Claude finished (${said ? "spoke a summary" : "said nothing"})`,
+        msg: phrases.finishedLog(said),
         ids: { request: record.id },
         data: { summary: said ? "spoken" : "silent" },
       });
       this.#ledger.answer(record.id);
     }
     if (finalText !== null && last !== null) {
-      if (shell) {
-        this.#voiceAbout(last.id, "thinking", "The shell agent replied and its turn ended. No further result is pending for this request.");
-      } else if (said) {
-        this.#voiceAbout(last.id, "thinking", TURN_ENDED_AFTER_SAY);
-      } else {
-        this.#voiceAbout(last.id, "thinking", this.#silentTurnNote(finalText));
-      }
+      const excerpt = untrustedText(finalText, STOP_EXCERPT_CHARS);
+      const safeExcerpt = containsTriggerPhrase(excerpt, this.#pending?.codeword ?? null) ? null : excerpt;
+      this.#voiceAbout(last.id, "thinking", phrases.finished(said, this.#user().name, safeExcerpt));
     }
     for (const record of records) this.#outlivedCall.delete(record.id);
     return records.length;
   }
 
   /**
-   * What the voice model is told when a turn ends without a `say`: that the answer is in the
-   * terminal, with its opening as a bounded, flattened excerpt the model may describe. The excerpt
-   * is Claude's own text, and the model may repeat it; it is left out, and only the fact of the
-   * finished turn is sent, when it holds a phrase the bridge acts on (stop, hang up, or the pending
-   * codeword), so that repeating it can never be what stops Claude, ends the call or settles a
-   * permission, as for a `say`.
-   */
-  #silentTurnNote(finalText: string): string {
-    const name = this.#user().name;
-    const excerpt = untrustedText(finalText, STOP_EXCERPT_CHARS);
-    if (containsTriggerPhrase(excerpt, this.#pending?.codeword ?? null)) {
-      return `Claude finished its turn on this request without a spoken summary. The full answer is in the terminal. Tell ${name} Claude has finished and the answer is in the terminal; do not describe its outcome.`;
-    }
-    return `Claude finished its turn on this request without a spoken summary. The full answer is in the terminal. It begins: "${excerpt}". Tell ${name} Claude has finished and the answer is in the terminal; describe the outcome only as far as that excerpt shows it, and offer to summarize if asked.`;
-  }
-
-  /**
    * Ends `record`, which the session has (it took it up, or it was handed over beyond recall),
-   * `stopped-following` because the bridge was re-bound: Claude goes on with it in the previous
+   * `stopped-following` because the bridge was re-bound: the agent goes on with it in the previous
    * session, and the bridge no longer follows it. Nothing is withdrawn, and the voice model is
    * told silently, in words true for a re-bind to `sameSession` or to another one.
    */
-  #stopFollowing(record: RequestRecord, sameSession: boolean, reason: "re-bound" | "shell-session-ended" | "bridge-stopping" = "re-bound", uncertain = false): void {
+  #stopFollowing(record: RequestRecord, sameSession: boolean, settlement?: { readonly reason: ReturnType<DeliveryPolicy["settle"]>["reason"]; readonly why: string }): void {
     const sinceHandoverMs = this.#msSinceHandover(record);
     const turn = record.turn;
     if (!this.#ledger.stopFollowing(record.id)) return;
+    const reason = settlement?.reason ?? "re-bound";
     this.#emit({
       level: "info",
       kind: "request.stopped-following",
-      msg: reason === "re-bound"
-        ? `${turn === null ? "handed over and not yet started" : `taken up in turn ${String(turn)}`}; no longer followed after a re-bind, and still with Claude in that session`
-        : `shell delivery ${uncertain ? "was unconfirmed" : "was confirmed"}; no further reply after ${reason === "bridge-stopping" ? "bridge shutdown" : "session end"}`,
+      msg: settlement?.why ?? `${turn === null ? "handed over and not yet started" : `taken up in turn ${String(turn)}`}; no longer followed after a re-bind, and still with ${this.#phrases.terminology.name} in that session`,
       ids: { request: record.id },
       data: { reason, turn, sinceHandoverMs },
       durMs: sinceHandoverMs,
     });
-    if (reason === "re-bound") this.#voiceAbout(record.id, "thinking", stoppedFollowingNote(this.#user().name, turn !== null, sameSession));
+    if (settlement === undefined) this.#voiceAbout(record.id, "thinking", stoppedFollowingNote(this.#user().name, turn !== null, sameSession, this.#phrases.terminology));
     this.#outlivedCall.delete(record.id);
   }
 
@@ -2074,7 +2001,7 @@ export class DelegationRouter {
     const record = this.#inFlight(id);
     if (record === null) return;
     if (how.withdraw) this.#deps.agent()?.withdraw(id);
-    this.#deps.agent()?.stopFollowing?.(id);
+    this.#deps.agent()?.stopFollowing(id);
     const sinceHandoverMs = this.#msSinceHandover(record);
     this.#ledger.undeliver(id);
     this.#emit({
@@ -2096,10 +2023,15 @@ export class DelegationRouter {
    * taken up. Other requests' windows are untouched.
    */
   #armWindow(requestId: string): void {
-    const normalWindowMs = this.#deps.deliveryConfirmMs ?? DEFAULT_DELIVERY_CONFIRM_MS;
     const record = this.#inFlight(requestId);
-    const remaining = record === null ? normalWindowMs : CLAIMED_REQUEST_START_BOUND_MS - this.#attemptElapsed(record);
-    const windowMs = this.#deps.agent()?.deliveryRequiresTimelyClaim === true ? Math.max(0, Math.min(normalWindowMs, remaining)) : normalWindowMs;
+    if (record === null) return;
+    const override = this.#deps.deliveryConfirmMs;
+    const request = { id: requestId, ...(override === undefined ? {} : { windowMs: override }) };
+    const windowMs = this.#delivery.confirmWindowMs(request, this.#attemptElapsed(record));
+    if (windowMs === null) {
+      this.#ledger.clearWindow(requestId);
+      return;
+    }
     const cancel = this.#setTimer(() => {
       this.#onWindowLapsed(requestId, windowMs);
     }, windowMs);
@@ -2126,9 +2058,9 @@ export class DelegationRouter {
     return this.#now() - record.handedOverAt;
   }
 
-  /** `via` names who reported the request taken up: its UserPromptSubmit hook or its plugin. */
+  /** `via` names who reported the request taken up: its prompt report or its plugin. */
   #onRequestReceived(requestId: string, via: EntrySource): void {
-    const source = via === "hook" ? "its UserPromptSubmit hook" : via === "plugin" ? "its plugin" : "its receiving transport";
+    const source = this.#phrases.entryLabel(via);
     const record = this.#inFlight(requestId);
     if (record?.state === "taken-up") return; // hook and plugin both report: the second is routine
     if (record === null) {
@@ -2148,14 +2080,11 @@ export class DelegationRouter {
     this.#ledger.clearWindow(requestId);
     this.#ledger.takenUp(requestId, this.#openTurnIfNone(this.#recapRequests.has(requestId)));
     if (this.#recapRequests.has(requestId)) this.#recapTurn = true;
-    if (this.#toldQueued.delete(requestId)) this.#voiceAbout(requestId, "thinking", this.#deps.agent()?.describe().platform === "shell"
-      ? "Background only, nothing to say now. The request was handed to the host transport. A reply is pending. Mention this only if asked."
-      : STARTED_NOTE);
+    if (this.#toldQueued.delete(requestId)) this.#voiceAbout(requestId, "thinking", this.#phrases.started);
     this.#emit({
       level: "info",
       kind: "request.entered",
-      msg: via === "shell-output" ? "request handed to the host transport or acknowledged by a matching reply"
-        : `entered the session ${String(sinceHandoverMs)} ms after handover, per ${source}`,
+      msg: this.#phrases.entryLog(via, sinceHandoverMs),
       ids: { request: requestId },
       data: { via, sinceHandoverMs },
     });
@@ -2169,7 +2098,7 @@ export class DelegationRouter {
       this.#emit({
         level: "warn",
         kind: "request.refused-late",
-        msg: `the session's plugin dropped it (${reason}), but the bridge was no longer waiting for it`,
+        msg: `the session's ${this.#phrases.terminology.plugin} dropped it (${reason}), but the bridge was no longer waiting for it`,
         ids: { request: requestId },
         data: { reason },
       });
@@ -2184,7 +2113,7 @@ export class DelegationRouter {
     });
     this.#undeliver(requestId, {
       reason: "refused",
-      why: "the session's plugin refused it",
+      why: `the session's ${this.#phrases.terminology.plugin} refused it`,
       withdraw: false,
       tell: `The request never started: the session refused it (${reportedText(reason, MAX_REFUSAL_REASON_CHARS)}). Tell ${this.#user().name} and offer to try again.`,
     });
@@ -2194,66 +2123,40 @@ export class DelegationRouter {
     const record = this.#inFlight(requestId);
     if (record === null || record.state === "taken-up") return;
     const agent = this.#deps.agent();
-    if (agent?.deliveryWaitsForListener === true) return;
-    if (agent?.deliveryRequiresTimelyClaim === true) {
-      // A claim belongs to the host and cannot be cancelled by withdrawing an offer.
-      if (!agent.withdraw(requestId)) {
-        if (this.#attemptElapsed(record) >= CLAIMED_REQUEST_START_BOUND_MS) {
-          // The host still owns the prompt. Ending observation cannot honestly create the
-          // surface's non-receipt warning, so use the existing stopped-following ending.
-          if (this.#ledger.stopFollowing(requestId)) {
-            agent.stopFollowing?.(requestId);
-            const sinceHandoverMs = this.#msSinceHandover(record);
-            this.#emit({ level: "warn", kind: "request.stopped-following", msg: "claimed prompt has not started within the delivery bound; no longer following it", ids: { request: requestId }, data: { reason: "start-timeout", turn: null, sinceHandoverMs }, durMs: sinceHandoverMs });
-            this.#voiceAbout(requestId, "commentary", this.#neverStartedNote());
-            this.#outlivedCall.delete(requestId);
-          }
-        } else {
-          const nextWindowMs = Math.min(windowMs, CLAIMED_REQUEST_START_BOUND_MS - this.#attemptElapsed(record));
-          this.#emit({ level: "info", kind: "request.confirm-extended", msg: "claimed prompt still awaits take-up; extending within its delivery bound", ids: { request: requestId }, data: { sinceHandoverMs: this.#msSinceHandover(record), windowMs: nextWindowMs } });
-          this.#armWindow(requestId);
+    const result = this.#delivery.onConfirmLapsed(requestId, {
+      windowMs,
+      attemptElapsedMs: this.#attemptElapsed(record),
+      sinceHandover: this.#sinceHandover(record),
+      busySilenceMs: this.#sessionBusy ? this.#now() - this.#lastSessionActivityAt : null,
+      ...(this.#deps.busySilenceMs === undefined ? {} : { busyLimitMs: this.#deps.busySilenceMs }),
+    });
+    const sinceHandoverMs = this.#msSinceHandover(record);
+    switch (result.kind) {
+      case "extend":
+        if (result.windowMs === null) {
+          this.#ledger.clearWindow(requestId);
+          return;
         }
-        return;
-      }
-      this.#undeliver(requestId, {
-        reason: "idle",
-        why: `not confirmed ${this.#sinceHandover(record)}; withdrawn before submission`,
-        withdraw: false,
-        tell: `The request did not reach Claude Code: the session did not pick it up in time (it may be idle in a window that cannot be woken). Tell ${this.#user().name} it was not received and offer to try again.`,
-      });
-      return;
-    }
-    if (this.#sessionBusy) {
-      const silentMs = this.#now() - this.#lastSessionActivityAt;
-      if (silentMs < (this.#deps.busySilenceMs ?? DEFAULT_BUSY_SILENCE_MS)) {
-        // Still in a turn: the request may be queued behind it or wait for its next tool boundary.
-        this.#emit({
-          level: "info",
-          kind: "request.confirm-extended",
-          msg: `not confirmed ${this.#sinceHandover(record)}, but the session is mid-turn; waiting another ${String(windowMs)} ms`,
-          ids: { request: requestId },
-          data: { sinceHandoverMs: this.#msSinceHandover(record), windowMs },
-        });
+        this.#emit({ level: "info", kind: "request.confirm-extended", msg: result.why, ids: { request: requestId }, data: { sinceHandoverMs, windowMs: result.windowMs } });
         this.#armWindow(requestId);
         return;
-      }
-      // A turn that reports nothing for this long has ended without a Stop.
-      this.#emit({
-        level: "warn",
-        kind: "session.presumed-idle",
-        msg: `session silent for ${String(silentMs)} ms while counted busy; treating it as idle`,
-        ids: { request: requestId },
-        data: { silentMs },
-      });
-      this.#sessionBusy = false;
-      this.#closeTurn(null);
+      case "stopped-following":
+        if (!this.#ledger.stopFollowing(requestId)) return;
+        agent?.stopFollowing(requestId);
+        this.#emit({ level: "warn", kind: "request.stopped-following", msg: result.why, ids: { request: requestId }, data: { reason: result.reason, turn: null, sinceHandoverMs }, durMs: sinceHandoverMs });
+        this.#voiceAbout(requestId, "commentary", this.#neverStartedNote());
+        this.#outlivedCall.delete(requestId);
+        return;
+      case "undelivered":
+        if (result.presumedIdleMs !== undefined) {
+          const silentMs = result.presumedIdleMs;
+          this.#emit({ level: "warn", kind: "session.presumed-idle", msg: `session silent for ${String(silentMs)} ms while counted busy; treating it as idle`, ids: { request: requestId }, data: { silentMs } });
+          this.#sessionBusy = false;
+          this.#closeTurn(null);
+        }
+        this.#undeliver(requestId, { reason: result.reason, why: result.why, withdraw: result.withdraw, tell: this.#phrases.idleTimeout(this.#user().name) });
+        return;
     }
-    this.#undeliver(requestId, {
-      reason: "idle",
-      why: `not confirmed ${this.#sinceHandover(record)} and the session is idle`,
-      withdraw: true,
-      tell: `The request did not reach Claude Code: the session did not pick it up in time (it may be idle in a window that cannot be woken). Tell ${this.#user().name} it was not received and offer to try again.`,
-    });
   }
 
   #onToolUsed(summary: string): void {
@@ -2262,7 +2165,7 @@ export class DelegationRouter {
     this.#emit({
       level: "info",
       kind: "request.tool-used",
-      msg: `Claude ${summary}`,
+      msg: `${this.#phrases.terminology.name} ${summary}`,
       ids: { request: target.id },
       data: { summary },
     });
@@ -2270,11 +2173,11 @@ export class DelegationRouter {
     const throttle = this.#deps.toolProgressThrottleMs ?? DEFAULT_TOOL_THROTTLE_MS;
     if (now - this.#lastToolThinkingAt < throttle) return;
     this.#lastToolThinkingAt = now;
-    this.#voiceAbout(target.id, "thinking", progressNote(summary, this.#user().name));
+    this.#voiceAbout(target.id, "thinking", progressNote(summary, this.#user().name, this.#phrases.terminology));
   }
 
   /**
-   * Claude asked for `text` to be spoken; returns what became of it ({@link SayDisposition}).
+   * the agent asked for `text` to be spoken; returns what became of it ({@link SayDisposition}).
    * Text holding a trigger phrase or the pending codeword is refused. While a permission waits
    * for the user's answer the reply is held, and `settled` is told how it ends (handed to the
    * voice model or dropped); it is not called for a reply that is not held.
@@ -2331,7 +2234,7 @@ export class DelegationRouter {
 
   /**
    * Plays what was held behind a settled permission: unheard replies due again first, as they are
-   * older, then Claude's replies in order.
+   * older, then the agent's replies in order.
    */
   #playHeldSays(): void {
     for (const held of this.#heldReoffers.splice(0)) this.#reoffer(held.reply, held.reason);
@@ -2392,7 +2295,7 @@ export class DelegationRouter {
   }
 
   /**
-   * Hands Claude's reply to the current voice session, returning whether it accepted the text.
+   * Hands the agent's reply to the current voice session, returning whether it accepted the text.
    * A refusal records no spoken summary; it is never queued for a later call.
    * The words belong to the current turn's most recently taken-up request and reach
    * the voice keyed to it, but do not answer it: only the turn's end does. With no such request
@@ -2410,7 +2313,7 @@ export class DelegationRouter {
     const newer = target === null ? [] : this.#waiting().filter((r) => !this.#outlivedCall.has(r.id));
     const stale = newer.length > 0;
     const saidSince = newer.map((r) => this.#requestWords.get(r.id) ?? "").join(" ");
-    const agent = this.#deps.agent()?.describe().platform === "shell" ? "the shell agent" : undefined;
+    const agent = this.#phrases.name;
     const content = stale ? staleReplyCommentary(text, saidSince, this.#user(), agent) : text;
     // Before the reply goes, the older reply for this request is settled by it: replaced if the
     // model never began it or is saying it now, voiced if it began and stopped. That holds even
@@ -2422,7 +2325,7 @@ export class DelegationRouter {
       requestId: target?.id ?? null,
       text,
       reoffer: false,
-      ...(agent === undefined ? {} : { agent }),
+      agent,
       staleSince: stale ? saidSince : null,
       askedWith: target === null ? "" : (this.#requestWords.get(target.id) ?? ""),
       quotedSince: "",
@@ -2597,8 +2500,9 @@ export class DelegationRouter {
       });
       this.#armWindow(record.id);
     }
-    if (answered === 0 && waiting.length === 0 && this.#deps.agent()?.describe().platform !== "shell") {
-      this.#emit({ level: "info", kind: "session.turn-ended", msg: "Claude finished a turn with no request open", data: {} });
+    const emptyTurn = this.#phrases.emptyTurn;
+    if (answered === 0 && waiting.length === 0 && emptyTurn !== null) {
+      this.#emit({ level: "info", kind: "session.turn-ended", msg: emptyTurn, data: {} });
     }
   }
 
@@ -2608,7 +2512,7 @@ export class DelegationRouter {
       this.#emit({
         level: "warn",
         kind: "permission.fell-through",
-        msg: "another request is pending; falling through to terminal",
+        msg: `another request is pending; falling through to ${this.#phrases.terminology.workspace}`,
         ids: { permission: event.id, ...this.#requestIds() },
         data: { reason: "another-pending" },
       });
@@ -2623,7 +2527,7 @@ export class DelegationRouter {
       this.#emit({
         level: "info",
         kind: "permission.fell-through",
-        msg: "no voice session; falling through to terminal",
+        msg: `no voice session; falling through to ${this.#phrases.terminology.workspace}`,
         ids: { permission: event.id, ...this.#requestIds(delegationId) },
         data: { reason: "no-voice" },
       });
@@ -2643,7 +2547,7 @@ export class DelegationRouter {
       this.#emit({
         level: "info",
         kind: "permission.expired",
-        msg: `no voice verdict within ${String(holdMs)} ms; the terminal prompt takes over`,
+        msg: `no voice verdict within ${String(holdMs)} ms; the ${this.#phrases.terminology.workspace} prompt takes over`,
         ids: { permission: event.id, ...this.#requestIds(held.delegationId) },
         data: { holdMs },
       });
@@ -2669,7 +2573,7 @@ export class DelegationRouter {
     this.#emit({
       level: "info",
       kind: "permission.held",
-      msg: `Claude wants to ${event.description}; asking by voice for up to ${String(holdMs)} ms`,
+      msg: `${this.#phrases.terminology.name} wants to ${event.description}; asking by voice for up to ${String(holdMs)} ms`,
       ids: { permission: event.id, ...this.#requestIds(delegationId) },
       data: { tool: event.toolName, holdMs },
     });
@@ -2709,7 +2613,7 @@ export class DelegationRouter {
     return {
       kind: "commentary",
       delegationId: this.#keyFor(delegationId),
-      content: `Claude wants to ${reportedText(description, MAX_ACTION_DESCRIPTION_CHARS)}. Ask ${this.#user().name} whether to allow it.`,
+      content: `${this.#phrases.terminology.name} wants to ${reportedText(description, MAX_ACTION_DESCRIPTION_CHARS)}. Ask ${this.#user().name} whether to allow it.`,
     };
   }
 
@@ -2729,7 +2633,7 @@ export class DelegationRouter {
   }
 
   /**
-   * Whether the voice model is speaking one of Claude's replies: words from it within the reply
+   * Whether the voice model is speaking one of the agent's replies: words from it within the reply
    * pause while a reply is still being followed, or the audio of a reply just heard still playing
    * (it runs past the arrival of its words). A permission question sent now would cut it off.
    */
@@ -2743,7 +2647,7 @@ export class DelegationRouter {
   /**
    * Holds the pending permission's question until the reply being spoken is over: no reply is left
    * to be heard and the model has gone quiet, or it has paused for the reply pause, or the cap ran
-   * out. The terminal dialog is Claude Code's own and shows meanwhile.
+   * out. The terminal dialog is the agent's own and shows meanwhile.
    */
   #waitToAsk(permissionId: string, delegationId: string | null): void {
     const maxWaitMs = this.#deps.permissionQuestionWaitMs ?? DEFAULT_PERMISSION_QUESTION_WAIT_MS;
@@ -2828,7 +2732,7 @@ export class DelegationRouter {
   }
 
   /**
-   * Claude Code stopped waiting for a voice verdict on `requestId` (answered in the terminal, hook
+   * the agent stopped waiting for a voice verdict on `requestId` (answered in the terminal, hook
    * timed out, or the session ended). The pending permission is dropped and the voice model told
    * to stop offering the phrases.
    */
@@ -2841,7 +2745,7 @@ export class DelegationRouter {
     this.#emit({
       level: "info",
       kind: "permission.withdrawn",
-      msg: "Claude Code stopped waiting for a voice answer",
+      msg: `${this.#phrases.terminology.sessionName} stopped waiting for a voice answer`,
       ids: { permission: requestId, ...this.#requestIds(pending.delegationId) },
       data: {},
     });
@@ -2850,14 +2754,14 @@ export class DelegationRouter {
         kind: "instructions",
         delegationId: this.#keyFor(pending.delegationId),
         content:
-          "Claude Code stopped waiting for a spoken answer to the permission request: it was answered in the terminal or is no longer needed. Do not say the approval or denial phrase any more.",
+          `${this.#phrases.terminology.sessionName} stopped waiting for a spoken answer to the permission request: it was answered in the ${this.#phrases.terminology.workspace} or is no longer needed. Do not say the approval or denial phrase any more.`,
       });
     }
     this.#playHeldSays();
   }
 
   /**
-   * Answers a held permission with no decision, so Claude Code's own terminal dialog decides it;
+   * Answers a held permission with no decision, so the agent's own terminal dialog decides it;
    * returns what was released, or null when nothing was pending. `why` is for the log.
    */
   #releasePermissionToTerminal(why: string): PendingPermission | null {
@@ -2870,7 +2774,7 @@ export class DelegationRouter {
     this.#emit({
       level: "info",
       kind: "permission.released",
-      msg: `released to the terminal because ${why}`,
+      msg: `released to the ${this.#phrases.terminology.workspace} because ${why}`,
       ids: { permission: pending.requestId, ...this.#requestIds(pending.delegationId) },
       data: { why },
     });
@@ -2882,7 +2786,7 @@ export class DelegationRouter {
     this.#voice({
       kind: "instructions",
       delegationId: this.#keyFor(delegationId),
-      content: `The permission prompt is now shown in Claude's terminal; ${this.#user().name} can answer it there. Do not say the approval or denial phrase any more.`,
+      content: `The permission prompt is now shown in ${this.#phrases.terminology.name}'s ${this.#phrases.terminology.workspace}; ${this.#user().name} can answer it there. Do not say the approval or denial phrase any more.`,
     });
   }
 
@@ -2898,7 +2802,7 @@ export class DelegationRouter {
       this.#voice({
         kind: "commentary",
         delegationId: this.#keyFor(this.requestInScope()),
-        content: "Claude is waiting for a permission answer in the terminal.",
+        content: `${this.#phrases.terminology.name} is waiting for a permission answer in the ${this.#phrases.terminology.workspace}.`,
       });
       return;
     }
@@ -3068,7 +2972,7 @@ export class DelegationRouter {
         this.#resolvePending({ behavior: "deny", message: `${addressee(this.#userName).nameAtStart} declined this action by voice.` });
         return;
       case "stop":
-        void this.#stopClaude();
+        void this.#stopAgent();
         return;
       case "hangUp":
         this.#scheduleHangUp();
@@ -3122,19 +3026,19 @@ export class DelegationRouter {
       delegationId: this.#keyFor(pending.delegationId),
       content:
         decision.behavior === "allow"
-          ? "Permission granted; Claude is continuing."
-          : "Permission denied; Claude will work around it or stop.",
+          ? `Permission granted; ${this.#phrases.terminology.name} is continuing.`
+          : `Permission denied; ${this.#phrases.terminology.name} will work around it or stop.`,
     });
     this.#playHeldSays();
   }
 
-  async #stopClaude(): Promise<void> {
+  async #stopAgent(): Promise<void> {
     const inScope = this.#activeProjection();
     const delegationId = this.#keyFor(inScope);
     this.#emit({
       level: "info",
       kind: "interrupt.requested",
-      msg: "voice agent said the stop phrase; interrupting Claude",
+      msg: `voice agent said the stop phrase; interrupting ${this.#phrases.terminology.name}`,
       ids: this.#requestIds(inScope),
       data: {},
     });
@@ -3150,7 +3054,7 @@ export class DelegationRouter {
     this.#emit({
       level: "info",
       kind: "interrupt.sent",
-      msg: interrupted ? "Claude was interrupted with Escape" : "no Escape path; queueing a stop message instead",
+      msg: interrupted ? `${this.#phrases.terminology.name} was interrupted with Escape` : "no Escape path; queueing a stop message instead",
       ids: this.#requestIds(inScope),
       data: { via: interrupted ? "escape" : "queued-message" },
     });
@@ -3158,37 +3062,37 @@ export class DelegationRouter {
       this.#voice({
         kind: "thinking",
         delegationId,
-        content: "Claude was interrupted and is now idle, waiting for instructions.",
+        content: `${this.#phrases.terminology.name} was interrupted and is now idle, waiting for instructions.`,
       });
-      // Claude Code sends no Stop for an interrupted turn, so the turn ends here.
+      // The interrupt is sufficient evidence to end the turn.
       this.#sessionBusy = false;
       this.#closeTurn(null);
       // Take back offers still ours. Sending Escape does not prove the host discarded a
       // claimed prompt, so follow those until an explicit refusal, session loss or their bound.
-      const agent = this.#deps.agent();
       for (const record of this.#waiting()) {
-        if (agent?.deliveryRequiresTimelyClaim === true && !agent.withdraw(record.id)) continue;
-        this.#undeliver(record.id, { reason: "stopped", why: "Claude was stopped before it took the request up", withdraw: agent?.deliveryRequiresTimelyClaim !== true, tell: null });
+        const result = this.#delivery.onInterrupted(record.id);
+        if (result === null) continue;
+        this.#undeliver(record.id, { reason: "stopped", why: `${this.#phrases.terminology.name} was stopped before it took the request up`, withdraw: result.withdraw, tell: null });
       }
       return;
     }
     try {
       const agent = this.#deps.agent();
-      if (agent === null) throw new Error(NO_SESSION_BOUND);
+      if (agent === null) throw new Error(`no ${this.#deps.unboundPhrases.sessionName} session is bound`);
       await agent.postMessage(queuedStopMessage(this.#userName));
       if (this.#isClosed()) return;
       this.#voice({
         kind: "thinking",
         delegationId,
         content:
-          "Claude could not be interrupted immediately; a stop message is queued and it will stop at its next tool boundary.",
+          `${this.#phrases.terminology.name} could not be interrupted immediately; a stop message is queued and it will stop at its next tool boundary.`,
       });
     } catch (err) {
       if (this.#isClosed()) return;
       this.#voice({
         kind: "commentary",
         delegationId,
-        content: `Stopping Claude failed: ${reportedText(err instanceof Error ? err.message : String(err), MAX_STOP_ERROR_CHARS)}.`,
+        content: `Stopping ${this.#phrases.terminology.name} failed: ${reportedText(err instanceof Error ? err.message : String(err), MAX_STOP_ERROR_CHARS)}.`,
       });
     }
   }
@@ -3218,7 +3122,7 @@ export class DelegationRouter {
    * codeword.
    */
   #voice(raw: VoiceCommand): boolean {
-    // The one exit to the voice model, and the backstop for its mask: Claude's text reaches it in
+    // The one exit to the voice model, and the backstop for its mask: the agent's text reaches it in
     // several appends (a permission's description, a progress step, a turn's excerpt), each masked
     // where it is cut, since a mask after a cut no longer finds a token the cut ran through.
     const masked = maskReplyTokens(raw.content);
@@ -3302,9 +3206,6 @@ export class DelegationRouter {
   #requestIds(requestId: string | null = this.#activeProjection()): CorrelationIds {
     return requestId === null ? {} : { request: requestId };
   }
-
-  readonly #shellOffers = new Set<string>();
-  readonly #shellCaptures = new Map<string, symbol>();
 
   #statusChanged(): void {
     this.#deps.onStatusChanged?.();

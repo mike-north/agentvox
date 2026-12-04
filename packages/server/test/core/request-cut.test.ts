@@ -13,10 +13,12 @@
  * @see https://developers.openai.com/api/docs/guides/live-conversations
  * @see https://developers.openai.com/api/docs/guides/live-delegation
  */
+import { DEFAULT_DELIVERY_CONFIRM_MS } from "../../src/claude/delivery-policy.js";
+import { adapterDelivery, unboundAgent } from "../support/adapter-delivery.js";
 import type { DelegationCreatedEvent, InputTranscriptDeltaEvent } from "openai/resources/live/live";
 import { describe, expect, it } from "vitest";
 import type { AgentAdapter } from "../../src/bridge/agent-adapter.js";
-import { DEFAULT_DELIVERY_CONFIRM_MS, DEFAULT_SPEECH_SETTLE, DelegationRouter, type SpeechSettleTimings } from "../../src/core/delegation-router.js";
+import { DEFAULT_SPEECH_SETTLE, DelegationRouter, type SpeechSettleTimings } from "../../src/core/delegation-router.js";
 import type { EmitInput, EventKind } from "../../src/observability/events.js";
 
 interface Timer {
@@ -41,6 +43,7 @@ const START_MS = 1_000_000;
 function rig(speechSettle?: SpeechSettleTimings, replyHeardWindowMs?: number): Rig {
   const r: Rig = { router: undefined as unknown as DelegationRouter, handed: [], events: [], voice: [], timers: [], nowMs: START_MS };
   const agent: AgentAdapter = {
+    ...adapterDelivery(),
     post: (request) => {
       const words = request.exchange
         .filter((line) => line.speaker === "user")
@@ -61,7 +64,7 @@ function rig(speechSettle?: SpeechSettleTimings, replyHeardWindowMs?: number): R
     }),
     close: () => undefined,
   };
-  (r as { router: DelegationRouter }).router = new DelegationRouter({
+  (r as { router: DelegationRouter }).router = new DelegationRouter({ ...unboundAgent,
     agent: () => agent,
     sendVoice: (command) => {
       r.voice.push({ kind: command.kind, delegationId: command.delegationId, content: command.content });

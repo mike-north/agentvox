@@ -57,7 +57,10 @@ import { SessionResolutionError } from "./claude/sessions.js";
 import { OpenAiCreateError, startFailureHint } from "./openai/start-failure.js";
 import { redact } from "./observability/redact.js";
 import type { ServerConfig, VoiceSettings } from "./config.js";
-import { DelegationRouter, type ShellDisposition } from "./core/delegation-router.js";
+import { DelegationRouter } from "./core/delegation-router.js";
+import type { SettlementNotice } from "./bridge/agent-adapter.js";
+import { claudePhrasebook } from "./claude/phrasebook.js";
+import { unboundDelivery } from "./claude/delivery-policy.js";
 import { reportShellNotice, shellDispositionNotice, shellRefusal } from "./shell/disposition.js";
 import { HookArrivals } from "./observability/hook-arrivals.js";
 import type { SayCall } from "./http/api.js";
@@ -391,7 +394,7 @@ export class AgentVoxServer {
   readonly #endedShellSessions = new Set<string>();
   #shellStartLink: { link: string | null; mailboxId: string | null } | null = null;
   #shellCall: symbol | undefined;
-  #shellEndNotice: { call: symbol; notices: readonly ShellDisposition[]; attemptedOn?: LiveVoiceSession } | undefined;
+  #shellEndNotice: { call: symbol; notices: readonly SettlementNotice[]; attemptedOn?: LiveVoiceSession } | undefined;
   #shellDrop: { call: symbol; owner: string } | null = null;
   #startupUsed = false;
   #startupAbandoned: string | null = null;
@@ -482,6 +485,8 @@ export class AgentVoxServer {
     this.#voiceSettings = { openaiApiKey: opts.config.openaiApiKey, openaiProjectId: opts.config.openaiProjectId };
     this.#delegation = new DelegationRouter({
       agent: () => this.#shell ?? this.#adapter,
+      unboundPhrases: claudePhrasebook,
+      unboundDelivery,
       ...(opts.pickCodeword === undefined ? {} : { pickCodeword: opts.pickCodeword }),
       sendVoice: (command: VoiceCommand) => {
         return this.#live?.trySend(command) ?? false;
@@ -718,7 +723,7 @@ export class AgentVoxServer {
     const pending = this.#shellEndNotice;
     const notices = shell.closed
       ? pending !== undefined && pending.call === this.#shellCall ? pending.notices : []
-      : this.#delegation.settleShellSession(shell, this.#shellCall, "bridge-stopping");
+      : this.#delegation.settleDelivery(shell.deliveryPolicy, this.#shellCall, "bridge-stopping");
     // Keep a long poll open until the listener itself shuts down, so it sees bridge loss.
     if (!shell.waiting) shell.close();
     if (live === null || this.#closeRequests.has(live)) return;
@@ -937,7 +942,7 @@ export class AgentVoxServer {
       const setups = this.#setups.filter((setup) => !setup.cancelled);
       const pinned = setups.find((setup) => setup.handover !== undefined) ?? (this.#live === null ? setups[0] : undefined);
       const call = this.#shellCall ?? pinned?.handover;
-      const notices = this.#delegation.settleShellSession(previous, call, "shell-session-ended");
+      const notices = this.#delegation.settleDelivery(previous.deliveryPolicy, call, "session-ended");
       if (call !== undefined) this.#shellEndNotice = { call, notices };
       for (const setup of setups) {
         if (setup === pinned) continue;
@@ -1408,7 +1413,8 @@ export class AgentVoxServer {
         else void refusal.then((confirmed) => { if (!confirmed) this.#warnShellEndNotice(); });
         return;
       }
-      void this.#delegation.onDelegation(event, shellCall);
+      const capture = shellCall === undefined ? undefined : this.#shell?.capture(event.delegation.id, shellCall);
+      void this.#delegation.onDelegation(event, capture).finally(() => capture?.release());
     });
     // When the user or the voice model last spoke in this call, for reading how long a dropped
     // call had been quiet (an idle teardown) versus mid-conversation (a lost connection).
@@ -1629,7 +1635,7 @@ export class AgentVoxServer {
     // Let the call settle its unheard replies, then end delivery before cancelling its transport:
     // shutdown is never reported as a failed request, and no deadline outlives the listeners.
     this.#delegation.close();
-    this.#adapter?.close();
+    this.#adapter?.close("bridge-stopping");
     this.#surfaces.close();
     // Before the listeners close: `vox stop` reports "stopped" when the port refuses, and that must
     // mean no command is still running either.

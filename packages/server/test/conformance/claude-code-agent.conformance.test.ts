@@ -15,6 +15,7 @@
  * @see ../../../../docs/superpowers/specs/2026-11-02-idle-session-delivery.md (the claim leg)
  * @see https://code.claude.com/docs/en/hooks
  */
+import { unboundAgent } from "../support/adapter-delivery.js";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { DelegationCreatedEvent } from "openai/resources/live/live";
@@ -280,7 +281,7 @@ class ClaudeCodeHarness implements AgentHarness {
       interrupt: { kind: "tmux", paneId: "%0" },
     };
     let adapterRef: ClaudeCodeAdapter | null = null;
-    const router = new DelegationRouter({
+    const router = new DelegationRouter({ ...unboundAgent,
       agent: () => adapterRef,
       sendVoice: (command) => {
         this.#voice.push(command);

@@ -17,6 +17,7 @@
  * @see ../../../../docs/superpowers/specs/2026-11-02-architecture-design.md ("The agent contract")
  * @see ../fixtures/agent/README.md (how the recordings were made and sanitized)
  */
+import { DEFAULT_DELIVERY_CONFIRM_MS } from "../../src/claude/delivery-policy.js";
 import type {
   DeliveryState,
   EndedDelivery,
@@ -24,7 +25,7 @@ import type {
   VoiceCommand,
 } from "@agtvox/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { DEFAULT_DELIVERY_CONFIRM_MS, type HeldPermission } from "../../src/core/delegation-router.js";
+import { type HeldPermission } from "../../src/core/delegation-router.js";
 import { approvalPhrase } from "../../src/openai/trigger-phrases.js";
 import type { EmitInput, EventKind } from "../../src/observability/events.js";
 

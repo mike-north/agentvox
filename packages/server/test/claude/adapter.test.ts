@@ -1121,3 +1121,88 @@ describe("ClaudeCodeAdapter", () => {
     });
   });
 });
+
+describe("Claude Code delivery policy", () => {
+  const request = { id: "d_policy", exchange: [{ speaker: "user" as const, text: "run the tests" }] };
+  const window = { id: request.id, windowMs: 10_000 };
+  const facts = {
+    attemptElapsedMs: 10_000, windowMs: 10_000, sinceHandover: "10000 ms after handover",
+    busySilenceMs: null, busyLimitMs: 600_000,
+  };
+
+  it("withdraws an offer the reported session never claimed, even when busy", async () => {
+    const { adapter } = harness(SESSION, { moduleReported: true });
+    await adapter.post(request);
+    expect(adapter.deliveryPolicy.onConfirmLapsed(request.id, { ...facts, busySilenceMs: 5 })).toEqual({
+      kind: "undelivered", reason: "idle", withdraw: false,
+      why: "not confirmed 10000 ms after handover; withdrawn before submission",
+    });
+    expect(adapter.withdraw(request.id)).toBe(false);
+  });
+
+  it("bounds a claimed prompt independently of busy activity and leaves it owned by the host", async () => {
+    const { adapter } = harness(SESSION, { moduleReported: true });
+    await adapter.post(request);
+    // Model host ownership by claiming through the same path as the plugin.
+    expect(adapter.claim(BOUND)).toMatchObject({ id: request.id });
+    expect(adapter.deliveryPolicy.onInterrupted(request.id)).toBeNull();
+    expect(adapter.deliveryPolicy.confirmWindowMs(window, 598_000)).toBe(2_000);
+    expect(adapter.deliveryPolicy.onConfirmLapsed(request.id, { ...facts, attemptElapsedMs: 598_000 })).toMatchObject({
+      kind: "extend", windowMs: 2_000,
+    });
+    expect(adapter.deliveryPolicy.confirmWindowMs(window, 600_000)).toBe(0);
+    expect(adapter.deliveryPolicy.onConfirmLapsed(request.id, { ...facts, attemptElapsedMs: 600_000, busySilenceMs: 0 })).toMatchObject({
+      kind: "stopped-following", reason: "start-timeout",
+    });
+  });
+
+  it("extends an active listing-bound turn and presumes idle at the silence boundary", () => {
+    const { adapter } = harness();
+    expect(adapter.deliveryPolicy.confirmWindowMs(window, 900_000)).toBe(10_000);
+    expect(adapter.deliveryPolicy.onConfirmLapsed(request.id, { ...facts, busySilenceMs: 599_999 })).toMatchObject({
+      kind: "extend", windowMs: 10_000,
+    });
+    expect(adapter.deliveryPolicy.onConfirmLapsed(request.id, { ...facts, busySilenceMs: 600_000 })).toMatchObject({
+      kind: "undelivered", reason: "idle", withdraw: true, presumedIdleMs: 600_000,
+    });
+  });
+
+  it("settles both withdrawn and host-owned offers without conflating receipt", async () => {
+    const { adapter } = harness(SESSION, { moduleReported: true });
+    await adapter.post(request);
+    expect(adapter.claim(BOUND)).toMatchObject({ id: request.id });
+    await adapter.post({ ...request, id: "d_pending" });
+    const settlement = adapter.deliveryPolicy.settle("bridge-stopping");
+    expect(settlement.reason).toBe("bridge-stopping");
+    expect(settlement.deliveries.map(({ id, receipt }) => [id, receipt]).sort()).toEqual([
+      ["d_pending", "none"],
+      [request.id, "confirmed"],
+    ]);
+    expect(adapter.claim(BOUND)).toBeNull();
+  });
+});
+
+describe("Claude Code phrasebook", () => {
+  it("keeps queued, started and immediate handover wording distinct", () => {
+    const { phrases } = harness().adapter;
+    const facts = { id: "d_policy", first: true, received: false, behind: true, readyAtPost: true };
+    expect(phrases.name).toBe("Claude");
+    expect(phrases.answerLocation).toBe("the terminal");
+    expect(phrases.handover(facts)).toEqual({
+      queued: true,
+      text: 'The request was handed to Claude Code and is queued behind work already in progress; it starts when that finishes. It has not started. If you have not acknowledged it yet, acknowledge it with one short line that says so in the first person, such as "I\'ll get to that once I\'ve finished what I\'m on.", in place of your usual acknowledgement; if you already acknowledged it, say nothing more now. Do not say it is done, noted or added. Claude\'s result will arrive as commentary.',
+    });
+    expect(phrases.handover({ ...facts, received: true })).toEqual({
+      queued: false,
+      text: "The request was handed to Claude Code, which is now working on it in the terminal. It is not finished. If you have not acknowledged it yet, say briefly that you are on it; do not say it is done, noted or added. Claude's result will arrive as commentary.",
+    });
+    expect(phrases.started).toBe("Background only, nothing to say now. The request that was queued is no longer waiting: Claude Code has started on it. It is not finished. Mention this only if asked whether it went through or how it is going.");
+  });
+
+  it("distinguishes a spoken result from a silent result with or without an eligible excerpt", () => {
+    const { phrases } = harness().adapter;
+    expect(phrases.finished(true, "Sam", null)).toBe("Claude finished its turn on this request. What it said is its result; if it asked a question or reported a problem, that is still open.");
+    expect(phrases.finished(false, "Sam", null)).toBe("Claude finished its turn on this request without a spoken summary. The full answer is in the terminal. Tell Sam Claude has finished and the answer is in the terminal; do not describe its outcome.");
+    expect(phrases.finished(false, "Sam", "All tests passed.")).toBe('Claude finished its turn on this request without a spoken summary. The full answer is in the terminal. It begins: "All tests passed.". Tell Sam Claude has finished and the answer is in the terminal; describe the outcome only as far as that excerpt shows it, and offer to summarize if asked.');
+  });
+});

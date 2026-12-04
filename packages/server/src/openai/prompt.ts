@@ -26,7 +26,7 @@
  * once, it answers from the latest hand-over note (working on it, queued behind work in progress,
  * or started after all), in the first person, never from a guess about the system. The notes
  * are the bridge's, and the instructions describe them by their key phrases
- * (`core/handover-notes.ts`), so they cannot drift apart.
+ * (`claude/handover-notes.ts`), so they cannot drift apart.
  *
  * Handing over is not done: GPT-Live has no event that marks delegated work finished, so the
  * model knows an outcome only from what the bridge appends (Claude's `say` as commentary, or the
@@ -63,7 +63,7 @@
  * @see https://developers.openai.com/api/docs/guides/live-delegation
  */
 
-import { HANDOVER_NOTE_PHRASES } from "../core/handover-notes.js";
+import { HANDOVER_NOTE_PHRASES } from "../claude/handover-notes.js";
 import { MICROPHONE_NOTE_PHRASES } from "../core/microphone-notes.js";
 import { nameTriggerPhrases } from "../core/triggers.js";
 import { nameForModels, voiceAddressee, type Addressee } from "../core/user-name.js";

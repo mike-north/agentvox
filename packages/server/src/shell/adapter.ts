@@ -1,21 +1,29 @@
 /**
  * Owns a shell agent's request queue and one waiting listener. The oldest request stays in the
- * queue until the agent replies. Only one delivery attempt owns its lease at a time.
+ * queue until the agent replies. Only one delivery attempt owns its lease at a time. The adapter
+ * owns indefinite listener delivery, call ownership, teardown evidence and the notes describing
+ * receipt. The router owns conversation capture and its request ledger.
  *
  * @see ../../../../docs/superpowers/specs/2026-12-02-shell-agent-sessions.md
  */
 import { randomUUID } from "node:crypto";
-import type { AgentAdapter, AgentEventSource } from "../bridge/agent-adapter.js";
+import type { AgentAdapter, AgentEventSource, AgentPhrasebook, DeliveryPolicy, HandoverFacts, SettledDelivery } from "../bridge/agent-adapter.js";
 import type { AgentDescription, AgentEvent, DelegatedRequest, PermissionDecision, SayOutcome } from "@agtvox/contracts";
+
+import { claudePhrasebook } from "../claude/phrasebook.js";
+import { reportedText } from "../openai/prompt.js";
 
 export type ListenResult =
   | { readonly outcome: "request"; readonly deliveryId: string; readonly expiresAt: number; readonly request: DelegatedRequest }
   | { readonly outcome: "timeout" | "wrong-session" | "already-listening" | "cancelled" };
 
+const answerLocation = "the host transport";
+
 export type ShellDelivery = "queued" | "uncertain" | "handed-off";
 
 export class ShellAgentAdapter implements AgentAdapter {
-  readonly deliveryWaitsForListener = true;
+  readonly #captures = new Map<string, { call: symbol; ready: boolean }>();
+  readonly context = null;
   readonly #queue = new Map<string, { request: DelegatedRequest; call: symbol | undefined; delivery: ShellDelivery }>();
   readonly #seenRequests = new Set<string>();
   readonly #listeners = new Set<(event: AgentEvent) => void>();
@@ -36,17 +44,34 @@ export class ShellAgentAdapter implements AgentAdapter {
 
   get closed(): boolean { return this.#closed; }
   get waiting(): boolean { return this.#waiting !== null; }
-  get readyForRequest(): boolean { return this.waiting; }
   get queuedCount(): number {
     const first = this.#queue.values().next().value;
     return this.#queue.size - Number(first !== undefined && first.delivery !== "queued");
   }
   matches(id: string | null): boolean { return !this.#closed && id === this.id; }
 
-  post(request: DelegatedRequest, call?: symbol): Promise<void> {
+  /** Pins the issuing call before capture waits for the user's final speech fragments. */
+  capture(id: string, call: symbol): { ready: () => boolean; release: () => void } {
+    const capture = { call, ready: false };
+    this.#captures.set(id, capture);
+    return {
+      ready: () => {
+        if (this.#captures.get(id) !== capture) return false;
+        capture.ready = true;
+        return true;
+      },
+      release: () => {
+        if (this.#captures.get(id) === capture) this.#captures.delete(id);
+      },
+    };
+  }
+
+  post(request: DelegatedRequest): Promise<void> {
     if (this.#closed) return Promise.reject(new Error("Shell session ended"));
     if (this.#seenRequests.has(request.id)) return Promise.resolve();
     this.#seenRequests.add(request.id);
+    const call = this.#captures.get(request.id)?.call;
+    this.#captures.delete(request.id);
     this.#queue.set(request.id, { request, call, delivery: "queued" });
     if (this.#waiting !== null) {
       this.#waiting("available");
@@ -112,8 +137,74 @@ export class ShellAgentAdapter implements AgentAdapter {
     return this.#queue.get(requestId)?.delivery ?? "queued";
   }
 
-  ownsRequest(requestId: string, call: symbol | undefined): boolean {
-    return call !== undefined && this.#queue.get(requestId)?.call === call;
+  stopFollowing(_id: string): void {
+    // A request remains the host's responsibility independently of the router's ledger.
+  }
+
+  readonly deliveryPolicy: DeliveryPolicy = {
+    canReceiveNow: () => this.waiting,
+    confirmWindowMs: () => null,
+    onConfirmLapsed: () => ({
+      kind: "extend", windowMs: null, why: "waiting for a shell listener",
+    }),
+    onInterrupted: () => null,
+    settle: (reason) => {
+      const eventReason = reason === "bridge-stopping" ? reason : "shell-session-ended";
+      const records: SettledDelivery[] = [];
+      for (const [id, capture] of this.#captures) {
+        if (capture.ready) continue;
+        records.push({
+          id, call: capture.call, capturing: true, receipt: "none",
+          why: "the shell request was dropped before speech capture finished",
+          notice: { kind: "dropped", text: "A spoken request that was still being captured was dropped." },
+        });
+      }
+      this.#captures.clear();
+      for (const [id, { request, call, delivery }] of this.#queue) {
+        const excerpt = reportedText(request.exchange.filter((line) => line.speaker === "user").map((line) => line.text).join(" "), 80);
+        const subject = excerpt === "" ? "A spoken request" : `The request about “${excerpt}”`;
+        const disposition = delivery === "queued" ? "was dropped from the queue."
+          : delivery === "uncertain" ? "may have reached the shell agent, but receipt was unconfirmed and no further reply will be spoken."
+          : "was handed to the host transport, but no further reply will be spoken.";
+        records.push({
+          id, ...(call === undefined ? {} : { call }), why: disposition,
+          ...(delivery === "uncertain" ? { followWhy: `shell delivery was unconfirmed; no further reply after ${reason === "bridge-stopping" ? "bridge shutdown" : "session end"}` } : {}),
+          receipt: delivery === "queued" ? "none" : delivery === "uncertain" ? "uncertain" : "confirmed",
+          notice: { kind: delivery === "queued" ? "dropped" : delivery, text: `${subject} ${disposition}` },
+        });
+      }
+      return {
+        reason: eventReason, deliveries: records,
+        followWhy: `shell delivery was confirmed; no further reply after ${reason === "bridge-stopping" ? "bridge shutdown" : "session end"}`,
+        withdrawWhy: "the shell request was withdrawn",
+      };
+    },
+  };
+
+  // Session-move and permission notes retain their wording for the legacy paths.
+  readonly phrases: AgentPhrasebook = {
+    ...claudePhrasebook,
+    name: "the shell agent",
+    sessionName: "the shell agent",
+    answerLocation,
+    offered: "Background only. The request was offered to the shell agent. Receipt is unconfirmed.",
+    started: "Background only, nothing to say now. The request was handed to the host transport. A reply is pending. Mention this only if asked.",
+    entrySource: "shell-output",
+    emptyTurn: null,
+    entered: () => "handed to the host transport; waiting for a shell reply",
+    entryLog: () => "request handed to the host transport or acknowledged by a matching reply",
+    finishedLog: () => "The shell agent submitted a reply",
+    finished: () => "The shell agent replied and its turn ended. No further result is pending for this request.",
+    handover: (facts) => ({ text: this.#handoverNote(facts), queued: !facts.received }),
+    repeated: (requests) => [...new Set(requests.map((facts) => this.#handoverNote(facts)))].join(" "),
+  };
+
+  #handoverNote({ id, first, received, readyAtPost }: HandoverFacts): string {
+    if (received) return `The request was handed to ${answerLocation}. A reply is pending.`;
+    if (!first) return "The request is queued behind an earlier request awaiting its shell reply.";
+    if (this.deliveryStatus(id) !== "queued") return "The request is being offered to the shell agent. Receipt is unconfirmed.";
+    if (readyAtPost) return "A shell listener was waiting. Receipt is unconfirmed.";
+    return "The request is queued until the shell agent listens. Tell the user it is still waiting.";
   }
 
   /** Validation is evidence of an offer. The receiving transport has yet to flush it. */
@@ -172,6 +263,7 @@ export class ShellAgentAdapter implements AgentAdapter {
     this.#lease?.release();
     this.#closed = true;
     this.#queue.clear();
+    this.#captures.clear();
     this.#seenRequests.clear();
     this.#completed.clear();
     this.#listeners.clear();

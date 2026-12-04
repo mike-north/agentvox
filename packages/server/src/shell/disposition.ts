@@ -3,7 +3,7 @@
  * Transcript evidence can confirm what the model said. Playback is estimated from the audio span.
  */
 import { SAY_TOKEN_LIMIT } from "@agtvox/contracts";
-import type { ShellDisposition } from "../core/delegation-router.js";
+import type { SettlementNotice } from "../bridge/agent-adapter.js";
 import type { LiveSessionEvents, LiveVoiceSession } from "../openai/live-session.js";
 
 type Settlement = "end" | "stop";
@@ -21,7 +21,7 @@ function appendContent(speech: string): string {
   return INSTRUCTION + speech;
 }
 
-export function shellDispositionNotice(notices: readonly ShellDisposition[], reason: Settlement): Notice {
+export function shellDispositionNotice(notices: readonly SettlementNotice[], reason: Settlement): Notice {
   const opening = reason === "stop" ? STOP_OPENING : END_OPENING;
   const closing = reason === "stop" ? [STOP_CLOSING] : [];
   const detail = [opening, ...notices.map(({ text }) => text), ...closing].join("\n");
