@@ -17,12 +17,27 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ConnectClientEvent, ConnectServerEvent } from "openai/resources/live/sideband/sideband";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type * as claudeAdapter from "../src/claude/adapter.js";
 import { DEFAULT_CONFIG } from "../src/config.js";
 import type { LiveSessionDeps, SidebandEvents, SidebandLike } from "../src/openai/live-session.js";
 import { AgentVoxServer } from "../src/server.js";
 import { postJson, postSocketJson, requireSocket, startCall, TEST_REPLY_TOKEN } from "./http/helpers.js";
 import type { BridgeState, SpokenRequest } from "@agtvox/contracts";
 import { privateHome } from "./support/private-home.js";
+
+const adapters: claudeAdapter.ClaudeCodeAdapter[] = [];
+vi.mock("../src/claude/adapter.js", async (importOriginal) => {
+  const original = await importOriginal<typeof claudeAdapter>();
+  return {
+    ...original,
+    ClaudeCodeAdapter: class extends original.ClaudeCodeAdapter {
+      constructor(...args: ConstructorParameters<typeof original.ClaudeCodeAdapter>) {
+        super(...args);
+        adapters.push(this);
+      }
+    },
+  };
+});
 
 const SESSION_ID = "sess-delivery";
 
@@ -94,6 +109,7 @@ async function listenInbox(path: string, lines: string[]): Promise<Server> {
 let server: AgentVoxServer;
 let baseUrl: string;
 let sideband: ScriptedSideband;
+let sessionInstructions: string | undefined;
 /** Lower bound for this call's epoch, captured before its asynchronous setup begins. */
 let callStartedAt: number;
 let inbox: Server;
@@ -104,6 +120,8 @@ let eventKinds: string[];
 
 beforeEach(async () => {
   sideband = new ScriptedSideband();
+  adapters.length = 0;
+  sessionInstructions = undefined;
   inboxLines = [];
   eventKinds = [];
   inboxBehavior = "hang-up";
@@ -112,8 +130,10 @@ beforeEach(async () => {
   const socketPath = join(mkdtempSync(join(tmpdir(), "vox-inbox-")), "s.sock");
   inbox = await listenInbox(socketPath, inboxLines);
   const deps: LiveSessionDeps = {
-    createSession: () =>
-      Promise.resolve({ session: { id: "live_1" }, transport: { type: "webrtc", sdp: "v=0 answer" } }),
+    createSession: (params) => {
+      sessionInstructions = params.session.instructions ?? undefined;
+      return Promise.resolve({ session: { id: "live_1" }, transport: { type: "webrtc", sdp: "v=0 answer" } });
+    },
     connect: () => sideband,
   };
   server = new AgentVoxServer({
@@ -452,6 +472,74 @@ describe("re-binding replaces the bound session's adapter", () => {
   function rebind(sessionId: string | null = NEW_SESSION, cwd: string | null = null): void {
     server.bindSession({ sessionId, socketPath: newSocketPath, token: null, label: "rebound", cwd, interrupt: { kind: "none" } });
   }
+
+  it.each([
+    {
+      claimed: false, outcome: "request.undelivered", status: "withdrawn",
+      type: "session.commentary.append",
+      content: "Agent Vox was re-attached to a Claude Code session, so it no longer follows the request in progress; it may not have run. Tell the user and offer to send it again.",
+    },
+    {
+      claimed: true, outcome: "request.stopped-following", status: "handed-over",
+      type: "session.thinking.append",
+      content: "Background only, nothing to say now. Agent Vox has stopped following this request. Claude already has it waiting in its session and picks it up there after its current work; its result appears only in that session's terminal, not on this call. Mention it only if the user asks about it.",
+    },
+  ])("asks the previous adapter to settle a pending request as $status", async ({ claimed, outcome, status, type, content }) => {
+    const previous = adapters[0];
+    if (previous === undefined) throw new Error("Expected the bound adapter");
+    const classify = vi.spyOn(previous.deliveryPolicy, "onRebind");
+    const retire = vi.spyOn(previous, "stopFollowing");
+    expect(await claim()).toBeNull();
+    const id = "d_rebound";
+    speakAndDelegate(id, "run the tests");
+    if (claimed) {
+      expect((await eventually(async () => (await claim()) ?? undefined)).id).toBe(id);
+    } else {
+      await eventually(() => state().agent.requests.some((request) => request.id === id) || undefined);
+    }
+    const wasDelivered = state().agent.requests[0]?.delivery === "delivered";
+    const from = sideband.sent.length;
+
+    rebind();
+
+    expect(classify).toHaveBeenCalledExactlyOnceWith(id, wasDelivered);
+    if (!claimed) expect(retire).toHaveBeenCalledExactlyOnceWith(id);
+    expect(eventKinds).toContain(outcome);
+    expect(state().agent.requests).toEqual([]);
+    expect(state().agent.lastEnded).toBeNull();
+    expect(state().agent.movedFrom).toEqual({ label: "delivery-test", request: id, status });
+    expect(sideband.sent.slice(from)).toContainEqual(expect.objectContaining({
+      type, delegation_id: id, content,
+    }));
+  });
+
+  it("uses the bound adapter's distinctive delivery wording for instructions and handover", async () => {
+    rebind();
+    const adapter = adapters.at(-1);
+    if (adapter === undefined) throw new Error("Expected the rebound adapter");
+    const original = adapter.phrases;
+    const wording = "The request is in the violet dispatch queue.";
+    Object.assign(adapter, {
+      phrases: {
+        ...original,
+        instructions: (user: Parameters<typeof original.instructions>[0]) => ({
+          ...original.instructions(user), deliveryStatus: wording,
+        }),
+        handover: () => ({ text: wording, queued: true }),
+      },
+    });
+
+    sideband.close();
+    await eventually(() => state().call.phase === "idle" || undefined);
+    sideband = new ScriptedSideband();
+    callStartedAt = Date.now();
+    const call = await startCall(baseUrl, { clientId: "tab-1" });
+    expect(call.body).toMatchObject({ type: "ack" });
+    expect(sessionInstructions).toContain(wording);
+    speakAndDelegate("d_violet", "run the tests");
+    await eventually(() => sideband.sent.find((event) => event.type === "session.thinking.append"
+      && "content" in event && event.content === wording));
+  });
 
   it("releases the old session's held permission to its terminal, and ignores its later hooks, claims and reports", async () => {
     // Held for a spoken verdict: a call is up, so the hook response stays open.

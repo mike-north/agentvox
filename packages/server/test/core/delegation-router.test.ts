@@ -162,7 +162,7 @@ function inFlightIds(h: Harness): string[] {
 }
 
 function harness(
-  opts: { logTranscript?: boolean; sink?: EventSink; pickCodeword?: (avoid: ReadonlySet<string>) => string } = {},
+  opts: { useFakeClock?: boolean; logTranscript?: boolean; sink?: EventSink; pickCodeword?: (avoid: ReadonlySet<string>) => string } = {},
 ): Harness {
   heldDecisions.clear();
   const h: Harness = {
@@ -190,7 +190,7 @@ function harness(
     router: undefined as unknown as DelegationRouter,
   };
   const agent: AgentAdapter = {
-    ...adapterDelivery(),
+    ...adapterDelivery((id) => h.agent.withdraw(id)),
     post: (request) => {
       if (h.postShouldFail) return Promise.reject(new Error("socket refused"));
       const words = { id: request.id, text: userWordsOf(request) };
@@ -247,8 +247,12 @@ function harness(
       h.events.push(event);
       opts.sink?.(event);
     },
-    now: () => h.nowMs,
+    now: () => opts.useFakeClock === true ? Date.now() : h.nowMs,
     setTimer: (fn, ms) => {
+      if (opts.useFakeClock === true) {
+        const timer = setTimeout(fn, ms);
+        return () => { clearTimeout(timer); };
+      }
       const entry = { fn, ms, cancelled: false };
       h.timers.push(entry);
       return () => {
@@ -1100,6 +1104,45 @@ describe("DelegationRouter", () => {
       h.router.onInputTranscript(inputDelta("run the tests", 100, 600));
       await h.router.onDelegation(delegation(id, 700));
     }
+
+    it("uses the extension returned at lapse even when it differs from the initial window", async () => {
+      vi.useFakeTimers();
+      try {
+        const h = harness({ useFakeClock: true });
+        const policy = h.agent.deliveryPolicy;
+        const lapse = vi.spyOn(policy, "onConfirmLapsed").mockReturnValueOnce({
+          kind: "extend", windowMs: 300, why: "adapter-selected extension",
+        });
+        vi.spyOn(policy, "confirmWindowMs").mockReturnValue(1_000);
+
+        await delegate(h);
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(lapse).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(299);
+        expect(lapse).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(lapse).toHaveBeenCalledTimes(2);
+        expect(lapse).toHaveBeenLastCalledWith("d_1", expect.objectContaining({
+          attemptElapsedMs: 1_300, windowMs: 300,
+        }));
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("extends the window after foreground tool activity without a turn-start report", async () => {
+      const h = harness();
+      await delegate(h);
+      h.nowMs += 9_000;
+      h.router.onAgentEvent(toolUsed("read source"));
+      h.nowMs += 1_000;
+      confirmTimer(h)?.fn();
+      expect(inFlightIds(h)).toEqual(["d_1"]);
+      expect(h.events).toContainEqual(expect.objectContaining({
+        kind: "request.confirm-extended", ids: { request: "d_1" },
+        data: { sinceHandoverMs: 10_000, windowMs: 10_000 },
+      }));
+    });
 
     describe("claimed requests awaiting a start", () => {
       /** The host owns this prompt; the bridge can observe it but cannot cancel it. */

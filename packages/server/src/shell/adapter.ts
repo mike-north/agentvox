@@ -148,6 +148,7 @@ export class ShellAgentAdapter implements AgentAdapter {
       kind: "extend", windowMs: null, why: "waiting for a shell listener",
     }),
     onInterrupted: () => null,
+    onRebind: (id, delivered) => this.withdraw(id) ? "withdrawn" : delivered ? "handed-over" : "not-handed-over",
     settle: (reason) => {
       const eventReason = reason === "bridge-stopping" ? reason : "shell-session-ended";
       const records: SettledDelivery[] = [];
@@ -184,6 +185,22 @@ export class ShellAgentAdapter implements AgentAdapter {
   // Session-move and permission notes retain their wording for the legacy paths.
   readonly phrases: AgentPhrasebook = {
     ...claudePhrasebook,
+    instructions: (user) => ({
+      terminalAgent: "the shell agent",
+      stopRule: `If ${user.name} asks you to stop work, explain that the shell agent cannot be interrupted through this call. If they have access to the agent workspace, ask them to stop it there. Do not say the stop trigger phrase.`,
+      permissionRule: `The shell agent's permission prompts cannot be answered through this call. If ${user.name} has access to the agent workspace, ask them to answer there. Never approve or deny an action on your own initiative.`,
+      approvalDelegation: "",
+      approvalExclusion: "\n- The user is answering a permission prompt or asking you to approve or deny one. If they can access their workspace, ask them to answer it there.",
+      handoverStatus: "Generate <|SpawnThinking|> to request a hand-over. Wait for the bridge note before acknowledging it, and wait for a reply before reporting a result.",
+      deliveryStatus: "Notes distinguish queued requests, offers with unconfirmed receipt, and handoff to the host transport. A transport handoff does not prove that the agent received the request or started work.",
+      queuedStatus: "When it says queued, give the reason stated in the note.",
+      queuedProgress: "If the latest note says the request is queued, give the reason stated in the note.",
+      handoverAck: "Wait for a queue or transport note before acknowledging the hand-over. In one brief line, describe only what the note confirms.",
+      queuedAck: "your one line explains the reason stated in the note, in the first person.",
+      workspace: "a terminal session that may be on a remote host",
+      detail: "Describe any details the caller needs aloud and only point to the terminal when the caller can access it.",
+      summary: "Summarize in one or two sentences, and mention where the detail is available if the caller can access it.",
+    }),
     name: "the shell agent",
     sessionName: "the shell agent",
     answerLocation,

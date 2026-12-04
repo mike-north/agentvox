@@ -1354,8 +1354,7 @@ export class AgentVoxServer {
       userName,
       sessionLabel: this.#shell?.describe().session.label ?? bound?.label ?? "Claude Code",
       cwd: bound?.cwd ?? null,
-      platform: this.#shell === null ? "claude-code" : "shell",
-    });
+    }, (this.#shell ?? this.#adapter)?.phrases ?? claudePhrasebook);
     const live = await LiveVoiceSession.create({
       apiKey,
       projectId: this.#voiceSettings.openaiProjectId,
@@ -1635,7 +1634,7 @@ export class AgentVoxServer {
     // Let the call settle its unheard replies, then end delivery before cancelling its transport:
     // shutdown is never reported as a failed request, and no deadline outlives the listeners.
     this.#delegation.close();
-    this.#adapter?.close("bridge-stopping");
+    this.#adapter?.close();
     this.#surfaces.close();
     // Before the listeners close: `vox stop` reports "stopped" when the port refuses, and that must
     // mean no command is still running either.

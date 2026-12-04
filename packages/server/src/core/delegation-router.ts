@@ -150,13 +150,11 @@ import type { EmitInput, EntrySource, EventKind, EventSink, TriggerIgnoredWhy, U
 
 /**
  * The binding a bind replaces, as the router ends its requests: the session's label, as surfaces
- * name it, and its adapter, still open, so a request it holds is withdrawn from that session and
- * not from the one bound since. `withdraw` answering false for a request already handed over is
- * how the router knows the session has it.
+ * name it, and its still-open adapter, which can classify and retire its pending requests.
  */
 export interface EndingBinding {
   readonly label: string;
-  readonly adapter: Pick<AgentAdapter, "withdraw">;
+  readonly adapter: Pick<AgentAdapter, "deliveryPolicy" | "stopFollowing">;
 }
 
 /** Everything the router needs from the outside world, injected so it is testable in isolation. */
@@ -1655,8 +1653,9 @@ export class DelegationRouter {
           continue;
         }
         if (binding.preservePending === true) continue;
-        const withdrawn = binding.previous?.adapter.withdraw(record.id) ?? false;
-        if (!withdrawn && record.state === "delivered") {
+        const disposition = (binding.previous?.adapter.deliveryPolicy ?? this.#deps.unboundDelivery)
+          .onRebind(record.id, record.state === "delivered");
+        if (disposition === "handed-over") {
           // Handed over and beyond recall: the session has it and runs it after its current work.
           notStarted = { id: record.id, status: "handed-over" };
           this.#stopFollowing(record, binding.sameSession);
@@ -1665,10 +1664,10 @@ export class DelegationRouter {
         notStarted = { id: record.id, status: "withdrawn" };
         this.#undeliver(record.id, {
           reason: "re-bound",
-          why: `not confirmed ${this.#sinceHandover(record)} when the bridge was re-bound${withdrawn ? "; withdrawn from the session" : ", before it was handed over"}`,
+          why: `not confirmed ${this.#sinceHandover(record)} when the bridge was re-bound${disposition === "withdrawn" ? "; withdrawn from the session" : ", before it was handed over"}`,
           withdraw: false,
           tell: reboundTell(this.#user().name, this.#phrases.terminology),
-        });
+        }, binding.previous?.adapter ?? null);
       }
     } finally {
       this.#closingBinding = false;
@@ -1997,11 +1996,12 @@ export class DelegationRouter {
   #undeliver(
     id: string,
     how: { readonly reason: UndeliveredReason; readonly why: string; readonly withdraw: boolean; readonly tell: string | null },
+    endingAgent: Pick<AgentAdapter, "stopFollowing"> | null = this.#deps.agent(),
   ): void {
     const record = this.#inFlight(id);
     if (record === null) return;
     if (how.withdraw) this.#deps.agent()?.withdraw(id);
-    this.#deps.agent()?.stopFollowing(id);
+    endingAgent?.stopFollowing(id);
     const sinceHandoverMs = this.#msSinceHandover(record);
     this.#ledger.undeliver(id);
     this.#emit({
@@ -2022,12 +2022,12 @@ export class DelegationRouter {
    * Starts (or restarts) request `requestId`'s own window in which the session must report it
    * taken up. Other requests' windows are untouched.
    */
-  #armWindow(requestId: string): void {
+  #armWindow(requestId: string, extensionMs?: number): void {
     const record = this.#inFlight(requestId);
     if (record === null) return;
     const override = this.#deps.deliveryConfirmMs;
     const request = { id: requestId, ...(override === undefined ? {} : { windowMs: override }) };
-    const windowMs = this.#delivery.confirmWindowMs(request, this.#attemptElapsed(record));
+    const windowMs = extensionMs ?? this.#delivery.confirmWindowMs(request, this.#attemptElapsed(record));
     if (windowMs === null) {
       this.#ledger.clearWindow(requestId);
       return;
@@ -2138,7 +2138,7 @@ export class DelegationRouter {
           return;
         }
         this.#emit({ level: "info", kind: "request.confirm-extended", msg: result.why, ids: { request: requestId }, data: { sinceHandoverMs, windowMs: result.windowMs } });
-        this.#armWindow(requestId);
+        this.#armWindow(requestId, result.windowMs);
         return;
       case "stopped-following":
         if (!this.#ledger.stopFollowing(requestId)) return;

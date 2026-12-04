@@ -53,6 +53,7 @@ export function claudeDeliveryPolicy(transport: {
       if (!transport.claimRequired()) return { withdraw: true };
       return transport.withdraw(id) ? { withdraw: false } : null;
     },
+    onRebind: (id, delivered) => transport.withdraw(id) ? "withdrawn" : delivered ? "handed-over" : "not-handed-over",
     settle: (reason) => ({
       reason: reason === "bridge-stopping" ? reason : "re-bound",
       followWhy: "host-owned prompt can no longer be followed",

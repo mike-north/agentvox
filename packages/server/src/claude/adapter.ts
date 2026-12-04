@@ -57,7 +57,7 @@ import type {
   SayOutcome,
   SpokenRequest,
 } from "@agtvox/contracts";
-import type { AgentAdapter, AgentEventSource, SettlementReason } from "../bridge/agent-adapter.js";
+import type { AgentAdapter, AgentEventSource } from "../bridge/agent-adapter.js";
 import type { SayCall } from "../http/api.js";
 import type { EmitInput, EventKind, EventSink } from "../observability/events.js";
 import type { BoundSession, InterruptCapability } from "./bound-session.js";
@@ -448,14 +448,15 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     return true;
   }
 
-  close(reason: SettlementReason = "session-ended"): void {
+  close(): void {
     if (this.#closed) return;
     this.#closed = true;
     this.#inboxPosts.abort(new Error("The session closed before the inbox post finished."));
     this.#stopPresence();
     this.#listeners.clear();
     for (const id of this.#messages.keys()) this.#finishMessage(id, "The session closed before the message was confirmed.");
-    this.deliveryPolicy.settle(reason);
+    this.#offers.clear();
+    this.#offeredAt.clear();
     this.#handoff.clear();
     this.#context.close();
     this.#storedContext.clear();

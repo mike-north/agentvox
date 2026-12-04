@@ -30,7 +30,7 @@ export interface ConfirmationFacts {
   readonly attemptElapsedMs: number;
   readonly windowMs: number;
   readonly sinceHandover: string;
-  /** Null when there is no open turn. */
+  /** Elapsed time since the last activity while the session is counted busy, or null while idle. An open turn is not required. */
   readonly busySilenceMs: number | null;
   readonly busyLimitMs?: number;
 }
@@ -72,6 +72,8 @@ export interface DeliveryPolicy {
   onConfirmLapsed(requestId: string, facts: ConfirmationFacts): ConfirmationDisposition;
   /** Records which pending offers can be withdrawn after an interrupt. */
   onInterrupted(requestId: string): { readonly withdraw: boolean } | null;
+  /** Classifies an unstarted request as its binding ends, withdrawing it when possible. */
+  onRebind(requestId: string, delivered: boolean): "withdrawn" | "not-handed-over" | "handed-over";
   /** Retires adapter claims and reports outstanding delivery evidence for teardown. */
   settle(reason: SettlementReason): DeliverySettlement;
 }
@@ -91,6 +93,22 @@ export interface HandoverFacts {
 
 /** Wording reported to the voice model about one agent's session and work. */
 export interface AgentPhrasebook {
+  readonly instructions: (user: { readonly name: string; readonly possessive: string }) => {
+    readonly terminalAgent: string;
+    readonly stopRule: string;
+    readonly permissionRule: string;
+    readonly approvalDelegation: string;
+    readonly approvalExclusion: string;
+    readonly handoverStatus: string;
+    readonly deliveryStatus: string;
+    readonly queuedStatus: string;
+    readonly queuedProgress: string;
+    readonly handoverAck: string;
+    readonly queuedAck: string;
+    readonly workspace: string;
+    readonly detail: string;
+    readonly summary: string;
+  };
   readonly name: string;
   readonly sessionName: string;
   readonly answerLocation: string;
