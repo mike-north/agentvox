@@ -54,30 +54,30 @@ const CHECKOUT = resolve(import.meta.dirname, "../../../..");
 const TEST_PORT = 47_123;
 
 /** A minimal plugin tree holding the two places the real plugin names its bridge port. */
-function fakePluginCheckout(hook: string, surface: string): string {
+function fakePluginCheckout(hook: string, bundle: string): string {
   const root = scratchDir("agentvox-e2e-plugin-");
   mkdirSync(join(root, "agent-plugins/agentvox/scripts"), { recursive: true });
   mkdirSync(join(root, "agent-plugins/agentvox/hooks"), { recursive: true });
   writeFileSync(join(root, "agent-plugins/agentvox/scripts/bridge-hook.sh"), `${hook.trimEnd()}\nSOCKET_DIR="\${HOME}/.agentvox/run"\nSOCKET="\${SOCKET_DIR}/7331.sock"\n[ -O "\${HOME}/.agentvox" ]\n`);
-  writeFileSync(join(root, "agent-plugins/agentvox/hooks/surface.ts"), surface);
+  writeFileSync(join(root, "agent-plugins/agentvox/hooks/contracts.generated.js"), bundle);
   writeFileSync(join(root, "agent-plugins/agentvox/hooks/register.tsx"), 'const home = await $.env.get("HOME");\n  if (home === undefined || home === "") throw new Error("HOME is unavailable");\n  const socketPath = `${home}/.agentvox/run/${String(BRIDGE_PORT)}.sock`;\n');
   writeFileSync(join(root, "agent-plugins/agentvox/scripts/start-bridge.sh"), 'SOCKET="${HOME}/.agentvox/run/${PORT}.sock"\nLOG_DIR="${HOME}/.agentvox"\n');
   return root;
 }
 
 const HOOK_LINE = 'ORIGIN="http://127.0.0.1:7331"';
-const SURFACE_LINE = "export const BRIDGE_PORT = 7331;";
+const BUNDLE_PORT_LINE = "export const BRIDGE_PORT = 7331;";
 
 describe("the scratch plugin copy", () => {
   it("patches this checkout's real plugin to the run's port and leaves no 7331 in either file", () => {
     const dest = join(scratchDir("agentvox-e2e-copy-"), "plugin-vox");
     copyPluginForPort(CHECKOUT, dest, TEST_PORT, "/tmp/run-home");
     const hook = readFileSync(join(dest, "scripts/bridge-hook.sh"), "utf8");
-    const surface = readFileSync(join(dest, "hooks/surface.ts"), "utf8");
+    const bundle = readFileSync(join(dest, "hooks/contracts.generated.js"), "utf8");
     expect(hook).toContain(`ORIGIN="http://127.0.0.1:${String(TEST_PORT)}"`);
-    expect(surface).toContain(`export const BRIDGE_PORT = ${String(TEST_PORT)};`);
+    expect(bundle).toContain(`export const BRIDGE_PORT = ${String(TEST_PORT)};`);
     expect(hook).not.toContain("7331");
-    expect(surface).not.toContain("7331");
+    expect(bundle).not.toContain("7331");
     expect(hook).toContain("/tmp/run-home/.agentvox/run");
     expect(hook).not.toContain('${HOME}/.agentvox');
     expect(readFileSync(join(dest, "hooks/register.tsx"), "utf8")).toContain('/tmp/run-home');
@@ -89,18 +89,18 @@ describe("the scratch plugin copy", () => {
     const dest = join(root, "copy");
     expect(() => {
       copyPluginForPort(root, dest, TEST_PORT, "/tmp/run-home");
-    }).toThrow(/expected "export const BRIDGE_PORT = 7331;" once in hooks\/surface\.ts, found 0/);
+    }).toThrow(/expected "export const BRIDGE_PORT = 7331;" once in hooks\/contracts\.generated\.js, found 0/);
   });
 
   it("refuses a plugin that names the port twice in one patched file", () => {
-    const root = fakePluginCheckout(`${HOOK_LINE}\n${HOOK_LINE}\n`, SURFACE_LINE);
+    const root = fakePluginCheckout(`${HOOK_LINE}\n${HOOK_LINE}\n`, BUNDLE_PORT_LINE);
     expect(() => {
       copyPluginForPort(root, join(root, "copy"), TEST_PORT, "/tmp/run-home");
     }).toThrow(/found 2/);
   });
 
   it("refuses a patched file that still names 7331 elsewhere", () => {
-    const root = fakePluginCheckout(`${HOOK_LINE}\nFALLBACK=7331\n`, SURFACE_LINE);
+    const root = fakePluginCheckout(`${HOOK_LINE}\nFALLBACK=7331\n`, BUNDLE_PORT_LINE);
     expect(() => {
       copyPluginForPort(root, join(root, "copy"), TEST_PORT, "/tmp/run-home");
     }).toThrow(/still names 7331 on 1 line: scripts\/bridge-hook\.sh:2: FALLBACK=7331\./);
@@ -109,7 +109,7 @@ describe("the scratch plugin copy", () => {
   // Review finding: only the two patched files were checked, so a new script hard-coding the
   // live port would have been copied unpatched and passed the isolation proof.
   it("refuses a runtime file outside the two patched ones that names 7331", () => {
-    const root = fakePluginCheckout(HOOK_LINE, SURFACE_LINE);
+    const root = fakePluginCheckout(HOOK_LINE, BUNDLE_PORT_LINE);
     writeFileSync(join(root, "agent-plugins/agentvox/scripts/new-helper.sh"), 'curl -s "http://127.0.0.1:7331/api/health"\n');
     expect(() => {
       copyPluginForPort(root, join(root, "copy"), TEST_PORT, "/tmp/run-home");
@@ -117,19 +117,19 @@ describe("the scratch plugin copy", () => {
   });
 
   it("refuses a runtime file that could address the user's socket directory", () => {
-    const root = fakePluginCheckout(HOOK_LINE, SURFACE_LINE);
+    const root = fakePluginCheckout(HOOK_LINE, BUNDLE_PORT_LINE);
     writeFileSync(join(root, "agent-plugins/agentvox/scripts/new-helper.sh"), 'curl --unix-socket "${HOME}/.agentvox/run/other.sock" http://127.0.0.1/\n');
     expect(() => { copyPluginForPort(root, join(root, "copy"), TEST_PORT, "/tmp/run-home"); }).toThrow(/real-home socket/);
   });
 
   it("refuses a literal socket directory outside the run's home", () => {
-    const root = fakePluginCheckout(HOOK_LINE, SURFACE_LINE);
+    const root = fakePluginCheckout(HOOK_LINE, BUNDLE_PORT_LINE);
     writeFileSync(join(root, "agent-plugins/agentvox/scripts/new-helper.sh"), 'curl --unix-socket "/Users/example/.agentvox/run/other.sock" http://127.0.0.1/\n');
     expect(() => { copyPluginForPort(root, join(root, "copy"), TEST_PORT, "/tmp/run-home"); }).toThrow(/real-home socket/);
   });
 
   it("refuses an outside socket even when the same line also names the run's socket", () => {
-    const root = fakePluginCheckout(HOOK_LINE, SURFACE_LINE);
+    const root = fakePluginCheckout(HOOK_LINE, BUNDLE_PORT_LINE);
     writeFileSync(join(root, "agent-plugins/agentvox/scripts/new-helper.sh"), 'echo "/tmp/run-home/.agentvox/run" "/Users/example/.agentvox/run"\n');
     expect(() => { copyPluginForPort(root, join(root, "copy"), TEST_PORT, "/tmp/run-home"); }).toThrow(/real-home socket/);
   });
@@ -147,7 +147,7 @@ describe("the scratch plugin copy", () => {
   // The refusal must let the next plugin change be a quick update: it names the file, line
   // number and text of each new mention, and says where to list a harmless one.
   it("names each new mention by file, line and text, and says how to fix it", () => {
-    const root = fakePluginCheckout(HOOK_LINE, SURFACE_LINE);
+    const root = fakePluginCheckout(HOOK_LINE, BUNDLE_PORT_LINE);
     writeFileSync(
       join(root, "agent-plugins/agentvox/scripts/start-bridge.sh"),
       `#!/bin/bash\n# comment 7331\nPORT=$(bridge_port "\${VOX_PORT-7331}") || exit 2\n  echo "vox: VOX_PORT is now invalid; unset it to use 7331." >&2\n`,
@@ -169,7 +169,7 @@ describe("the scratch plugin copy", () => {
   });
 
   it("allows 7331 in comments, release notes, tests and the known VOX_PORT default", () => {
-    const root = fakePluginCheckout(`# reaches 7331 by default\n${HOOK_LINE}\n`, `// the band polls 7331\n${SURFACE_LINE}`);
+    const root = fakePluginCheckout(`# reaches 7331 by default\n${HOOK_LINE}\n`, `// the band polls 7331\n${BUNDLE_PORT_LINE}`);
     writeFileSync(join(root, "agent-plugins/agentvox/CHANGELOG.md"), "- moved to 7331\n");
     writeFileSync(join(root, "agent-plugins/agentvox/hooks/surface.test.ts"), 'const BRIDGE = "http://127.0.0.1:7331";\n');
     writeFileSync(

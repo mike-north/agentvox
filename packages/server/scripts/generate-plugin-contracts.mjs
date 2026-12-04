@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { DEFAULT_PORT } from "../src/config.ts";
 
 const output = new URL("../../../agent-plugins/agentvox/hooks/contracts.generated.js", import.meta.url);
 const declarations = new URL("contracts.generated.d.ts", output);
@@ -20,7 +21,7 @@ const resolveFromContracts = createRequire(new URL("../../contracts/package.json
 const license = readFileSync(join(dirname(resolveFromContracts.resolve("zod/package.json")), "LICENSE"), "utf8").trimEnd();
 const { outputFiles } = await build({
   stdin: {
-    contents: 'export { DEFAULT_PORT as BRIDGE_PORT } from "./src/config.ts";\n' + contractExports,
+    contents: contractExports,
     resolveDir: fileURLToPath(new URL("..", import.meta.url)),
   },
   alias: { "@agtvox/contracts": fileURLToPath(new URL("../../contracts/src/index.ts", import.meta.url)) },
@@ -30,6 +31,8 @@ const { outputFiles } = await build({
   minify: true,
   target: "es2022",
   write: false,
+  // The scratch-call harness rewrites this export without depending on esbuild’s identifiers.
+  footer: { js: "export const BRIDGE_PORT = " + String(DEFAULT_PORT) + ";" },
   banner: { js: banner + "\n/* Zod\n" + license + "\n*/" },
 });
 
