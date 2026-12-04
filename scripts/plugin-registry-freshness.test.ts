@@ -7,7 +7,7 @@
  *   (freshness validation; the installed core's pipeline/operations.js derives severity from CI)
  */
 import { execFile } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
@@ -131,3 +131,69 @@ describe.each([["local", ""], ["CI", "true"]])("plugin registry validation (%s)"
     expect(regenerated.status, regenerated.output).toBe(0);
   }, 90_000);
 });
+
+it("detects stale shell routes and port, and regenerated clients use them over private sockets", async () => {
+  const root = copyOfMarketplace();
+  const env = validationEnvironment("");
+  const routeFile = join(root, "packages/contracts/src/plugin-routes.ts");
+  const configFile = join(root, "packages/server/src/config.ts");
+  const launcher = "agent-plugins/agentvox/scripts/start-bridge.sh";
+  const hook = "agent-plugins/agentvox/scripts/bridge-hook.sh";
+  const vox = "packages/server/bin/vox";
+  const generateShell = (...args: string[]) => run(
+    process.execPath,
+    ["--import", "tsx", "../../scripts/generate-vox-constants.ts", ...args],
+    join(root, "packages/server"),
+    env,
+  );
+
+  for (const [file, original, changed, caller] of [
+    [routeFile, '"/api/health"', '"/api/test-health"', launcher],
+    [routeFile, '"/api/tools/say"', '"/api/tools/test-say"', vox],
+    [configFile, "DEFAULT_PORT = 7331;", "DEFAULT_PORT = 48123;", launcher],
+  ] as const) {
+    const source = readFileSync(file, "utf8");
+    expect(source).toContain(original);
+    writeFileSync(file, source.replace(original, changed));
+    const stale = await generateShell("--check");
+    expect(stale.status, stale.output).toBe(1);
+    expect(stale.output).toContain(caller + " contract block is stale");
+    const regenerated = await generateShell();
+    expect(regenerated.status, regenerated.output).toBe(0);
+  }
+
+  const hookFile = join(root, hook);
+  const freshHook = readFileSync(hookFile, "utf8");
+  writeFileSync(hookFile, freshHook.replace("DEFAULT_PORT='48123'", "DEFAULT_PORT='48124'"));
+  const staleHook = await run("pnpm", ["check:generated-contracts"], root, env);
+  expect(staleHook.status, staleHook.output).toBe(1);
+  expect(staleHook.output).toContain(hook + " contract block is stale");
+  writeFileSync(hookFile, freshHook);
+  const fresh = await generateShell("--check");
+  expect(fresh.status, fresh.output).toBe(0);
+
+  const home = join(root, "home");
+  const bin = join(root, "bin");
+  const captured = join(root, "curl-args");
+  mkdirSync(join(home, ".agentvox/run"), { recursive: true, mode: 0o700 });
+  mkdirSync(bin);
+  writeFileSync(join(bin, "curl"), '#!/bin/sh\nprintf "%s\\n" "$@" > "$CAPTURE"\nprintf "{}\\n200\\n"\n', { mode: 0o755 });
+  const callerEnv = { ...env, HOME: home, PATH: [bin, "/usr/bin", "/bin"].join(delimiter), CAPTURE: captured,
+    VOX_SESSION: "", VOX_BIN: "/usr/bin/false" };
+  for (const [caller, args, url] of [
+    [launcher, ["s-42"], "http://127.0.0.1:48123/api/test-health"],
+    [hook, ["notification"], "http://127.0.0.1:48123/hooks/notification"],
+    [vox, ["say", "hello"], "http://127.0.0.1:48123/api/tools/test-say"],
+  ] as const) {
+    rmSync(captured, { force: true });
+    const result = await run("/bin/bash", [join(root, caller), ...args], root, {
+      ...callerEnv,
+      // Claude hooks track the configured default even when the caller selected another bridge.
+      VOX_PORT: caller === hook ? "48124" : undefined,
+    });
+    expect(result.status, result.output).toBe(0);
+    const argv = readFileSync(captured, "utf8").trimEnd().split("\n");
+    expect(argv.at(-1)).toBe(url);
+    expect(argv[argv.indexOf("--unix-socket") + 1]).toBe(join(home, ".agentvox/run/48123.sock"));
+  }
+}, 90_000);

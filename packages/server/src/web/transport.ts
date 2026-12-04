@@ -17,7 +17,7 @@
  * The HTTP commands route comes from the shared contracts. The WebSocket path mirrors
  * the Node-side route in http/surface-socket.ts, with transport.test.ts checking they agree.
  */
-import type { SurfaceIdentity } from "@agtvox/contracts";
+import { SURFACE_COMMANDS_PATH, type CommandEnvelope, type SurfaceIdentity } from "@agtvox/contracts";
 import { decodeLink } from "../mailbox/link.js";
 import { mailboxTransport, type PageSeals } from "./mailbox-transport.js";
 import { newClientId, type BridgeLink, type SdpExchange, type Transport } from "./transport-types.js";
@@ -27,11 +27,23 @@ export type { PageSeals } from "./mailbox-transport.js";
 
 /** The bridge's surface WebSocket; mirrors `http/surface-socket.ts`. */
 export const SURFACE_SOCKET_PATH = "/api/surface";
-/** The shared HTTP route for posting one command without a WebSocket connection. */
-export { SURFACE_COMMANDS_PATH } from "@agtvox/contracts";
 /** How the laptop page names itself to the bridge: it holds the call's mic, on this machine. */
 export function pageSurface(clientId: string): SurfaceIdentity {
   return { host: "page", role: "media", id: clientId };
+}
+
+/** Posts the departing page's hang-up with keepalive so it can outlive the WebSocket. */
+export function postPageHangUp(
+  clientId: string,
+  fetchImpl: (path: string, init: RequestInit) => Promise<Response> = fetch,
+): Promise<Response> {
+  const command: CommandEnvelope = { type: "command", id: crypto.randomUUID(), name: "call.hangUp", args: {} };
+  return fetchImpl(SURFACE_COMMANDS_PATH, {
+    method: "POST",
+    keepalive: true,
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ surface: pageSurface(clientId), command }),
+  });
 }
 
 /** The bridge's surface socket on the host that served the page. */

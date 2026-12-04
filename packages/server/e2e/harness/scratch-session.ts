@@ -74,10 +74,9 @@ interface PortPatch {
   readonly to: (port: number) => string;
 }
 
-/** Where the plugin names the bridge's port: the hooks' origin and the band's port constant. */
+/** Where the hook and the band select the bridge's port. */
 const PORT_PATCHES: readonly PortPatch[] = [
-  { file: "scripts/bridge-hook.sh", from: `ORIGIN="http://127.0.0.1:${String(LIVE_BRIDGE_PORT)}"`, to: (p) => `ORIGIN="http://127.0.0.1:${String(p)}"` },
-  { file: "scripts/bridge-hook.sh", from: `SOCKET="\${SOCKET_DIR}/${String(LIVE_BRIDGE_PORT)}.sock"`, to: (p) => `SOCKET="\${SOCKET_DIR}/${String(p)}.sock"` },
+  { file: "scripts/bridge-hook.sh", from: `DEFAULT_PORT='${String(LIVE_BRIDGE_PORT)}'`, to: (p) => `DEFAULT_PORT='${String(p)}'` },
   { file: "hooks/contracts.generated.js", from: `export const BRIDGE_PORT = ${String(LIVE_BRIDGE_PORT)};`, to: (p) => `export const BRIDGE_PORT = ${String(p)};` },
 ];
 

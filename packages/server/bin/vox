@@ -72,6 +72,7 @@ DEFAULT_PORT='7331'
 PORT_EMPTY='VOX_PORT is empty. Use a whole number from 1 to 65535, or unset it to use 7331.'
 PORT_NOT_DIGITS='VOX_PORT has characters other than digits. Use a whole number from 1 to 65535, or unset it to use 7331.'
 PORT_OUT_OF_RANGE='VOX_PORT is outside 1 to 65535. Use a whole number from 1 to 65535, or unset it to use 7331.'
+SAY_PATH='/api/tools/say'
 NOT_RUNNING_BEFORE_PORT='Agent Vox is not running on port '
 NOT_RUNNING_AFTER_PORT='; start it with /agentvox:vox'
 SHELL_NOT_RUNNING_BEFORE_PORT='Agent Vox is not running on port '
@@ -253,11 +254,11 @@ check_say_token() {
   fi
 }
 
-# post <tool> <curl --data-urlencode args...>: on a 200 answer, leaves its body in RESPONSE_BODY;
+# post <path> <curl --data-urlencode args...>: on a 200 answer, leaves its body in RESPONSE_BODY;
 # otherwise reports the failure and exits.
 RESPONSE_BODY=""
 post() {
-  local tool=$1
+  local path=$1
   shift
   local session_args=()
   if [ -n "${SHELL_SESSION_ID}" ]; then
@@ -271,7 +272,7 @@ post() {
   fi
   local out rc
   out=$(curl -q -s --noproxy '*' --unix-socket "${HOME}/.agentvox/run/${PORT}.sock" --max-time "${TIMEOUT_SECONDS}" -w $'\n%{http_code}' -X POST \
-    "${session_args[@]+"${session_args[@]}"}" "$@" "${BASE}/${tool}")
+    "${session_args[@]+"${session_args[@]}"}" "$@" "${BASE}${path}")
   rc=$?
   case ${rc} in
     0) ;;
@@ -361,7 +362,7 @@ cmd_say() {
   fi
   # A set VOX_PORT that is not a port refuses here, before anything is read or sent.
   PORT=$(bridge_port "${VOX_PORT-$DEFAULT_PORT}") || exit "${SAY_USAGE_ERROR}"
-  BASE="http://127.0.0.1:${PORT}/api/tools"
+  BASE="http://127.0.0.1:${PORT}"
   printf -v NOT_RUNNING '%s%s%s' "${NOT_RUNNING_BEFORE_PORT}" "${PORT}" "${NOT_RUNNING_AFTER_PORT}"
   # A refused connection in Claude Code's sandbox is indistinguishable from a stopped bridge.
   SANDBOX_REFUSED="Agent Vox could not be reached on port ${PORT}. Claude Code's sandbox is on and is the likely cause: Agent Vox may well be running. Add this to your Claude Code user settings (~/.claude/settings.json): ${SANDBOX_SETTINGS} It exempts only a single command that begins with vox, such as vox say \"<text>\" on its own, with no VOX_PORT= prefix, full path, pipe, heredoc, && or ;. Or speak with the vox MCP tool instead (see the README); an organization's managed settings may not allow the exclusion. If Agent Vox really is not running, start it with /agentvox:vox."
@@ -382,7 +383,7 @@ cmd_say() {
   local token_args=()
   [ -n "${reply_token}" ] && token_args=(--data-urlencode "replyToken=${reply_token}")
   [ -z "${request_id}" ] || token_args+=(--data-urlencode "requestId=${request_id}")
-  post say "${token_args[@]+"${token_args[@]}"}" --data-urlencode "text=${text}"
+  post "${SAY_PATH}" "${token_args[@]+"${token_args[@]}"}" --data-urlencode "text=${text}"
   # The bridge answers compact JSON (JSON.stringify). Explicit unspoken outcomes take precedence;
   # any other body keeps the legacy sent result, including an older bridge with no outcome.
   print_say_result "${RESPONSE_BODY}"

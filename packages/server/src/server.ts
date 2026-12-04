@@ -34,7 +34,7 @@
 import type { PhoneLinkFailureCause } from "@agtvox/contracts";
 import { describeLinkFailure } from "./mailbox/link-failure.js";
 import { sendJson } from "./http/router.js";
-import { bridgeSocketPath, callDropReason, type CallDropReason, type CallEndedBy } from "@agtvox/contracts";
+import { HEALTH_PATH, bridgeSocketPath, callDropReason, type CallDropReason, type CallEndedBy } from "@agtvox/contracts";
 import { readFile } from "node:fs/promises";
 import { deriveBridgeState } from "./bridge/derive-state.js";
 import { CommandDispatcher, CommandRefusal, type CommandHandlers } from "./bridge/commands.js";
@@ -2287,7 +2287,7 @@ export class AgentVoxServer {
 /** Identifies the health response of a bridge predating the private socket, without changing it. */
 async function olderBridgeAnswers(port: number): Promise<boolean> {
   try {
-    const response = await fetch(`http://127.0.0.1:${String(port)}/api/health`, { signal: AbortSignal.timeout(500), redirect: "error" });
+    const response = await fetch(`http://127.0.0.1:${String(port)}${HEALTH_PATH}`, { signal: AbortSignal.timeout(500), redirect: "error" });
     if (!response.ok) return false;
     const body: unknown = await response.json();
     return typeof body === "object" && body !== null && "ok" in body && body.ok === true &&

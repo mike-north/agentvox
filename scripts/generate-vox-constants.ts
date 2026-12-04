@@ -1,6 +1,8 @@
-/** Generates the wire constants embedded in the dependency-free Bash entry point. */
+/** Generates the wire constants embedded in the dependency-free Bash entry points. */
 import { readFileSync, writeFileSync } from "node:fs";
 import {
+  HEALTH_PATH,
+  SAY_PATH,
   REPLY_TOKEN_IN_TEXT,
   REPLY_TOKEN_FIELD_MAX_CHARS,
   SHELL_SESSION_ID_RE,
@@ -43,6 +45,7 @@ const portValues = {
 const [beforePort, afterPort] = notRunningParts(false);
 const [shellBeforePort, shellAfterPort] = notRunningParts(true);
 const replyValues = {
+  SAY_PATH,
   NOT_RUNNING_BEFORE_PORT: beforePort,
   NOT_RUNNING_AFTER_PORT: afterPort,
   SHELL_NOT_RUNNING_BEFORE_PORT: shellBeforePort,
@@ -79,7 +82,8 @@ function generate(path: string, values: Record<string, string | number>, functio
   }
 }
 
-generate("../agent-plugins/agentvox/scripts/start-bridge.sh", portValues);
+generate("../agent-plugins/agentvox/scripts/start-bridge.sh", { ...portValues, HEALTH_PATH });
+generate("../agent-plugins/agentvox/scripts/bridge-hook.sh", { DEFAULT_PORT });
 generate("../packages/server/bin/vox", { ...portValues, ...replyValues }, [
   "",
   "print_say_result() {",

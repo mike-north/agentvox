@@ -49,13 +49,13 @@
  * @see ../../../docs/superpowers/specs/2026-11-02-architecture-design.md ("Transports")
  * @see ../../../docs/plans/2026-11-02-architecture-plan.md (Task 22)
  */
-import { SANDBOX_EXCLUDED_COMMANDS, SANDBOX_SETTINGS } from "./claude/sandbox-settings.js";
+import { SANDBOX_EXCLUDED_COMMANDS, SANDBOX_EXCLUSIONS_FIELD, SANDBOX_SAY_ALLOW_RULE, SANDBOX_SETTINGS } from "./claude/sandbox-settings.js";
 import { randomUUID } from "node:crypto";
 import { accessSync, constants as fsConstants, existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { parseArgs } from "node:util";
-import { BRIDGE_RUN_DIR, DELIVERY_STATES, SHELL_STATUS_PATH, bridgeSocketPath, bridgeStateSchema, phoneLinkReadinessSchema, shellStatusSchema } from "@agtvox/contracts";
+import { BRIDGE_RUN_DIR, DELIVERY_STATES, HEALTH_PATH, SHELL_STATUS_PATH, bridgeSocketPath, bridgeStateSchema, phoneLinkReadinessSchema, shellStatusSchema } from "@agtvox/contracts";
 import { z } from "zod";
 import { bridgeNotRunningMessage, isConnectionFailure } from "./bridge-port.js";
 import {
@@ -78,9 +78,6 @@ const DOCTOR_TIMEOUT_MS = 5_000;
 
 /** How many unknown field names a note lists before it says how many more there are. */
 const MAX_NAMED_UNKNOWN_FIELDS = 10;
-
-/** Where the bridge reports its version. */
-const HEALTH_PATH = "/api/health";
 
 /** `vox doctor --help`. */
 export const DOCTOR_HELP = `Usage:
@@ -269,7 +266,7 @@ function sandboxSettingsLines(home: string): string[] {
     if (sandbox?.enabled !== true) return [];
     const exclusions = sandbox.excludedCommands ?? [];
     if (exclusions.includes("vox *") || SANDBOX_EXCLUDED_COMMANDS.every((command) => exclusions.includes(command))) return [];
-    return [`Claude Code's sandbox may be blocking vox. In ~/.claude/settings.json, add ${SANDBOX_SETTINGS}, then run vox say as a command on its own. If a managed policy forbids exclusions, use the MCP say tool.`];
+    return [`Claude Code's sandbox may be blocking vox. In ~/.claude/settings.json, add ${SANDBOX_EXCLUSIONS_FIELD} under "sandbox" and allow ${SANDBOX_SAY_ALLOW_RULE}, then run vox say as a command on its own. If a managed policy forbids exclusions, use the MCP say tool.`];
   } catch {
     return [];
   }

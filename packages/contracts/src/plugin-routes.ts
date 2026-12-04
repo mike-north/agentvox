@@ -1,5 +1,7 @@
 /** Local HTTP endpoints and poll headers shared by the bridge and the Claude Code plugin. */
 
+export const HEALTH_PATH = "/api/health";
+export const SAY_PATH = "/api/tools/say";
 export const SURFACE_SNAPSHOT_PATH = "/api/surface/snapshot";
 export const SURFACE_COMMANDS_PATH = "/api/surface/commands";
 export const REPLY_TOKEN_PATH = "/api/reply-token";

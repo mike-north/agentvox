@@ -5,8 +5,8 @@
  * value. The READMEs and the voice-etiquette skill show the same settings.
  */
 export const SANDBOX_EXCLUDED_COMMANDS: readonly string[] = ["vox say *", "vox doctor"];
-const SANDBOX_ALLOWED_COMMANDS = ["Bash(vox say:*)"];
-const printedExclusions = SANDBOX_EXCLUDED_COMMANDS.map((command) => JSON.stringify(command)).join(", ");
+export const SANDBOX_SAY_ALLOW_RULE = "Bash(vox say:*)";
+export const SANDBOX_EXCLUSIONS_FIELD = `"excludedCommands": [${SANDBOX_EXCLUDED_COMMANDS.map((command) => JSON.stringify(command)).join(", ")}]`;
 
 export const SANDBOX_SETTINGS =
-  `{"sandbox": {"excludedCommands": [${printedExclusions}]}, "permissions": {"allow": ${JSON.stringify(SANDBOX_ALLOWED_COMMANDS)}}}`;
+  `{"sandbox": {${SANDBOX_EXCLUSIONS_FIELD}}, "permissions": {"allow": ${JSON.stringify([SANDBOX_SAY_ALLOW_RULE])}}}`;

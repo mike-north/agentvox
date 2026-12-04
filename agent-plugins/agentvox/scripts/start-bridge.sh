@@ -31,6 +31,7 @@ DEFAULT_PORT='7331'
 PORT_EMPTY='VOX_PORT is empty. Use a whole number from 1 to 65535, or unset it to use 7331.'
 PORT_NOT_DIGITS='VOX_PORT has characters other than digits. Use a whole number from 1 to 65535, or unset it to use 7331.'
 PORT_OUT_OF_RANGE='VOX_PORT is outside 1 to 65535. Use a whole number from 1 to 65535, or unset it to use 7331.'
+HEALTH_PATH='/api/health'
 # END GENERATED VOX CONTRACTS
 
 # The bridge's port from VOX_PORT, by the one rule every `vox` client applies: only an unset variable is
@@ -86,7 +87,7 @@ if [ -e "${LOG_DIR}" ]; then
 fi
 
 healthy() {
-  curl -q --noproxy '*' --unix-socket "${SOCKET}" -fsS --max-time 2 "${BASE}/api/health" >/dev/null 2>&1
+  curl -q --noproxy '*' --unix-socket "${SOCKET}" -fsS --max-time 2 "${BASE}${HEALTH_PATH}" >/dev/null 2>&1
 }
 
 if healthy; then

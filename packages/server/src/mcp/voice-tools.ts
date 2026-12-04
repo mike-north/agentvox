@@ -21,7 +21,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { bridgeNotRunningMessage, isConnectionFailure, parseBridgePort } from "../bridge-port.js";
 import { DEFAULT_PORT } from "../config.js";
 import { readPackageVersion } from "../package-version.js";
-import { doctorInputSchema, listenInputSchema, listenResultSchema, shellSessionIdSchema, SAY_RESULT_TEXT, sayInputSchema, sayResultSchema, sayTokenRefusalSchema, sayReplyUnavailableSchema } from "@agtvox/contracts";
+import { doctorInputSchema, listenInputSchema, listenResultSchema, shellSessionIdSchema, SAY_PATH, SAY_RESULT_TEXT, sayInputSchema, sayResultSchema, sayTokenRefusalSchema, sayReplyUnavailableSchema } from "@agtvox/contracts";
 import { inspectBridge } from "../doctor-command.js";
 import { socketFetch } from "../socket-http.js";
 import { checkDelivery, confirmOutput, listenDeadline, listenRequest, writeListenOutput, type ListenRequest, type ListenResult } from "../shell/listen-client.js";
@@ -65,7 +65,7 @@ function textResult(text: string, isError = false): CallToolResult {
  * non-error result; server rejection or timeout → error result.
  */
 export async function callBridge(
-  tool: "say",
+  _tool: "say",
   args: Record<string, unknown>,
   target: BridgeTarget,
   fetchImpl: typeof fetch = socketFetch(target.port),
@@ -74,7 +74,7 @@ export async function callBridge(
   const session = args["session"] ?? target.shellSessionId;
   if (session !== undefined && !shellSessionIdSchema.safeParse(session).success) return textResult("say: --session must be a UUID", true);
   if (session !== undefined && typeof args["requestId"] !== "string") return textResult("say needs the request ID from listen", true);
-  const url = `http://127.0.0.1:${String(target.port)}/api/tools/${tool}`;
+  const url = `http://127.0.0.1:${String(target.port)}${SAY_PATH}`;
   let response: Response;
   try {
     response = await fetchImpl(url, {

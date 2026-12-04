@@ -3,7 +3,7 @@
  * the request to an agent and bound the stdout flush by that same lease. The queue retains the
  * request until say completes the turn.
  */
-import { LISTEN_DELIVERY_PATHS, LISTEN_PATH, LISTEN_RECEIPT_PATH, listenResultSchema } from "@agtvox/contracts";
+import { HEALTH_PATH, LISTEN_DELIVERY_PATHS, LISTEN_PATH, LISTEN_RECEIPT_PATH, listenResultSchema } from "@agtvox/contracts";
 import type { ListenResult } from "@agtvox/contracts";
 import { socketFetch } from "../socket-http.js";
 
@@ -21,7 +21,7 @@ export function shellPost(port: number, path: string, body: object, signal: Abor
 
 export async function bridgeReady(port: number, fetchImpl = socketFetch(port)): Promise<boolean> {
   try {
-    return (await fetchImpl(`http://127.0.0.1:${String(port)}/api/health`, { signal: AbortSignal.timeout(500) })).ok;
+    return (await fetchImpl(`http://127.0.0.1:${String(port)}${HEALTH_PATH}`, { signal: AbortSignal.timeout(500) })).ok;
   } catch { return false; }
 }
 

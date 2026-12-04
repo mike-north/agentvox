@@ -58,14 +58,14 @@ function fakePluginCheckout(hook: string, bundle: string): string {
   const root = scratchDir("agentvox-e2e-plugin-");
   mkdirSync(join(root, "agent-plugins/agentvox/scripts"), { recursive: true });
   mkdirSync(join(root, "agent-plugins/agentvox/hooks"), { recursive: true });
-  writeFileSync(join(root, "agent-plugins/agentvox/scripts/bridge-hook.sh"), `${hook.trimEnd()}\nSOCKET_DIR="\${HOME}/.agentvox/run"\nSOCKET="\${SOCKET_DIR}/7331.sock"\n[ -O "\${HOME}/.agentvox" ]\n`);
+  writeFileSync(join(root, "agent-plugins/agentvox/scripts/bridge-hook.sh"), `${hook.trimEnd()}\nSOCKET_DIR="\${HOME}/.agentvox/run"\nSOCKET="\${SOCKET_DIR}/\${DEFAULT_PORT}.sock"\n[ -O "\${HOME}/.agentvox" ]\n`);
   writeFileSync(join(root, "agent-plugins/agentvox/hooks/contracts.generated.js"), bundle);
   writeFileSync(join(root, "agent-plugins/agentvox/hooks/register.tsx"), 'const home = await $.env.get("HOME");\n  if (home === undefined || home === "") throw new Error("HOME is unavailable");\n  const socketPath = `${home}/.agentvox/run/${String(BRIDGE_PORT)}.sock`;\n');
   writeFileSync(join(root, "agent-plugins/agentvox/scripts/start-bridge.sh"), 'SOCKET="${HOME}/.agentvox/run/${PORT}.sock"\nLOG_DIR="${HOME}/.agentvox"\n');
   return root;
 }
 
-const HOOK_LINE = 'ORIGIN="http://127.0.0.1:7331"';
+const HOOK_LINE = "DEFAULT_PORT='7331'";
 const BUNDLE_PORT_LINE = "export const BRIDGE_PORT = 7331;";
 
 describe("the scratch plugin copy", () => {
@@ -74,7 +74,7 @@ describe("the scratch plugin copy", () => {
     copyPluginForPort(CHECKOUT, dest, TEST_PORT, "/tmp/run-home");
     const hook = readFileSync(join(dest, "scripts/bridge-hook.sh"), "utf8");
     const bundle = readFileSync(join(dest, "hooks/contracts.generated.js"), "utf8");
-    expect(hook).toContain(`ORIGIN="http://127.0.0.1:${String(TEST_PORT)}"`);
+    expect(hook).toContain(`DEFAULT_PORT='${String(TEST_PORT)}'`);
     expect(bundle).toContain(`export const BRIDGE_PORT = ${String(TEST_PORT)};`);
     expect(hook).not.toContain("7331");
     expect(bundle).not.toContain("7331");
