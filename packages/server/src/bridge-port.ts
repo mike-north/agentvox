@@ -13,14 +13,14 @@ const DIGITS_ONLY = /^\d+$/;
 
 /** The refusal for a `VOX_PORT` that is not only digits. */
 export const NOT_DIGITS_MESSAGE =
-  "VOX_PORT has characters other than digits. Use a whole number from 1 to 65535, or unset it to use 7331.";
+  `VOX_PORT has characters other than digits. Use a whole number from 1 to 65535, or unset it to use ${String(DEFAULT_PORT)}.`;
 
 /** The refusal for a `VOX_PORT` that is set to the empty string: set but not a port, unlike unset. */
-export const EMPTY_MESSAGE = "VOX_PORT is empty. Use a whole number from 1 to 65535, or unset it to use 7331.";
+export const EMPTY_MESSAGE = `VOX_PORT is empty. Use a whole number from 1 to 65535, or unset it to use ${String(DEFAULT_PORT)}.`;
 
 /** The refusal for a `VOX_PORT` of digits that is not from 1 to 65535. */
 export const OUT_OF_RANGE_MESSAGE =
-  "VOX_PORT is outside 1 to 65535. Use a whole number from 1 to 65535, or unset it to use 7331.";
+  `VOX_PORT is outside 1 to 65535. Use a whole number from 1 to 65535, or unset it to use ${String(DEFAULT_PORT)}.`;
 
 /** What reading `VOX_PORT` gave: the port, or the refusal that says what is wrong with the value. */
 export type PortSetting = { readonly ok: true; readonly port: number } | { readonly ok: false; readonly message: string };

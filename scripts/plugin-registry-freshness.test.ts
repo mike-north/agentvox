@@ -132,7 +132,39 @@ describe.each([["local", ""], ["CI", "true"]])("plugin registry validation (%s)"
   }, 90_000);
 });
 
-it("regenerated shell clients follow changed routes, port, allow rule and refusal outcomes", async () => {
+/**
+ * Prints what the Node surfaces (the MCP tool and `vox link`) take from the copy's shared
+ * definitions: the overlength refusal, the reply a token-refusal rejection becomes, and an
+ * invalid port's refusal. Run from the copy so it reads the mutated sources.
+ */
+const NODE_SURFACE_PROBE = `
+import { SAY_RESULT_TEXT, sayInputSchema, sayRefusalOutcomeOf } from "../contracts/src/index.js";
+import { parseBridgePort } from "./src/bridge-port.js";
+const tooLong = sayInputSchema.safeParse({ text: "a".repeat(901) });
+const refusal = sayRefusalOutcomeOf(403, { ok: false, outcome: "test-token-refused", error: "Fixture response detail" });
+const port = parseBridgePort("abc");
+console.log(JSON.stringify({
+  tooLong: tooLong.success ? [] : tooLong.error.issues.map((issue) => issue.message),
+  refusal: refusal === undefined ? null : SAY_RESULT_TEXT[refusal],
+  port: port.ok ? null : port.message,
+}));
+`;
+
+/** Replace the one place `original` is defined; a second occurrence would let the mutation hide a copy. */
+function mutateDefinition(file: string, original: string, changed: string): void {
+  const source = readFileSync(file, "utf8");
+  expect(source.split(original), `${original} must occur exactly once in ${file}`).toHaveLength(2);
+  writeFileSync(file, source.replace(original, changed));
+}
+
+const TOKEN_REFUSED_TEXT =
+  "Not spoken: this reply did not carry the reply token for the current call. Use the token from the latest Agent Vox message in this conversation; subagents never speak, so report to the main agent. Put your reply in the terminal. If every reply is refused, this session's Agent Vox plugin or MCP server is older than the bridge: update Agent Vox, then restart the Claude Code session.";
+const PORT_NOT_DIGITS_AT_48123 =
+  "VOX_PORT has characters other than digits. Use a whole number from 1 to 65535, or unset it to use 48123.";
+
+// Each shared value is mutated at its single definition only: a consumer that kept its own copy
+// (a schema literal, a pasted message, Bash wording) would keep the old value and fail below.
+it("regenerated shell clients follow changed routes, port, allow rule, refusal outcomes and say wording", async () => {
   const root = copyOfMarketplace();
   const env = validationEnvironment("");
   const routeFile = join(root, "packages/contracts/src/plugin-routes.ts");
@@ -154,12 +186,11 @@ it("regenerated shell clients follow changed routes, port, allow rule and refusa
     [routeFile, '"/api/tools/say"', '"/api/tools/test-say"', vox],
     [configFile, "DEFAULT_PORT = 7331;", "DEFAULT_PORT = 48123;", launcher],
     [sandboxFile, '"Bash(vox say:*)"', '"Bash(vox-test say:*)"', vox],
-    [toolsFile, '"reply-token-refused"', '"test-token-refused"', vox],
-    [toolsFile, '"reply-unavailable"', '"test-reply-unavailable"', vox],
+    [toolsFile, 'SAY_TOKEN_REFUSED_OUTCOME = "reply-token-refused";', 'SAY_TOKEN_REFUSED_OUTCOME = "test-token-refused";', vox],
+    [toolsFile, 'SAY_REPLY_UNAVAILABLE_OUTCOME = "reply-unavailable";', 'SAY_REPLY_UNAVAILABLE_OUTCOME = "test-reply-unavailable";', vox],
+    [toolsFile, "`say text is ${String(length)} characters", "`say text has ${String(length)} characters", vox],
   ] as const) {
-    const source = readFileSync(file, "utf8");
-    expect(source).toContain(original);
-    writeFileSync(file, source.replaceAll(original, changed));
+    mutateDefinition(file, original, changed);
     const stale = await generateShell("--check");
     expect(stale.status, stale.output).toBe(1);
     expect(stale.output).toContain(caller + " contract block is stale");
@@ -214,11 +245,7 @@ it("regenerated shell clients follow changed routes, port, allow rule and refusa
   expect(help.stdout).toContain("allow the permission rule Bash(vox-test say:*).");
 
   for (const [status, outcome, message] of [
-    [
-      "403",
-      "test-token-refused",
-      "Not spoken: this reply did not carry the reply token for the current call. Use the token from the latest Agent Vox message in this conversation; subagents never speak, so report to the main agent. Put your reply in the terminal. If every reply is refused, this session's Agent Vox plugin or MCP server is older than the bridge: update Agent Vox, then restart the Claude Code session.",
-    ],
+    ["403", "test-token-refused", TOKEN_REFUSED_TEXT],
     [
       "503",
       "test-reply-unavailable",
@@ -235,4 +262,27 @@ it("regenerated shell clients follow changed routes, port, allow rule and refusa
     expect(result.stdout).toBe(message + "\n");
     expect(result.stderr).toBe("");
   }
+
+  const tooLong = await run("/bin/bash", [join(root, vox), "say", "a".repeat(901)], root, { ...callerEnv, VOX_PORT: "48123" });
+  expect(tooLong.status, tooLong.output).toBe(2);
+  expect(tooLong.stdout).toBe("");
+  expect(tooLong.stderr).toBe("vox: say text has 901 characters; the limit is 900\n");
+
+  for (const caller of [vox, launcher]) {
+    const args = caller === vox ? ["say", "hello"] : ["s-42"];
+    const invalidPort = await run("/bin/bash", [join(root, caller), ...args], root, { ...callerEnv, VOX_PORT: "abc" });
+    expect(invalidPort.status, invalidPort.output).toBe(2);
+    expect(invalidPort.stdout).toBe("");
+    expect(invalidPort.stderr).toBe("vox: " + PORT_NOT_DIGITS_AT_48123 + "\n");
+  }
+
+  const probeFile = join(root, "packages/server/node-surface-probe.ts");
+  writeFileSync(probeFile, NODE_SURFACE_PROBE);
+  const probe = await run(process.execPath, ["--import", "tsx", probeFile], join(root, "packages/server"), env);
+  expect(probe.status, probe.output).toBe(0);
+  expect(JSON.parse(probe.stdout)).toEqual({
+    tooLong: ["say text has 901 characters; the limit is 900"],
+    refusal: TOKEN_REFUSED_TEXT,
+    port: PORT_NOT_DIGITS_AT_48123,
+  });
 }, 90_000);

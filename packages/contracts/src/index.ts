@@ -38,6 +38,12 @@ export {
   sayShape,
   sayTokenRefusalSchema,
   sayReplyUnavailableSchema,
+  sayRefusalOutcomeOf,
+  isSayRefusalOutcome,
+  SAY_REFUSAL_HTTP_STATUS,
+  SAY_TOKEN_REFUSED_OUTCOME,
+  SAY_REPLY_UNAVAILABLE_OUTCOME,
+  type SayRefusalOutcome,
   sayTooLongMessage,
   type SayOutcome,
 } from "./tools.js";

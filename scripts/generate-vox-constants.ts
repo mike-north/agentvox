@@ -9,10 +9,10 @@ import {
   SAY_EMPTY_MESSAGE,
   SAY_HOLDS_REPLY_TOKEN_MESSAGE,
   SAY_MAX_CHARS,
+  SAY_REFUSAL_HTTP_STATUS,
   SAY_RESULT_TEXT,
   SAY_TOKEN_REFUSAL_PREFIX,
-  sayTokenRefusalSchema,
-  sayReplyUnavailableSchema,
+  sayTooLongMessage,
 } from "../packages/contracts/src/index.js";
 import { bridgeNotRunningMessage, EMPTY_MESSAGE, NOT_DIGITS_MESSAGE, OUT_OF_RANGE_MESSAGE } from "../packages/server/src/bridge-port.js";
 import { SANDBOX_SAY_ALLOW_RULE, SANDBOX_SETTINGS } from "../packages/server/src/claude/sandbox-settings.js";
@@ -23,12 +23,21 @@ function shell(value: string): string {
   return "'" + value.replaceAll("'", "'\\''") + "'";
 }
 
+/**
+ * Split a shared message around the one place Bash fills in a number it computes. `marker` is a
+ * value the message would never otherwise hold, so finding it exactly once proves where the
+ * number goes.
+ */
+function partsAround(message: string, marker: number, what: string): readonly [string, string] {
+  const [before, after, extra] = message.split(String(marker));
+  if (before === undefined || after === undefined || extra !== undefined) throw new Error(`Missing ${what} placeholder`);
+  return [before, after];
+}
+
 /** Split a shared message where Bash will insert the resolved port. */
 function notRunningParts(shellReply: boolean): readonly [string, string] {
   const portMarker = 65535;
-  const [before, after, extra] = bridgeNotRunningMessage(portMarker, shellReply).split(String(portMarker));
-  if (before === undefined || after === undefined || extra !== undefined) throw new Error("Missing bridge port placeholder");
-  return [before, after];
+  return partsAround(bridgeNotRunningMessage(portMarker, shellReply), portMarker, "bridge port");
 }
 
 /** The compact JSON field emitted by the bridge for a say outcome. */
@@ -44,6 +53,9 @@ const portValues = {
 };
 const [beforePort, afterPort] = notRunningParts(false);
 const [shellBeforePort, shellAfterPort] = notRunningParts(true);
+// A length no say text reaches, so it cannot be confused with the limit the message also names.
+const lengthMarker = 987654321;
+const [tooLongBefore, tooLongAfter] = partsAround(sayTooLongMessage(lengthMarker), lengthMarker, "say text length");
 const replyValues = {
   SAY_PATH,
   NOT_RUNNING_BEFORE_PORT: beforePort,
@@ -56,10 +68,10 @@ const replyValues = {
   SANDBOX_SAY_ALLOW_RULE,
   SAY_MAX_CHARS,
   SAY_EMPTY: SAY_EMPTY_MESSAGE,
+  SAY_TOO_LONG_BEFORE_LENGTH: tooLongBefore,
+  SAY_TOO_LONG_AFTER_LENGTH: tooLongAfter,
   SAY_HOLDS_TOKEN: SAY_HOLDS_REPLY_TOKEN_MESSAGE,
   REPLY_TOKEN_RE: REPLY_TOKEN_IN_TEXT.source,
-  SAY_TOKEN_REFUSED_MARKER: outcomeMarker(sayTokenRefusalSchema.shape.outcome.value),
-  SAY_REPLY_UNAVAILABLE_MARKER: outcomeMarker(sayReplyUnavailableSchema.shape.outcome.value),
   TOKEN_REFUSAL_HEAD: JSON.stringify({ error: "text: " + SAY_TOKEN_REFUSAL_PREFIX }).slice(0, -2),
 };
 /** Write or check one inline block so each Bash entry point stays self-contained. */
@@ -86,6 +98,16 @@ function generate(path: string, values: Record<string, string | number>, functio
 generate("../agent-plugins/agentvox/scripts/start-bridge.sh", { ...portValues, HEALTH_PATH });
 generate("../agent-plugins/agentvox/scripts/bridge-hook.sh", { DEFAULT_PORT });
 generate("../packages/server/bin/vox", { ...portValues, ...replyValues }, [
+  "",
+  "# Succeeds when $1, the answer's <status>:<body>, is an unspoken outcome the bridge sends as a rejection.",
+  "is_say_refusal() {",
+  "  case $1 in",
+  ...Object.entries(SAY_REFUSAL_HTTP_STATUS).map(
+    ([outcome, status]) => "    " + String(status) + ":*" + shell(outcomeMarker(outcome)) + "*) return 0 ;;",
+  ),
+  "  esac",
+  "  return 1",
+  "}",
   "",
   "print_say_result() {",
   '  case $1 in',

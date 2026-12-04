@@ -24,7 +24,7 @@
  */
 import type { ServerResponse } from "node:http";
 import { z } from "zod";
-import { HEALTH_PATH, REPLY_TOKEN_PATH, SAY_PATH, SAY_RESULT_TEXT, sayShape, type ReplyTokenAnswer, type SayOutcome } from "@agtvox/contracts";
+import { HEALTH_PATH, isSayRefusalOutcome, REPLY_TOKEN_PATH, SAY_PATH, SAY_REFUSAL_HTTP_STATUS, SAY_RESULT_TEXT, sayShape, type ReplyTokenAnswer, type SayOutcome } from "@agtvox/contracts";
 import { readPackageIdentity } from "../package-version.js";
 import { isBridgeOrigin, sendJson, sendText, type RequestContext, type Router } from "./router.js";
 
@@ -167,8 +167,8 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
     }, ctx.listener, disconnectSignal(res));
     if (res.destroyed) return;
     // Older clients read an unknown 200 outcome as sent, but show a rejection's body.
-    if (outcome === "reply-token-refused" || outcome === "reply-unavailable") {
-      sendJson(res, outcome === "reply-token-refused" ? 403 : 503, { ok: false, outcome, error: SAY_RESULT_TEXT[outcome] });
+    if (isSayRefusalOutcome(outcome)) {
+      sendJson(res, SAY_REFUSAL_HTTP_STATUS[outcome], { ok: false, outcome, error: SAY_RESULT_TEXT[outcome] });
       return;
     }
     sendJson(res, 200, { ok: true, outcome });

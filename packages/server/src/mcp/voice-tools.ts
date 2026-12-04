@@ -21,7 +21,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { bridgeNotRunningMessage, isConnectionFailure, parseBridgePort } from "../bridge-port.js";
 import { DEFAULT_PORT } from "../config.js";
 import { readPackageVersion } from "../package-version.js";
-import { doctorInputSchema, listenInputSchema, listenResultSchema, shellSessionIdSchema, SAY_PATH, SAY_RESULT_TEXT, sayInputSchema, sayResultSchema, sayTokenRefusalSchema, sayReplyUnavailableSchema } from "@agtvox/contracts";
+import { doctorInputSchema, listenInputSchema, listenResultSchema, shellSessionIdSchema, SAY_PATH, SAY_RESULT_TEXT, sayInputSchema, sayRefusalOutcomeOf, sayResultSchema, type SayRefusalOutcome } from "@agtvox/contracts";
 import { inspectBridge } from "../doctor-command.js";
 import { socketFetch } from "../socket-http.js";
 import { checkDelivery, confirmOutput, listenDeadline, listenRequest, writeListenOutput, type ListenRequest, type ListenResult } from "../shell/listen-client.js";
@@ -110,12 +110,9 @@ async function sayOutcomeOf(response: Response): Promise<keyof typeof SAY_RESULT
 }
 
 /** Recognizes bridge outcomes returned as rejections for older clients. */
-function sayRefusalOutcome(status: number, detail: string): "reply-token-refused" | "reply-unavailable" | undefined {
-  if (status !== 403 && status !== 503) return undefined;
+function sayRefusalOutcome(status: number, detail: string): SayRefusalOutcome | undefined {
   try {
-    const body: unknown = JSON.parse(detail);
-    const parsed = (status === 403 ? sayTokenRefusalSchema : sayReplyUnavailableSchema).safeParse(body);
-    return parsed.data?.outcome;
+    return sayRefusalOutcomeOf(status, JSON.parse(detail));
   } catch {
     return undefined;
   }

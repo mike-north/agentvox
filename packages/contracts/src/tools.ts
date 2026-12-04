@@ -1,8 +1,9 @@
 /**
  * The `say` tool's contract, defined once. The stdio MCP server imports it from here to advertise
  * the input to Claude, and `/api/tools/say` imports it to re-validate each call on arrival and
- * answer with an outcome; `bin/vox` repeats its character limit and wording, pinned here by the
- * `vox` UAT, and leaves the token-estimate refusal (`say-tokens.ts`) to the route.
+ * answer with an outcome; `bin/vox`, which runs no Node, carries a block generated from these
+ * definitions (`scripts/generate-vox-constants.ts`) and leaves the token-estimate refusal
+ * (`say-tokens.ts`) to the route.
  * So the surfaces can never disagree about what a valid call looks like or what Claude is told
  * about it. `listen` and `doctor` also have shared input schemas here.
  */
@@ -26,7 +27,8 @@ export const SAY_EMPTY_MESSAGE = "say needs the text to speak";
 
 /**
  * Why a `say` call whose trimmed text is `length` code points long is refused. The MCP tool, the
- * HTTP API and `vox say` all give this wording; `bin/vox` repeats it and its UAT pins it here.
+ * HTTP API and `vox say` all give this wording; `bin/vox` gets it as a generated template with the
+ * measured length left for Bash to fill in.
  */
 export function sayTooLongMessage(length: number): string {
   return `say text is ${String(length)} characters; the limit is ${String(SAY_MAX_CHARS)}`;
@@ -118,6 +120,16 @@ export const listenResultSchema = z.discriminatedUnion("outcome", [
 export type ListenResult = z.infer<typeof listenResultSchema>;
 
 /**
+ * The `say` outcome for a reply refused for its reply token (see {@link SAY_OUTCOMES}). Named once
+ * here because three things must agree on it: the outcome table, the bridge's HTTP status for it
+ * ({@link SAY_REFUSAL_HTTP_STATUS}) and the generated Bash that recognises the refusal.
+ */
+export const SAY_TOKEN_REFUSED_OUTCOME = "reply-token-refused";
+
+/** The `say` outcome for a shell reply the call could not take yet; named once for the same reason. */
+export const SAY_REPLY_UNAVAILABLE_OUTCOME = "reply-unavailable";
+
+/**
  * What the bridge did with a `say` call it accepted. `sent`: the text went to the voice agent
  * through a currently open transport; this is a handoff, not confirmation of audio playout.
  * `no-live-call`: no live voice session accepted the text, so the reply belongs in the terminal.
@@ -146,11 +158,11 @@ export const SAY_OUTCOMES = [
   "not-bound-session",
   "wrong-request",
   "no-live-call",
-  "reply-unavailable",
+  SAY_REPLY_UNAVAILABLE_OUTCOME,
   "held-for-permission",
   "hold-full",
   "contains-trigger-phrase",
-  "reply-token-refused",
+  SAY_TOKEN_REFUSED_OUTCOME,
 ] as const;
 export type SayOutcome = (typeof SAY_OUTCOMES)[number];
 
@@ -159,13 +171,13 @@ export const sayResultSchema = z.object({ ok: z.literal(true), outcome: z.enum(S
 
 /**
  * The one-line, non-error result each outcome gives Claude. The MCP tool returns it as the tool
- * result and `vox say` prints it on stdout, so both surfaces answer alike; `bin/vox` repeats
- * these strings (it runs no Node) and its UAT pins them to this table.
+ * result and `vox say` prints it on stdout, so both surfaces answer alike; `bin/vox` runs no Node
+ * and prints these strings from a block generated from this table.
  */
 export const SAY_RESULT_TEXT: Readonly<Record<SayOutcome, string>> = {
   sent: "Sent to the voice agent.",
   "no-live-call": "Not spoken: no live call could accept this reply; nobody heard it. Put your reply in the terminal.",
-  "reply-unavailable": "Not spoken yet: the call could not accept this reply. Keep it pending and retry the same request ID and saved reply.",
+  [SAY_REPLY_UNAVAILABLE_OUTCOME]: "Not spoken yet: the call could not accept this reply. Keep it pending and retry the same request ID and saved reply.",
   "not-bound-session":
     "Not spoken: Agent Vox is bound to another session; carry on in the terminal.",
   "wrong-request": "Not spoken: give the request ID from listen for the current shell turn.",
@@ -175,26 +187,55 @@ export const SAY_RESULT_TEXT: Readonly<Record<SayOutcome, string>> = {
     "Not spoken: four replies are already waiting behind a permission question; nobody heard this one. Put your reply in the terminal.",
   "contains-trigger-phrase":
     "Not spoken: the text contains a phrase the voice agent acts on (stopping Claude, hanging up, or a permission answer); nobody heard it. Say the same thing in other words.",
-  "reply-token-refused":
+  [SAY_TOKEN_REFUSED_OUTCOME]:
     "Not spoken: this reply did not carry the reply token for the current call. Use the token from the latest Agent Vox message in this conversation; subagents never speak, so report to the main agent. Put your reply in the terminal. If every reply is refused, this session's Agent Vox plugin or MCP server is older than the bridge: update Agent Vox, then restart the Claude Code session.",
 };
 
 /**
- * The bridge's 403 answer to a `say` refused for its reply token. `error` is the outcome's result
- * text, so a client that predates the outcome, and prints a rejection's body, still shows it.
+ * The outcomes the bridge answers with a non-200 status instead of `{ ok: true, outcome }`, and that
+ * status. A client too old to know the outcome reads any 200 as sent, but shows a rejection's body,
+ * so these unspoken outcomes travel as rejections whose `error` is the outcome's result text. The
+ * route, the MCP tool and the generated `vox say` all take the pairing from here.
  */
+export const SAY_REFUSAL_HTTP_STATUS = {
+  [SAY_TOKEN_REFUSED_OUTCOME]: 403,
+  [SAY_REPLY_UNAVAILABLE_OUTCOME]: 503,
+} as const satisfies Partial<Record<SayOutcome, number>>;
+
+/** A `say` outcome the bridge reports as a rejection; see {@link SAY_REFUSAL_HTTP_STATUS}. */
+export type SayRefusalOutcome = keyof typeof SAY_REFUSAL_HTTP_STATUS;
+
+/** True when the bridge reports `outcome` as a rejection rather than a 200 answer. */
+export function isSayRefusalOutcome(outcome: SayOutcome): outcome is SayRefusalOutcome {
+  return Object.hasOwn(SAY_REFUSAL_HTTP_STATUS, outcome);
+}
+
+/** The bridge's 403 answer to a `say` refused for its reply token. */
 export const sayTokenRefusalSchema = z.strictObject({
   ok: z.literal(false),
-  outcome: z.literal("reply-token-refused"),
+  outcome: z.literal(SAY_TOKEN_REFUSED_OUTCOME),
   error: z.string(),
 });
 
 /** The bridge's 503 answer when a shell reply remains retryable. */
 export const sayReplyUnavailableSchema = z.strictObject({
   ok: z.literal(false),
-  outcome: z.literal("reply-unavailable"),
+  outcome: z.literal(SAY_REPLY_UNAVAILABLE_OUTCOME),
   error: z.string(),
 });
+
+/** Either refusal body; which status it may arrive with is {@link SAY_REFUSAL_HTTP_STATUS}'s. */
+const sayRefusalSchema = z.discriminatedUnion("outcome", [sayTokenRefusalSchema, sayReplyUnavailableSchema]);
+
+/**
+ * The refusal outcome a rejected `say` answer reports, or undefined when the status and body are
+ * not one of the bridge's refusals (a real rejection, or a body for another status).
+ */
+export function sayRefusalOutcomeOf(status: number, body: unknown): SayRefusalOutcome | undefined {
+  const parsed = sayRefusalSchema.safeParse(body);
+  if (!parsed.success) return undefined;
+  return SAY_REFUSAL_HTTP_STATUS[parsed.data.outcome] === status ? parsed.data.outcome : undefined;
+}
 
 /**
  * The `doctor` tool's input: none. `doctor` reports what the running bridge is doing, read-only,

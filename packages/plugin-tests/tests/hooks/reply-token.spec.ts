@@ -51,6 +51,17 @@ describe("masking", () => {
     expect(maskReplyTokens("vrt_short stays")).toBe("vrt_short stays");
   });
 
+  it("draws a URL-encoded token and a token cut off with an ellipsis as vrt_… too", () => {
+    const body = TOKEN.slice("vrt_".length);
+    expect(maskReplyTokens(`?replyToken=vrt%5F${body}&x=1`)).toBe("?replyToken=vrt_…&x=1");
+    expect(maskReplyTokens(`?replyToken=vrt%5f${body}`)).toBe("?replyToken=vrt_…");
+    expect(maskReplyTokens(`--reply-token ${TOKEN.slice(0, 12)}… hi`)).toBe("--reply-token vrt_… hi");
+    expect(maskReplyTokens(`vrt%5F${body.slice(0, 5)}…`)).toBe("vrt_…");
+    // Short token-like text that is neither whole nor visibly cut stays as written.
+    expect(maskReplyTokens("vrt%5Fshort and vrt_ABC")).toBe("vrt%5Fshort and vrt_ABC");
+    expect(maskReplyTokensIn({ output: `curl -d replyToken=vrt%5F${body}` })).toEqual({ output: "curl -d replyToken=vrt_…" });
+  });
+
   it("masks every string inside a tool call's input or output, keeping its shape", () => {
     const input = { text: "Done.", replyToken: TOKEN, nested: [{ command: `vox say --reply-token ${TOKEN} hi` }], n: 3 };
     expect(maskReplyTokensIn(input)).toEqual({
