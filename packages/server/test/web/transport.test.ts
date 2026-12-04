@@ -1,11 +1,12 @@
 /**
  * Page-side transport selection: a page opened from a remote link (fragment `#m=…`) talks only to
- * the mailbox, every other load talks same-origin to the local bridge. The route constants the
- * web side mirrors (it cannot import the Node-typed `http/api.ts`) are pinned to the bridge's.
+ * the mailbox, every other load talks same-origin to the local bridge. The HTTP commands route
+ * comes from the shared contracts and the mirrored WebSocket path agrees with the bridge.
  * The local page's offer names the call's user from its `?user=` (see `core/user-name.ts`).
  *
  * @see ../../../../docs/superpowers/specs/2026-11-01-mailbox-remote-design.md
  */
+import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CommandName } from "@agtvox/contracts";
 import * as commandsApi from "../../src/http/commands-api.js";
@@ -37,6 +38,12 @@ afterEach(() => {
 });
 
 describe("mirrored route constants", () => {
+  it("keeps import statements out of the transport module's route documentation", () => {
+    const source = readFileSync(new URL("../../src/web/transport.ts", import.meta.url), "utf8");
+    const moduleComment = source.slice(0, source.indexOf("*/"));
+    expect(moduleComment).not.toMatch(/\bimport\s*\{/);
+  });
+
   it("match the bridge's surface routes", () => {
     expect(SURFACE_SOCKET_PATH).toBe(surfaceSocket.SURFACE_SOCKET_PATH);
     expect(SURFACE_COMMANDS_PATH).toBe(commandsApi.SURFACE_COMMANDS_PATH);

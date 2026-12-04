@@ -14,10 +14,8 @@
  * Either way the offer names the call's user when the page knows one: the local page from its
  * own `?user=`, a remote link's page from the name sealed into its copy when the link was minted.
  *
- * The route constants mirror the bridge's (`http/surface-socket.ts`, `http/commands-api.ts`),
- * which this browser-side module cannot import { SURFACE_COMMANDS_PATH } from "@agtvox/contracts";
-import since they carry Node types;
- * `transport.test.ts` pins them together so they cannot drift.
+ * The HTTP commands route comes from the shared contracts. The WebSocket path mirrors
+ * the Node-side route in http/surface-socket.ts, with transport.test.ts checking they agree.
  */
 import type { SurfaceIdentity } from "@agtvox/contracts";
 import { decodeLink } from "../mailbox/link.js";
@@ -29,7 +27,7 @@ export type { PageSeals } from "./mailbox-transport.js";
 
 /** The bridge's surface WebSocket; mirrors `http/surface-socket.ts`. */
 export const SURFACE_SOCKET_PATH = "/api/surface";
-/** Where one command is posted without a connection; mirrors `http/commands-api.ts`. */
+/** The shared HTTP route for posting one command without a WebSocket connection. */
 export { SURFACE_COMMANDS_PATH } from "@agtvox/contracts";
 /** How the laptop page names itself to the bridge: it holds the call's mic, on this machine. */
 export function pageSurface(clientId: string): SurfaceIdentity {

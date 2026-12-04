@@ -229,6 +229,7 @@ describe("the claim-leg envelopes", () => {
   it("accepts a claimed request or null", () => {
     expect(requestClaimedSchema.parse({ request: { id: "r-1", text: "hi" } })).toEqual({ request: { id: "r-1", text: "hi" } });
     expect(requestClaimedSchema.parse({ request: null })).toEqual({ request: null });
+    expect(requestClaimedSchema.safeParse({ request: { id: "r-1", text: "hi", context: { rows: [], fallback: "full request" } } }).success).toBe(false);
   });
 
   it("accepts a delivered report", () => {

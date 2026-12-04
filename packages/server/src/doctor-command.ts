@@ -49,7 +49,7 @@
  * @see ../../../docs/superpowers/specs/2026-11-02-architecture-design.md ("Transports")
  * @see ../../../docs/plans/2026-11-02-architecture-plan.md (Task 22)
  */
-import { SANDBOX_SETTINGS } from "./claude/sandbox-settings.js";
+import { SANDBOX_EXCLUDED_COMMANDS, SANDBOX_SETTINGS } from "./claude/sandbox-settings.js";
 import { randomUUID } from "node:crypto";
 import { accessSync, constants as fsConstants, existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -268,8 +268,8 @@ function sandboxSettingsLines(home: string): string[] {
     const sandbox = parsed.success ? parsed.data.sandbox : undefined;
     if (sandbox?.enabled !== true) return [];
     const exclusions = sandbox.excludedCommands ?? [];
-    if (exclusions.includes("vox *") || (exclusions.includes("vox say *") && exclusions.includes("vox doctor"))) return [];
-    return [`Claude Code's sandbox may be blocking vox. In ~/.claude/settings.json, add "excludedCommands": ["vox say *", "vox doctor"] under "sandbox" and allow Bash(vox say:*), then run vox say as a command on its own. If a managed policy forbids exclusions, use the MCP say tool.`];
+    if (exclusions.includes("vox *") || SANDBOX_EXCLUDED_COMMANDS.every((command) => exclusions.includes(command))) return [];
+    return [`Claude Code's sandbox may be blocking vox. In ~/.claude/settings.json, add ${SANDBOX_SETTINGS}, then run vox say as a command on its own. If a managed policy forbids exclusions, use the MCP say tool.`];
   } catch {
     return [];
   }

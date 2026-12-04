@@ -7,6 +7,7 @@ import {
   SAY_MAX_CHARS,
   SAY_RESULT_TEXT,
   SAY_TOKEN_REFUSAL_PREFIX,
+  sayTokenRefusalSchema,
 } from "../packages/contracts/src/index.js";
 import { bridgeNotRunningMessage, EMPTY_MESSAGE, NOT_DIGITS_MESSAGE, OUT_OF_RANGE_MESSAGE } from "../packages/server/src/bridge-port.js";
 import { SANDBOX_SETTINGS } from "../packages/server/src/claude/sandbox-settings.js";
@@ -26,6 +27,11 @@ const portMarker = 65535;
 const [beforePort, afterPort, extraPort] = bridgeNotRunningMessage(portMarker).split(String(portMarker));
 if (beforePort === undefined || afterPort === undefined || extraPort !== undefined) throw new Error("Missing bridge port placeholder");
 
+/** The compact JSON field emitted by the bridge for a say outcome. */
+function outcomeMarker(outcome: string): string {
+  return JSON.stringify({ outcome }).slice(1, -1);
+}
+
 const values = {
   DEFAULT_PORT,
   PORT_EMPTY: EMPTY_MESSAGE,
@@ -38,6 +44,7 @@ const values = {
   SAY_EMPTY: SAY_EMPTY_MESSAGE,
   SAY_HOLDS_TOKEN: SAY_HOLDS_REPLY_TOKEN_MESSAGE,
   REPLY_TOKEN_RE: REPLY_TOKEN_IN_TEXT.source,
+  SAY_TOKEN_REFUSED_MARKER: outcomeMarker(sayTokenRefusalSchema.shape.outcome.value),
   TOKEN_REFUSAL_HEAD: JSON.stringify({ error: "text: " + SAY_TOKEN_REFUSAL_PREFIX }).slice(0, -2),
 };
 const lines = [
@@ -49,7 +56,7 @@ const lines = [
   '  case $1 in',
   ...Object.entries(SAY_RESULT_TEXT)
     .filter(([outcome]) => outcome !== "sent")
-    .map(([outcome, message]) => "    *" + shell('"outcome":"' + outcome + '"') + "*) printf '%s\\n' " + shell(message) + " ;;"),
+    .map(([outcome, message]) => "    *" + shell(outcomeMarker(outcome)) + "*) printf '%s\\n' " + shell(message) + " ;;"),
   "    *) printf '%s\\n' " + shell(SAY_RESULT_TEXT.sent) + " ;;",
   "  esac",
   "}",

@@ -42,7 +42,7 @@ export interface SpokenRequest {
 }
 
 /** Runtime schema of a {@link SpokenRequest}. */
-export const spokenRequestSchema = z.object({ id: z.string(), text: z.string(), context: z.strictObject({ rows: z.array(contextRowSchema).readonly(), fallback: z.string() }).optional() });
+export const spokenRequestSchema = z.object({ id: z.string(), text: z.string(), context: z.strictObject({ rows: z.array(contextRowSchema).nonempty().readonly(), fallback: z.string() }).optional() });
 
 /** Who spoke a line of the conversation behind a spoken request: the user, or the voice model. */
 export type ExchangeSpeaker = "user" | "voice";

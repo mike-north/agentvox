@@ -86,6 +86,22 @@ test("a row not acknowledged by this plugin makes it submit the full request", a
   expect(engine.bridge.hits.some((hit) => hit.path === "/api/context/fallback" && JSON.stringify(hit.body) === JSON.stringify({ sessionId: HERE, requestId: "d-1", reason: "receipt" }))).toBe(true);
 });
 
+test("a claimed request with an invalid context row id is never submitted; a valid claim still is", async ($, on) => {
+  const clock = mock.clock(on, { now: 1_700_000_000_000 });
+  const engine = standIn(on, HERE, liveState(HERE));
+  const submitted: string[] = [];
+  on("prompt.submit", (_, e) => { submitted.push(e.text); return { text: e.text }; });
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  engine.bridge.claims.push({ id: "invalid", text: "invalid signal", context: { rows: [{ id: "", text: ROW }], fallback: "invalid fallback" } });
+  await clock.advance(2_000);
+  expect(engine.bridge.claims).toHaveLength(0);
+  expect(submitted).toEqual([]);
+
+  engine.bridge.claims.push({ id: "valid", text: "valid signal", context: { rows: [{ id: "row-1", text: ROW }], fallback: "valid fallback" } });
+  await clock.advance(2_000);
+  expect(submitted).toEqual(["valid fallback"]);
+});
+
 test("compaction invalidates an acknowledged row even if matching older text remains", async ($, on) => {
   const clock = mock.clock(on, { now: 1_700_000_000_000 });
   const engine = standIn(on, HERE, liveState(HERE));

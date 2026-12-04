@@ -49,6 +49,7 @@ import {
   SAY_HOLDS_REPLY_TOKEN_MESSAGE,
   SAY_MAX_CHARS,
   SAY_RESULT_TEXT,
+  sayTokenRefusalSchema,
   SAY_TOKEN_BUDGET,
   estimateSayTokens,
   bridgeSocketPath,
@@ -872,6 +873,29 @@ describe("vox say, reading VOX_PORT", () => {
   afterEach(() => {
     rmSync(fakeBin, { recursive: true, force: true });
   });
+
+  it.each(["reply-token-refused", "test-renamed-outcome"])(
+    "prints the contract's 403 outcome (%s) from a curl stub",
+    async (outcome) => {
+      const currentOutcome = sayTokenRefusalSchema.shape.outcome.value;
+      const command = join(fakeBin, "vox");
+      // Model regeneration after an outcome rename, leaving all handwritten shell code intact.
+      const script = readFileSync(SCRIPT, "utf8").replace(
+        /# BEGIN GENERATED VOX CONTRACTS[\s\S]*?# END GENERATED VOX CONTRACTS/,
+        (block) => block.replaceAll(currentOutcome, outcome),
+      );
+      writeFileSync(command, script, { mode: 0o755 });
+      const body = JSON.stringify({ ok: false, outcome, error: SAY_RESULT_TEXT[currentOutcome] });
+      writeFileSync(join(fakeBin, "curl"), "#!/bin/sh\nprintf '%s\\n403' \"$STUB_BODY\"\n");
+
+      const res = await run(["say", "Hi."], {
+        command,
+        env: { VOX_PORT: "47999", PATH: `${fakeBin}:/usr/bin:/bin`, STUB_BODY: body },
+      });
+
+      expect(res).toEqual({ code: 0, stdout: `${SAY_RESULT_TEXT[currentOutcome]}\n`, stderr: "" });
+    },
+  );
 
   async function urlPostedFor(voxPort: string): Promise<string> {
     const res = await run(["say", "Hi."], {

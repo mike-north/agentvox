@@ -71,7 +71,7 @@
 import { atom, read, update } from "claude-code";
 import type { EngineInterface, Register, Timer } from "claude-code";
 
-import { SESSION_ID_HEADER, SESSION_REPORT_PATH, SESSION_RETIREMENT_PATH, REQUEST_CLAIM_PATH, REQUEST_DELIVERED_PATH, REQUEST_DROPPED_PATH, CONTEXT_CLAIM_PATH, CONTEXT_RECEIPT_PATH, CONTEXT_FALLBACK_PATH, CALL_DROP_HEADER, TOKEN_GENERATION_HEADER, DELEGATION_RE, ENVELOPE_RE, EXCHANGE_RE, quotedTurnText, UNNAMED_SPEAKER, userLineLabel } from "./contracts.generated.js";
+import { SESSION_ID_HEADER, SESSION_REPORT_PATH, SESSION_RETIREMENT_PATH, REQUEST_CLAIM_PATH, REQUEST_DELIVERED_PATH, REQUEST_DROPPED_PATH, CONTEXT_CLAIM_PATH, CONTEXT_RECEIPT_PATH, CONTEXT_FALLBACK_PATH, CALL_DROP_HEADER, TOKEN_GENERATION_HEADER, DELEGATION_RE, ENVELOPE_RE, EXCHANGE_RE, quotedTurnText, UNNAMED_SPEAKER, userLineLabel, requestClaimedSchema } from "./contracts.generated.js";
 import type { VoiceStatus } from "../types";
 import { CANCEL, CONFIRM, ConfirmationButtons } from "./confirmation-buttons";
 import { SPINNER_FRAMES, SPINNER_MS, spinnerFrame } from "./spinner";
@@ -113,7 +113,7 @@ import {
   type RejectedEnvelope,
   type SurfaceIdentity,
 } from "./surface";
-import { parseContextClaim, rememberContextRow, storedContext, type ContextFallbackReason, type ContextRow } from "./context-delivery";
+import { parseContextClaim, rememberContextRow, storedContext, type ContextFallbackReason } from "./context-delivery";
 
 import {
   PHONE_LINK_ORIGIN_REFUSAL,
@@ -230,37 +230,8 @@ const status = atom({ plugin: "agentvox", key: "status" } as const, null);
 /** How many frames the spinner has advanced: it moves only while the band shows something under way. */
 const spinnerStep = atom({ plugin: "agentvox", key: "spinnerStep" } as const, 0);
 
-/** A spoken request the bridge handed this session: its delegation id and the envelope to submit. */
-interface SpokenRequest {
-  id: string;
-  text: string;
-  context?: { rows: ContextRow[]; fallback: string };
-}
-
-/** The request in a claim answer (`{ request: { id, text } | null }`), or null for none or a malformed answer. */
-function parseClaim(text: string): SpokenRequest | null {
-  try {
-    const value: unknown = JSON.parse(text);
-    if (typeof value !== "object" || value === null || !("request" in value)) return null;
-    const request: unknown = value.request;
-    if (typeof request !== "object" || request === null) return null;
-    if (!("id" in request) || !("text" in request)) return null;
-    const { id, text: envelope } = request;
-    if (typeof id !== "string" || typeof envelope !== "string") return null;
-    if (!("context" in request)) return { id, text: envelope };
-    const context = request.context;
-    if (typeof context !== "object" || context === null || !("fallback" in context) || typeof context.fallback !== "string" ||
-      !("rows" in context) || !Array.isArray(context.rows) || context.rows.length === 0) return null;
-    const rows: ContextRow[] = [];
-    for (const row of context.rows as unknown[]) {
-      if (typeof row !== "object" || row === null || !("id" in row) || typeof row.id !== "string" || !("text" in row) || typeof row.text !== "string") return null;
-      rows.push({ id: row.id, text: row.text });
-    }
-    return { id, text: envelope, context: { rows, fallback: context.fallback } };
-  } catch {
-    return null;
-  }
-}
+/** The request validated by the shared claim-answer contract. */
+type SpokenRequest = NonNullable<ReturnType<typeof requestClaimedSchema.parse>["request"]>;
 
 /** A command of the band's that the bridge has not yet answered, or whose effect it has not yet shown. */
 interface PendingCommand {
@@ -1644,10 +1615,12 @@ export const register: Register = (on) => {
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ sessionId }),
         });
-        const request = res.ok ? parseClaim(res.text) : null;
-        if (request !== null) void submit(sessionId, request);
+        if (!res.ok) return;
+        const body: unknown = JSON.parse(res.text);
+        const claim = requestClaimedSchema.safeParse(body);
+        if (claim.success && claim.data.request !== null) void submit(sessionId, claim.data.request);
       } catch {
-        // The bridge is down or restarting; the poll notices and stops the claims.
+        // An unreadable answer yields no request. Polling separately tracks bridge reachability.
       } finally {
         claiming = false;
       }
