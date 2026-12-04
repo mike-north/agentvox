@@ -19,6 +19,7 @@ import {
   resolveTransport,
   surfaceSocketUrl,
   type BridgeLink,
+  type LocalBridgeLink,
 } from "../../src/web/transport.js";
 
 const VALID_HASH = `#${
@@ -45,7 +46,7 @@ describe("mirrored route constants", () => {
 
 /** A bridge connection that records each command and answers it with `answer`. */
 function fakeBridge(answer: (name: CommandName, args: unknown) => Promise<unknown>): {
-  bridge: BridgeLink;
+  bridge: LocalBridgeLink;
   sent: { name: CommandName; args: unknown }[];
 } {
   const sent: { name: CommandName; args: unknown }[] = [];
@@ -54,7 +55,7 @@ function fakeBridge(answer: (name: CommandName, args: unknown) => Promise<unknow
     return answer(name, args);
   };
   // The fake answers every command name alike, which the generic signature cannot express.
-  const bridge = { start: () => undefined, stop: () => undefined, send: send as BridgeLink["send"] };
+  const bridge = { canSend: true, start: () => undefined, stop: () => undefined, send: send as BridgeLink["send"] };
   return { bridge, sent };
 }
 
@@ -130,14 +131,14 @@ describe("the page's surface", () => {
 });
 
 /** A bridge factory for loads that must never reach for a bridge, or whose bridge is not under test. */
-function connectNothing(): BridgeLink {
+function connectNothing(): LocalBridgeLink {
   return fakeBridge(() => Promise.resolve({ ok: true, rev: 0, result: undefined })).bridge;
 }
 
 describe("resolveTransport", () => {
   it("connects the local page to the bridge as itself, and a remote link's page not at all", () => {
     const surfaces: unknown[] = [];
-    const connect = (surface: unknown): BridgeLink => {
+    const connect = (surface: unknown): LocalBridgeLink => {
       surfaces.push(surface);
       return connectNothing();
     };

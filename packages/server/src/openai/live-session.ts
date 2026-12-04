@@ -122,6 +122,7 @@ export function buildSessionConfig(
 
 /** Events a sideband connection produces, in the shape {@link LiveVoiceSession} consumes. */
 export interface SidebandEvents {
+  readonly open: [];
   /** Every decoded server event, including `error` events from the API. */
   readonly event: [ConnectServerEvent];
   /** Transport-level failure (socket error, undecodable frame); not an API `error` event. */
@@ -187,6 +188,7 @@ export function boundCloseReason(reason: string): string {
 
 /** Events emitted by {@link LiveVoiceSession}. */
 export interface LiveSessionEvents {
+  readonly sidebandOpen: [];
   readonly started: [SessionStartedEvent];
   /** The voice model asked for backend work; the event carries no request text. */
   readonly delegation: [DelegationCreatedEvent];
@@ -248,7 +250,7 @@ export interface LiveSessionDeps {
    * Creates the session. `credentials` are the ones the call is made with: OpenAI's own client was
    * built with them already, and a stand-in uses them to answer as OpenAI would (a refused key).
    */
-  readonly createSession: (params: LiveCreateParams, credentials: LiveCredentials) => PromiseLike<LiveCreateResponse>;
+  readonly createSession: (params: LiveCreateParams, credentials: LiveCredentials, signal?: AbortSignal) => PromiseLike<LiveCreateResponse>;
   readonly connect: (sessionId: string) => SidebandLike;
 }
 
@@ -269,6 +271,27 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
   #closePromise: Promise<void> | null = null;
   #resolveClose: (() => void) | null = null;
   #finished = false;
+  #providerStarted = false;
+  #stagedConversation: (() => void)[] | null = null;
+
+  /** Keeps early conversation input until bridge ownership and routing are ready. */
+  stageConversation(): void {
+    this.#stagedConversation = [];
+  }
+
+  /** Replays conversation events in their arrival order once the bridge owns the session. */
+  promoteConversation(): void {
+    const pending = this.#stagedConversation;
+    this.#stagedConversation = null;
+    pending?.forEach((deliver) => { deliver(); });
+  }
+
+  #conversation(deliver: () => void): void {
+    const staged = this.#stagedConversation;
+    if (staged === null) deliver();
+    // Bound memory even if a provider floods the sideband during setup.
+    else if (staged.length < 1024) staged.push(deliver);
+  }
   /** Transport errors emitted synchronously by SDK send must count as refused handoffs. */
   #transportErrors = 0;
 
@@ -278,6 +301,7 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
     this.sdpAnswer = init.sdpAnswer;
     this.#sideband = init.sideband;
     this.#closeTimeoutMs = init.closeTimeoutMs ?? CLOSE_TIMEOUT_MS;
+    this.#sideband.on("open", () => { this.emit("sidebandOpen"); });
     this.#sideband.on("event", (event) => {
       this.#handle(event);
     });
@@ -291,6 +315,54 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
     });
   }
 
+  /** Whether the sideband or the service has already ended this session. */
+  get finished(): boolean {
+    return this.#finished;
+  }
+
+  /** The bridge can control the replacement before the phone receives its SDP answer. */
+  get sidebandOpen(): boolean {
+    return this.#canSendAppend();
+  }
+
+  /** The provider reported its session lifecycle start on the sideband. */
+  get providerStarted(): boolean {
+    return this.#providerStarted;
+  }
+
+  /** Waits for the control socket so the bridge can close an unsuccessful setup. */
+  async waitForSideband(signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted();
+    if (this.sidebandOpen) return;
+    const event = "sidebandOpen";
+    const closed = new Error("The phone voice session closed before it was ready.");
+    if (this.finished) throw closed;
+    return new Promise<void>((resolve, reject) => {
+      const cleanup = (): void => {
+        this.off(event, ready);
+        this.off("closed", disconnect);
+        this.off("disconnected", disconnect);
+        signal.removeEventListener("abort", abort);
+      };
+      const ready = (): void => {
+        cleanup();
+        resolve();
+      };
+      const disconnect = (): void => {
+        cleanup();
+        reject(closed);
+      };
+      const abort = (): void => {
+        cleanup();
+        reject(new Error("Waiting for the phone voice session was cancelled.", { cause: signal.reason }));
+      };
+      this.on(event, ready);
+      this.on("closed", disconnect);
+      this.on("disconnected", disconnect);
+      signal.addEventListener("abort", abort, { once: true });
+    });
+  }
+
   /**
    * Creates the Live session from the browser's SDP offer and attaches the sideband.
    * An OpenAI create failure is surfaced as an OpenAiCreateError.
@@ -298,6 +370,7 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
   static async create(
     opts: CreateLiveSessionOptions,
     deps?: LiveSessionDeps,
+    signal?: AbortSignal,
   ): Promise<LiveVoiceSession> {
     const credentials: LiveCredentials = { apiKey: opts.apiKey, projectId: opts.projectId ?? null };
     const resolved = deps ?? openAiDeps(credentials.apiKey, credentials.projectId);
@@ -307,7 +380,7 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
     };
     let created: LiveCreateResponse;
     try {
-      created = await resolved.createSession(params, credentials);
+      created = await resolved.createSession(params, credentials, signal);
     } catch (err) {
       throw new OpenAiCreateError(err);
     }
@@ -404,6 +477,7 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
   #finish(): void {
     if (this.#finished) return;
     this.#finished = true;
+    this.#stagedConversation = null;
     this.#sideband.close();
     this.#resolveClose?.();
   }
@@ -411,16 +485,17 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
   #handle(event: ConnectServerEvent): void {
     switch (event.type) {
       case "session.started":
+        this.#providerStarted = true;
         this.emit("started", event);
         break;
       case "session.delegation.created":
-        this.emit("delegation", event);
+        this.#conversation(() => { this.emit("delegation", event); });
         break;
       case "session.input_transcript.delta":
-        this.emit("inputTranscript", event);
+        this.#conversation(() => { this.emit("inputTranscript", event); });
         break;
       case "session.output_transcript.delta":
-        this.emit("outputTranscript", event);
+        this.#conversation(() => { this.emit("outputTranscript", event); });
         break;
       case "session.closed":
         this.emit("closed", event);
@@ -467,7 +542,7 @@ export function createOpenAiClient(apiKey: string, projectId: string | null): Op
 function openAiDeps(apiKey: string, projectId: string | null): LiveSessionDeps {
   const client = createOpenAiClient(apiKey, projectId);
   return {
-    createSession: (params) => client.live.create(params),
+    createSession: (params, _credentials, signal) => client.live.create(params, signal === undefined ? undefined : { signal }),
     connect: (sessionId) => connectSideband(client, sessionId),
   };
 }
@@ -479,6 +554,7 @@ class SidebandAdapter extends TypedEmitter<SidebandEvents> implements SidebandLi
   constructor(ws: SidebandWS) {
     super();
     this.#ws = ws;
+    ws.socket.once("open", () => { this.emit("open"); });
     ws.on("event", (event) => {
       this.emit("event", event);
     });

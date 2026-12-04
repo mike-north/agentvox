@@ -52,6 +52,7 @@ import type { CommandAnswer, IncomingCommand } from "../bridge/commands.js";
 import type { StateChange } from "../bridge/state-store.js";
 import { fromBase64Url, newKey, newMailboxId, open, seal } from "./crypto.js";
 import type { EmitInput, EventKind, EventSink } from "../observability/events.js";
+import { setTimeout as delay } from "node:timers/promises";
 import { openDesiredState, sealMailboxState, type DesiredState, type MailboxAck } from "./call-objects.js";
 import {
   LINK_VERSION,
@@ -155,12 +156,13 @@ export interface MailboxServiceOptions {
   /**
    * Synchronously reserves this session's starting call before storage can yield. The bridge's
    * ordinary Call/bind guard and hang-up own the reservation just like any voice setup.
-   * No voice session opens until its `answerOffer` is called after storage preparation.
+   * A null result refuses the offer without opening a voice session. A reservation opens voice
+   * only when its `answerOffer` is called after storage preparation.
    */
-  readonly reserveCall: (call: PhoneCallRequest, mailboxId: string) => ReservedPhoneCall;
+  readonly reserveCall: (call: PhoneCallRequest, mailboxId: string) => ReservedPhoneCall | null;
   /**
    * Who holds the live call. A laptop call is handed to the phone whose offer arrives
-   * ({@link ReservedPhoneCall.handOver}); a call a phone already holds is never taken over, so minting is refused
+   * ({@link ReservedPhoneCall.answerOffer}); a call a phone already holds is never taken over, so minting is refused
    * and a second phone is answered busy.
    */
   readonly liveCall: () => LiveCall;
@@ -170,12 +172,7 @@ export interface MailboxServiceOptions {
    * page the call moved to a phone that never gets it.
    */
   readonly stopping: () => boolean;
-  /**
-   * Ends the live session `answerOffer` just opened. Called only when the sealed answer could not
-   * be delivered: the phone never learns the SDP, so the session would otherwise stay up, billed and
-   * blocking every later call, with nobody on the other end.
-   */
-  readonly abortCall: () => Promise<void>;
+
   /**
    * The bridge's published state as the phone may see it (`remote-media`: no `remoteLink`),
    * with its run and revision; published to the phone while it holds the call.
@@ -227,10 +224,11 @@ export type PhoneCallRequest = VoiceCallRequest & { readonly clientId: string };
  * @internal
  */
 export interface ReservedPhoneCall {
-  /** Moves the laptop call this invitation reserved, when one is still up. */
-  readonly handOver: () => Promise<void>;
-  /** Opens this reserved call, yielding its SDP answer; refuses after cancellation. */
-  readonly answerOffer: () => Promise<string>;
+  /**
+   * Opens the phone session, publishes its SDP and waits for the claimant to acknowledge media.
+   * A handover keeps the laptop in charge until that acknowledgement.
+   */
+  readonly answerOffer: (commit: (moving: boolean) => void, publishStagedAnswer: (sdp: string, signal: AbortSignal) => Promise<void>) => Promise<string>;
   /** Aborts when a hang-up or release invalidates this offer's still-pending work. */
   readonly cancellation: AbortSignal;
   /** Cancels unfinished setup without waiting for storage; a successful start makes it a no-op. */
@@ -864,6 +862,20 @@ export class MailboxService {
     return { id: p.id, callKey: newKey(), statusGetUrl, controlPutUrl };
   }
 
+  /** Only the claimant can acknowledge its media using the call key sent with the SDP. */
+  async #waitForPhoneMedia(routes: CallRoutes, signal: AbortSignal): Promise<void> {
+    while (!signal.aborted) {
+      const desired = await abortable((async () => {
+        const body = await this.#opts.store.getObject(controlKey(routes.id), MAX_CONTROL_BYTES);
+        return body === null ? null : await openDesiredState(routes.callKey, routes.id, body);
+      })().catch(() => null), signal);
+      if (desired?.call === "ended") throw new Error("The phone hung up during setup.");
+      if (desired?.mediaReady === true) return;
+      await delay(this.#timings.controlPollMs, undefined, { signal });
+    }
+    signal.throwIfAborted();
+  }
+
   /** Call-time URL lifetime: {@link STATUS_URL_TTL_MS}, cut short to the signing credential's life. */
   async #statusTtl(): Promise<number> {
     const expiry = await this.#opts.store.credentialExpiry();
@@ -964,14 +976,16 @@ export class MailboxService {
 
   /**
    * Seals and uploads the answer: stopping once the bridge has agreed to stop, busy when a phone
-   * already holds the call, otherwise the session's SDP. A laptop call is handed over first, so
-   * the call moves to the phone; never once a stop is agreed, which the laptop's call then ends by.
+   * already holds the call, start-failed when voice setup fails, otherwise the session's SDP.
+   * A laptop call is handed over only after the phone has its SDP and establishes media.
    */
   async #answer(p: PendingMailbox, offer: MailboxOffer): Promise<void> {
     const call: PhoneCallRequest = { sdpOffer: offer.sdp, clientId: offer.clientId, userName: offer.user ?? null };
     const replyKey = fromBase64Url(offer.replyKey);
     let reservation: ReservedPhoneCall | null = null;
     let clearExpiry: (() => void) | undefined;
+    let opening = false;
+    const stagedAnswer = { writing: false };
     try {
       if (!p.current()) return;
       if (this.#opts.stopping()) {
@@ -985,8 +999,13 @@ export class MailboxService {
       }
       // Acceptance already owns the bound session. Reserving synchronously lets the shared
       // Call/bind guard protect it while storage yields, without opening a billed voice session.
-      reservation = this.#opts.reserveCall(call, p.id);
-      const { release, cancellation } = reservation;
+      const acceptedOffer = this.#opts.reserveCall(call, p.id);
+      if (acceptedOffer === null) {
+        await this.#putAnswer(p, { attempt: offer.attempt, to: offer.clientId, outcome: { refused: "start-failed" } });
+        return;
+      }
+      reservation = acceptedOffer;
+      const { release, cancellation } = acceptedOffer;
       const expiry = setTimeout(release, Math.max(0, Date.parse(p.expiresAt) + this.#timings.offerPollMs - this.#now()));
       expiry.unref();
       const disarm = (): void => {
@@ -995,7 +1014,7 @@ export class MailboxService {
       };
       clearExpiry = disarm;
       cancellation.addEventListener("abort", disarm, { once: true });
-      this.#preparing.set(reservation, p.current);
+      this.#preparing.set(acceptedOffer, p.current);
       cancellation.throwIfAborted();
       // Storage must still succeed before an existing laptop call is handed over.
       const routes = await abortable(this.#callRoutes(p, cancellation), cancellation);
@@ -1006,52 +1025,40 @@ export class MailboxService {
         return;
       }
       if (!p.current()) throw new Error("The binding changed while preparing the phone call.");
-      reservation.cancellation.throwIfAborted();
-      // Storage is ready. From here the reservation may move the existing call and must finish
-      // that continuation even if the issuing session ends during the close.
-      this.#preparing.set(reservation, null);
-      disarm();
-      if (this.#opts.liveCall() === "laptop") {
-        this.#emit({
-          level: "info",
-          kind: "mailbox.handing-over",
-          msg: "moving the laptop's call to the phone",
-          ids: { mailbox: p.id },
-          data: {},
-        });
-        await reservation.handOver();
-      }
-      // Checked again after the hand-over: a phone may have taken the call meanwhile. A laptop
-      // session still closing is fine, since opening the phone's session replaces it.
+      cancellation.throwIfAborted();
       if (this.#opts.liveCall() === "phone") {
         await this.#refuseBusy(p, offer);
         return;
       }
-      reservation.cancellation.throwIfAborted();
-      const answerSdp = await reservation.answerOffer();
-      this.#preparing.delete(reservation);
-      // The session is up from here on, whether or not the phone ever receives the answer.
-      this.#answeredMailboxId = p.id;
-      try {
-        const accepted = await sealClaimantAnswer(replyKey, p.id, offer.attempt, { sdp: answerSdp, call: callChannelOf(routes) });
-        await this.#putAnswer(p, { attempt: offer.attempt, to: offer.clientId, outcome: { accepted } });
-      } catch (err) {
-        const { message: error, cause } = describeMailboxFailure(err);
-        this.#emit({
-          level: "error",
-          kind: "mailbox.answer-upload-failed",
-          msg: `uploading the answer failed${this.#answeredMailboxId === p.id ? "; ending the call" : "; that call already ended"}: ${error}`,
-          ids: { mailbox: p.id },
-          data: { error, cause },
-        });
-        // An upload may fail after its call ended and another phone joined. Only
-        // the still-current answer owns the orphaned session this failure can end.
-        if (this.#answeredMailboxId === p.id) {
-          await this.#abortCall(p);
-          if (this.#answeredMailboxId === p.id) this.#answeredMailboxId = null;
+      const uploadAnswer = async (sdp: string, signal?: AbortSignal): Promise<void> => {
+        const accepted = await sealClaimantAnswer(replyKey, p.id, offer.attempt, { sdp, call: callChannelOf(routes) });
+        signal?.throwIfAborted();
+        await this.#putAnswer(p, { attempt: offer.attempt, to: offer.clientId, outcome: { accepted } }, signal);
+      };
+      disarm();
+      opening = true;
+      await acceptedOffer.answerOffer((moving) => {
+        cancellation.throwIfAborted();
+        if (!p.current()) throw new Error("The binding changed while preparing the phone call.");
+        this.#preparing.set(acceptedOffer, null);
+        if (moving) {
+          this.#emit({
+            level: "info",
+            kind: "mailbox.handing-over",
+            msg: "closing the laptop voice session for phone handover",
+            ids: { mailbox: p.id },
+            data: {},
+          });
         }
-        return;
-      }
+      }, async (sdp, signal) => {
+        stagedAnswer.writing = true;
+        const write = uploadAnswer(sdp, signal).finally(() => { stagedAnswer.writing = false; });
+        await abortable(write, signal);
+        await this.#waitForPhoneMedia(routes, signal);
+      });
+      opening = false;
+      this.#preparing.delete(reservation);
+      this.#answeredMailboxId = p.id;
       this.#emit({
         level: "info",
         kind: "mailbox.answered",
@@ -1063,7 +1070,7 @@ export class MailboxService {
     } catch (err) {
       // A stop agreed while this offer was being answered rejects the session: tell the phone why
       // rather than leaving it to wait out its answer timeout.
-      if (this.#opts.stopping()) {
+      if (this.#opts.stopping() && !stagedAnswer.writing) {
         await this.#refuseStopping(p, offer).catch(() => undefined);
         return;
       }
@@ -1075,6 +1082,28 @@ export class MailboxService {
         ids: { mailbox: p.id },
         data: { error, cause },
       });
+      const expired = reservation?.cancellation.reason === err && err instanceof DOMException && err.name === "TimeoutError";
+      if (reservation !== null && (opening || expired)) {
+        reservation.release();
+        this.#preparing.delete(reservation);
+        reservation = null;
+        // A cancelled PUT can still reach storage. Avoid competing with an unsettled answer.
+        if (stagedAnswer.writing) return;
+        // The deadline releases the call, but the phone can learn why only if this write
+        // completes. It may be waiting on the same credentials as call-channel preparation.
+        try {
+          await this.#putAnswer(p, { attempt: offer.attempt, to: offer.clientId, outcome: { refused: "start-failed" } });
+        } catch (err) {
+          const { message: error, cause } = describeMailboxFailure(err);
+          this.#emit({
+            level: "error",
+            kind: "mailbox.answer-upload-failed",
+            msg: `uploading the failed-start refusal failed: ${error}`,
+            ids: { mailbox: p.id },
+            data: { error, cause },
+          });
+        }
+      }
     } finally {
       clearExpiry?.();
       if (reservation !== null) {
@@ -1109,29 +1138,14 @@ export class MailboxService {
     });
   }
 
-  /** Ends the orphaned session through `abortCall`; its failure is logged, never thrown. */
-  async #abortCall(p: PendingMailbox): Promise<void> {
-    try {
-      await this.#opts.abortCall();
-    } catch (err) {
-      const { message: error, cause } = describeMailboxFailure(err);
-      this.#emit({
-        level: "error",
-        kind: "mailbox.abort-failed",
-        msg: `ending the unanswered call failed: ${error}`,
-        ids: { mailbox: p.id },
-        data: { error, cause },
-      });
-    }
-  }
-
   /**
    * Seals the outer answer under the link key; any secret in it (the SDP, the call's channel) is
    * already sealed to the phone that asked.
    */
-  async #putAnswer(p: PendingMailbox, answer: MailboxAnswer): Promise<void> {
+  async #putAnswer(p: PendingMailbox, answer: MailboxAnswer, signal?: AbortSignal): Promise<void> {
     const body = await seal(p.key, answerAad(p.id), JSON.stringify(answer));
-    await this.#opts.store.putObject(answerKey(p.id), body, "application/octet-stream");
+    signal?.throwIfAborted();
+    await this.#opts.store.putObject(answerKey(p.id), body, "application/octet-stream", signal);
   }
 
   /** Retires invitations and releases uncommitted offers whose issuing binding ended. */

@@ -102,6 +102,7 @@ describe("an ended phone's retained mailbox status", () => {
     expect(server.stateStore.state.call.phase).toBe("idle");
     const later = await openOnPhone(fake, await mint(base, "mint-later"));
     expect(await later.exchange("v=0 later-phone", "later-phone")).toBe(FAKE_SDP_ANSWER);
+    await vi.waitFor(() => { expect(started.server.stateStore.state.call.phase).toBe("live"); });
     expect(server.stateStore.state.call.phase).toBe("live");
     expect(later.link.id).not.toBe(first.link.id);
 
@@ -127,11 +128,13 @@ describe("an ended phone's retained mailbox status", () => {
     const base = `http://127.0.0.1:${String(started.port)}`;
     const first = await openOnPhone(fake, await mint(base, "mint-first"));
     expect(await first.exchange("v=0 first-phone", "first-phone")).toBe(FAKE_SDP_ANSWER);
+    await vi.waitFor(() => { expect(started.server.stateStore.state.call.phase).toBe("live"); });
     const oldCall = first.call();
     if (oldCall === null) throw new Error("The first phone must have its own channel");
     await command(base, "call.hangUp", {}, "end-first");
     const later = await openOnPhone(fake, await mint(base, "mint-later"));
     expect(await later.exchange("v=0 later-phone", "later-phone")).toBe(FAKE_SDP_ANSWER);
+    await vi.waitFor(() => { expect(started.server.stateStore.state.call.phase).toBe("live"); });
     const newCall = later.call();
     if (newCall === null) throw new Error("The later phone must have its own channel");
 
@@ -212,6 +215,7 @@ describe("an ended phone's retained mailbox status", () => {
     shortCredential = false;
     const later = await openOnPhone(fake, await mint(base, "mint-later"));
     expect(await later.exchange("v=0 later-phone", "later-phone")).toBe(FAKE_SDP_ANSWER);
+    await vi.waitFor(() => { expect(started.server.stateStore.state.call.phase).toBe("live"); });
     const laterCall = later.call();
     if (laterCall === null) throw new Error("The later phone must have its own channel");
     await vi.waitFor(() => {
@@ -304,6 +308,7 @@ describe("an ended phone's retained mailbox status", () => {
         await command(base, "call.hangUp", {}, "end-first");
         const later = await openOnPhone(fake, await mint(base, "mint-later"));
         expect(await later.exchange("v=0 later-phone", "later-phone")).toBe(FAKE_SDP_ANSWER);
+        await vi.waitFor(() => { expect(started.server.stateStore.state.call.phase).toBe("live"); });
         expect(server.stateStore.state.call.phase).toBe("live");
         releaseWrite();
         if (attempt === "fail reply") {

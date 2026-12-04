@@ -152,12 +152,27 @@ browser, S3, OpenAI.
    outer layer and see which phone and attempt it answers; only the phone that sent the offer can
    read the SDP and the call's channel. The link is therefore a credential for joining only: once
    a phone has joined, no other holder of the link has a URL to the call-time objects or a key that
-   opens or forges them. If a laptop page holds a call when the
-   offer arrives, the bridge hands it over first: it tells that page the call moved (the page
-   shows "Call moved to your phone" and drops its media), ends the laptop's GPT-Live session, and
-   then answers the phone, whose new session is briefed with the retained conversation like any
-   new session. If another phone holds the call instead, the laptop answers with
-   `outcome: { refused: "busy" }` and the phone says another phone has this call. A phone that
+   opens or forges them. If a laptop page holds a call when the offer arrives, the bridge opens
+   the phone's GPT-Live session first. Once the phone sideband connects, the bridge publishes the
+   sealed SDP while the laptop still owns the call. The bridge starts closing the laptop session
+   when the phone acknowledges media on its sealed control object. The phone sends that
+   acknowledgement after applying the SDP, connecting its peer, opening its data channel and
+   receiving a remote audio track. If the phone still holds its sideband when the close finishes,
+   the bridge gives it call ownership and the outgoing laptop tab leaves “Call moved to your phone”
+   visible. Both sessions can be billed during the 30-second setup budget and up to 15 seconds of
+   local waiting for close. Billing can continue if the provider does not receive a close. Both
+   devices can briefly have media connected. The phone's session is briefed with the
+   retained conversation like any new session. A failed write, failed SDP application or expired
+   setup before commit preserves the laptop call. A phone drop during the final laptop close can
+   end both calls, and the laptop sees an ordinary ending. Spoken hang-up cancels existing phone
+   reservations and refuses new ones during playout. The laptop's Hang up button stops local
+   capture immediately and asks the bridge to cancel setup before ending the call. The accepted
+   offer has one 30-second budget for preparation, queueing, voice creation, sideband readiness,
+   answer delivery and phone media acknowledgement, including for a call started from idle.
+   The budget stops at commit. A phone that can still read a failed-start refusal
+   sees an explanation and asks for a fresh link. If another
+   phone holds the call, the laptop answers with `outcome: { refused: "busy" }` and the phone
+   says another phone has this call. A phone that
    reads an answer addressed to another `clientId` knows another holder of the link took it, and
    says "This link is already in use on another phone. Ask for a new link on the laptop." Moving a call back from the phone to the laptop is not supported yet.
 5. **Connect.** The page polls GET `answer` once a second (for up to 60 seconds), decrypts,

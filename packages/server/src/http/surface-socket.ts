@@ -84,6 +84,7 @@ export interface SurfaceSocketDeps {
 /** One surface's connection. */
 interface Connection {
   readonly ws: WebSocket;
+  readonly pendingAnswers: Set<() => void>;
   /** Whether this client can validate the call-drop state extension. */
   readonly dropSignal: boolean;
   /** Who it is, once it said `hello`; null until then. */
@@ -127,10 +128,10 @@ export class SurfaceSocket {
     });
   }
 
-  /** Sends `event` to every greeted connection. */
-  broadcastEvent(event: SurfaceEventBody): void {
+  /** Sends `event` to a named surface or to every greeted connection. */
+  broadcastEvent(event: SurfaceEventBody, recipient?: string): void {
     for (const conn of this.#connections) {
-      if (conn.surface !== null) this.#send(conn, { type: "event", event });
+      if (conn.surface !== null && (recipient === undefined || conn.surface.id === recipient)) this.#send(conn, { type: "event", event });
     }
   }
 
@@ -153,7 +154,7 @@ export class SurfaceSocket {
   }
 
   #accept(ws: WebSocket, dropSignal: boolean): void {
-    const conn: Connection = { ws, dropSignal, surface: null, helloTimer: null, missedPongs: 0 };
+    const conn: Connection = { ws, pendingAnswers: new Set(), dropSignal, surface: null, helloTimer: null, missedPongs: 0 };
     this.#connections.add(conn);
     conn.helloTimer = setTimeout(() => {
       this.#closeConnection(conn, SOCKET_CLOSE.noHello, "no hello in time");
@@ -206,8 +207,26 @@ export class SurfaceSocket {
       return;
     }
     const { id, name, args } = envelope.data;
-    void this.#deps.dispatch(surface, { id, name, args }, "connection").then((answer) => {
-      this.#send(conn, answer);
+    if (name !== "call.start") {
+      void this.#deps.dispatch(surface, { id, name, args }, "connection").then((answer) => {
+        this.#send(conn, answer);
+      });
+      return;
+    }
+    let complete = (_delivered: boolean): void => undefined;
+    const delivery = new Promise<boolean>((resolve) => { complete = resolve; });
+    const abandoned = (): void => { complete(false); };
+    conn.pendingAnswers.add(abandoned);
+    void this.#deps.dispatch(surface, { id, name, args }, "connection", delivery).then((answer) => {
+      if (conn.ws.readyState !== conn.ws.OPEN) {
+        conn.pendingAnswers.delete(abandoned);
+        complete(false);
+        return;
+      }
+      conn.ws.send(JSON.stringify(answer), (error) => {
+        conn.pendingAnswers.delete(abandoned);
+        complete(!error);
+      });
     });
   }
 
@@ -232,6 +251,8 @@ export class SurfaceSocket {
   #onClose(conn: Connection, code: number): void {
     if (conn.helloTimer !== null) clearTimeout(conn.helloTimer);
     this.#connections.delete(conn);
+    for (const abandon of conn.pendingAnswers) abandon();
+    conn.pendingAnswers.clear();
     const surface = conn.surface;
     if (surface === null) return;
     this.#deps.emit?.({

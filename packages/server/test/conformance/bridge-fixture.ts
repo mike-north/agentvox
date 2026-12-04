@@ -38,6 +38,8 @@ export interface BridgeExtras {
   readonly resolveListedSession?: (sessionId: string) => Promise<BoundSession>;
   /** Replaces session creation to exercise voice preparation failures without a network. */
   readonly createSession?: LiveSessionDeps["createSession"];
+  /** Leaves the specified sideband connecting until the test opens or disconnects it. */
+  readonly connectingSideband?: number;
 }
 
 /** A sideband that accepts everything and drops once the session asks to close. */
@@ -48,13 +50,15 @@ class FakeSideband implements SidebandLike {
   held = false;
   #closeRequested = false;
   readonly sent: ConnectClientEvent[] = [];
-  readonly #onClose: (() => void)[] = [];
+  readonly #onOpen: (() => void)[] = [];
+  readonly #onClose: ((close: SidebandEvents["close"][0]) => void)[] = [];
   readonly #onEvent: ((event: unknown) => void)[] = [];
 
   on<K extends keyof SidebandEvents>(event: K, listener: (...args: SidebandEvents[K]) => void): void {
-    // Only the close channel matters here; TypeScript cannot narrow K across the generic index.
+    // TypeScript cannot narrow K and the listener together across the generic index.
     const l: unknown = listener;
-    if (event === "close") this.#onClose.push(l as () => void);
+    if (event === "open") this.#onOpen.push(l as () => void);
+    if (event === "close") this.#onClose.push(l as (close: SidebandEvents["close"][0]) => void);
     if (event === "event") this.#onEvent.push(l as (event: unknown) => void);
   }
 
@@ -80,13 +84,19 @@ class FakeSideband implements SidebandLike {
     this.event({ type: "session.closed", reason });
   }
 
+  open(): void {
+    this.isOpen = true;
+    for (const listener of this.#onOpen.splice(0)) listener();
+  }
+
   close(): void {
-    for (const l of this.#onClose.splice(0)) l();
+    this.isOpen = false;
+    for (const l of this.#onClose.splice(0)) l({ code: 1006, reason: "", unsent: 0 });
   }
 }
 
 /** OpenAI's network, answered locally. */
-function fakeOpenAi(sidebands: FakeSideband[]): LiveSessionDeps {
+function fakeOpenAi(sidebands: FakeSideband[], connectingSideband: number | undefined): LiveSessionDeps {
   let created = 0;
   return {
     createSession: () => {
@@ -95,6 +105,7 @@ function fakeOpenAi(sidebands: FakeSideband[]): LiveSessionDeps {
     },
     connect: () => {
       const sideband = new FakeSideband();
+      sideband.isOpen = sidebands.length + 1 !== connectingSideband;
       sidebands.push(sideband);
       return sideband;
     },
@@ -108,11 +119,15 @@ export const FAKE_SDP_ANSWER = "v=0 answer";
 export interface StartedBridge {
   readonly server: AgentVoxServer;
   readonly port: number;
+  /** How many sidebands the voice service has attached. */
+  readonly sidebandCount: () => number;
+  readonly openSideband: () => void;
+  readonly disconnectSideband: () => void;
   /** Delivers a scripted service event to the latest call. */
-  readonly voiceEvent: (event: unknown) => void;
+  readonly voiceEvent: (event: unknown, sideband?: number) => void;
   readonly setVoiceWritable: (writable: boolean) => void;
-  /** Appends handed to the latest voice transport. */
-  readonly voiceSends: () => readonly ConnectClientEvent[];
+  /** Appends handed to a voice transport by zero-based index, defaulting to the latest. */
+  readonly voiceSends: (sideband?: number) => readonly ConnectClientEvent[];
   /** Ends the latest call from the service side, as the model's network would. */
   readonly dropCall: (reason: string) => void;
   /**
@@ -138,7 +153,7 @@ export async function startBridge(port: number, extras: BridgeExtras = {}): Prom
     },
     publicDir,
     home: privateHome(),
-    liveSessionDeps: { ...fakeOpenAi(sidebands), ...(extras.createSession === undefined ? {} : { createSession: extras.createSession }) },
+    liveSessionDeps: { ...fakeOpenAi(sidebands, extras.connectingSideband), ...(extras.createSession === undefined ? {} : { createSession: extras.createSession }) },
     presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
     ...(mailbox === undefined ? {} : { mailboxStore: mailbox.store }),
     ...(mailbox?.timings === undefined ? {} : { mailboxTimings: mailbox.timings }),
@@ -154,13 +169,16 @@ export async function startBridge(port: number, extras: BridgeExtras = {}): Prom
   return {
     server,
     port: await server.listen(),
-    voiceEvent: (event) => sidebands.at(-1)?.event(event),
+    sidebandCount: () => sidebands.length,
+    openSideband: () => { sidebands.at(-1)?.open(); },
+    disconnectSideband: () => { sidebands.at(-1)?.close(); },
+    voiceEvent: (event, sideband = -1) => sidebands.at(sideband)?.event(event),
     setVoiceWritable: (writable) => {
       const sideband = sidebands.at(-1);
       if (sideband === undefined) throw new Error("no call transport");
       sideband.isOpen = writable;
     },
-    voiceSends: () => sidebands.at(-1)?.sent ?? [],
+    voiceSends: (sideband = -1) => sidebands.at(sideband)?.sent ?? [],
     dropCall: (reason) => sidebands.at(-1)?.drop(reason),
     holdClose: () => {
       const sideband = sidebands.at(-1);

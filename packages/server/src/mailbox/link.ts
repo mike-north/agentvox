@@ -315,7 +315,7 @@ export const ANSWER_SCHEMA = z.union([
   z.strictObject({
     attempt: z.number().int().positive(),
     to: clientIdSchema,
-    outcome: z.union([z.strictObject({ accepted: sealedTextSchema }), z.strictObject({ refused: z.enum(["busy", "stopping"]) })]),
+    outcome: z.union([z.strictObject({ accepted: sealedTextSchema }), z.strictObject({ refused: z.enum(["busy", "stopping", "start-failed"]) })]),
   }),
 ]);
 

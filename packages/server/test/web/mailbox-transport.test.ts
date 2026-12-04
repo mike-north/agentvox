@@ -601,7 +601,9 @@ describe("mailboxTransport", () => {
     // The page makes the call's connection while it connects, before the answer arrives.
     const bridge = t.callBridge?.({ onState: (s, rev, run) => states.push({ s, rev, run }), onLink: (l) => links.push(l) });
     bridge?.start();
-    await expect(t.exchange("offer-sdp", "phone-1", live())).resolves.toEqual({ sdp: "answer" });
+    const answer = await t.exchange("offer-sdp", "phone-1", live());
+    expect(answer.sdp).toBe("answer");
+    expect(typeof answer.acknowledgeMedia).toBe("function");
     await vi.waitFor(() => {
       expect(states).toEqual([{ s: STATE, rev: 4, run: "r_1" }]);
     });

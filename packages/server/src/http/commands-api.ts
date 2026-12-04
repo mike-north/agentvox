@@ -72,6 +72,16 @@ export function registerCommandRoutes(router: Router, deps: CommandRoutesDeps): 
       sendJson(res, 202, { ok: true });
       return;
     }
-    sendJson(res, 200, await deps.dispatch(surface, command, "connection"));
+    if (command.name !== "call.start") {
+      sendJson(res, 200, await deps.dispatch(surface, command, "connection"));
+      return;
+    }
+    if (res.destroyed) return;
+    let complete = (_delivered: boolean): void => undefined;
+    const delivery = new Promise<boolean>((resolve) => { complete = resolve; });
+    res.once("finish", () => { complete(true); });
+    res.once("close", () => { complete(false); });
+    const response = await deps.dispatch(surface, command, "connection", delivery);
+    if (!res.closed) sendJson(res, 200, response);
   });
 }

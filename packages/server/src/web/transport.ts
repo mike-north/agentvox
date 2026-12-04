@@ -21,9 +21,9 @@
 import type { SurfaceIdentity } from "@agtvox/contracts";
 import { decodeLink } from "../mailbox/link.js";
 import { mailboxTransport, type PageSeals } from "./mailbox-transport.js";
-import { newClientId, type BridgeLink, type SdpExchange, type Transport } from "./transport-types.js";
+import { newClientId, type BridgeLink, type LocalBridgeLink, type SdpExchange, type Transport } from "./transport-types.js";
 
-export { newClientId, type BridgeFollower, type BridgeLink, type CallBridgeLink, type SdpExchange, type Transport } from "./transport-types.js";
+export { newClientId, type BridgeFollower, type BridgeLink, type CallBridgeLink, type LocalBridgeLink, type SdpExchange, type Transport } from "./transport-types.js";
 export type { PageSeals } from "./mailbox-transport.js";
 
 /** The bridge's surface WebSocket; mirrors `http/surface-socket.ts`. */
@@ -75,7 +75,7 @@ function bridgeExchange(bridge: BridgeLink, userName: string | null): SdpExchang
  * Transport for a page served by the local bridge: everything goes over `bridge`, its connection
  * to the bridge. `userName` is the call's user from the page's URL (null: none).
  */
-export function localTransport(clientId: string, userName: string | null, bridge: BridgeLink): Transport {
+export function localTransport(clientId: string, userName: string | null, bridge: LocalBridgeLink): Transport {
   return {
     mode: "local",
     clientId,
@@ -100,7 +100,7 @@ export function resolveTransport(
   hash: string,
   seals: PageSeals,
   userName: string | null,
-  connectBridge: (surface: SurfaceIdentity) => BridgeLink,
+  connectBridge: (surface: SurfaceIdentity) => LocalBridgeLink,
 ): Transport {
   const ticket = decodeLink(hash);
   if (ticket !== null) return mailboxTransport(ticket, seals);

@@ -151,12 +151,26 @@ it("bug: a shell invitation already preparing its answer can take the laptop cal
   await expect(exchange).rejects.toThrow();
 });
 
+it("bug: ending a shell session before the phone sideband opens moves the laptop call", async () => {
+  const fake = fakeStore();
+  const h = await fixture({ mailbox: { store: fake.store, timings: FAST_MAILBOX_TIMINGS }, connectingSideband: 2 });
+  const minted = await h.bind();
+  await h.call();
+  const phone = await openOnPhone(fake, (minted.body as { link: string }).link);
+  const exchange = phone.exchange("v=0 current", "new-phone");
+  void exchange.catch(() => undefined);
+  await vi.waitFor(() => { expect(h.sidebandCount()).toBe(2); });
+  expect((await h.end()).status).toBe(200);
+  await expect(exchange).rejects.toThrow("Couldn't start the call on your phone.");
+  expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "laptop" });
+});
+
 it("bug: ending the session during a committed hand-over strands the laptop and phone", async () => {
   const fake = fakeStore();
   const moving = gate();
   const h = await fixture({
     mailbox: { store: fake.store, timings: FAST_MAILBOX_TIMINGS },
-    emit: (event) => { if (event.kind === "call.moved-to-phone") moving.release(); },
+    emit: (event) => { if (event.kind === "mailbox.handing-over") moving.release(); },
   });
   await h.bind();
   await h.call();
@@ -166,14 +180,15 @@ it("bug: ending the session during a committed hand-over strands the laptop and 
   const exchange = phone.exchange("v=0 current", "new-phone");
   void exchange.catch(() => undefined);
   try {
+    expect(await exchange).toBe(FAKE_SDP_ANSWER);
+    h.voiceEvent({ event_id: "ev_phone_ready", type: "session.started", session: { id: "live_2" } });
     await moving.promise;
     expect((await h.end()).status).toBe(200);
     expect((await h.listen()).status).toBe(409);
   } finally {
     release();
   }
-  expect(await exchange).toBe(FAKE_SDP_ANSWER);
-  expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "phone" });
+  await vi.waitFor(() => { expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "phone" }); });
   expect(h.server.stateStore.state.session?.id).toBe(SHELL);
 });
 
@@ -361,34 +376,93 @@ it("allows the originating media surface to recover a dropped call and hear its 
   expect(h.voiceSends()).toContainEqual(expect.objectContaining({ type: "session.commentary.append", content: reply.text }));
 });
 
-it("keeps a shell reply retryable while a committed phone handover is connecting", async () => {
+it("keeps shell replies on the laptop while the phone sideband is connecting", async () => {
   const fake = fakeStore();
-  const connecting = gate();
-  const openPhone = gate();
-  cleanup.push(() => { openPhone.release(); return Promise.resolve(); });
-  let calls = 0;
-  const h = await fixture({ mailbox: { store: fake.store, timings: FAST_MAILBOX_TIMINGS }, createSession: async () => {
-    calls += 1;
-    if (calls === 2) {
-      connecting.release();
-      await openPhone.promise;
-    }
-    return { session: { id: `live_${String(calls)}` }, transport: { type: "webrtc", sdp: FAKE_SDP_ANSWER } };
-  } });
+  const h = await fixture({ mailbox: { store: fake.store, timings: FAST_MAILBOX_TIMINGS }, connectingSideband: 2 });
   const start = await h.bind();
   await h.call();
   const requestId = await takeRequest(h);
   const phone = await openOnPhone(fake, (start.body as { link: string }).link);
   const exchange = phone.exchange("v=0 handover", "phone");
   void exchange.catch(() => undefined);
+  await vi.waitFor(() => { expect(h.sidebandCount()).toBe(2); });
+  expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "laptop" });
+  const reply = { session: SHELL, requestId, text: "Your release is ready." };
+  expect((await h.post("/api/tools/say", reply)).body).toMatchObject({ outcome: "sent" });
+  const append: unknown = expect.objectContaining({ type: "session.commentary.append", content: reply.text });
+  expect(h.voiceSends(0)).toContainEqual(append);
+  h.openSideband();
+  expect(await exchange).toBe(FAKE_SDP_ANSWER);
+  h.voiceEvent({ event_id: "ev_phone_ready", type: "session.started", session: { id: "live_2" } });
+  await vi.waitFor(() => { expect(h.server.stateStore.state.call.media).toBe("phone"); });
+  expect(h.voiceSends(1)).not.toContainEqual(append);
+});
+
+it("routes a request spoken on the staged phone exactly once after the laptop close", async () => {
+  const fake = fakeStore();
+  const moving = gate();
+  const h = await fixture({
+    mailbox: { store: fake.store, timings: FAST_MAILBOX_TIMINGS },
+    emit: (event) => { if (event.kind === "mailbox.handing-over") moving.release(); },
+  });
+  const start = await h.bind();
+  await h.call();
+  const phone = await openOnPhone(fake, (start.body as { link: string }).link);
+  const release = h.holdClose();
+  try {
+    expect(await phone.exchange("v=0 handover", "phone")).toBe(FAKE_SDP_ANSWER);
+    await moving.promise;
+    h.voiceEvent({ event_id: "phone-started", type: "session.started", session: { id: "live_2" } });
+    h.voiceEvent({ event_id: "phone-speech", type: "session.input_transcript.delta",
+      delta: "Check the phone deployment", start_ms: 1000, end_ms: 1500 });
+    h.voiceEvent({ event_id: "phone-delegation", type: "session.delegation.created",
+      offset_ms: 1600, delegation: { id: "phone-request", target: "client", type: "delegation" } });
+    expect(h.server.shellStatus()?.queued).toBe(0);
+  } finally {
+    release();
+  }
+  await vi.waitFor(() => { expect(h.server.shellStatus()?.queued).toBe(1); });
+  const result = listenResultSchema.parse((await h.listen()).body);
+  expect(result).toMatchObject({
+    outcome: "request", request: { id: "phone-request", exchange: [{ speaker: "user", text: "Check the phone deployment" }] },
+  });
+  if (result.outcome !== "request") throw new Error("expected shell reservation");
+  expect((await h.post("/api/tools/listen/validate", { sessionId: SHELL, deliveryId: result.deliveryId })).status).toBe(200);
+  expect(h.server.shellStatus()?.queued).toBe(0);
+});
+
+it("bug: the setup deadline can drop a committed phone and its inherited shell reply", async () => {
+  const deadline = new AbortController();
+  const fake = fakeStore();
+  const moving = gate();
+  const h = await fixture({
+    mailbox: { store: fake.store, timings: FAST_MAILBOX_TIMINGS },
+    connectingSideband: 2,
+    emit: (event) => { if (event.kind === "mailbox.handing-over") moving.release(); },
+  });
+  const start = await h.bind();
+  await h.call();
+  const requestId = await takeRequest(h);
+  const phone = await openOnPhone(fake, (start.body as { link: string }).link);
+  const release = h.holdClose();
+  const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
+  const exchange = phone.exchange("v=0 handover", "phone");
+  void exchange.catch(() => undefined);
   const reply = { session: SHELL, requestId, text: "Your release is ready." };
   try {
-    await connecting.promise;
+    await vi.waitFor(() => { expect(h.sidebandCount()).toBe(2); });
+    h.openSideband();
+    expect(await exchange).toBe(FAKE_SDP_ANSWER);
+    h.voiceEvent({ event_id: "ev_phone_ready", type: "session.started", session: { id: "live_2" } });
+    await moving.promise;
+    expect(timeout).toHaveBeenCalledExactlyOnceWith(30_000);
+    deadline.abort();
     expect((await h.post("/api/tools/say", reply)).body).toMatchObject({ outcome: "reply-unavailable" });
   } finally {
-    openPhone.release();
+    timeout.mockRestore();
+    release();
   }
-  expect(await exchange).toBe(FAKE_SDP_ANSWER);
+  await vi.waitFor(() => { expect(h.server.stateStore.state.call.media).toBe("phone"); });
   expect((await h.post("/api/tools/say", reply)).body).toMatchObject({ outcome: "sent" });
   expect(h.voiceSends()).toContainEqual(expect.objectContaining({ type: "session.commentary.append", content: reply.text }));
 });
@@ -867,31 +941,27 @@ it("bug: session end tells a new caller the dropped disposition of an earlier ca
 
 it("bug: ending a shell session during a committed handover loses the caller's queue notice", async () => {
   const fake = fakeStore();
-  const openPhone = gate();
-  const connectingPhone = gate();
-  let calls = 0;
-  const h = await fixture({ mailbox: { store: fake.store, timings: FAST_MAILBOX_TIMINGS }, createSession: async () => {
-    calls += 1;
-    if (calls === 2) {
-      connectingPhone.release();
-      await openPhone.promise;
-    }
-    return { session: { id: `live_${String(calls)}` }, transport: { type: "webrtc", sdp: FAKE_SDP_ANSWER } };
-  } });
+  const moving = gate();
+  const h = await fixture({
+    mailbox: { store: fake.store, timings: FAST_MAILBOX_TIMINGS },
+    emit: (event) => { if (event.kind === "mailbox.handing-over") moving.release(); },
+  });
   const minted = await h.bind();
   await h.call();
   await queueRequest(h);
   const phone = await openOnPhone(fake, (minted.body as { link: string }).link);
+  const release = h.holdClose();
   const exchange = phone.exchange("v=0 handover", "continuing-phone");
   void exchange.catch(() => undefined);
   try {
-    await connectingPhone.promise;
+    expect(await exchange).toBe(FAKE_SDP_ANSWER);
+    h.voiceEvent({ event_id: "ev_phone_ready", type: "session.started", session: { id: "live_2" } });
+    await moving.promise;
     expect((await h.end()).status).toBe(200);
   } finally {
-    openPhone.release();
+    release();
   }
-  expect(await exchange).toBe(FAKE_SDP_ANSWER);
-  h.voiceEvent({ event_id: "ev_phone_ready", type: "session.started", session: { id: "live_2" } });
+  await vi.waitFor(() => { expect(h.server.stateStore.state.call.media).toBe("phone"); });
   expect(h.voiceSends()).toContainEqual(expect.objectContaining({
     content: expect.stringContaining("The request about “Check the release” was dropped from the queue.") as unknown,
   }));

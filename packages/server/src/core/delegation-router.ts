@@ -182,6 +182,8 @@ export interface DelegationRouterDeps {
    * call is on (laptop page or phone). Claude's work in the terminal is left running.
    */
   readonly hangUp: () => Promise<void>;
+  /** Called as soon as hang-up is accepted, before waiting for audio playout. */
+  readonly onHangUpScheduled?: () => void;
   /** Pushes a surface event (a caption or a log line) to every connected surface. */
   readonly ui: (event: SurfaceEventBody) => void;
   /** Called whenever router-owned status changed; the server re-broadcasts a merged snapshot. */
@@ -3076,6 +3078,11 @@ export class DelegationRouter {
     }
   }
 
+  /** The current call has accepted a spoken hang-up and still owns its playout. */
+  get hangUpScheduled(): boolean {
+    return this.#cancelHangUp !== null;
+  }
+
   /**
    * Ends the call once the hang-up phrase has played: after whatever of its audio is still due
    * (bounded by {@link HANG_UP_MAX_SPEECH_WAIT_MS}) plus {@link HANG_UP_PLAYOUT_TAIL_MS}. A
@@ -3101,6 +3108,7 @@ export class DelegationRouter {
         this.#emit({ level: "warn", kind: "hangup.failed", msg: `hang-up failed: ${error}`, data: { error } });
       });
     }, delayMs);
+    this.#deps.onHangUpScheduled?.();
   }
 
   #resolvePending(decision: PermissionDecision): void {

@@ -23,7 +23,7 @@ vi.mock(import("../../src/mailbox/mailbox.js"), async (importOriginal) => {
       constructor(options: MailboxServiceOptions) {
         super({ ...options, reserveCall: (call, mailboxId) => {
           const reservation = options.reserveCall(call, mailboxId);
-          observed.reservations.push(reservation);
+          if (reservation !== null) observed.reservations.push(reservation);
           return reservation;
         } });
         observed.options.push(options);
@@ -48,10 +48,10 @@ async function fixture(holdAnswer = false) {
   const entered = new Promise<void>((resolve) => { enter = resolve; });
   const held = new Promise<void>((resolve) => { release = resolve; });
   let firstAnswer = true;
-  let failedUpload: () => void = () => undefined;
-  const failed = new Promise<void>((resolve) => { failedUpload = resolve; });
+  let failedSetup: () => void = () => undefined;
+  const failed = new Promise<void>((resolve) => { failedSetup = resolve; });
   const { server, port } = await startBridge(0, {
-    emit: (event) => { if (event.kind === "mailbox.answer-upload-failed") failedUpload(); },
+    emit: (event) => { if (event.kind === "mailbox.answer-failed") failedSetup(); },
     mailbox: { store: { ...fake.store, async putObject(key, body, contentType) {
       if (holdAnswer && firstAnswer && key.endsWith("/answer")) {
         firstAnswer = false;
@@ -87,7 +87,8 @@ it("bug: release after a successful start is a no-op on the reservation and live
   const options = observed.options.at(-1);
   if (options === undefined) throw new Error("mailbox collaborator unavailable");
   const reservation = options.reserveCall({ sdpOffer: "v=0 synthetic", clientId: "reservation-phone", userName: null }, "reservation-mailbox");
-  expect(await reservation.answerOffer()).toBe(FAKE_SDP_ANSWER);
+  if (reservation === null) throw new Error("phone was refused");
+  expect(await reservation.answerOffer(() => undefined, () => Promise.resolve())).toBe(FAKE_SDP_ANSWER);
   expect(reservation.cancellation.aborted).toBe(false);
   reservation.release();
   reservation.release();
@@ -102,7 +103,7 @@ it("bug: the mailbox finally path cannot cancel a successfully started phone", a
   const reservation = observed.reservations[0];
   if (reservation === undefined) throw new Error("phone never reserved its call");
   expect(reservation.cancellation.aborted).toBe(false);
-  expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "phone" });
+  await vi.waitFor(() => { expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "phone" }); });
 });
 
 it("bug: an old answer-upload failure cannot cancel a completed reservation or a later live phone", async () => {
@@ -119,6 +120,6 @@ it("bug: an old answer-upload failure cannot cancel a completed reservation or a
   await first.elapseAnswerWait();
   await oldExchange.catch(() => undefined);
   expect(observed.reservations).toHaveLength(2);
-  for (const reservation of observed.reservations) expect.soft(reservation.cancellation.aborted).toBe(false);
-  expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "phone" });
+  expect(observed.reservations.map((reservation) => reservation.cancellation.aborted)).toEqual([true, false]);
+  await vi.waitFor(() => { expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "phone" }); });
 });

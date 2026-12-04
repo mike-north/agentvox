@@ -297,10 +297,10 @@ describe("PageSession and bridge-confirmed call endings", () => {
       ]);
     });
 
-    it(`marks an intentional ending before a phone data-channel close can look like a drop (remote=${String(remote)})`, () => {
+    it(`releases laptop media or begins a phone close while the bridge is ending (remote=${String(remote)})`, () => {
       const session = running();
       expect(session.handle({ type: "state", rev: nextRev(session), run: "r1", state: { ...LIVE, call: { ...LIVE.call, phase: "ending" } } })).toEqual([
-        { kind: "end-call" },
+        remote ? { kind: "end-call" } : { kind: "release-call", dropped: null },
       ]);
     });
 

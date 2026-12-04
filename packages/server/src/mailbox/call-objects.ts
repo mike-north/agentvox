@@ -69,14 +69,17 @@ export type MailboxState = z.infer<typeof MAILBOX_STATE_SCHEMA>;
  * Plaintext of the phone's sealed desired-state object. `call` is `up` while the phone wants its
  * call and `ended` once its user hung up; `microphoneLost` is true while the phone's microphone is
  * gone and no other could be opened (see `call.reportMicrophone`). Strict, so nothing else, a
- * command least of all, rides along.
+ * command least of all, rides along. The phone reserves sequence zero for its initial
+ * `mediaReady` acknowledgement. Later desired state can repeat that fact if it replaces
+ * the acknowledgement before the bridge polls.
  */
 export const DESIRED_STATE_SCHEMA = z.strictObject({
-  seq: z.number().int().positive(),
+  seq: z.number().int().nonnegative(),
+  mediaReady: z.literal(true).exactOptional(),
   muted: z.boolean(),
   call: z.enum(["up", "ended"]),
   microphoneLost: z.boolean(),
-});
+}).refine(({ seq, mediaReady }) => seq > 0 || mediaReady === true);
 
 /** The phone's statement of what it wants, as both ends handle it. */
 export type DesiredState = z.infer<typeof DESIRED_STATE_SCHEMA>;
