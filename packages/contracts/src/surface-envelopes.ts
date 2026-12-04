@@ -113,7 +113,10 @@ export interface RejectedEnvelope {
  * `moved-to-phone` is a phone taking the call over. `page-lost` (the page holding the call
  * vanished past the grace period) and `phone-link-failed` (the bridge ended a phone call whose
  * answer never reached the phone) are the bridge acting alone: no person asked, so a page names
- * no one. This is what the bridge emits and is closed, so it cannot send a value outside it; a
+ * no one. The bridge ends a call `phone-link-failed` only when that call's answer could not be
+ * written to the mailbox, and it does not broadcast the end of a call whose answer is unwritten,
+ * so pages are not told this value for that call; it is recorded in the event log and the call
+ * summary. This is what the bridge emits and is closed, so it cannot send a value outside it; a
  * surface that receives frames reads it through {@link receivedBridgeEnvelopeSchema}, which
  * tolerates a value it does not know.
  */
