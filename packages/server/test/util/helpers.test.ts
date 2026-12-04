@@ -35,6 +35,42 @@ describe("shared formatting and fields", () => {
     }).toThrow(TypeError);
   });
 
+  it.each([
+    ["Date", new Date(0)],
+    ["Map", new Map()],
+    ["Set", new Set()],
+    ["RegExp", /field/, "optional() expects enumerable own fields"],
+    ["typed array", new Uint8Array([1])],
+    ["boxed boolean", Object(false) as object],
+    ["boxed number", Object(0) as object],
+    ["boxed string", Object("") as object, "optional() expects enumerable own fields"],
+    ["boxed bigint", Object(0n) as object],
+    ["boxed symbol", Object(Symbol("field")) as object],
+  ] as const)("rejects a %s with its prototype replaced", (_brand, instance, message?: string) => {
+    const tag = vi.fn(() => "Object");
+    Object.defineProperty(instance, Symbol.toStringTag, { enumerable: true, get: tag });
+    for (const prototype of [null, Object.prototype]) {
+      const fields = Object.setPrototypeOf(instance, prototype) as Record<PropertyKey, unknown>;
+      expect(() => optional(fields)).toThrow(message ?? "optional() expects a plain field bag");
+    }
+    expect(tag).not.toHaveBeenCalled();
+  });
+
+  it("accepts a genuine null-prototype field bag without reading its tag early", () => {
+    const read = vi.fn(() => "Map");
+    const fields = {
+      get count() {
+        expect(read).not.toHaveBeenCalled();
+        return 1;
+      },
+      get [Symbol.toStringTag]() { return read(); },
+      missing: undefined,
+    };
+    Object.setPrototypeOf(fields, null);
+    expect(optional(fields)).toStrictEqual({ count: 1, [Symbol.toStringTag]: "Map" });
+    expect(read).toHaveBeenCalledOnce();
+  });
+
   it("rejects field bags with non-enumerable properties that would disappear from the result", () => {
     const fields = { count: 1 };
     Object.defineProperty(fields, "count", { enumerable: false });

@@ -1,6 +1,30 @@
 /** Builds field groups that omit absent values at object and wire boundaries. */
 type FieldBag = Record<PropertyKey, unknown>;
 
+const brandChecks: readonly ((value: object) => void)[] = [
+  (value) => Date.prototype.getTime.call(value),
+  (value) => Map.prototype.has.call(value, undefined),
+  (value) => Set.prototype.has.call(value, undefined),
+  (value) => { Reflect.get(RegExp.prototype, "source", value); },
+  (value) => Boolean.prototype.valueOf.call(value),
+  (value) => Number.prototype.valueOf.call(value),
+  (value) => String.prototype.valueOf.call(value),
+  (value) => BigInt.prototype.valueOf.call(value),
+  (value) => Symbol.prototype.valueOf.call(value),
+];
+
+/** Built-in brands survive prototype replacement. Probe them without reading any input fields. */
+function hasBuiltInBrand(value: object): boolean {
+  return Array.isArray(value) || ArrayBuffer.isView(value) || brandChecks.some((check) => {
+    try {
+      check(value);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+}
+
 type Present<T, Absent> = {
   [K in keyof T as Extract<Absent, T[K]> extends never ? K : never]: T[K];
 } & {
@@ -23,6 +47,9 @@ export function optional(fields: FieldBag, omitNull = false): object {
   };
   // Validate before invoking getters, then verify each field is still own and enumerable when read.
   keys.forEach(requireEnumerable);
+  if (hasBuiltInBrand(fields)) {
+    throw new TypeError("optional() expects a plain field bag");
+  }
   return Object.fromEntries(keys.flatMap((key) => {
     requireEnumerable(key);
     const value = fields[key];

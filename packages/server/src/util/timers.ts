@@ -30,7 +30,8 @@ export class Timers {
     };
     this.#pending.add(cancel);
     try {
-      cancelUnderlying = this.#schedule(() => {
+      const schedule = this.#schedule;
+      cancelUnderlying = schedule(() => {
         if (!this.#pending.has(cancel)) return;
         cancel();
         fn();

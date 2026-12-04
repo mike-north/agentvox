@@ -39,6 +39,7 @@ import type { AgentEvent, DelegatedRequest, PermissionDecision, SurfaceEventBody
 import type { AgentAdapter } from "../../src/bridge/agent-adapter.js";
 import { ShellAgentAdapter } from "../../src/shell/adapter.js";
 import { attributeUtteranceDelays, attributeUtteranceLog } from "../../src/observability/utterance-attribution.js";
+import type { ScheduleTimer } from "../../src/util/timers.js";
 
 /** A handed-over request reduced to its id and the user's words, as most cases check it. */
 interface RequestWords {
@@ -161,7 +162,7 @@ function inFlightIds(h: Harness): string[] {
 }
 
 function harness(
-  opts: { logTranscript?: boolean; sink?: EventSink; pickCodeword?: (avoid: ReadonlySet<string>) => string; onSendVoice?: (h: Harness) => void } = {},
+  opts: { logTranscript?: boolean; sink?: EventSink; pickCodeword?: (avoid: ReadonlySet<string>) => string; onSendVoice?: (h: Harness) => void; setTimer?: ScheduleTimer } = {},
 ): Harness {
   heldDecisions.clear();
   const h: Harness = {
@@ -247,13 +248,13 @@ function harness(
       opts.sink?.(event);
     },
     now: () => h.nowMs,
-    setTimer: (fn, ms) => {
+    setTimer: opts.setTimer ?? ((fn, ms) => {
       const entry = { fn, ms, cancelled: false };
       h.timers.push(entry);
       return () => {
         entry.cancelled = true;
       };
-    },
+    }),
     pickCodeword: opts.pickCodeword ?? (() => "maple"),
     // Requests are handed over at once here; waiting for the user's turn to end has its own
     // tests (test/core/request-cut.test.ts).
@@ -2388,6 +2389,33 @@ describe("DelegationRouter", () => {
       expect(h.voice.at(-1)).toMatchObject({ kind: "instructions" });
       // The hook receiver answers the HTTP response itself on timeout; the router must not.
       expect(decisions).toEqual([]);
+    });
+
+    it("arms, fires and cancels permission holds with an unbound injected scheduler", () => {
+      vi.useFakeTimers();
+      try {
+        const h = harness({
+          setTimer: function (this: undefined, fn, ms) {
+            expect(this).toBeUndefined();
+            const handle = setTimeout(fn, ms);
+            return () => { clearTimeout(handle); };
+          },
+        });
+
+        h.router.onAgentEvent(permissionEvent("first", []));
+        expect(h.router.pendingPermission()?.requestId).toBe("first");
+        expect(vi.getTimerCount()).toBe(1);
+        vi.advanceTimersByTime(20_000);
+        expect(h.router.pendingPermission()).toBeNull();
+
+        h.router.onAgentEvent(permissionEvent("second", []));
+        expect(h.router.pendingPermission()?.requestId).toBe("second");
+        expect(vi.getTimerCount()).toBe(1);
+        h.router.close();
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("skips the duplicate permission_prompt notification while a request is pending", () => {
