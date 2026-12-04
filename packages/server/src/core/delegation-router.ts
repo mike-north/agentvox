@@ -143,7 +143,7 @@ import type {
   SurfaceEventBody,
   VoiceCommand,
 } from "@agtvox/contracts";
-import type { AgentAdapter, AgentPhrasebook, DeliveryPolicy, HandoverFacts, SettledDelivery, SettlementNotice, SettlementReason } from "../bridge/agent-adapter.js";
+import type { AgentAdapter, AgentPhrasebook, DeliveryPolicy, HandoverFacts, SettlementNotice, SettlementReason } from "../bridge/agent-adapter.js";
 import { RequestLedger, type EndedState, type RequestRecord, type RequestTransition } from "../bridge/request-ledger.js";
 import { maskReplyTokens, type CorrelationIds, type SayOutcome } from "@agtvox/contracts";
 import type { EmitInput, EntrySource, EventKind, EventSink, TriggerIgnoredWhy, UndeliveredReason } from "../observability/events.js";
@@ -974,7 +974,7 @@ export class DelegationRouter {
    * that falls inside the user's turn first waits for that turn's last fragments
    * ({@link SpeechSettleTimings}), so the request ends where the user stopped.
    */
-  async onDelegation(event: DelegationCreatedEvent, capture?: { ready: () => boolean }): Promise<void> {
+  async onDelegation(event: DelegationCreatedEvent, beginCapture?: () => { ready: () => boolean }): Promise<void> {
     if (this.#isClosed()) return;
     if (event.delegation.target !== "client") return;
     const id = event.delegation.id;
@@ -990,6 +990,7 @@ export class DelegationRouter {
     });
     const binding = this.#bindings;
     const conversation = this.#conversation;
+    const capture = beginCapture?.();
     const cutting = this.#cutChain.then(async () => {
       const cut = await this.#cutRequest(id, event.offset_ms, delegatedAt, binding);
       if (cut === null) return null;
@@ -1600,15 +1601,10 @@ export class DelegationRouter {
     if (this.#isClosed()) return [];
     const notices: SettlementNotice[] = [];
     const settlement = policy.settle(reason);
-    const deliveries = new Map<string, SettledDelivery>();
-    for (const delivery of settlement.deliveries) {
-      if (delivery.capturing === true) {
-        this.#emit({ level: "warn", kind: "request.undelivered", msg: delivery.why,
-          ids: { request: delivery.id }, data: { reason: settlement.reason, sinceHandoverMs: 0 } });
-        if (delivery.call === call && delivery.notice !== undefined) notices.push(delivery.notice);
-      } else {
-        deliveries.set(delivery.id, delivery);
-      }
+    for (const capture of settlement.captures) {
+      this.#emit({ level: "warn", kind: "request.undelivered", msg: capture.why,
+        ids: { request: capture.id }, data: { reason: settlement.reason, sinceHandoverMs: 0 } });
+      if (capture.call === call) notices.push(capture.notice);
     }
     this.#bindings += 1;
     this.#sessionBusy = false;
@@ -1616,12 +1612,12 @@ export class DelegationRouter {
     this.#movedFrom = null;
     this.#releaseLeftByDrop("conversation-ended");
     for (const record of this.#ledger.inFlight()) {
-      const delivery = deliveries.get(record.id);
+      const delivery = settlement.delivery(record.id, this.#requestWords.get(record.id) ?? "");
       if (call !== undefined && delivery?.call === call && delivery.notice !== undefined) notices.push(delivery.notice);
       if (record.state === "taken-up" || (delivery?.receipt === "uncertain" && record.state === "delivered")) {
         this.#stopFollowing(record, false, { reason: settlement.reason, why: delivery?.followWhy ?? settlement.followWhy });
       } else {
-        this.#undeliver(record.id, { reason: settlement.reason, why: delivery?.withdrawWhy ?? settlement.withdrawWhy, withdraw: false, tell: null });
+        this.#undeliver(record.id, { reason: settlement.reason, why: settlement.withdrawWhy, withdraw: false, tell: null });
       }
     }
     this.#statusChanged();
@@ -2125,30 +2121,33 @@ export class DelegationRouter {
     const agent = this.#deps.agent();
     const attemptElapsedMs = (): number => this.#now() - this.#attemptStartedAt(record);
     const sinceHandover = (): string => this.#sinceHandover(record);
-    const result = this.#delivery.onConfirmLapsed(requestId, {
+    const busySilenceMs = (): number | null => this.#sessionBusy ? this.#now() - this.#lastSessionActivityAt : null;
+    const result = (agent?.deliveryPolicy ?? this.#deps.unboundDelivery).onConfirmLapsed(requestId, {
       windowMs,
       get attemptElapsedMs() { return attemptElapsedMs(); },
       get sinceHandover() { return sinceHandover(); },
-      busySilenceMs: this.#sessionBusy ? this.#now() - this.#lastSessionActivityAt : null,
+      get busySilenceMs() { return busySilenceMs(); },
       ...(this.#deps.busySilenceMs === undefined ? {} : { busyLimitMs: this.#deps.busySilenceMs }),
     });
-    const sinceHandoverMs = this.#msSinceHandover(record);
     switch (result.kind) {
-      case "extend":
+      case "extend": {
         if (result.windowMs === null) {
           this.#ledger.clearWindow(requestId);
           return;
         }
-        this.#emit({ level: "info", kind: "request.confirm-extended", msg: result.why, ids: { request: requestId }, data: { sinceHandoverMs, windowMs: result.windowMs } });
+        this.#emit({ level: "info", kind: "request.confirm-extended", msg: result.why, ids: { request: requestId }, data: { sinceHandoverMs: this.#msSinceHandover(record), windowMs: result.windowMs } });
         this.#armWindow(requestId, result.refreshWindow === true ? undefined : result.windowMs);
         return;
-      case "stopped-following":
+      }
+      case "stopped-following": {
         if (!this.#ledger.stopFollowing(requestId)) return;
         agent?.stopFollowing(requestId);
+        const sinceHandoverMs = this.#msSinceHandover(record);
         this.#emit({ level: "warn", kind: "request.stopped-following", msg: result.why, ids: { request: requestId }, data: { reason: result.reason, turn: null, sinceHandoverMs }, durMs: sinceHandoverMs });
         this.#voiceAbout(requestId, "commentary", this.#neverStartedNote());
         this.#outlivedCall.delete(requestId);
         return;
+      }
       case "undelivered":
         if (result.presumedIdleMs !== undefined) {
           const silentMs = result.presumedIdleMs;

@@ -28,13 +28,12 @@ export function claudeDeliveryPolicy(transport: {
           kind: "undelivered", reason: "idle", withdraw: false,
           why: `not confirmed ${facts.sinceHandover}; withdrawn before submission`,
         };
-        const remaining = CLAIMED_REQUEST_START_BOUND_MS - facts.attemptElapsedMs;
-        if (remaining <= 0) return {
+        if (facts.attemptElapsedMs >= CLAIMED_REQUEST_START_BOUND_MS) return {
           kind: "stopped-following", reason: "start-timeout",
           why: "claimed prompt has not started within the delivery bound; no longer following it",
         };
         return {
-          kind: "extend", windowMs: Math.min(facts.windowMs, remaining),
+          kind: "extend", windowMs: Math.min(facts.windowMs, CLAIMED_REQUEST_START_BOUND_MS - facts.attemptElapsedMs),
           refreshWindow: true,
           why: "claimed prompt still awaits take-up; extending within its delivery bound",
         };
@@ -55,18 +54,17 @@ export function claudeDeliveryPolicy(transport: {
       return transport.withdraw(id) ? { withdraw: false } : null;
     },
     onRebind: (id, delivered) => transport.withdraw(id) ? "withdrawn" : delivered ? "handed-over" : "not-handed-over",
-    settle: (reason) => ({
-      reason: reason === "bridge-stopping" ? reason : "re-bound",
-      followWhy: "host-owned prompt can no longer be followed",
-      withdrawWhy: "withdrawn before submission",
-      deliveries: Array.from(transport.pending(), (id) => {
-        const withdrawn = transport.retire(id);
-        return {
-          id, receipt: withdrawn ? "none" : "confirmed",
-          why: withdrawn ? "withdrawn before submission" : "host-owned prompt can no longer be followed",
-        };
-      }),
-    }),
+    settle: (reason) => {
+      const deliveries = new Map(Array.from(transport.pending(), (id) =>
+        [id, { receipt: transport.retire(id) ? "none" : "confirmed" }] as const));
+      return {
+        reason: reason === "bridge-stopping" ? reason : "re-bound",
+        followWhy: "host-owned prompt can no longer be followed",
+        withdrawWhy: "withdrawn before submission",
+        captures: [],
+        delivery: (id) => deliveries.get(id),
+      };
+    },
   };
 }
 

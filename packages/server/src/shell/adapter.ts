@@ -7,7 +7,7 @@
  * @see ../../../../docs/superpowers/specs/2026-12-02-shell-agent-sessions.md
  */
 import { randomUUID } from "node:crypto";
-import type { AgentAdapter, AgentEventSource, AgentPhrasebook, DeliveryPolicy, HandoverFacts, SettledDelivery } from "../bridge/agent-adapter.js";
+import type { AgentAdapter, AgentEventSource, AgentPhrasebook, DeliveryPolicy, DroppedCapture, HandoverFacts } from "../bridge/agent-adapter.js";
 import type { AgentDescription, AgentEvent, DelegatedRequest, PermissionDecision, SayOutcome } from "@agtvox/contracts";
 
 import { claudePhrasebook } from "../claude/phrasebook.js";
@@ -22,7 +22,8 @@ const answerLocation = "the host transport";
 export type ShellDelivery = "queued" | "uncertain" | "handed-off";
 
 export class ShellAgentAdapter implements AgentAdapter {
-  readonly #captures = new Map<string, { call: symbol; ready: boolean }>();
+  readonly #captures = new Map<string, { call: symbol; noticeCall: symbol }>();
+  readonly #posting = new Map<string, { readonly call: symbol }>();
   readonly context = null;
   readonly #queue = new Map<string, { request: DelegatedRequest; call: symbol | undefined; delivery: ShellDelivery }>();
   readonly #seenRequests = new Set<string>();
@@ -50,19 +51,26 @@ export class ShellAgentAdapter implements AgentAdapter {
   }
   matches(id: string | null): boolean { return !this.#closed && id === this.id; }
 
-  /** Pins the issuing call before capture waits for the user's final speech fragments. */
-  capture(id: string, call: symbol): { ready: () => boolean; release: () => void } | undefined {
-    if (this.#captures.has(id)) return undefined;
-    const capture = { call, ready: false };
+  /** Pins the issuing call. A concurrent replay still cuts speech but cannot post again. */
+  capture(id: string, call: symbol): { ready: () => boolean; release: () => void } {
+    const pending = this.#captures.get(id);
+    if (pending !== undefined) {
+      // A replay updates the pending drop notice while the first capture keeps its posting call.
+      pending.noticeCall = call;
+      return { ready: () => false, release: () => undefined };
+    }
+    const capture = { call, noticeCall: call };
     this.#captures.set(id, capture);
     return {
       ready: () => {
         if (this.#captures.get(id) !== capture) return false;
-        capture.ready = true;
+        this.#captures.delete(id);
+        this.#posting.set(id, capture);
         return true;
       },
       release: () => {
         if (this.#captures.get(id) === capture) this.#captures.delete(id);
+        if (this.#posting.get(id) === capture) this.#posting.delete(id);
       },
     };
   }
@@ -71,8 +79,8 @@ export class ShellAgentAdapter implements AgentAdapter {
     if (this.#closed) return Promise.reject(new Error("Shell session ended"));
     if (this.#seenRequests.has(request.id)) return Promise.resolve();
     this.#seenRequests.add(request.id);
-    const call = this.#captures.get(request.id)?.call;
-    this.#captures.delete(request.id);
+    const call = this.#posting.get(request.id)?.call;
+    this.#posting.delete(request.id);
     this.#queue.set(request.id, { request, call, delivery: "queued" });
     if (this.#waiting !== null) {
       this.#waiting("available");
@@ -152,36 +160,43 @@ export class ShellAgentAdapter implements AgentAdapter {
     onRebind: (id, delivered) => this.withdraw(id) ? "withdrawn" : delivered ? "handed-over" : "not-handed-over",
     settle: (reason) => {
       const eventReason = reason === "bridge-stopping" ? reason : "shell-session-ended";
-      const records: SettledDelivery[] = [];
-      for (const [id, capture] of this.#captures) {
-        if (capture.ready) continue;
-        records.push({
-          id, call: capture.call, capturing: true, receipt: "none",
-          why: "the shell request was dropped before speech capture finished",
-          notice: { kind: "dropped", text: "A spoken request that was still being captured was dropped." },
-        });
-      }
-      this.#captures.clear();
-      for (const [id, { request, call, delivery }] of this.#queue) {
-        const excerpt = reportedText(request.exchange.filter((line) => line.speaker === "user").map((line) => line.text).join(" "), 80);
-        const subject = excerpt === "" ? "A spoken request" : `The request about “${excerpt}”`;
-        const disposition = delivery === "queued" ? "was dropped from the queue."
-          : delivery === "uncertain" ? "may have reached the shell agent, but receipt was unconfirmed and no further reply will be spoken."
-          : "was handed to the host transport, but no further reply will be spoken.";
-        records.push({
-          id, ...(call === undefined ? {} : { call }), why: disposition,
-          ...(delivery === "uncertain" ? { followWhy: `shell delivery was unconfirmed; no further reply after ${reason === "bridge-stopping" ? "bridge shutdown" : "session end"}` } : {}),
-          receipt: delivery === "queued" ? "none" : delivery === "uncertain" ? "uncertain" : "confirmed",
-          notice: { kind: delivery === "queued" ? "dropped" : delivery, text: `${subject} ${disposition}` },
-        });
-      }
+      const after = reason === "bridge-stopping" ? "bridge shutdown" : "session end";
       return {
-        reason: eventReason, deliveries: records,
-        followWhy: `shell delivery was confirmed; no further reply after ${reason === "bridge-stopping" ? "bridge shutdown" : "session end"}`,
+        reason: eventReason,
+        captures: this.#dropCaptures(),
+        delivery: (id, rememberedWords) => {
+          const entry = this.#queue.get(id);
+          if (entry === undefined) return undefined;
+          const { call, delivery } = entry;
+          const excerpt = reportedText(rememberedWords, 80);
+          const subject = excerpt === "" ? "A spoken request" : `The request about “${excerpt}”`;
+          const disposition = delivery === "queued" ? "was dropped from the queue."
+            : delivery === "uncertain" ? "may have reached the shell agent, but receipt was unconfirmed and no further reply will be spoken."
+            : "was handed to the host transport, but no further reply will be spoken.";
+          return {
+            ...(call === undefined ? {} : { call }),
+            ...(delivery === "uncertain" ? { followWhy: `shell delivery was unconfirmed; no further reply after ${after}` } : {}),
+            receipt: delivery === "queued" ? "none" : delivery === "uncertain" ? "uncertain" : "confirmed",
+            notice: { kind: delivery === "queued" ? "dropped" : delivery, text: `${subject} ${disposition}` },
+          };
+        },
+        followWhy: `shell delivery was confirmed; no further reply after ${after}`,
         withdrawWhy: "the shell request was withdrawn",
       };
     },
   };
+
+  /** Retires captures after their drop notices have been reported. */
+  *#dropCaptures(): Iterable<DroppedCapture> {
+    for (const [id, capture] of this.#captures) {
+      yield {
+        id, call: capture.noticeCall,
+        why: "the shell request was dropped before speech capture finished",
+        notice: { kind: "dropped", text: "A spoken request that was still being captured was dropped." },
+      };
+    }
+    this.#captures.clear();
+  }
 
   // Session-move and permission notes retain their wording for the legacy paths.
   readonly phrases: AgentPhrasebook = {
@@ -282,6 +297,7 @@ export class ShellAgentAdapter implements AgentAdapter {
     this.#closed = true;
     this.#queue.clear();
     this.#captures.clear();
+    this.#posting.clear();
     this.#seenRequests.clear();
     this.#completed.clear();
     this.#listeners.clear();

@@ -1174,10 +1174,8 @@ describe("Claude Code delivery policy", () => {
     await adapter.post({ ...request, id: "d_pending" });
     const settlement = adapter.deliveryPolicy.settle("bridge-stopping");
     expect(settlement.reason).toBe("bridge-stopping");
-    expect(settlement.deliveries.map(({ id, receipt }) => [id, receipt]).sort()).toEqual([
-      ["d_pending", "none"],
-      [request.id, "confirmed"],
-    ]);
+    expect(settlement.delivery("d_pending", "")?.receipt).toBe("none");
+    expect(settlement.delivery(request.id, "")?.receipt).toBe("confirmed");
     expect(adapter.claim(BOUND)).toBeNull();
   });
 });

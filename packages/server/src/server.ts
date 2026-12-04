@@ -1412,9 +1412,17 @@ export class AgentVoxServer {
         else void refusal.then((confirmed) => { if (!confirmed) this.#warnShellEndNotice(); });
         return;
       }
-      const capture = shellCall === undefined ? undefined : this.#shell?.capture(event.delegation.id, shellCall);
-      if (shellCall !== undefined && capture === undefined) return;
-      void this.#delegation.onDelegation(event, capture).finally(() => capture?.release());
+      const shell = this.#shell;
+      if (shellCall === undefined || shell === null) {
+        void this.#delegation.onDelegation(event);
+        return;
+      }
+      let capture: ReturnType<ShellAgentAdapter["capture"]> | undefined;
+      const beginCapture = () => {
+        capture = shell.capture(event.delegation.id, shellCall);
+        return capture;
+      };
+      void this.#delegation.onDelegation(event, beginCapture).finally(() => capture?.release());
     });
     // When the user or the voice model last spoke in this call, for reading how long a dropped
     // call had been quiet (an idle teardown) versus mid-conversation (a lost connection).

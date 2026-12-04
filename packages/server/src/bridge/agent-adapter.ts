@@ -53,21 +53,26 @@ export interface SettlementNotice {
   readonly kind: "dropped" | "uncertain" | "handed-off";
   readonly text: string;
 }
-export interface SettledDelivery {
+export interface DroppedCapture {
   readonly id: string;
+  readonly call: symbol;
+  readonly notice: SettlementNotice;
+  readonly why: string;
+}
+
+export interface SettledDelivery {
   readonly call?: symbol;
   readonly notice?: SettlementNotice;
-  readonly capturing?: boolean;
   /** An offer with uncertain receipt is followed only if the post completed. */
   readonly receipt: "none" | "uncertain" | "confirmed";
-  readonly why: string;
   readonly followWhy?: string;
-  readonly withdrawWhy?: string;
 }
 
 export interface DeliverySettlement {
   readonly reason: "re-bound" | "shell-session-ended" | "bridge-stopping";
-  readonly deliveries: readonly SettledDelivery[];
+  readonly captures: Iterable<DroppedCapture>;
+  /** Read receipt when retiring this entry, after callbacks for earlier work have run. */
+  delivery(id: string, rememberedWords: string): SettledDelivery | undefined;
   readonly followWhy: string;
   readonly withdrawWhy: string;
 }

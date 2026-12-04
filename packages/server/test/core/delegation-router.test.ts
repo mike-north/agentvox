@@ -162,7 +162,7 @@ function inFlightIds(h: Harness): string[] {
 }
 
 function harness(
-  opts: { useFakeClock?: boolean; logTranscript?: boolean; sink?: EventSink; pickCodeword?: (avoid: ReadonlySet<string>) => string } = {},
+  opts: { onStatusChanged?: () => void; now?: (current: number) => number; useFakeClock?: boolean; logTranscript?: boolean; sink?: EventSink; pickCodeword?: (avoid: ReadonlySet<string>) => string } = {},
 ): Harness {
   heldDecisions.clear();
   const h: Harness = {
@@ -239,6 +239,7 @@ function harness(
     },
     onStatusChanged: () => {
       h.statusChanges += 1;
+      opts.onStatusChanged?.();
     },
     replyKept: (text) => {
       h.kept.push(text);
@@ -247,7 +248,7 @@ function harness(
       h.events.push(event);
       opts.sink?.(event);
     },
-    now: () => opts.useFakeClock === true ? Date.now() : h.nowMs,
+    now: () => opts.useFakeClock === true ? Date.now() : (opts.now?.(h.nowMs) ?? h.nowMs),
     setTimer: (fn, ms) => {
       if (opts.useFakeClock === true) {
         const timer = setTimeout(fn, ms);
@@ -1201,6 +1202,41 @@ describe("DelegationRouter", () => {
         expect(timer).toBeDefined();
         timer?.fn();
       }
+
+      it("bug: confirmation samples unrelated busy silence before checking the claimed-start deadline", async () => {
+        let clockStep = 0;
+        const h = harness({ now: (current) => {
+          h.nowMs += clockStep;
+          return current;
+        } });
+        Object.assign(h.agent, adapterDelivery((id) => h.agent.withdraw(id), true));
+        h.canWithdraw = false;
+        await delegate(h);
+        h.router.onAgentEvent(toolUsed("fixture activity"));
+        clockStep = 1;
+        advance(h, 599_999);
+
+        expect(inFlightIds(h)).toEqual(["d_1"]);
+        expect(h.events.find((event) => event.kind === "request.confirm-extended")).toMatchObject({
+          data: { windowMs: 0 },
+        });
+      });
+
+      it("bug: a slow status callback leaves the claimed-start timeout duration stale", async () => {
+        let delay = 0;
+        const h = harness({ onStatusChanged: () => { h.nowMs += delay; } });
+        Object.assign(h.agent, adapterDelivery((id) => h.agent.withdraw(id), true));
+        h.canWithdraw = false;
+        await delegate(h);
+        delay = 200;
+        advance(h, 600_000);
+
+        expect(inFlightIds(h)).toEqual([]);
+        expect(h.events.find((event) => event.kind === "request.stopped-following")).toMatchObject({
+          data: { reason: "start-timeout", sinceHandoverMs: 600_200 },
+          durMs: 600_200,
+        });
+      });
 
       it("records every extension and ends after ten minutes despite session activity", async () => {
         const h = await claimed();

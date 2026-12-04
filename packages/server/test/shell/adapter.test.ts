@@ -166,10 +166,10 @@ describe("ShellAgentAdapter", () => {
     const oldCall = Symbol("old call");
     const currentCall = Symbol("current call");
     const issued = adapter.capture("first", oldCall);
-    expect(issued?.ready()).toBe(true);
+    expect(issued.ready()).toBe(true);
     await adapter.post(request("first"));
     const waiting = adapter.capture("next", currentCall);
-    expect(waiting?.ready()).toBe(true);
+    expect(waiting.ready()).toBe(true);
     await adapter.post(request("next"));
     const capturing = adapter.capture("unfinished", currentCall);
     const listen = await adapter.listen("session-a", 0);
@@ -179,17 +179,20 @@ describe("ShellAgentAdapter", () => {
       expect(adapter.beginOutput(listen.deliveryId)).toBe(true);
       adapter.confirmOutput(listen.deliveryId);
     }
-    expect(adapter.deliveryPolicy.settle("session-ended")).toMatchObject({
-      reason: "shell-session-ended",
-      deliveries: [
-        { id: "unfinished", call: currentCall, capturing: true, notice: { kind: "dropped", text: "A spoken request that was still being captured was dropped." } },
-        { id: "first", call: oldCall, notice: { kind, text: kind === "uncertain"
-          ? "The request about “first” may have reached the shell agent, but receipt was unconfirmed and no further reply will be spoken."
-          : "The request about “first” was handed to the host transport, but no further reply will be spoken." } },
-        { id: "next", call: currentCall, notice: { kind: "dropped", text: "The request about “next” was dropped from the queue." } },
-      ],
+    const settlement = adapter.deliveryPolicy.settle("session-ended");
+    expect(settlement.reason).toBe("shell-session-ended");
+    expect([...settlement.captures]).toMatchObject([
+      { id: "unfinished", call: currentCall, notice: { kind: "dropped", text: "A spoken request that was still being captured was dropped." } },
+    ]);
+    expect(settlement.delivery("first", "first")).toMatchObject({
+      call: oldCall, notice: { kind, text: kind === "uncertain"
+        ? "The request about “first” may have reached the shell agent, but receipt was unconfirmed and no further reply will be spoken."
+        : "The request about “first” was handed to the host transport, but no further reply will be spoken." },
     });
-    expect(capturing?.ready()).toBe(false);
+    expect(settlement.delivery("next", "next")).toMatchObject({
+      call: currentCall, notice: { kind: "dropped", text: "The request about “next” was dropped from the queue." },
+    });
+    expect(capturing.ready()).toBe(false);
     adapter.close();
   });
 
