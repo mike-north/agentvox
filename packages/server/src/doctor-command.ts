@@ -49,6 +49,7 @@
  * @see ../../../docs/superpowers/specs/2026-11-02-architecture-design.md ("Transports")
  * @see ../../../docs/plans/2026-11-02-architecture-plan.md (Task 22)
  */
+import { SANDBOX_SETTINGS } from "./claude/sandbox-settings.js";
 import { randomUUID } from "node:crypto";
 import { accessSync, constants as fsConstants, existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -230,17 +231,6 @@ function onPath(name: string, env: Readonly<Record<string, string | undefined>>)
   }
   return false;
 }
-
-/**
- * The Claude Code settings that take `vox say` and `vox doctor` out of the sandbox, with the allow
- * rule that keeps `vox say` from prompting once it is no longer auto-approved. This is this
- * surface's one constant; `bin/vox` carries its own for the shell path, and the READMEs and the
- * voice-etiquette skill repeat the patterns (a test pins them together). The pattern is narrow on
- * purpose, so a future agent subcommand stays sandboxed until its pattern is added here, in
- * `bin/vox`, in both READMEs and in the skill.
- */
-const SANDBOX_SETTINGS =
-  '{"sandbox": {"excludedCommands": ["vox say *", "vox doctor"]}, "permissions": {"allow": ["Bash(vox say:*)"]}}';
 
 /** Wording for a bridge poll that failed to connect while the sandbox is on: it may well be running. */
 export function sandboxUnreachableMessage(port: number): string {

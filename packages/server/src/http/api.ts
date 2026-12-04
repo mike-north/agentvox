@@ -24,7 +24,7 @@
  */
 import type { ServerResponse } from "node:http";
 import { z } from "zod";
-import { SAY_RESULT_TEXT, sayShape, type ReplyTokenAnswer, type SayOutcome } from "@agtvox/contracts";
+import { REPLY_TOKEN_PATH, SAY_RESULT_TEXT, sayShape, type ReplyTokenAnswer, type SayOutcome } from "@agtvox/contracts";
 import { readPackageIdentity } from "../package-version.js";
 import { isBridgeOrigin, sendJson, sendText, type RequestContext, type Router } from "./router.js";
 
@@ -162,7 +162,7 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
     sendJson(res, 200, { ok: true, outcome });
   });
 
-  registerLocalPost(router, "/api/reply-token", async (res, ctx) => {
+  registerLocalPost(router, REPLY_TOKEN_PATH, async (res, ctx) => {
     const parsed = await parseBody(replyTokenRequestSchema, res, ctx);
     if (!parsed.ok) return;
     sendJson(res, 200, deps.replyToken(parsed.value.sessionId));

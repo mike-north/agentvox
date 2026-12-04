@@ -341,7 +341,6 @@ describe("vox say", () => {
   it("say-no-call: reports that nobody heard the reply, with MCP wording and exit status 0", async () => {
     sayOutcome = "no-live-call";
     const expected = "Not spoken: no live call could accept this reply; nobody heard it. Put your reply in the terminal.";
-    expect(SAY_RESULT_TEXT["no-live-call"]).toBe(expected);
     expect(await run(["say", "Test reply."])).toEqual({ code: 0, stdout: `${expected}\n`, stderr: "" });
   });
 
@@ -463,7 +462,7 @@ describe("vox say", () => {
    * @see https://json-schema.org/draft/2020-12/json-schema-validation#section-6.3.1
    */
   describe("the text length limit, counted as the shared schema counts it", () => {
-    // The cap fits six sentences (about 25 words each); `bin/vox` repeats it, so pin both here.
+    // The cap fits six sentences of about 25 words each.
     it("is 900 characters on the shared schema and in the script's help", async () => {
       expect(SAY_MAX_CHARS).toBe(900);
       const help = await run(["say", "--help"]);

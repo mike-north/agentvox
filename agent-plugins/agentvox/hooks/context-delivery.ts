@@ -1,24 +1,15 @@
-/** Validates the context-delivery wire data and the host's stored-row receipt. */
+/** Reads claimed context and verifies the host's acknowledgement of a stored row. */
+import type { ContextFallbackReason, ContextRow } from "@agtvox/contracts";
+import { contextClaimedSchema } from "./contracts.generated.js";
 
-/** One row addressed to this session by the bridge. */
-export interface ContextRow {
-  readonly id: string;
-  readonly text: string;
-}
-
-/** Reasons a request carries the full quotation; shared with the bridge's wire contract. */
-export const CONTEXT_FALLBACK_REASONS = ["plugin", "surface", "session", "receipt", "unavailable"] as const;
-export type ContextFallbackReason = (typeof CONTEXT_FALLBACK_REASONS)[number];
+export type { ContextFallbackReason, ContextRow };
 
 /** Reads a context claim answer without trusting malformed bridge data. */
 export function parseContextClaim(text: string): ContextRow | null {
   try {
     const value: unknown = JSON.parse(text);
-    if (typeof value !== "object" || value === null || !("row" in value) || Object.keys(value).length !== 1) return null;
-    const row = value.row;
-    if (typeof row !== "object" || row === null || !("id" in row) || !("text" in row) || Object.keys(row).length !== 2) return null;
-    if (typeof row.id !== "string" || row.id.length === 0 || row.id.length > 128 || typeof row.text !== "string") return null;
-    return { id: row.id, text: row.text };
+    const result = contextClaimedSchema.safeParse(value);
+    return result.success ? result.data.row : null;
   } catch {
     return null;
   }

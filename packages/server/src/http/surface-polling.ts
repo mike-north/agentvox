@@ -42,11 +42,11 @@
  * @see ../../../../docs/plans/2026-11-02-architecture-plan.md (Task 20; "Where the plan cannot follow the design", items 10 and 11)
  */
 import {
+  SURFACE_SNAPSHOT_PATH, SESSION_ID_HEADER, CALL_DROP_HEADER, TOKEN_GENERATION_HEADER,
   SURFACE_ROLES,
   surfaceIdentitySchema,
-  type AckEnvelope,
-  type BridgeState,
-  type RejectedEnvelope,
+  type PollingAnswer,
+  type PollingSnapshot,
   type SayNotice,
   type SurfaceIdentity,
 } from "@agtvox/contracts";
@@ -58,29 +58,10 @@ import { sendJson } from "./router.js";
 import { visibleState, type StateExtensions } from "./surface-visibility.js";
 
 /** Where a surface polls for state and answers. */
-export const SURFACE_SNAPSHOT_PATH = "/api/surface/snapshot";
+export { SURFACE_SNAPSHOT_PATH } from "@agtvox/contracts";
 
 /** How many unseen answers the queue keeps across all surfaces, by default. */
 export const DEFAULT_MAX_PENDING_ANSWERS = 1024;
-
-/** One command's answer, numbered so a poll can say it has processed it. */
-export interface PollingAnswer {
-  /** Position in the sending surface's answers for this bridge run; the first is 1. */
-  readonly seq: number;
-  readonly envelope: AckEnvelope | RejectedEnvelope;
-}
-
-/** What a poll returns. */
-export interface PollingSnapshot {
-  readonly run: string;
-  readonly rev: number;
-  /** The state for the caller's role; absent when the caller already holds this run's `rev`. */
-  readonly state?: BridgeState;
-  /** Every answer for this surface above the caller's `seen`, oldest first. */
-  readonly answers: readonly PollingAnswer[];
-  /** Transient say hand-offs for the caller's own session; present only when there are any. */
-  readonly notices?: readonly SayNotice[];
-}
 
 export interface SurfacePollingDeps {
   readonly store: BridgeStateStore;
@@ -90,18 +71,6 @@ export interface SurfacePollingDeps {
   /** Where a bound session's plugin collects its say notices; absent means none are offered. */
   readonly notices?: { take(sessionId: string): readonly SayNotice[] };
 }
-
-/** The header naming the caller's own session, which a plugin sends to collect its notices. */
-export const SESSION_ID_HEADER = "x-agentvox-session-id";
-
-/** The poll header (`1`) by which a client asks for the call's last unexpected end in state. */
-export const CALL_DROP_HEADER = "x-agentvox-call-drop";
-
-/**
- * The poll header (`1`) by which a client asks for the public number of the call's reply token in
- * state (`call.tokenGeneration`): the bound session's plugin, which hands each new token over.
- */
-export const TOKEN_GENERATION_HEADER = "x-agentvox-token-generation";
 
 /** A non-negative integer given as a query parameter. */
 const cursorSchema = z.string().regex(/^\d{1,15}$/, "must be a non-negative integer").transform(Number);
@@ -203,3 +172,7 @@ export class SurfacePolling {
     }
   }
 }
+
+export { SESSION_ID_HEADER, CALL_DROP_HEADER, TOKEN_GENERATION_HEADER } from "@agtvox/contracts";
+
+export type { PollingAnswer, PollingSnapshot } from "@agtvox/contracts";

@@ -443,7 +443,7 @@ const MAX_CODEWORD_PICKS = 64;
  * How many of Claude's replies are held while a permission waits for the user's answer. Claude
  * itself waits on the permission, so a held reply is rare (a subagent, or a caller that is not
  * Claude); the bound keeps a flood from piling up behind the question. The `hold-full` result text
- * (`SAY_RESULT_TEXT` in `@agtvox/contracts`, copied by `vox say`) spells this number as a word, and a
+ * (`SAY_RESULT_TEXT` in `@agtvox/contracts`, generated into `vox say`) spells this number as a word, and a
  * test ties the two together.
  */
 export const MAX_HELD_SAYS = 4;

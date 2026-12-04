@@ -71,11 +71,12 @@
 import { atom, read, update } from "claude-code";
 import type { EngineInterface, Register, Timer } from "claude-code";
 
+import { SESSION_ID_HEADER, SESSION_REPORT_PATH, SESSION_RETIREMENT_PATH, REQUEST_CLAIM_PATH, REQUEST_DELIVERED_PATH, REQUEST_DROPPED_PATH, CONTEXT_CLAIM_PATH, CONTEXT_RECEIPT_PATH, CONTEXT_FALLBACK_PATH, CALL_DROP_HEADER, TOKEN_GENERATION_HEADER, DELEGATION_RE, ENVELOPE_RE, EXCHANGE_RE, quotedTurnLead, UNNAMED_SPEAKER, userLineLabel } from "./contracts.generated.js";
 import type { VoiceStatus } from "../types";
 import { CANCEL, CONFIRM, ConfirmationButtons } from "./confirmation-buttons";
 import { SPINNER_FRAMES, SPINNER_MS, spinnerFrame } from "./spinner";
 import { ToggleButton } from "./toggle-button";
-import { SESSION_ID_HEADER, formatSayNotice } from "./say-notices";
+import { formatSayNotice } from "./say-notices";
 import { isMintBashCommand, MINT_TOOL_REFUSAL } from "./mint-tool-guard";
 import { REPLY_TOKEN_URL, callStartRow, maskReplyTokens, maskReplyTokensIn } from "./reply-token";
 import {
@@ -123,15 +124,15 @@ import {
 } from "./phone-link-command";
 
 /** Spoken-request handoff (packages/server src/http/requests-api.ts). */
-const SESSION_REPORT_URL = `${BRIDGE_ORIGIN}/api/session-report`;
-const REQUEST_CLAIM_URL = `${BRIDGE_ORIGIN}/api/requests/claim`;
-const REQUEST_DELIVERED_URL = `${BRIDGE_ORIGIN}/api/requests/delivered`;
-const SESSION_RETIREMENT_URL = `${BRIDGE_ORIGIN}/api/session-retirement`;
-const REQUEST_DROPPED_URL = `${BRIDGE_ORIGIN}/api/requests/dropped`;
+const SESSION_REPORT_URL = `${BRIDGE_ORIGIN}${SESSION_REPORT_PATH}`;
+const REQUEST_CLAIM_URL = `${BRIDGE_ORIGIN}${REQUEST_CLAIM_PATH}`;
+const REQUEST_DELIVERED_URL = `${BRIDGE_ORIGIN}${REQUEST_DELIVERED_PATH}`;
+const SESSION_RETIREMENT_URL = `${BRIDGE_ORIGIN}${SESSION_RETIREMENT_PATH}`;
+const REQUEST_DROPPED_URL = `${BRIDGE_ORIGIN}${REQUEST_DROPPED_PATH}`;
 /** The session claims and acknowledges hidden conversation rows on their own routes. */
-const CONTEXT_CLAIM_URL = `${BRIDGE_ORIGIN}/api/context/claim`;
-const CONTEXT_RECEIPT_URL = `${BRIDGE_ORIGIN}/api/context/receipt`;
-const CONTEXT_FALLBACK_URL = `${BRIDGE_ORIGIN}/api/context/fallback`;
+const CONTEXT_CLAIM_URL = `${BRIDGE_ORIGIN}${CONTEXT_CLAIM_PATH}`;
+const CONTEXT_RECEIPT_URL = `${BRIDGE_ORIGIN}${CONTEXT_RECEIPT_PATH}`;
+const CONTEXT_FALLBACK_URL = `${BRIDGE_ORIGIN}${CONTEXT_FALLBACK_PATH}`;
 /**
  * Whether the band draws its line in every session with the plugin, even while no bridge runs
  * (the ready band, Begin voice call). This is a default the maintainer may overrule: set it to false and,
@@ -649,7 +650,7 @@ async function poll($: EngineInterface, link: BandLink): Promise<void> {
     const pollSession = await $.session.id();
     try {
       const res = await fetchBridge($, link, snapshotUrl(BAND_SURFACE, cursor), {
-        headers: { "x-agentvox-call-drop": "1", "x-agentvox-token-generation": "1", [SESSION_ID_HEADER]: pollSession },
+        headers: { [CALL_DROP_HEADER]: "1", [TOKEN_GENERATION_HEADER]: "1", [SESSION_ID_HEADER]: pollSession },
       });
       snapshot = res.ok ? parseSnapshot(res.text) : null;
     } catch {
@@ -1352,43 +1353,6 @@ function missingLine(missing: readonly string[]): string {
 }
 
 /**
- * The envelope the bridge posts for a spoken request (see packages/server claude/envelope.ts).
- *
- * It is matched at the start of any line, not only of the row: the bridge's message may reach
- * the working session relayed by another session, which wraps it in a preamble ("Another
- * Claude session sent a message:") and the app's own peer-message trailer. Only the speaker
- * and the quoted words are kept; the request id, the instruction line and anything after
- * the transcript are noise in the chat.
- *
- * The speaker is the call's user name, which may itself contain a colon, so it runs to the last
- * colon before the line break. A call without a name says "the user" (see {@link speakerLabel}).
- */
-const DELEGATION_RE =
-  /^\[agentvox · request [^\]]+\] Spoken request from (?<who>[^\n]+?):\s*\n"(?<said>[\s\S]*?)"(?:\n|$)/m;
-
-/** What the bridge's envelope calls a user it has no name for. */
-const UNNAMED_SPEAKER = "the user";
-
-/**
- * A spoken request that carries the voice agent's follow-up questions: after the same first line,
- * the exchange in order, one labelled, quoted line per speaker turn (`Voice agent: "…"`,
- * `Ada: "…"`), up to the line that is not one.
- */
-const EXCHANGE_RE =
-  /^\[agentvox · request [^\]]+\] Spoken request from (?<who>[^\n]+?):\s*\n(?<lines>(?:[^\n]+?: "[^\n]*"(?:\n|$))+)/m;
-
-/** The envelope's label on the voice agent's own lines. */
-const VOICE_LINE_LABEL = "Voice agent";
-
-/**
- * The label the envelope puts on the user's lines: their name, or "The user" when the call carries
- * none or the name reads as the voice agent's label.
- */
-function userLineLabel(who: string): string {
-  return who === UNNAMED_SPEAKER || who.toLowerCase() === VOICE_LINE_LABEL.toLowerCase() ? "The user" : who;
-}
-
-/**
  * What the user said in a spoken request: the quoted line, or the user's labelled lines of an
  * exchange joined, never the voice agent's. Null when the text carries neither form.
  */
@@ -1398,7 +1362,7 @@ function spokenRequest(text: string): { who: string; said: string } | null {
   const exchange = EXCHANGE_RE.exec(text)?.groups;
   if (exchange === undefined) return null;
   const who = exchange["who"] ?? UNNAMED_SPEAKER;
-  const lead = `${userLineLabel(who)}: "`;
+  const lead = quotedTurnLead(userLineLabel(who));
   const said = (exchange["lines"] ?? "")
     .split("\n")
     .filter((line) => line.startsWith(lead) && line.endsWith('"'))
@@ -1414,9 +1378,6 @@ function spokenRequest(text: string): { who: string; said: string } | null {
 function speakerLabel(who: string | undefined): string {
   return who === undefined || who === UNNAMED_SPEAKER ? "You" : who;
 }
-/** Any other envelope of the bridge's (a resume, a future kind): the tag alone identifies it. */
-const ENVELOPE_RE = /^\[agentvox · (?<kind>[^\]\s]+)[^\]]*\]/m;
-
 export const register: Register = (on) => {
   // A refused registration must not let this plugin intercept another owner's /vox command.
   let ownsGlobalCommand = false;

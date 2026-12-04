@@ -11,11 +11,8 @@
  * from` wording. Transcript text is always on a labelled line, or inside the quoted line, and
  * never carries a line break.
  */
-import { CALL_START_TAG, type ExchangeLine } from "@agtvox/contracts";
+import { CALL_START_TAG, DELEGATION_TAG_RE, envelopeTag, quotedLine, requestHeader, userLineLabel, VOICE_LINE_LABEL, type ExchangeLine } from "@agtvox/contracts";
 import { addressee } from "../core/user-name.js";
-
-/** How the envelope labels the voice model's lines, telling them apart from the user's. */
-export const VOICE_LINE_LABEL = "Voice agent";
 
 /**
  * The instruction that closes every envelope. It states the guidance for `say`: as short as can
@@ -65,28 +62,20 @@ function oneLine(text: string): string {
     .trim();
 }
 
-/**
- * The label on the user's lines: their name, or "The user" when the call carries none, or when
- * the name would read as the voice model's own label.
- */
-function userLineLabel(userName: string | null): string {
-  const name = addressee(userName).nameAtStart;
-  return name.toLowerCase() === VOICE_LINE_LABEL.toLowerCase() ? addressee(null).nameAtStart : name;
-}
-
 /** The existing quotation form keeps the two speakers' words distinct. */
 function quotedExchange(exchange: readonly ExchangeLine[], userName: string | null): string[] {
   const hasVoice = exchange.some((line) => line.speaker === "voice");
-  const userLabel = userLineLabel(userName);
+  const speaker = addressee(userName);
+  const userLabel = userLineLabel(speaker.name, speaker.nameAtStart);
   return hasVoice
-    ? exchange.map((line) => `${line.speaker === "voice" ? VOICE_LINE_LABEL : userLabel}: "${oneLine(line.text)}"`)
-    : [`"${oneLine(exchange.filter((line) => line.speaker === "user").map((line) => line.text).join(" "))}"`];
+    ? exchange.map((line) => quotedLine(oneLine(line.text), line.speaker === "voice" ? VOICE_LINE_LABEL : userLabel))
+    : [quotedLine(oneLine(exchange.filter((line) => line.speaker === "user").map((line) => line.text).join(" ")))];
 }
 
 /** A settled exchange is information, not authorization to act on the conversation. */
 export function renderContextRow(sequence: number, exchange: readonly ExchangeLine[], userName: string | null): string {
   return [
-    `[agentvox · context ${String(sequence)}] Conversation for context only; do not act until a spoken request arrives.`,
+    `${envelopeTag("context", String(sequence))} Conversation for context only; do not act until a spoken request arrives.`,
     ...quotedExchange(exchange, userName),
   ].join("\n");
 }
@@ -100,7 +89,7 @@ export function renderActSignal(
   replyToken: string | null = null,
 ): string {
   return [
-    `[agentvox · request ${delegationId}] Spoken request from ${addressee(userName).name}:`,
+    requestHeader(delegationId, addressee(userName).name),
     `Act on the user's request in context ${String(firstSequence)} through ${String(lastSequence)}.`,
     REPLY_LINE,
     ...(replyToken === null ? [] : [replyTokenLine(replyToken)]),
@@ -130,16 +119,10 @@ export function renderDelegationEnvelope(
   userName: string | null,
   replyToken: string | null = null,
 ): string {
-  const header = `[agentvox · request ${delegationId}] Spoken request from ${addressee(userName).name}:`;
+  const header = requestHeader(delegationId, addressee(userName).name);
   const body = quotedExchange(exchange, userName);
   return [header, ...body, REPLY_LINE, ...(replyToken === null ? [] : [replyTokenLine(replyToken)])].join("\n");
 }
-
-/**
- * The envelope's tag as it opens a line: a prompt that carries it anywhere (at its start, or
- * wrapped in another session's relay preamble) is a spoken request entering the session.
- */
-const DELEGATION_TAG_RE = /^\[agentvox · request (?<id>[^\]\s]+)\]/m;
 
 /**
  * The delegation id a prompt's envelope tag names, or null when the prompt is not (or does not

@@ -11,6 +11,7 @@
  * @see ../../../docs/superpowers/specs/2026-11-09-reply-token.md
  */
 import { z } from "zod";
+import { envelopeTag } from "./claude-envelope.js";
 
 /** Every reply token starts with this, so masking and redaction can find one anywhere in text. */
 export const REPLY_TOKEN_PREFIX = "vrt_";
@@ -63,7 +64,7 @@ export const SAY_HOLDS_REPLY_TOKEN_MESSAGE = "say text must not contain the repl
  * session's main conversation. It is never the request tag (`[agentvox · request <id>]`), so the
  * row is never read as a spoken request.
  */
-export const CALL_START_TAG = "[agentvox · call]";
+export const CALL_START_TAG = envelopeTag("call");
 
 /**
  * The longest call-start row the plugin appends. The bridge's row is about 330 characters; the

@@ -2,8 +2,8 @@
  * Where a `vox` client finds the local bridge, and what it says when nothing listens there.
  *
  * Shared by the Node programs that call a running bridge (the stdio MCP server and `vox link`), so
- * they read `VOX_PORT` the same way and name the port in the same words. `bin/vox` repeats both
- * rules in bash for `vox say`, which runs without Node. It loads nothing heavy, so a command can
+ * they read `VOX_PORT` the same way and name the port in the same words. `bin/vox` implements the
+ * port rule in bash and uses generated messages so `vox say` runs without Node. It loads nothing heavy, so a command can
  * import it without paying for the MCP SDK.
  */
 import { DEFAULT_PORT } from "./config.js";
@@ -12,14 +12,14 @@ import { DEFAULT_PORT } from "./config.js";
 const DIGITS_ONLY = /^\d+$/;
 
 /** The refusal for a `VOX_PORT` that is not only digits. */
-const NOT_DIGITS_MESSAGE =
+export const NOT_DIGITS_MESSAGE =
   "VOX_PORT has characters other than digits. Use a whole number from 1 to 65535, or unset it to use 7331.";
 
 /** The refusal for a `VOX_PORT` that is set to the empty string: set but not a port, unlike unset. */
-const EMPTY_MESSAGE = "VOX_PORT is empty. Use a whole number from 1 to 65535, or unset it to use 7331.";
+export const EMPTY_MESSAGE = "VOX_PORT is empty. Use a whole number from 1 to 65535, or unset it to use 7331.";
 
 /** The refusal for a `VOX_PORT` of digits that is not from 1 to 65535. */
-const OUT_OF_RANGE_MESSAGE =
+export const OUT_OF_RANGE_MESSAGE =
   "VOX_PORT is outside 1 to 65535. Use a whole number from 1 to 65535, or unset it to use 7331.";
 
 /** What reading `VOX_PORT` gave: the port, or the refusal that says what is wrong with the value. */
