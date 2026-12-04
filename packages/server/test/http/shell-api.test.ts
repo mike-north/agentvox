@@ -27,9 +27,9 @@ describe("shell routes", () => {
       start: (sessionId) => { adapter = new ShellAgentAdapter(sessionId); return Promise.resolve({ link: null }); },
       startResult: (sessionId) => adapter?.matches(sessionId) === true ? { link: null } : null,
       end: (sessionId) => {
-        if (adapter?.matches(sessionId) !== true) return false;
+        if (adapter?.matches(sessionId) !== true) return null;
         adapter.close();
-        return true;
+        return "none";
       },
       listen: async (sessionId, timeoutMs, signal, claimId) => {
         const result = await adapter?.listen(sessionId, timeoutMs, signal, claimId) ?? { outcome: "wrong-session" };

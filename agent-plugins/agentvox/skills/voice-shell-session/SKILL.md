@@ -52,7 +52,8 @@ in the same environment so the commands can reach its private socket.
    outcome even on exit code 0. A sent reply or a `no-live-call` outcome completes the request.
    Record that disposition and give any unspoken reply in the terminal. If the result says the
    call could not accept the reply yet, keep it pending and retry step 5 with the same ID and
-   saved reply. If the bridge is down, give the reply in the terminal and
+   saved reply. If the result says the reply is held, Agent Vox will speak it to that call itself:
+   record the request as complete and listen again. If the bridge is down, give the reply in the terminal and
    keep the saved reply pending until the session is confirmed gone or the bridge reports
    completion. On a lost or interrupted send, retry the same ID and saved reply. If the bridge
    refuses the text, correct the saved reply before retrying. Advance to the next request
@@ -61,7 +62,9 @@ in the same environment so the commands can reach its private socket.
    before continuing.
 7. When done, stop any follow listener and run `vox session end --session "$session_id"`. Ctrl-C
    or SIGTERM lets follow finish its current bounded poll and output. Ending the session retires
-   the invitation and outstanding requests. The user can hang up the still-open call.
+   the invitation and outstanding requests. If it says the caller has not been told yet, Agent Vox
+   holds the notice and speaks it once the call can take it. The user can hang up the still-open
+   call.
 
 ## Exit codes
 

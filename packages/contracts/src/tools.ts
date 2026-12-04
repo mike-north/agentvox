@@ -114,11 +114,29 @@ export const listenResultSchema = z.discriminatedUnion("outcome", [
 ]);
 
 /**
+ * What `session end` reports about telling the caller. `none`: no live call owns the session's
+ * requests, so there was no one to tell. `handed-to-call`: the notice (and any reply the bridge
+ * still held) was handed to the call; whether it was heard is observed in the background.
+ * `held-for-call`: the call could not accept it yet, so the caller has not been told; the bridge
+ * holds the notice and speaks it to that same call, once, when it can take it.
+ */
+export const SHELL_END_CALLER_NOTICES = ["none", "handed-to-call", "held-for-call"] as const;
+export type ShellEndCallerNotice = (typeof SHELL_END_CALLER_NOTICES)[number];
+
+/** The bridge's 200 answer to ending a shell session. */
+export const shellEndResultSchema = z.strictObject({ ok: z.literal(true), callerNotice: z.enum(SHELL_END_CALLER_NOTICES) });
+
+/**
  * What the bridge did with a `say` call it accepted. `sent`: the text went to the voice agent
  * through a currently open transport; this is a handoff, not confirmation of audio playout.
  * `no-live-call`: no live voice session accepted the text, so the reply belongs in the terminal.
  * `reply-unavailable`: the shell request's call could not take the reply yet. The request stays
- * pending and the agent can retry the same saved reply.
+ * pending and the agent can retry the same saved reply. The bridge also keeps the reply for that
+ * call and speaks it, once, as soon as the call can take it.
+ * `held-for-call`: the call kept refusing the reply for a whole delivery lease, so the bridge took
+ * the reply over: the request is complete and the queue moves on, and the bridge speaks the reply
+ * to that same call, once, when it can take it, never to another caller. Nothing confirms it was
+ * heard; if that call ends first, nobody hears it.
  * `not-bound-session`: the caller is a Claude Code session
  * other than the one the bridge is bound to, so nothing was spoken; the bridge serves one
  * session's voice, and the tool is available in every session where the MCP server is
@@ -143,6 +161,7 @@ export const SAY_OUTCOMES = [
   "wrong-request",
   "no-live-call",
   "reply-unavailable",
+  "held-for-call",
   "held-for-permission",
   "hold-full",
   "contains-trigger-phrase",
@@ -162,6 +181,8 @@ export const SAY_RESULT_TEXT: Readonly<Record<SayOutcome, string>> = {
   sent: "Sent to the voice agent.",
   "no-live-call": "Not spoken: no live call could accept this reply; nobody heard it. Put your reply in the terminal.",
   "reply-unavailable": "Not spoken yet: the call could not accept this reply. Keep it pending and retry the same request ID and saved reply.",
+  "held-for-call":
+    "Held: the call kept refusing this reply, so Agent Vox will speak it to that same call once it can, and never to another caller. The request is complete: do not send it again; listen for the next request.",
   "not-bound-session":
     "Not spoken: Agent Vox is bound to another session; carry on in the terminal.",
   "wrong-request": "Not spoken: give the request ID from listen for the current shell turn.",

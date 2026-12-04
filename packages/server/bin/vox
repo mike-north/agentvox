@@ -78,6 +78,7 @@ SENT="Sent to the voice agent."
 NO_LIVE_CALL="Not spoken: no live call could accept this reply; nobody heard it. Put your reply in the terminal."
 NOT_BOUND="Not spoken: Agent Vox is bound to another session; carry on in the terminal."
 HELD="Held: a permission question is waiting for the user's spoken answer. This reply plays once it is answered or passes to the terminal, within about a minute. If the call drops first, it may be offered on the user's next call; if the call ends any other way, nobody hears it. Do not send it again."
+HELD_FOR_CALL="Held: the call kept refusing this reply, so Agent Vox will speak it to that same call once it can, and never to another caller. The request is complete: do not send it again; listen for the next request."
 HOLD_FULL="Not spoken: four replies are already waiting behind a permission question; nobody heard this one. Put your reply in the terminal."
 HAS_TRIGGER="Not spoken: the text contains a phrase the voice agent acts on (stopping Claude, hanging up, or a permission answer); nobody heard it. Say the same thing in other words."
 TOKEN_REFUSED="Not spoken: this reply did not carry the reply token for the current call. Use the token from the latest Agent Vox message in this conversation; subagents never speak, so report to the main agent. Put your reply in the terminal. If every reply is refused, this session's Agent Vox plugin or MCP server is older than the bridge: update Agent Vox, then restart the Claude Code session."
@@ -388,6 +389,7 @@ cmd_say() {
     *'"outcome":"reply-unavailable"'*) echo "Not spoken yet: the call could not accept this reply. Keep it pending and retry the same request ID and saved reply." ;;
     *'"outcome":"not-bound-session"'*) echo "${NOT_BOUND}" ;;
     *'"outcome":"wrong-request"'*) echo "Not spoken: give the request ID from listen for the current shell turn." ;;
+    *'"outcome":"held-for-call"'*) echo "${HELD_FOR_CALL}" ;;
     *'"outcome":"held-for-permission"'*) echo "${HELD}" ;;
     *'"outcome":"hold-full"'*) echo "${HOLD_FULL}" ;;
     *'"outcome":"contains-trigger-phrase"'*) echo "${HAS_TRIGGER}" ;;
