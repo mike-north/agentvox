@@ -9,7 +9,7 @@
 
 Agent Vox puts a full-duplex voice conversation in front of a Claude Code session you can see and
 type into. You speak; a realtime voice model ([OpenAI GPT-Live](https://developers.openai.com/api/docs/guides/live-delegation),
-`gpt-live-1`) holds the conversation and hands anything that needs real work to your Claude Code
+`gpt-live-1.1`) holds the conversation and hands anything that needs real work to your Claude Code
 session. Claude does the work in your terminal, as it always does, and tells you the result out
 loud, briefly. The diffs, JSON and file lists stay on screen where they belong.
 
@@ -330,7 +330,7 @@ to file yourself and an explanation. This command starts only when you type it y
 
 ```text
    Browser companion page                  OpenAI GPT-Live
-   (microphone and speaker)  <--WebRTC-->  (voice model, gpt-live-1)
+   (microphone and speaker)  <--WebRTC-->  (voice model, gpt-live-1.1)
             |                                      ^
             | session setup                        | control channel
             v                                      v  (WebSocket)
