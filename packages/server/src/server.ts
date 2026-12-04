@@ -71,7 +71,7 @@ import { registerContextRoutes } from "./http/context-api.js";
 import { Router } from "./http/router.js";
 import { listenPrivately, preparePrivateSocket, privateSocketSupported, PrivateSocketRefusal, refuseIfBridgeAnswers, socketPathFits } from "./private-socket.js";
 import { PEER_REPORTS_LOGGED_PER_CALL, PeerReportLimiter } from "./bridge/peer-report-limiter.js";
-import { LiveVoiceSession, boundCloseReason, type LiveSessionDeps, type SidebandClose } from "./openai/live-session.js";
+import { LiveVoiceSession, boundCloseReason, type CreateLiveSessionOptions, type LiveSessionDeps, type SidebandClose } from "./openai/live-session.js";
 import { MailboxBusyError, MailboxNotPendingError, MailboxService, type LiveCall, type MailboxTimings } from "./mailbox/mailbox.js";
 import { newRunId } from "./observability/event-log.js";
 import type { EmitInput, EventKind, EventSink } from "./observability/events.js";
@@ -114,6 +114,8 @@ export interface AgentVoxServerOptions {
   readonly run?: string;
   /** Network seams of the GPT-Live session; OpenAI's real API when omitted (tests replace it). */
   readonly liveSessionDeps?: LiveSessionDeps;
+  /** Creation-time standby configuration injected only by the call-loop probe. */
+  readonly standby?: NonNullable<CreateLiveSessionOptions["standby"]>;
   /** Mints each call's reply token; random 192-bit tokens when omitted (tests fix it). */
   readonly mintReplyToken?: () => string;
   /**
@@ -1070,6 +1072,7 @@ export class AgentVoxServer {
       voice: this.#opts.config.voice,
       instructions,
       sdpOffer,
+      ...(this.#opts.standby === undefined ? {} : { standby: this.#opts.standby }),
     }, this.#opts.liveSessionDeps).catch((err: unknown) => {
       // 401 is the key and 403 the project's voice access, both fixed in .env: the next Call reads
       // it again, so a corrected setting works without a restart.
@@ -1109,6 +1112,18 @@ export class AgentVoxServer {
       });
       this.#delegation.onVoiceReady();
     });
+    for (const transition of ["paused", "resumed"] as const) {
+      live.on(transition, (event) => {
+        this.#emit({
+          level: "info",
+          src: "voice",
+          kind: `voice.${transition}`,
+          msg: `voice session ${live.sessionId}: ${event.type}`,
+          ids: { call: live.sessionId },
+          data: { eventId: event.event_id, clientEventId: event.client_event_id ?? null },
+        });
+      });
+    }
     live.on("delegation", (event) => {
       void this.#delegation.onDelegation(event);
     });

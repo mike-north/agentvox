@@ -1,10 +1,9 @@
 /**
  * Composes a real Agent Vox bridge for one loop run, on a test port, from a chosen checkout.
  *
- * It mirrors `runServer` in `src/cli.ts` (event log, settings, listen, bind) with two differences
- * that keep it a test launcher: the event log goes to the run's own directory, and in Tier A the
- * GPT-Live session is the voice stand-in, passed through the bridge's `liveSessionDeps` seam. The
- * shipped `vox` has no such seam and always reaches OpenAI's own API.
+ * It mirrors `runServer` in `src/cli.ts` (event log, settings, listen, bind). The event log goes
+ * to the run's directory. Tier A injects a voice stand-in through `liveSessionDeps`. The standby
+ * option and sideband observer exist only for the Tier B probes pending a product decision.
  *
  * The bridge's code is loaded from `checkout` (by default this one), so the loop on one branch can
  * exercise another branch's bridge without stacking on it. Types come from this checkout; the
@@ -31,6 +30,7 @@ import type { readUserEnvFile as ReadUserEnvFile, resolveSettings as ResolveSett
 import type { LiveSessionDeps } from "../../src/openai/live-session.js";
 import type { LoggedEvent } from "../../src/observability/events.js";
 import type { MailboxStore } from "./localstack.js";
+import { StandbySideband } from "./standby-sideband.js";
 
 /** The port every user's bridge listens on, and the one the loop must never use. */
 export const LIVE_BRIDGE_PORT = 7331;
@@ -47,6 +47,8 @@ export interface RunningBridge {
   readonly run: string;
   /** Every event the bridge recorded so far, in order, as its log file holds them. */
   readonly events: readonly LoggedEvent[];
+  /** Raw timing and append evidence from a standby probe's sideband. */
+  readonly standby?: StandbySideband;
   /**
    * Binds the bridge to the Claude Code session with this id (looked up as `vox start` does) and
    * returns the session's pid, which names its inbox socket.
@@ -79,6 +81,7 @@ export interface StartBridgeOptions {
   readonly liveSessionDeps: LiveSessionDeps | null;
   /** Scenario-only instructions for the real voice session. */
   readonly voiceInstructions?: string;
+  readonly standbyProbe?: { readonly idleTimeoutS: number };
   /** Whether the run records transcript text; existing scenarios opt in by default. */
   readonly logTranscript?: boolean;
   /**
@@ -113,18 +116,24 @@ export async function startBridge(opts: StartBridgeOptions): Promise<RunningBrid
       : { openaiApiKey: "standin-not-a-key", openaiProjectId: "standin-project" };
   // `home` is spelled out beside this checkout's option type, which may predate it: a checkout
   // whose bridge has a private socket requires it, and an older one ignores it.
-  const probeLive = opts.liveSessionDeps === null && opts.voiceInstructions !== undefined
+  const standby = opts.standbyProbe === undefined ? undefined : new StandbySideband();
+  const probeLive = opts.liveSessionDeps === null && (opts.voiceInstructions !== undefined || standby !== undefined)
     ? await loadLiveSessionForCheckout(opts.checkout)
     : null;
   const probeDeps: LiveSessionDeps | null = probeLive !== null
     ? {
         createSession: (params, credentials) => {
+          if (opts.standbyProbe !== undefined && (params.session.wake_policy?.type !== "speech" || params.session.idle_timeout_s !== opts.standbyProbe.idleTimeoutS)) {
+            throw new Error("the checkout did not apply the standby probe's creation settings");
+          }
           const client = probeLive.createOpenAiClient(credentials.apiKey, credentials.projectId);
-          return client.live.create({ ...params, session: { ...params.session, instructions: `${params.session.instructions ?? ""}\n${opts.voiceInstructions ?? ""}` } });
+          if (opts.voiceInstructions === undefined) return client.live.create(params);
+          return client.live.create({ ...params, session: { ...params.session, instructions: `${params.session.instructions ?? ""}\n${opts.voiceInstructions}` } });
         },
         connect: (id) => {
           if (voice.openaiApiKey === null) throw new Error("missing voice credentials");
-          return probeLive.connectSideband(probeLive.createOpenAiClient(voice.openaiApiKey, voice.openaiProjectId), id);
+          const sideband = probeLive.connectSideband(probeLive.createOpenAiClient(voice.openaiApiKey, voice.openaiProjectId), id);
+          return standby?.attach(sideband) ?? sideband;
         },
       }
     : opts.liveSessionDeps;
@@ -139,6 +148,7 @@ export async function startBridge(opts: StartBridgeOptions): Promise<RunningBrid
     ...(opts.mailbox === undefined ? {} : { mailboxStore: opts.mailbox.store }),
     ...(opts.liveSessionDeps === null ? { rereadVoiceSettings: () => env.rereadVoiceSettings(process.env) } : {}),
     ...(probeDeps === null ? {} : { liveSessionDeps: probeDeps }),
+    ...(opts.standbyProbe === undefined ? {} : { standby: opts.standbyProbe }),
   };
   const server = new Server(options);
   const port = await server.listen();
@@ -152,6 +162,7 @@ export async function startBridge(opts: StartBridgeOptions): Promise<RunningBrid
     server,
     run,
     events: recorded,
+    ...(standby === undefined ? {} : { standby }),
     bind: async (sessionId) => {
       const session = await resolveSession(sessionId, { cwd: opts.checkout });
       server.bindSession(session);

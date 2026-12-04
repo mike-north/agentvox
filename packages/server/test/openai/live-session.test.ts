@@ -5,6 +5,7 @@
  *
  * @see https://developers.openai.com/api/docs/guides/live-delegation
  * @see https://developers.openai.com/api/docs/guides/voice-server-controls?api=live
+ * @see https://developers.openai.com/api/docs/guides/live-conversations
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -107,6 +108,15 @@ const closedEvent: SessionClosedEvent = {
 };
 
 describe("event fan-out", () => {
+  it("ignores a standby transition with malformed wire correlation fields", () => {
+    const { session, sideband } = setup();
+    const paused = vi.fn();
+    session.on("paused", paused);
+    // The SDK can decode JSON that does not match its declaration.
+    sideband.receive({ type: "session.paused", event_id: 123 } as unknown as ConnectServerEvent);
+    expect(paused).not.toHaveBeenCalled();
+  });
+
   it("say-no-call: only a currently open sideband accepts a reply; closing, closed and send failures refuse it", async () => {
     const { session, sideband } = setup(1);
     const command = { kind: "commentary", delegationId: null, content: "Test reply." } as const;
@@ -406,6 +416,29 @@ describe("buildSessionConfig", () => {
     expect(config.model).toBe("gpt-live-1");
     expect(config.instructions).toBe("be brief");
     expect(config.audio).toEqual({ output: { voice: "marin" } });
+  });
+
+  it("omits both standby fields by default", () => {
+    expect(config).not.toHaveProperty("wake_policy");
+    expect(config).not.toHaveProperty("idle_timeout_s");
+  });
+
+  it("puts the standby timeout at session scope and the VAD threshold in the speech policy", () => {
+    const custom = buildSessionConfig({
+      model: "gpt-live-1.1", voice: "marin", instructions: "be brief",
+      standby: { idleTimeoutS: 8, vadThreshold: 0.6 },
+    });
+    expect(custom.wake_policy).toEqual({ type: "speech", vad_threshold: 0.6 });
+    expect(custom.idle_timeout_s).toBe(8);
+  });
+
+  it("leaves the VAD threshold to OpenAI when omitted", () => {
+    const custom = buildSessionConfig({
+      model: "gpt-live-1.1", voice: "marin", instructions: "be brief",
+      standby: { idleTimeoutS: 8 },
+    });
+    expect(custom.wake_policy).toStrictEqual({ type: "speech" });
+    expect(custom.idle_timeout_s).toBe(8);
   });
 
   it("restricts the browser data channel to captions and lifecycle events and sends nothing", () => {

@@ -374,6 +374,10 @@ export interface EventCatalogue {
   };
   /** A call started: how long creating the voice session took, and whether the user is named. */
   "voice.started": { readonly createMs: number; readonly user: "named" | "unnamed"; readonly boundTo: string | null };
+  /** GPT-Live reported entering standby (session.paused). The envelope stamps receipt time. */
+  "voice.paused": { readonly eventId: string; readonly clientEventId: string | null };
+  /** GPT-Live reported waking inference (session.resumed). The envelope stamps receipt time. */
+  "voice.resumed": { readonly eventId: string; readonly clientEventId: string | null };
   /**
    * A call could not start at OpenAI. `status` is the HTTP status OpenAI answered with, null when
    * it was not reached; OpenAI's own error text is never recorded (a 401 echoes a masked key).

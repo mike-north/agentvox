@@ -6,6 +6,7 @@
  * @see ../../../../docs/superpowers/specs/2026-11-02-observability-design.md (§3.1, correlation ids)
  * @see ../../../../docs/superpowers/specs/2026-11-02-observability-design.md (§3.4, the silent hops)
  * @see ../../../../docs/plans/2026-11-02-architecture-plan.md (Tasks 5 and 6)
+ * @see https://developers.openai.com/api/docs/guides/live-conversations
  */
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type Server as NetServer } from "node:net";
@@ -256,6 +257,16 @@ describe("the hops that were silent", () => {
     await server.createVoiceSession({ sdpOffer: "v=0 offer", clientId: "tab-1", userName: null });
     sideband.emit({ type: "session.closed", event_id: "e7", reason: "expired", session: { id: "live_1" }, usage: {} } as unknown as ConnectServerEvent);
     expect(await until("voice.closed")).toMatchObject({ src: "voice", ids: { call: "live_1" }, data: { reason: "expired" } });
+  });
+
+  it("records GPT-Live's standby transitions against their call", async () => {
+    await server.createVoiceSession({ sdpOffer: "v=0 offer", clientId: "tab-1", userName: null });
+    sideband.emit({ type: "session.paused", event_id: "p1" });
+    sideband.emit({ type: "session.resumed", event_id: "r1", client_event_id: "c1" });
+    expect(events.filter((event) => event.kind === "voice.paused" || event.kind === "voice.resumed")).toMatchObject([
+      { kind: "voice.paused", src: "voice", ids: { call: "live_1" }, data: { eventId: "p1", clientEventId: null } },
+      { kind: "voice.resumed", src: "voice", ids: { call: "live_1" }, data: { eventId: "r1", clientEventId: "c1" } },
+    ]);
   });
 
   it("records what the voice model said, in full by default", async () => {

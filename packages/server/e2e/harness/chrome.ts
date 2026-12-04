@@ -192,9 +192,16 @@ export class HeadlessChrome {
    * Resolves once the clip has started, to its length in seconds.
    */
   async playIntoMicrophone(clip: Buffer): Promise<number> {
-    const seconds = await this.page.evaluate(`globalThis[${JSON.stringify(PLAY_INTO_MICROPHONE)}](${JSON.stringify(clip.toString("base64"))})`);
-    if (typeof seconds !== "number" || seconds <= 0) throw new Error("page: no silent microphone to play into");
-    return seconds;
+    return (await this.startMicrophoneClip(clip)).seconds;
+  }
+
+  /** Starts a clip and returns the browser's timestamp at the audio source, before CDP returns. */
+  async startMicrophoneClip(clip: Buffer): Promise<{ seconds: number; startedAt: number }> {
+    const result = await this.page.evaluate(`globalThis[${JSON.stringify(PLAY_INTO_MICROPHONE)}](${JSON.stringify(clip.toString("base64"))})`) as { seconds?: unknown; startedAt?: unknown } | null;
+    if (typeof result?.seconds !== "number" || result.seconds <= 0 || typeof result.startedAt !== "number") {
+      throw new Error("page: no silent microphone to play into");
+    }
+    return { seconds: result.seconds, startedAt: result.startedAt };
   }
 
   /** Waits until `expression` is truthy in the page, failing with `what` after `timeoutMs`. */

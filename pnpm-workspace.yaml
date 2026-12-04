@@ -8,3 +8,5 @@ allowBuilds:
   esbuild: true
   # Its postinstall only updates an Nx Cloud client, and nx.json never connects to Nx Cloud.
   nx: false
+minimumReleaseAgeExclude:
+  - openai@7.69.0

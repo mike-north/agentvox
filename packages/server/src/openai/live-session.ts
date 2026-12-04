@@ -10,9 +10,11 @@
  * delegation router depends on. The sideband connection is injected as a {@link SidebandLike} so
  * the session logic is testable without a network; {@link connectSideband} is the only code that
  * touches the real SDK socket.
+ * The standby creation option exists only for the call-loop probe pending a product decision.
  *
  * @see https://developers.openai.com/api/docs/guides/live-delegation
  * @see https://developers.openai.com/api/docs/guides/voice-server-controls?api=live
+ * @see https://developers.openai.com/api/docs/guides/live-conversations
  */
 import OpenAI from "openai";
 import type {
@@ -89,17 +91,18 @@ export interface CreateLiveSessionOptions {
   readonly sdpOffer: string;
   /** See {@link DEFAULT_ACKNOWLEDGEMENT_DELAY_MS}. */
   readonly acknowledgementDelayMs?: number;
+  /** Speech wakes inference, which returns to standby after this many transcript-idle seconds. */
+  readonly standby?: { readonly idleTimeoutS: number; readonly vadThreshold?: number };
 }
 
 /**
  * Builds the startup configuration for a client-delegated media session whose browser data
- * channel is locked down to {@link BROWSER_VISIBLE_SERVER_EVENTS} and may send nothing: every
- * control action is made by this server over the sideband.
+ * channel is limited to the allowlists above. Standby is a creation-time setting.
  */
 export function buildSessionConfig(
   opts: Pick<
     CreateLiveSessionOptions,
-    "model" | "voice" | "instructions" | "acknowledgementDelayMs"
+    "model" | "voice" | "instructions" | "acknowledgementDelayMs" | "standby"
   >,
 ): MediaSessionConfig {
   return {
@@ -110,6 +113,13 @@ export function buildSessionConfig(
       acknowledgement_delay_ms: opts.acknowledgementDelayMs ?? DEFAULT_ACKNOWLEDGEMENT_DELAY_MS,
     },
     audio: { output: { voice: opts.voice } },
+    ...(opts.standby === undefined ? {} : {
+      wake_policy: {
+        type: "speech",
+        ...(opts.standby.vadThreshold === undefined ? {} : { vad_threshold: opts.standby.vadThreshold }),
+      },
+      idle_timeout_s: opts.standby.idleTimeoutS,
+    }),
     client: {
       data_channel: {
         allowed_client_events: [...BROWSER_ALLOWED_CLIENT_EVENTS],
@@ -187,6 +197,8 @@ export function boundCloseReason(reason: string): string {
 /** Events emitted by {@link LiveVoiceSession}. */
 export interface LiveSessionEvents {
   readonly started: [SessionStartedEvent];
+  readonly paused: [ConnectServerEvent.SessionPaused];
+  readonly resumed: [ConnectServerEvent.SessionResumed];
   /** The voice model asked for backend work; the event carries no request text. */
   readonly delegation: [DelegationCreatedEvent];
   /** A fragment of the user's speech. Fragments do not delimit turns. */
@@ -202,6 +214,12 @@ export interface LiveSessionEvents {
 }
 
 type Listener<Args extends readonly unknown[]> = (...args: Args) => void;
+
+/** A transition may drive probe timing only when its wire correlation fields are valid. */
+function hasTransitionIds(event: { readonly event_id: unknown; readonly client_event_id?: unknown }): boolean {
+  return typeof event.event_id === "string"
+    && (event.client_event_id === undefined || typeof event.client_event_id === "string");
+}
 
 /**
  * Minimal type-safe emitter: listener signatures are derived from an event-to-arguments map.
@@ -403,6 +421,12 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
     switch (event.type) {
       case "session.started":
         this.emit("started", event);
+        break;
+      case "session.paused":
+        if (hasTransitionIds(event)) this.emit("paused", event);
+        break;
+      case "session.resumed":
+        if (hasTransitionIds(event)) this.emit("resumed", event);
         break;
       case "session.delegation.created":
         this.emit("delegation", event);

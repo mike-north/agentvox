@@ -6,6 +6,7 @@
  *   pnpm e2e:call what-branch                  one scenario file (all its variants)
  *   pnpm e2e:call what-branch-cli              one variant
  *   pnpm e2e:call --tier B what-branch-mcp     the real voice model: named scenarios only, local only, costs money
+ *   pnpm e2e:call --list --tier B             list Tier B scenarios without starting a run
  *   pnpm e2e:call --tier B --budget-minutes 6 …  allow more than the default 3 call-minutes for the run
  *   pnpm e2e:call --checkout <repo root>       another checkout's bridge, page, plugin and `vox`
  *   pnpm e2e:call --keep                       keep the run's root, in /tmp (logs, plugin copy, audio); later runs never sweep it
@@ -520,6 +521,7 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, opt
         home: bridgeHome,
         liveSessionDeps: owned.standIn?.deps ?? null,
         ...(scenario.voiceInstructions === undefined ? {} : { voiceInstructions: scenario.voiceInstructions }),
+        ...(scenario.standbyProbe === undefined ? {} : { standbyProbe: scenario.standbyProbe }),
         ...(scenario.logTranscript === undefined ? {} : { logTranscript: scenario.logTranscript }),
         ...(mailbox === null ? {} : { mailbox: { config: mailbox.config, store: mailbox.store } }),
       }),
@@ -816,10 +818,17 @@ async function main(): Promise<void> {
       keep: { type: "boolean", default: false },
       "expect-unpinned": { type: "boolean", default: false },
       "budget-minutes": { type: "string" },
+      list: { type: "boolean", default: false },
     },
   });
   const tier = values.tier === "B" ? "B" : values.tier === "A" ? "A" : null;
   if (tier === null) throw new Error(`--tier must be A or B, not ${values.tier}`);
+  if (values.list) {
+    for (const scenario of await loadScenarios(positionals)) {
+      if (scenario.tiers.includes(tier)) process.stdout.write(`${scenario.name}\n`);
+    }
+    return;
+  }
   if (process.env["VOX_PORT"] === String(LIVE_BRIDGE_PORT)) throw new Error(`VOX_PORT is ${String(LIVE_BRIDGE_PORT)}, the live bridge's port; unset it or pick another`);
   if (tier === "B" && positionals.length === 0) throw new Error("Tier B costs money per call-minute: name the scenarios to run");
   const budgetMinutes = values["budget-minutes"] === undefined ? TIER_B_DEFAULT_BUDGET_MINUTES : Number(values["budget-minutes"]);

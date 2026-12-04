@@ -1,10 +1,10 @@
 /**
- * The say gate holds a hook until its release file exists, then lets the call through.
+ * The say gate records a tool reaching it and holds it until release.
  *
  * @see https://code.claude.com/docs/en/hooks (a PreToolUse command hook that exits 0 allows the call)
  */
 import { spawn } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { removeScratchDirs, scratchDir } from "./scratch-dirs.js";
@@ -29,6 +29,7 @@ describe("the say gate", () => {
     const result = await runGate(release, 20_000, () => setTimeout(() => { writeFileSync(release, "x"); }, 1_000));
     expect(result.code).toBe(0);
     expect(result.ms).toBeGreaterThanOrEqual(900);
+    expect(existsSync(`${release}.waiting`)).toBe(true);
   });
 
   it("gives up and allows the call when nothing releases it", async () => {
