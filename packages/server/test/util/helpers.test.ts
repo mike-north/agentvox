@@ -24,6 +24,47 @@ describe("shared formatting and fields", () => {
     expect(optional(fields, true)).toStrictEqual({ zero: 0, flag: false, label: "" });
   });
 
+  it("rejects instances whose inherited getters would disappear from the result", () => {
+    class Fields {
+      readonly values = [1];
+      get count(): number { return this.values.length; }
+    }
+    expect(() => {
+      // @ts-expect-error Class instances with inherited fields are outside the field-bag contract.
+      optional(new Fields());
+    }).toThrow(TypeError);
+  });
+
+  it("rejects field bags with non-enumerable properties that would disappear from the result", () => {
+    const fields = { count: 1 };
+    Object.defineProperty(fields, "count", { enumerable: false });
+    expect(() => optional(fields)).toThrow(TypeError);
+  });
+
+  it("rejects hidden fields before an own getter can expose them", () => {
+    const read = vi.fn(() => {
+      Object.defineProperty(fields, "count", { enumerable: true });
+      return 2;
+    });
+    const fields = { get total() { return read(); }, count: 1 };
+    Object.defineProperty(fields, "count", { enumerable: false });
+    expect(() => optional(fields)).toThrow(TypeError);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("reads enumerable own getters and symbols in field order", () => {
+    const unit = Symbol("unit");
+    const fields = {
+      count: 2,
+      get total() {
+        this[unit] = "items";
+        return this.count * 3;
+      },
+      [unit]: "pending",
+    };
+    expect(optional(fields)).toStrictEqual({ count: 2, total: 6, [unit]: "items" });
+  });
+
   it("keeps exact-limit text and counts the ellipsis toward the limit", () => {
     expect(truncate("four", 4)).toBe("four");
     expect(truncate("fours", 4)).toBe("fou…");
@@ -117,7 +158,18 @@ describe("shared async lifecycles", () => {
     vi.useFakeTimers();
     const listener = vi.fn();
     new Timers().after(10, listener)();
-    unrefTimer(listener, 10)();
+    const schedule = vi.spyOn(globalThis, "setTimeout");
+    try {
+      const cancel = unrefTimer(listener, 10);
+      try {
+        const handle = schedule.mock.results[0]?.value as NodeJS.Timeout | undefined;
+        expect(handle?.hasRef()).toBe(false);
+      } finally {
+        cancel();
+      }
+    } finally {
+      schedule.mockRestore();
+    }
     vi.advanceTimersByTime(10);
     expect(listener).not.toHaveBeenCalled();
   });
