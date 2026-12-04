@@ -20,6 +20,12 @@ import type { EarlyOutcomeTerm } from "./early-outcome-words.js";
 import type { Trigger } from "../core/triggers.js";
 import type { PrivateSocketRefusalReason } from "../private-socket.js";
 
+/** Validated OpenAI identifiers for a rejected session creation. */
+export interface OpenAiStartErrorDetail {
+  readonly type?: string;
+  readonly code?: string;
+}
+
 /**
  * Why a trigger phrase the voice model spoke was not acted on: no user speech was transcribed in
  * the grace window, the user's speech began after it, the permission it answered was settled or
@@ -375,10 +381,10 @@ export interface EventCatalogue {
   /** A call started: how long creating the voice session took, and whether the user is named. */
   "voice.started": { readonly createMs: number; readonly user: "named" | "unnamed"; readonly boundTo: string | null };
   /**
-   * A call could not start at OpenAI. `status` is the HTTP status OpenAI answered with, null when
-   * it was not reached; OpenAI's own error text is never recorded (a 401 echoes a masked key).
+   * A voice start failed. HTTP status and validated provider identifiers describe a failed
+   * OpenAI create when available. Local failures carry a null status.
    */
-  "voice.start-failed": { readonly status: number | null };
+  "voice.start-failed": { readonly status: number | null; readonly detail?: OpenAiStartErrorDetail };
   /** The voice session is accepting appends (`session.started`). */
   "voice.ready": { readonly sinceCreateMs: number };
   /** The voice session ended (`reason`: GPT-Live's close reason, or "disconnected"). */

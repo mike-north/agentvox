@@ -6,7 +6,7 @@
  * @see https://developers.openai.com/api/docs/guides/live
  * @see https://developers.openai.com/api/docs/api-reference/authentication
  */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createOpenAiClient } from "../../src/openai/live-session.js";
 
 describe("createOpenAiClient", () => {
@@ -18,6 +18,15 @@ describe("createOpenAiClient", () => {
   it("leaves the project unset when none is given", () => {
     const client = createOpenAiClient("sk-test", null);
     expect(client.project).toBeNull();
+  });
+
+  it("keeps SDK logging off even when the environment requests debug output", () => {
+    vi.stubEnv("OPENAI_LOG", "debug");
+    try {
+      expect(createOpenAiClient("sk-test", "proj_abc").logLevel).toBe("off");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   // Regression: the SDK took OPENAI_BASE_URL from the environment, so a value planted there sent

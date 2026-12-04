@@ -1,8 +1,8 @@
 /**
  * The event log's redaction pass: strips every secret shape the bridge handles from a value
- * before the value reaches any sink (the event file, the terminal), so the no-secrets invariant
- * holds even for an event added carelessly. It runs at the sink, once per event, not at the call
- * sites.
+ * before the value reaches any sink (the event file, the terminal). OpenAI start failures allow
+ * only status and validated type and code identifiers at the source. Provider message and param
+ * fields are discarded before sink redaction.
  *
  * What it removes: the OpenAI key shape (`sk-…`, and the masked form OpenAI echoes), AWS access
  * key ids, the signing parameters of a presigned URL, a mailbox link's `#m=` fragment (it carries

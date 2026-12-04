@@ -32,6 +32,7 @@ import type {
 } from "openai/resources/live/sideband/sideband";
 import { SidebandWS } from "openai/resources/live/sideband/ws";
 import type { VoiceCommand } from "@agtvox/contracts";
+import { OpenAiCreateError } from "./start-failure.js";
 
 /** How long {@link LiveVoiceSession.close} waits for `session.closed` before giving up. */
 export const CLOSE_TIMEOUT_MS = 15_000;
@@ -292,7 +293,7 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
 
   /**
    * Creates the Live session from the browser's SDP offer and attaches the sideband.
-   * Rejects if OpenAI refuses the offer or configuration.
+   * An OpenAI create failure is surfaced as an OpenAiCreateError.
    */
   static async create(
     opts: CreateLiveSessionOptions,
@@ -300,13 +301,16 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
   ): Promise<LiveVoiceSession> {
     const credentials: LiveCredentials = { apiKey: opts.apiKey, projectId: opts.projectId ?? null };
     const resolved = deps ?? openAiDeps(credentials.apiKey, credentials.projectId);
-    const created = await resolved.createSession(
-      {
-        session: buildSessionConfig(opts),
-        transport: { type: "webrtc", sdp: opts.sdpOffer },
-      },
-      credentials,
-    );
+    const params: LiveCreateParams = {
+      session: buildSessionConfig(opts),
+      transport: { type: "webrtc", sdp: opts.sdpOffer },
+    };
+    let created: LiveCreateResponse;
+    try {
+      created = await resolved.createSession(params, credentials);
+    } catch (err) {
+      throw new OpenAiCreateError(err);
+    }
     return new LiveVoiceSession({
       sessionId: created.session.id,
       sdpAnswer: created.transport.sdp,
@@ -448,6 +452,8 @@ export function createOpenAiClient(apiKey: string, projectId: string | null): Op
   return new OpenAI({
     apiKey,
     baseURL: OPENAI_BASE_URL,
+    // SDK debug output can include request bodies and headers outside the event log.
+    logLevel: "off",
     ...(projectId !== null ? { project: projectId } : {}),
   });
 }
