@@ -20,12 +20,10 @@ import type { EarlyOutcomeTerm } from "./early-outcome-words.js";
 import type { Trigger } from "../core/triggers.js";
 import type { PrivateSocketRefusalReason } from "../private-socket.js";
 
-/** OpenAI's bounded, redacted diagnostic fields for a rejected session creation. */
+/** Validated OpenAI identifiers for a rejected session creation. */
 export interface OpenAiStartErrorDetail {
   readonly type?: string;
-  readonly code?: string | null;
-  readonly param?: string | null;
-  readonly message?: string;
+  readonly code?: string;
 }
 
 /**
@@ -383,8 +381,8 @@ export interface EventCatalogue {
   /** A call started: how long creating the voice session took, and whether the user is named. */
   "voice.started": { readonly createMs: number; readonly user: "named" | "unnamed"; readonly boundTo: string | null };
   /**
-   * A call could not start at OpenAI. `status` is the HTTP status OpenAI answered with, null when
-   * it was not reached. `detail` is present when the provider returned recognized diagnostic fields.
+   * A voice start failed. HTTP status and validated provider identifiers describe a failed
+   * OpenAI create when available. Local failures carry a null status.
    */
   "voice.start-failed": { readonly status: number | null; readonly detail?: OpenAiStartErrorDetail };
   /** The voice session is accepting appends (`session.started`). */

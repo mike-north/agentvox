@@ -219,8 +219,8 @@ export interface MailboxStatus {
   readonly remoteLive: boolean;
 }
 
-/** A phone's validated offer, as handed to the bridge: always from a known phone client. */
-export type PhoneCallRequest = VoiceCallRequest & { readonly clientId: string };
+/** A phone's validated offer, with the mailbox that accepted it and the client that sent it. */
+export type PhoneCallRequest = VoiceCallRequest & { readonly clientId: string; readonly mailboxId: string };
 
 /**
  * One accepted offer's claim on the bound session while its channel is prepared. Releasing is
@@ -928,7 +928,7 @@ export class MailboxService {
    * the call moves to the phone; never once a stop is agreed, which the laptop's call then ends by.
    */
   async #answer(p: PendingMailbox, offer: MailboxOffer): Promise<void> {
-    const call: PhoneCallRequest = { sdpOffer: offer.sdp, clientId: offer.clientId, userName: offer.user ?? null };
+    const call: PhoneCallRequest = { mailboxId: p.id, sdpOffer: offer.sdp, clientId: offer.clientId, userName: offer.user ?? null };
     const replyKey = fromBase64Url(offer.replyKey);
     let reservation: ReservedPhoneCall | null = null;
     let expiry: ReturnType<typeof setTimeout> | undefined;

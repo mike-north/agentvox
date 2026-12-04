@@ -1,7 +1,8 @@
 /**
- * Classifies call-start failures for the requesting surface and extracts bounded provider detail
- * for local diagnostics. The surface gets bridge-written copy based on the HTTP status, since
- * OpenAI's body is untrusted and can echo credentials or request content.
+ * Converts OpenAI create failures into bridge-written surface copy and safe diagnostics.
+ * Provider diagnostics are limited to HTTP status and validated type/code identifiers.
+ * Authentication and access failures carry status alone. Provider message and param fields
+ * never reach the page, terminal or event log.
  *
  * @see https://platform.openai.com/docs/guides/error-codes
  * @see ../../../../AGENTS.md ("Secrets stay on the laptop")
@@ -17,48 +18,59 @@ export function startFailureStatus(err: unknown): number | null {
   return typeof status === "number" ? status : null;
 }
 
-/**
- * The SDK exposes the parsed error object separately from its exception message and headers.
- * Redact before truncating so a cut through a credential cannot leave an unrecognized prefix.
- */
-export function startFailureDetail(
-  err: unknown,
-  request: { readonly apiKey: string; readonly projectId: string | null; readonly sdpOffer: string },
-): OpenAiStartErrorDetail | undefined {
-  if (!(err instanceof APIError) || startFailureStatus(err) === null) return undefined;
-  const body: unknown = err.error;
-  if (typeof body !== "object" || body === null || Array.isArray(body)) return undefined;
+/** A failed OpenAI create, with the upstream exception discarded at the API boundary. */
+export class OpenAiCreateError extends Error {
+  readonly status: number | null;
+  readonly detail: OpenAiStartErrorDetail | undefined;
 
-  const confidential = [
-    request.apiKey,
-    request.projectId,
-    request.sdpOffer,
-    ...request.sdpOffer.split(/\r\n|\n|\r/),
-  ].filter((value): value is string => value !== null && value !== "");
-  const fields = body as Record<string, unknown>;
-  const detail: { -readonly [K in keyof OpenAiStartErrorDetail]: OpenAiStartErrorDetail[K] } = {};
-  for (const field of ["type", "code", "param", "message"] as const) {
-    const value = fields[field];
-    if (value === null && (field === "code" || field === "param")) {
-      detail[field] = null;
-    } else if (typeof value === "string") {
-      detail[field] = safeDetailText(value, confidential);
-    }
+  constructor(err: unknown, credentials: { readonly apiKey: string; readonly projectId: string | null }) {
+    super(startFailureReason(err));
+    this.name = "OpenAiCreateError";
+    this.status = startFailureStatus(err);
+    this.detail = providerDetail(err, this.status, credentials);
   }
-  return Object.keys(detail).length === 0 ? undefined : detail;
 }
 
-function safeDetailText(value: string, confidential: readonly string[]): string {
-  // Reject oversized fields before scanning them. The SDK has already consumed the HTTP body.
-  if (value.length > 16_384) return "[oversized provider detail]";
-  if (confidential.some((part) => value.includes(part)) ||
-      /\b(?:authorization|openai-(?:project|organization)|x-stainless-[\w-]+|user-agent|content-(?:type|length)|idempotency-key)\s*["']?\s*[:=]|\bv=0(?:\r|\n|\\[rn])/i.test(value)) {
-    return "[redacted]";
+function providerDetail(
+  err: unknown,
+  status: number | null,
+  credentials: { readonly apiKey: string; readonly projectId: string | null },
+): OpenAiStartErrorDetail | undefined {
+  if (status === null || status === 401 || status === 403 || !(err instanceof APIError)) return undefined;
+  const body: unknown = err.error;
+  if (typeof body !== "object" || body === null || Array.isArray(body)) return undefined;
+  const fields = body as Record<string, unknown>;
+  const type = identifier(fields["type"], credentials);
+  const code = identifier(fields["code"], credentials);
+  if (type === undefined && code === undefined) return undefined;
+  return { ...(type === undefined ? {} : { type }), ...(code === undefined ? {} : { code }) };
+}
+
+function identifier(
+  value: unknown,
+  { apiKey, projectId }: { readonly apiKey: string; readonly projectId: string | null },
+): string | undefined {
+  if (typeof value !== "string" || value.length === 0 || value.length > 64 || /[^a-z0-9_.-]/.test(value)) return undefined;
+  if ((apiKey !== "" && value.includes(apiKey)) || (projectId && value.includes(projectId)) || redact(value) !== value) return undefined;
+  return value;
+}
+
+/** A terminal hint for codes whose meaning the bridge can explain. */
+export function startFailureHint(code: string | undefined): string | undefined {
+  switch (code) {
+    case "model_not_found":
+    case "model_not_enabled":
+      return "The requested model was not found or is not enabled for this project.";
+    case "invalid_parameter":
+    case "invalid_value":
+    case "unsupported_value":
+      return "OpenAI rejected a call parameter.";
+    case "rate_limit_exceeded":
+    case "concurrency_limit_exceeded":
+      return "OpenAI reached a rate or concurrency limit. Try again in a moment.";
+    default:
+      return undefined;
   }
-  const singleLine = value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ");
-  const redacted = String(redact(singleLine));
-  // Keep the ellipsis separate so sink redaction cannot mistake it for a masked key suffix.
-  return redacted.length > 500 ? `${redacted.slice(0, 498).replace(/\p{Cs}/gu, "�")} …` : redacted;
 }
 
 /** The reason a failed call start reports, from `err` (what opening the voice session threw). */

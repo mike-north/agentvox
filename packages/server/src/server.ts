@@ -53,7 +53,7 @@ import { detectInterruptCapability, sendEscape } from "./claude/interrupt.js";
 import { focusPage } from "./host/browser-tabs.js";
 import { watchSessionPresence, type WatchPresenceOptions } from "./claude/session-presence.js";
 import { SessionResolutionError } from "./claude/sessions.js";
-import { startFailureDetail, startFailureReason, startFailureStatus } from "./openai/start-failure.js";
+import { OpenAiCreateError, startFailureHint } from "./openai/start-failure.js";
 import { redact } from "./observability/redact.js";
 import type { ServerConfig, VoiceSettings } from "./config.js";
 import { DelegationRouter } from "./core/delegation-router.js";
@@ -497,7 +497,7 @@ export class AgentVoxServer {
             // Read at mint time, so a page rebuilt while the bridge runs is picked up.
             pageHtml: () => readFile(join(opts.publicDir, "remote.html")),
             reserveCall: (call) => {
-              const reserved = this.#reserveVoiceSession({ ...call, clientId: `${MAILBOX_OWNER_PREFIX}${call.clientId}` });
+              const reserved = this.#reserveVoiceSession({ ...call, clientId: `${MAILBOX_OWNER_PREFIX}${call.clientId}` }, call.mailboxId);
               return {
                 answerOffer: async () => (await reserved.start()).sdpAnswer,
                 isCancelled: reserved.isCancelled,
@@ -970,7 +970,7 @@ export class AgentVoxServer {
    * Releasing only this setup lets failed or expired storage work finish harmlessly later.
    * A successful start transfers ownership to the live call; later release is a no-op.
    */
-  #reserveVoiceSession(call: VoiceCallRequest): {
+  #reserveVoiceSession(call: VoiceCallRequest, mailboxId?: string): {
     readonly start: () => Promise<{ sdpAnswer: string; sessionId: string }>;
     readonly isCancelled: () => boolean;
     readonly release: () => void;
@@ -985,7 +985,7 @@ export class AgentVoxServer {
     let opened = false;
     const started = this.#callSetups.then(async () => {
       await prepared;
-      const result = await this.#startVoiceSession(call, setup);
+      const result = await this.#startVoiceSession(call, setup, mailboxId);
       opened = true;
       return result;
     });
@@ -1021,9 +1021,32 @@ export class AgentVoxServer {
   }
 
   /** One call set-up; never runs concurrently with another (see {@link createVoiceSession}). */
-  async #startVoiceSession(call: VoiceCallRequest, setup: CallSetup): Promise<{ sdpAnswer: string; sessionId: string }> {
+  async #startVoiceSession(call: VoiceCallRequest, setup: CallSetup, mailboxId: string | undefined): Promise<{ sdpAnswer: string; sessionId: string }> {
     try {
       return await this.#openVoiceSession(call, setup);
+    } catch (err) {
+      const provider = err instanceof OpenAiCreateError ? err : undefined;
+      const status = provider?.status ?? null;
+      // Read .env again on the next call after OpenAI refuses the key or project.
+      if (status === 401 || status === 403) this.#voiceSettingsRefused = true;
+      if (wasCancelled(setup)) throw new CallSetupCancelledError();
+      if (this.#stopping) throw new BridgeStoppingError();
+      const detail = provider?.detail;
+      const hint = startFailureHint(detail?.code);
+      const failure = provider === undefined ? "the bridge could not start the call" : "the call could not start at OpenAI";
+      const http = status === null ? "" : " (HTTP " + String(status) + ")";
+      this.#emit({
+        level: "error",
+        src: "voice",
+        kind: "voice.start-failed",
+        msg: failure + http + (hint === undefined ? "" : ". " + hint),
+        ids: {
+          ...(call.clientId === null ? {} : { surface: call.clientId }),
+          ...(mailboxId === undefined ? {} : { mailbox: mailboxId }),
+        },
+        data: { status, ...(detail === undefined ? {} : { detail }) },
+      });
+      throw err;
     } finally {
       this.#forgetSetup(setup);
       this.#publishState();
@@ -1056,6 +1079,7 @@ export class AgentVoxServer {
       await this.#closeLive(this.#live, "replaced");
       this.#live = null;
     }
+    if (wasCancelled(setup)) throw new CallSetupCancelledError();
     const bound = this.boundSession;
     const createStartedAt = Date.now();
     const instructions = buildInstructions({
@@ -1063,30 +1087,14 @@ export class AgentVoxServer {
       sessionLabel: bound?.label ?? "Claude Code",
       cwd: bound?.cwd ?? null,
     });
-    const projectId = this.#voiceSettings.openaiProjectId;
     const live = await LiveVoiceSession.create({
       apiKey,
-      projectId,
+      projectId: this.#voiceSettings.openaiProjectId,
       model: this.#opts.config.liveModel,
       voice: this.#opts.config.voice,
       instructions,
       sdpOffer,
-    }, this.#opts.liveSessionDeps).catch((err: unknown) => {
-      // 401 is the key and 403 the project's voice access, both fixed in .env: the next Call reads
-      // it again, so a corrected setting works without a restart.
-      const status = startFailureStatus(err);
-      if (status === 401 || status === 403) this.#voiceSettingsRefused = true;
-      const detail = startFailureDetail(err, { apiKey, projectId, sdpOffer });
-      this.#emit({
-        level: "error",
-        src: "voice",
-        kind: "voice.start-failed",
-        msg: `the call could not start at OpenAI${status === null ? "" : ` (HTTP ${String(status)})`}`,
-        ids: clientId === null ? {} : { surface: clientId },
-        data: { status, ...(detail === undefined ? {} : { detail }) },
-      });
-      throw err;
-    });
+    }, this.#opts.liveSessionDeps);
     if (wasCancelled(setup)) {
       this.#emit({
         level: "info",
@@ -1783,7 +1791,7 @@ export class AgentVoxServer {
           if (err instanceof CallSetupCancelledError || err instanceof BridgeStoppingError) {
             throw new CommandRefusal("not-allowed-now", err.message);
           }
-          throw new CommandRefusal("failed", startFailureReason(err));
+          throw new CommandRefusal("failed", err instanceof OpenAiCreateError ? err.message : "The call couldn't start. Try again.");
         }
       },
       // The device holding the mic has already acted on its own mute, so while a call is up the
