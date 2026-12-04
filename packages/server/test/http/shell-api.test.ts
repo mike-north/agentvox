@@ -39,6 +39,8 @@ describe("shell routes", () => {
         return result;
       },
       validateDelivery: (session, deliveryId) => adapter?.matches(session) !== true ? "wrong-session" : adapter.validateDelivery(deliveryId) ? "current" : "delivery-expired",
+      beginOutput: (session, deliveryId) => adapter?.matches(session) !== true ? "wrong-session" : adapter.beginOutput(deliveryId) ? "current" : "delivery-expired",
+      confirmOutput: (deliveryId) => { adapter?.confirmOutput(deliveryId); },
       mint: () => Promise.resolve("unconfigured"),
       status: () => adapter === null ? null : { id: adapter.id, waiting: adapter.waiting, queued: adapter.queuedCount },
     });

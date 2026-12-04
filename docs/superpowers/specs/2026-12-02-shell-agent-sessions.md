@@ -15,6 +15,9 @@ local companion page. `vox session end --session <id>` requires the current shel
 Ending a shell session settles its queue and refuses new listens. If its call is connecting or
 live, the binding stays reserved for that call and any committed handover until the call ends.
 An unrelated call start is refused while that binding is reserved. Ending the session never hangs up a call.
+Invitation preparation runs outside the session-choice queue and has a fifteen-second deadline.
+Only the commit holds the queue, and it checks that the binding generation and idle call phase
+still permit the change. Retiring an uncommitted offer clears its reservation timer.
 Lifecycle requests that disconnect while waiting to commit leave the binding alone. Repeating a
 committed start or end for the same ID safely recovers its result without rebinding.
 
@@ -39,12 +42,27 @@ work for request IDs they already handled. If the reply status was lost, retry t
 `say` using that ID.
 
 One delivery attempt owns the request at a time. The lease expires after ten seconds. A one-shot
-retry can recover it sooner with the same `--claim` UUID or MCP `claimId`. Each attempt gets a new
-delivery ID, immediately fencing the previous attempt. CLI and MCP check that ID before exposing
-the request. Output may already have reached an agent before a retry takes ownership, so use the
-request ID to deduplicate work. The lease controls delivery, and agents can finish work and reply
-after it expires. Ending or replacing the shell session closes its pending listener and retires
-the session's queue.
+retry with the same `--claim` UUID or MCP `claimId` can recover it sooner until the final output
+check grants permission to publish. Each retry rotates the delivery ID. CLI and MCP recheck
+ownership after formatting the result and just before handing it to the stdout pipe, including
+the MCP SDK’s stdio send boundary. Once
+the check grants permission, the attempt keeps that lease until it expires or the request
+completes. A stalled or cancelled publisher at that point can be retried after lease expiry.
+
+There is a residual window between the final bridge check and the consumer reading the output.
+A suspended process or a backpressured pipe can delay delivery. Neither transport can revoke
+bytes already written or jointly commit with the host starting an agent turn. Hosts must
+deduplicate by request ID, including across expiry and retries. A lease covers delivery, and
+agents can finish work and reply after expiry.
+
+Validation records an offer with uncertain receipt. A flushed CLI record or MCP response
+confirms handoff to its transport. A matching reply also confirms receipt. A flush does not
+prove the host started an agent turn. Ending or gracefully stopping the session settles all
+outstanding work. On a live call the issuing caller is told which requests were dropped, which
+had unconfirmed receipt, and which reached the agent but can no longer get a spoken reply.
+Graceful bridge stop waits a bounded time for the voice model to produce that notice before
+closing. A disconnected caller cannot receive speech, and the bridge has no playback receipt.
+A bridge crash loses its in-memory queue. Neither the queue nor these notices survive restart.
 
 The agent replies with `vox say --session <id> --request <request-id>` and then arms another
 `vox listen`. MCP say takes the same request ID as `requestId`. A sent reply or a reply that could
@@ -66,12 +84,13 @@ text folds embedded line breaks into spaces. With `--json`, each line is the sam
 the one-shot listen. Follow mode retries timeout and busy outcomes, caps the server wait at one
 second per poll, and leaves a zero-second poll non-blocking.
 
-The CLI checks the delivery before writing the request and allows up to two seconds to flush
-output, within the delivery lease. Consumers of follow output should act only on complete lines.
+CLI and MCP use the requested wait plus five seconds for the socket exchange. Both allow
+up to two seconds to flush a request, within the delivery lease. Consumers of follow output should act only on complete lines.
 Ctrl-C or SIGTERM lets the current bounded poll and output finish before exiting with code 6.
 One-shot listen exits with 0 for a request, 3 for timeout, 4 for transport loss, 5 for the wrong
 or ended session, 6 for busy or cancelled, and 7 for an expired or superseded delivery.
-Code 8 means the CLI could not flush its output in time.
+Code 8 means the CLI could not flush its output in time. Session startup also bounds output and
+abandons its provisional child on timeout or interruption before committing.
 
 ## Secrets
 

@@ -142,7 +142,7 @@ function harness(overrides: { fake?: FakeStore; store?: MailboxStore } = {}): Ha
     return Promise.resolve({ type: "ack", commandId: command.id, rev: bridge.change.rev });
   });
   const reserveCall = vi.fn<MailboxServiceOptions["reserveCall"]>((request) => {
-    let cancelled = false;
+    const cancellation = new AbortController();
     let opened = false;
     return {
       handOver,
@@ -151,8 +151,8 @@ function harness(overrides: { fake?: FakeStore; store?: MailboxStore } = {}): Ha
         opened = true;
         return result;
       },
-      isCancelled: () => cancelled,
-      release: () => { if (!opened) cancelled = true; },
+      cancellation: cancellation.signal,
+      release: () => { if (!opened) cancellation.abort(); },
     };
   });
   const opts: MailboxServiceOptions = {
@@ -1758,9 +1758,9 @@ describe("accepted offer preparation lifetime", () => {
     const result = h.reserveCall.mock.results[0];
     if (result?.type !== "return") throw new Error("no accepted offer reservation");
     const reserved = result.value;
-    expect(reserved.isCancelled()).toBe(false);
+    expect(reserved.cancellation.aborted).toBe(false);
     await vi.advanceTimersByTimeAsync(MAILBOX_URL_TTL_MS + OFFER_POLL_MS);
-    expect(reserved.isCancelled()).toBe(true);
+    expect(reserved.cancellation.aborted).toBe(true);
     signing.resolve("https://fake.s3/status");
     await vi.waitFor(() => { expect(h.events.some(e => e.kind === "mailbox.answer-failed")).toBe(true); });
     expect(h.answerOffer).not.toHaveBeenCalled();

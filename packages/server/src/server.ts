@@ -74,7 +74,7 @@ import { Router } from "./http/router.js";
 import { listenPrivately, preparePrivateSocket, privateSocketSupported, PrivateSocketRefusal, refuseIfBridgeAnswers, socketPathFits } from "./private-socket.js";
 import { PEER_REPORTS_LOGGED_PER_CALL, PeerReportLimiter } from "./bridge/peer-report-limiter.js";
 import { LiveVoiceSession, boundCloseReason, type LiveSessionDeps, type SidebandClose } from "./openai/live-session.js";
-import { MailboxBusyError, MailboxNotPendingError, MailboxService, type LiveCall, type MailboxTimings } from "./mailbox/mailbox.js";
+import { MailboxBusyError, MailboxNotPendingError, MailboxService, type InvitationCommit, type LiveCall, type MailboxTimings } from "./mailbox/mailbox.js";
 import { newRunId } from "./observability/event-log.js";
 import type { EmitInput, EventKind, EventSink } from "./observability/events.js";
 import { createS3Store, type MailboxStore } from "./mailbox/s3-store.js";
@@ -390,6 +390,7 @@ export class AgentVoxServer {
   readonly #endedShellSessions = new Set<string>();
   #shellStartLink: { link: string | null; mailboxId: string | null } | null = null;
   #shellCall: symbol | undefined;
+  #shellEndNotice: { call: symbol; notices: readonly string[] } | undefined;
   #shellDrop: { call: symbol; owner: string } | null = null;
   #startupUsed = false;
   #startupAbandoned: string | null = null;
@@ -432,6 +433,7 @@ export class AgentVoxServer {
    * about to exit, so no new call may start or be placed, since the exit would cut it.
    */
   #stopping = false;
+  #shellShutdown: Promise<void> | undefined;
   /** Last unexpected end; person-driven call actions clear it alongside placements. */
   #dropped: CallDropReason | null = null;
   /** Marks a waiting placement lapsed once it has waited too long. */
@@ -514,7 +516,7 @@ export class AgentVoxServer {
               return {
                 handOver: () => reserved.handOver(laptop),
                 answerOffer: async () => (await reserved.start()).sdpAnswer,
-                isCancelled: reserved.isCancelled,
+                cancellation: reserved.cancellation,
                 release: reserved.release,
               };
             },
@@ -635,8 +637,11 @@ export class AgentVoxServer {
       start: (id, user, signal) => this.startShellWithInvitation(id, user, signal),
       end: (id, signal) => this.endShellSession(id, signal),
       listen: (id, timeoutMs, signal, claimId) => this.listenShell(id, timeoutMs, signal, claimId),
-      validateDelivery: (id, deliveryId) => this.#shell?.matches(id) !== true ? "wrong-session"
+      validateDelivery: (id, deliveryId) => this.#stopping || this.#shell?.matches(id) !== true ? "wrong-session"
         : this.#shell.validateDelivery(deliveryId) ? "current" : "delivery-expired",
+      beginOutput: (id, deliveryId) => this.#stopping || this.#shell?.matches(id) !== true ? "wrong-session"
+        : this.#shell.beginOutput(deliveryId) ? "current" : "delivery-expired",
+      confirmOutput: (deliveryId) => { if (!this.#stopping) this.#shell?.confirmOutput(deliveryId); },
       mint: (id, user, signal) => this.#mintShellInvitation(id, user, signal),
       status: () => this.shellStatus(),
     });
@@ -671,6 +676,7 @@ export class AgentVoxServer {
     const phase = blocking();
     if (phase === null) {
       this.#stopping = true;
+      await this.#settleShellForShutdown();
       return { ok: true, outcome: "stopping" };
     }
     if (!options.hangUp) {
@@ -679,9 +685,11 @@ export class AgentVoxServer {
     // Refuse new calls from here on, so none comes up between the hang-up and the exit.
     this.#stopping = true;
     try {
+      await this.#settleShellForShutdown();
       await this.#hangUp({ host: "cli", role: "launcher", id: "stop" });
     } catch (err) {
       this.#stopping = false;
+      this.#shellShutdown = undefined;
       throw err;
     }
     return { ok: true, outcome: "stopping" };
@@ -691,6 +699,52 @@ export class AgentVoxServer {
   #socketValidationSupported(): Promise<boolean> {
     return this.#opts.socketValidationSupported?.() ?? (this.#opts.validateSessionSocket !== undefined
       ? Promise.resolve(true) : socketValidationSupported({ platform: this.#opts.platform ?? process.platform }));
+  }
+
+  #settleShellForShutdown(): Promise<void> {
+    return this.#shellShutdown ??= this.#reportShellShutdown();
+  }
+
+  async #reportShellShutdown(): Promise<void> {
+    const shell = this.#shell;
+    if (shell === null || shell.closed) return;
+    // A setup queued before stop cannot replace the call while its notice is playing.
+    this.#cancelSetups();
+    const live = this.#live;
+    const notices = this.#delegation.settleShellSession(shell, this.#shellCall, "bridge-stopping");
+    // Keep a long poll open until the listener itself shuts down, so it sees bridge loss.
+    if (!shell.waiting) shell.close();
+    if (live === null || notices.length === 0 || this.#closeRequests.has(live)) return;
+
+    const session = live;
+    const finalSentence = BRIDGE_STOPPING_REASON;
+    const ending = finalSentence.toLowerCase();
+    // The transcript can confirm that the model produced the final sentence, but the media
+    // transport does not report playback. Give the last audio a short playout tail.
+    await new Promise<void>((resolve) => {
+      let tail: ReturnType<typeof setTimeout> | undefined;
+      let transcript = "";
+      const deadline = setTimeout(finish, 12_000);
+      function finish(): void {
+        clearTimeout(deadline);
+        clearTimeout(tail);
+        session.off("outputTranscript", output);
+        session.off("closed", finish);
+        session.off("disconnected", finish);
+        resolve();
+      }
+      function output(event: { readonly delta: string; readonly start_ms: number; readonly end_ms: number }): void {
+        if (tail !== undefined) return;
+        transcript = (transcript + event.delta).toLowerCase().slice(-256);
+        if (transcript.includes(ending)) {
+          tail = setTimeout(finish, Math.max(0, event.end_ms - event.start_ms) + 300);
+        }
+      }
+      live.on("outputTranscript", output);
+      live.on("closed", finish);
+      live.on("disconnected", finish);
+      if (!this.#delegation.tellShellBridgeStopping(notices, finalSentence)) finish();
+    });
   }
 
   /** Verify with the runner this bridge owns, so shutdown also stops the ownership probe. */
@@ -730,6 +784,7 @@ export class AgentVoxServer {
     const previous = this.#shell ?? this.#adapter;
     this.#shell = null;
     this.#shellStartLink = null;
+    this.#shellEndNotice = undefined;
     this.#shellDrop = null;
     this.#unsubscribeAdapter?.();
     this.#unsubscribeAdapter = null;
@@ -810,38 +865,62 @@ export class AgentVoxServer {
   }
 
   /** On a reused bridge, publish the new binding only when its join link is ready. */
-  startShellWithInvitation(id: string, user: string | null, signal: AbortSignal): Promise<{ link: string | null } | null> {
-    return this.#choosingSession(async () => {
-      if (signal.aborted || this.#stopping) return null;
-      const cached = this.#shellStartLink;
-      if (this.#shell?.matches(id) === true && cached !== null &&
-          (cached.mailboxId === null || this.#mailbox?.status().pending?.id === cached.mailboxId)) {
-        return { link: cached.link };
+  async startShellWithInvitation(id: string, user: string | null, disconnected: AbortSignal): Promise<{ link: string | null } | null> {
+    const isDisconnected = (): boolean => disconnected.aborted;
+    if (isDisconnected() || this.#stopping) return null;
+    const cached = this.#shellStartResult(id);
+    if (cached !== null) return cached;
+    if (this.#startedShellSessions.has(id) || this.#shellBindingReserved()) return null;
+    const generation = this.#bindingGeneration;
+    const signal = AbortSignal.any([disconnected, AbortSignal.timeout(15_000)]);
+    const checkBinding = (): void => {
+      signal.throwIfAborted();
+      if (this.#stopping || generation !== this.#bindingGeneration || this.#shellBindingReserved()) {
+        throw new CommandRefusal("not-allowed-now", "The call or binding changed while preparing the shell invitation.");
       }
-      if (this.#startedShellSessions.has(id) || this.#shellBindingReserved()) return null;
-      const generation = this.#bindingGeneration;
-      const canBind = (): boolean => !signal.aborted && !this.#stopping && generation === this.#bindingGeneration && !this.#shellBindingReserved();
-      let invitation: { link: string; id: string } | null = null;
-      if (this.#mailbox === null) {
+    };
+
+    if (this.#mailbox === null) {
+      return this.#choosingSession(() => {
+        if (isDisconnected()) return null;
+        const committed = this.#shellStartResult(id);
+        if (committed !== null) return committed;
+        checkBinding();
         this.#bindShell(id);
-      } else {
-        invitation = await this.#mintRemoteLink(user,
-          () => this.#bindingGeneration === generation + 1 && this.#shell?.matches(id) === true,
-          signal,
-          () => {
-            if (!canBind()) throw new CommandRefusal("not-allowed-now", "The call or binding changed while preparing the shell invitation.");
-            this.#bindShell(id, false);
-          },
-        );
-      }
-      const link = invitation?.link ?? null;
-      this.#shellStartLink = { link, mailboxId: invitation?.id ?? null };
-      return { link };
-    });
+        this.#shellStartLink = { link: null, mailboxId: null };
+        return { link: null };
+      });
+    }
+    try {
+      const invitation = await this.#mintRemoteLink(user,
+        () => this.#bindingGeneration === generation + 1 && this.#shell?.matches(id) === true,
+        signal,
+        (install) => this.#choosingSession(() => {
+          checkBinding();
+          const minted = install(() => { this.#bindShell(id, false); });
+          this.#shellStartLink = { link: minted.link, mailboxId: minted.id };
+          return minted;
+        }),
+      );
+      return { link: invitation.link };
+    } catch (err) {
+      if (isDisconnected()) return null;
+      const committed = this.#shellStartResult(id);
+      if (committed !== null) return committed;
+      throw err;
+    }
+  }
+
+  #shellStartResult(id: string): { link: string | null } | null {
+    const cached = this.#shellStartLink;
+    if (this.#shell?.matches(id) !== true || cached === null) return null;
+    if (cached.mailboxId !== null && this.#mailbox?.status().pending?.id !== cached.mailboxId) return null;
+    return { link: cached.link };
   }
 
   #bindShell(id: string, publish = true): void {
     this.#shellDrop = null;
+    this.#shellEndNotice = undefined;
     this.#shellStartLink = null;
     const previous = this.#shell ?? this.#adapter;
     const label = previous?.describe().session.label ?? "";
@@ -870,11 +949,13 @@ export class AgentVoxServer {
       this.#unsubscribeAdapter?.();
       this.#unsubscribeAdapter = null;
       const previous = this.#shell;
-      this.#delegation.onShellSessionEnded(previous);
       // A binding that ended can finish opening its own call or a committed handover.
       // Other starts cannot replace the call that held it.
       const setups = this.#setups.filter((setup) => !setup.cancelled);
       const pinned = setups.find((setup) => setup.handover !== undefined) ?? (this.#live === null ? setups[0] : undefined);
+      const call = this.#shellCall ?? pinned?.handover;
+      const notices = this.#delegation.settleShellSession(previous, call, "shell-session-ended");
+      if (call !== undefined && notices.length > 0) this.#shellEndNotice = { call, notices };
       for (const setup of setups) {
         if (setup === pinned) continue;
         setup.cancelled = true;
@@ -884,11 +965,21 @@ export class AgentVoxServer {
       this.#endedShellSessions.add(id);
       this.#bindingGeneration += 1;
       previous.close();
+      if (this.#live !== null && !this.#closeRequests.has(this.#live)) this.#tellShellSessionEnded(this.#shellCall);
       this.#mailbox?.retireInvalidInvitation();
       this.#replyTokens.retire();
       this.#publishStatus();
       return true;
     });
+  }
+
+  #tellShellSessionEnded(call: symbol | undefined): void {
+    const pending = this.#shellEndNotice;
+    if (pending !== undefined && pending.call === call) {
+      if (this.#delegation.tellShellSessionEnded(pending.notices)) this.#shellEndNotice = undefined;
+      return;
+    }
+    this.#delegation.tellShellSessionEnded();
   }
 
   #shellBindingReserved(): boolean {
@@ -900,7 +991,7 @@ export class AgentVoxServer {
     const current = (): boolean => this.#bindingGeneration === generation && this.#shell?.matches(id) === true;
     if (!current() || signal.aborted || this.#stopping) return null;
     if (this.#mailbox === null) return "unconfigured";
-    return this.#mintRemoteLink(user, current, signal);
+    return this.#mintRemoteLink(user, current, AbortSignal.any([signal, AbortSignal.timeout(15_000)]));
   }
 
   /** Releases an owned startup only if no call has acquired the bridge. */
@@ -917,7 +1008,7 @@ export class AgentVoxServer {
   }
 
   listenShell(id: string, timeoutMs: number, signal: AbortSignal, claimId?: string): Promise<ListenResult> {
-    return this.#shell?.listen(id, timeoutMs, signal, claimId) ?? Promise.resolve({ outcome: "wrong-session" });
+    return (!this.#stopping ? this.#shell?.listen(id, timeoutMs, signal, claimId) : undefined) ?? Promise.resolve({ outcome: "wrong-session" });
   }
 
   shellStatus(): { id: string; waiting: boolean; queued: number } | null {
@@ -1131,7 +1222,7 @@ export class AgentVoxServer {
    */
   #reserveVoiceSession(call: VoiceCallRequest): {
     readonly start: () => Promise<{ sdpAnswer: string; sessionId: string }>;
-    readonly isCancelled: () => boolean;
+    readonly cancellation: AbortSignal;
     readonly release: () => void;
     readonly handOver: (laptop: LiveVoiceSession | null) => Promise<void>;
   } {
@@ -1139,7 +1230,10 @@ export class AgentVoxServer {
     if (this.#shell?.closed === true) throw new CallSetupCancelledError();
     let ready: () => void = () => undefined;
     const prepared = new Promise<void>((resolve) => { ready = resolve; });
-    const setup: CallSetup = { clientId: call.clientId, handover: undefined, cancelled: false, releasePreparation: ready };
+    const cancellation = new AbortController();
+    const setup: CallSetup = { clientId: call.clientId, handover: undefined, cancelled: false,
+      releasePreparation: () => { cancellation.abort(); ready(); },
+    };
     this.#setups.push(setup);
     // Queue at acceptance, not after storage: later starts keep their existing request order.
     // Release wakes a cancelled setup so failed preparation cannot hold every later call.
@@ -1176,13 +1270,13 @@ export class AgentVoxServer {
         setup.handover = this.#shellCall;
         await this.#moveCallToPhone();
       },
-      isCancelled: () => wasCancelled(setup),
+      cancellation: cancellation.signal,
       release: () => {
         // Preparation no longer owns cancellation once its voice start succeeded.
         if (opened) return;
         setup.cancelled = true;
         this.#forgetSetup(setup);
-        ready();
+        setup.releasePreparation();
         this.#publishState();
       },
     };
@@ -1284,10 +1378,10 @@ export class AgentVoxServer {
         data: { sinceCreateMs },
       });
       this.#delegation.onVoiceReady();
-      if (this.#shell?.closed === true) this.#delegation.tellShellSessionEnded();
+      if (this.#live === live && this.#shell?.closed === true) this.#tellShellSessionEnded(shellCall);
     });
     live.on("delegation", (event) => {
-      if (this.#live === live && this.#shell?.closed !== true && !this.#closeRequests.has(live)) {
+      if (this.#live === live && !this.#stopping && this.#shell?.closed !== true && !this.#closeRequests.has(live)) {
         void this.#delegation.onDelegation(event, shellCall);
       }
     });
@@ -1489,6 +1583,8 @@ export class AgentVoxServer {
    * process right after leaves no phone call's state in the bucket and no child running.
    */
   async close(): Promise<void> {
+    this.#stopping = true;
+    await this.#settleShellForShutdown();
     clearInterval(this.#reportSweep);
     this.#cancelSetups();
     this.#sayNotices.close();
@@ -1550,7 +1646,7 @@ export class AgentVoxServer {
   #say(call: SayCall, listener: "socket" | "tcp", signal: AbortSignal): SayOutcome | Promise<SayOutcome> {
     if (this.#shell !== null) {
       const shell = this.#shell;
-      if (listener !== "socket" || !shell.matches(call.shellSessionId ?? null)) return "not-bound-session";
+      if (this.#stopping || listener !== "socket" || !shell.matches(call.shellSessionId ?? null)) return "not-bound-session";
       return shell.reply(call.requestId, (origin) => this.#live === null || origin === undefined || origin !== this.#shellCall || this.#closeRequests.has(this.#live)
         ? "no-live-call"
         : this.#delegation.acceptSay(call.text, () => undefined), signal);
@@ -1618,7 +1714,10 @@ export class AgentVoxServer {
 
   /** Publishes the surface contract's state, when it changed. */
   #publishState(): void {
-    if (this.#shell?.closed === true && !this.#shellBindingReserved()) this.#shell = null;
+    if (this.#shell?.closed === true && !this.#shellBindingReserved()) {
+      this.#shell = null;
+      this.#shellEndNotice = undefined;
+    }
     this.#stateStore.set(this.#deriveState());
     if (this.#startupAbandoned !== null && this.abandonStartup(this.#startupAbandoned)) this.#opts.exit?.();
   }
@@ -1942,13 +2041,13 @@ export class AgentVoxServer {
    * capabilities share configuration, busy-call refusal and the mailbox's lifetime rules.
    * The link returns only to the capability's connection, never through bridge state or events.
    */
-  async #mintRemoteLink(user: string | null, current?: () => boolean, signal?: AbortSignal, commitBinding?: () => void): Promise<{ id: string; link: string; expiresAt: string }> {
+  async #mintRemoteLink(user: string | null, current?: () => boolean, signal?: AbortSignal, commit?: InvitationCommit): Promise<{ id: string; link: string; expiresAt: string }> {
     const mailbox = this.#mailbox;
     if (mailbox === null) throw new CommandRefusal("unavailable", "Remote links are not configured.");
     try {
       const generation = this.#bindingGeneration;
       const stillBound = current ?? (() => this.#bindingGeneration === generation && this.#shell?.closed !== true);
-      const { id, link, expiresAt } = await mailbox.mint(user, stillBound, signal, commitBinding);
+      const { id, link, expiresAt } = await mailbox.mint(user, stillBound, signal, commit);
       return { id, link, expiresAt };
     } catch (err) {
       if (err instanceof CommandRefusal) throw err;

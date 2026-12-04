@@ -12,14 +12,15 @@ export type ListenResult =
   | { readonly outcome: "request"; readonly deliveryId: string; readonly expiresAt: number; readonly request: DelegatedRequest }
   | { readonly outcome: "timeout" | "wrong-session" | "already-listening" | "cancelled" };
 
+export type ShellDelivery = "queued" | "uncertain" | "received";
+
 export class ShellAgentAdapter implements AgentAdapter {
   readonly deliveryWaitsForListener = true;
-  readonly #queue = new Map<string, { request: DelegatedRequest; call: symbol | undefined }>();
+  readonly #queue = new Map<string, { request: DelegatedRequest; call: symbol | undefined; delivery: ShellDelivery }>();
   readonly #seenRequests = new Set<string>();
   readonly #listeners = new Set<(event: AgentEvent) => void>();
   #waiting: ((outcome: "timeout" | "cancelled" | "wrong-session" | "available") => void) | null = null;
-  #lease: { deliveryId: string; claimId: string; expiresAt: number; release: () => void } | null = null;
-  #working: string | null = null;
+  #lease: { deliveryId: string; claimId: string; expiresAt: number; publishing: boolean; release: () => void } | null = null;
   readonly #completed = new Map<string, SayOutcome>();
   #seen = false;
   #closed = false;
@@ -36,14 +37,17 @@ export class ShellAgentAdapter implements AgentAdapter {
   get closed(): boolean { return this.#closed; }
   get waiting(): boolean { return this.#waiting !== null; }
   get readyForRequest(): boolean { return this.waiting; }
-  get queuedCount(): number { return this.#queue.size - Number(this.#working !== null); }
+  get queuedCount(): number {
+    const first = this.#queue.values().next().value;
+    return this.#queue.size - Number(first !== undefined && first.delivery !== "queued");
+  }
   matches(id: string | null): boolean { return !this.#closed && id === this.id; }
 
   post(request: DelegatedRequest, call?: symbol): Promise<void> {
     if (this.#closed) return Promise.reject(new Error("Shell session ended"));
     if (this.#seenRequests.has(request.id)) return Promise.resolve();
     this.#seenRequests.add(request.id);
-    this.#queue.set(request.id, { request, call });
+    this.#queue.set(request.id, { request, call, delivery: "queued" });
     if (this.#waiting !== null) {
       this.#waiting("available");
     }
@@ -52,7 +56,7 @@ export class ShellAgentAdapter implements AgentAdapter {
 
   postMessage(_text: string): Promise<void> { return Promise.reject(new Error("Shell agents cannot receive an interrupt message")); }
   withdraw(id: string): boolean {
-    if (this.#working === id) return false;
+    if (this.deliveryStatus(id) !== "queued") return false;
     if (this.#queue.keys().next().value === id) this.#lease?.release();
     return this.#queue.delete(id);
   }
@@ -72,7 +76,7 @@ export class ShellAgentAdapter implements AgentAdapter {
     if (!this.matches(id)) return { outcome: "wrong-session" };
     if (cancelled()) return { outcome: "cancelled" };
     const lease = this.#activeLease();
-    if (this.#waiting !== null || (lease !== null && lease.claimId !== claimId)) {
+    if (this.#waiting !== null || (lease !== null && (lease.claimId !== claimId || lease.publishing))) {
       return { outcome: "already-listening" };
     }
     // A retry may reclaim this request, but never inherits the old attempt's ownership.
@@ -104,29 +108,60 @@ export class ShellAgentAdapter implements AgentAdapter {
     });
   }
 
-  /** Checks the attempt before output. The request remains recoverable even after this check. */
+  deliveryStatus(requestId: string): ShellDelivery {
+    return this.#queue.get(requestId)?.delivery ?? "queued";
+  }
+
+  ownsRequest(requestId: string, call: symbol | undefined): boolean {
+    return call !== undefined && this.#queue.get(requestId)?.call === call;
+  }
+
+  /** Validation is evidence of an offer. The receiving transport has yet to flush it. */
   validateDelivery(deliveryId: string): boolean {
     if (this.#activeLease()?.deliveryId !== deliveryId) return false;
-    const requestId = this.#queue.keys().next().value;
-    if (requestId === undefined) return false;
-    if (this.#working === null) {
-      this.#working = requestId;
-      this.#emit({ kind: "request.taken-up", requestId });
+    const first = this.#queue.values().next().value;
+    if (first === undefined) return false;
+    if (first.delivery === "queued") {
+      first.delivery = "uncertain";
+      this.#emit({ kind: "request.offered", requestId: first.request.id });
     }
     return this.#activeLease()?.deliveryId === deliveryId;
+  }
+
+  /** The last fence before output. Once granted, a retry must wait for lease expiry. */
+  beginOutput(deliveryId: string): boolean {
+    const lease = this.#activeLease();
+    const first = this.#queue.values().next().value;
+    if (lease?.deliveryId !== deliveryId || lease.publishing || first === undefined || first.delivery === "queued") return false;
+    lease.publishing = true;
+    return true;
+  }
+
+  confirmOutput(deliveryId: string): void {
+    if (this.#lease?.deliveryId !== deliveryId || !this.#lease.publishing) return;
+    this.#confirmReceipt();
+  }
+
+  #confirmReceipt(): void {
+    const first = this.#queue.values().next().value;
+    if (first?.delivery !== "uncertain") return;
+    first.delivery = "received";
+    this.#emit({ kind: "request.taken-up", requestId: first.request.id });
   }
 
   reply(requestId: string | undefined, deliver: (call: symbol | undefined) => SayOutcome, signal?: AbortSignal): SayOutcome {
     if (requestId === undefined || this.#closed || signal?.aborted === true) return "wrong-request";
     const completed = this.#completed.get(requestId);
     if (completed !== undefined) return completed;
-    if (this.#working !== requestId) return "wrong-request";
+    const first = this.#queue.values().next().value;
+    if (first?.request.id !== requestId || first.delivery === "queued") return "wrong-request";
+    // A matching reply also proves receipt if it raced the transport confirmation.
+    this.#confirmReceipt();
     const outcome = deliver(this.#queue.get(requestId)?.call);
     if (outcome === "sent" || outcome === "no-live-call") {
       this.#completed.set(requestId, outcome);
       this.#queue.delete(requestId);
       this.#lease?.release();
-      this.#working = null;
       this.#emit({ kind: "turn.finished", finalText: "" });
     }
     return outcome;
@@ -137,7 +172,6 @@ export class ShellAgentAdapter implements AgentAdapter {
     this.#lease?.release();
     this.#closed = true;
     this.#queue.clear();
-    this.#working = null;
     this.#seenRequests.clear();
     this.#completed.clear();
     this.#listeners.clear();
@@ -156,7 +190,7 @@ export class ShellAgentAdapter implements AgentAdapter {
       if (this.#lease?.deliveryId === deliveryId) this.#lease = null;
     };
     const expiresAt = Date.now() + 10_000;
-    this.#lease = { deliveryId, claimId, expiresAt, release };
+    this.#lease = { deliveryId, claimId, expiresAt, publishing: false, release };
     signal?.addEventListener("abort", release, { once: true });
     return { outcome: "request", request, deliveryId, expiresAt };
   }

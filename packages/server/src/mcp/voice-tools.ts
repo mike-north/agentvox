@@ -21,10 +21,10 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { bridgeNotRunningMessage, isConnectionFailure, parseBridgePort } from "../bridge-port.js";
 import { DEFAULT_PORT } from "../config.js";
 import { readPackageVersion } from "../package-version.js";
-import { doctorInputSchema, listenInputSchema, shellSessionIdSchema, SAY_RESULT_TEXT, sayInputSchema, sayResultSchema, sayTokenRefusalSchema } from "@agtvox/contracts";
+import { doctorInputSchema, listenInputSchema, listenResultSchema, shellSessionIdSchema, SAY_RESULT_TEXT, sayInputSchema, sayResultSchema, sayTokenRefusalSchema } from "@agtvox/contracts";
 import { inspectBridge } from "../doctor-command.js";
 import { socketFetch } from "../socket-http.js";
-import { listenRequest, type ListenResult } from "../shell/listen-client.js";
+import { checkDelivery, confirmOutput, listenDeadline, listenRequest, type ListenRequest, type ListenResult } from "../shell/listen-client.js";
 
 /** How long to wait for the local server before giving up on a tool call. */
 const REQUEST_TIMEOUT_MS = 5000;
@@ -123,8 +123,27 @@ function listenToolResult(result: ListenResult, text: string, isError = false): 
   return { ...textResult(text, isError), structuredContent: result };
 }
 
-/** Builds the MCP server with its tool registered against `target`. */
-export function createVoiceToolsServer(target: BridgeTarget, fetchImpl: typeof fetch = socketFetch(target.port)): McpServer {
+interface PendingListenOutput {
+  readonly sessionId: string;
+  readonly request: ListenRequest;
+  readonly deadline: AbortSignal;
+  readonly forget: () => void;
+}
+
+function failedListen(result: Exclude<ListenResult, ListenRequest>, port: number): CallToolResult {
+  switch (result.outcome) {
+    case "timeout": return listenToolResult(result, "Timed out waiting for a spoken request.");
+    case "wrong-session": return listenToolResult(result, "wrong or ended shell session", true);
+    case "bridge-unavailable": return listenToolResult(result, bridgeNotRunningMessage(port), true);
+    default: return listenToolResult(result, result.outcome, true);
+  }
+}
+
+/** Builds the MCP server with its tools registered against `target`. */
+export function createVoiceToolsServer(
+  target: BridgeTarget, fetchImpl: typeof fetch = socketFetch(target.port),
+  pendingOutput?: Map<string, PendingListenOutput>,
+): McpServer {
   const server = new McpServer({ name: "vox", version: readPackageVersion() });
 
   server.registerTool(
@@ -150,18 +169,32 @@ export function createVoiceToolsServer(target: BridgeTarget, fetchImpl: typeof f
       if (target.portRefusal !== undefined) return textResult(target.portRefusal, true);
       const parsedSession = shellSessionIdSchema.safeParse(session ?? target.shellSessionId);
       if (!parsedSession.success) return textResult("listen needs a shell session ID", true);
-      const deadline = AbortSignal.any([signal, AbortSignal.timeout((timeout + 5) * 1000)]);
+      const deadline = listenDeadline(timeout, signal);
       try {
-        const result = await listenRequest(target.port, parsedSession.data, timeout, claimId ?? randomUUID(), deadline, fetchImpl);
+        let result = await listenRequest(target.port, parsedSession.data, timeout, claimId ?? randomUUID(), deadline, fetchImpl);
         if (result.outcome === "request") {
-          signal.throwIfAborted();
           const lines = result.request.exchange.map((line) => `${line.speaker === "user" ? "User" : "Voice model"}: ${line.text}`);
-          return listenToolResult(result, `Request: ${result.request.id}\n${lines.join("\n")}`);
+          const text = `Request: ${result.request.id}\n${lines.join("\n")}`;
+          if (pendingOutput !== undefined) {
+            const response = listenToolResult(result, text);
+            const deliveryId = result.deliveryId;
+            const outputDeadline = AbortSignal.any([deadline, AbortSignal.timeout(Math.max(0, result.expiresAt - Date.now()))]);
+            const forget = (): void => {
+              pendingOutput.delete(deliveryId);
+              outputDeadline.removeEventListener("abort", forget);
+            };
+            pendingOutput.set(deliveryId, { sessionId: parsedSession.data, request: result, deadline: outputDeadline, forget });
+            outputDeadline.addEventListener("abort", forget, { once: true });
+            if (outputDeadline.aborted) forget();
+            return response;
+          }
+          result = await checkDelivery(target.port, parsedSession.data, result, deadline, "output", fetchImpl);
+          if (result.outcome === "request") {
+            signal.throwIfAborted();
+            return listenToolResult(result, text);
+          }
         }
-        if (result.outcome === "timeout") return listenToolResult(result, "Timed out waiting for a spoken request.");
-        if (result.outcome === "wrong-session") return listenToolResult(result, "wrong or ended shell session", true);
-        if (result.outcome === "bridge-unavailable") return listenToolResult(result, bridgeNotRunningMessage(target.port), true);
-        return listenToolResult(result, result.outcome, true);
+        return failedListen(result, target.port);
       } catch (err) {
         if (signal.aborted) return listenToolResult({ outcome: "cancelled" }, "cancelled", true);
         if (isConnectionFailure(err) || deadline.aborted) return listenToolResult({ outcome: "bridge-unavailable" }, bridgeNotRunningMessage(target.port), true);
@@ -190,8 +223,39 @@ export function createVoiceToolsServer(target: BridgeTarget, fetchImpl: typeof f
 
 /** Runs the server over stdio until the host closes the pipe. */
 export async function main(): Promise<void> {
-  const server = createVoiceToolsServer(bridgeTargetFromEnv(process.env));
+  const target = bridgeTargetFromEnv(process.env);
+  const pendingOutput = new Map<string, PendingListenOutput>();
+  const server = createVoiceToolsServer(target, socketFetch(target.port), pendingOutput);
   const transport = new StdioServerTransport();
+  const send = transport.send.bind(transport);
+  transport.send = async (message) => {
+    if (!("result" in message)) return send(message);
+    const content = listenResultSchema.safeParse(message.result["structuredContent"]);
+    if (!content.success || content.data.outcome !== "request") return send(message);
+    const { deliveryId, expiresAt } = content.data;
+    const pending = pendingOutput.get(deliveryId);
+    if (pending === undefined) {
+      return send({ ...message, result: failedListen({ outcome: "delivery-expired" }, target.port) });
+    }
+    pending.forget();
+    const encoded = `${JSON.stringify(message)}\n`;
+    const result = await checkDelivery(target.port, pending.sessionId, pending.request, pending.deadline, "output");
+    if (result.outcome !== "request") return send({ ...message, result: failedListen(result, target.port) });
+    const remaining = expiresAt - Date.now();
+    if (remaining <= 0) {
+      return send({ ...message, result: listenToolResult({ outcome: "delivery-expired" }, "delivery-expired", true) });
+    }
+    // Unlike write()'s return value, the callback waits for this specific response to flush.
+    const deadline = setTimeout(() => { process.exit(8); }, Math.min(2000, remaining));
+    try {
+      await new Promise<void>((resolve, reject) => {
+        process.stdout.write(encoded, (error) => { if (error) reject(error); else resolve(); });
+      });
+    } finally {
+      clearTimeout(deadline);
+    }
+    await confirmOutput(target.port, deliveryId);
+  };
   process.stdin.once("end", () => { void transport.close(); });
   await server.connect(transport);
 }

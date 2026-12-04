@@ -88,10 +88,10 @@ it("bug: release after a successful start is a no-op on the reservation and live
   if (options === undefined) throw new Error("mailbox collaborator unavailable");
   const reservation = options.reserveCall({ sdpOffer: "v=0 synthetic", clientId: "reservation-phone", userName: null });
   expect(await reservation.answerOffer()).toBe(FAKE_SDP_ANSWER);
-  expect(reservation.isCancelled()).toBe(false);
+  expect(reservation.cancellation.aborted).toBe(false);
   reservation.release();
   reservation.release();
-  expect(reservation.isCancelled()).toBe(false);
+  expect(reservation.cancellation.aborted).toBe(false);
   expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "phone" });
 });
 
@@ -101,7 +101,7 @@ it("bug: the mailbox finally path cannot cancel a successfully started phone", a
   expect(await phone.exchange("v=0 synthetic", "reservation-phone")).toBe(FAKE_SDP_ANSWER);
   const reservation = observed.reservations[0];
   if (reservation === undefined) throw new Error("phone never reserved its call");
-  expect(reservation.isCancelled()).toBe(false);
+  expect(reservation.cancellation.aborted).toBe(false);
   expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "phone" });
 });
 
@@ -119,6 +119,6 @@ it("bug: an old answer-upload failure cannot cancel a completed reservation or a
   await first.elapseAnswerWait();
   await oldExchange.catch(() => undefined);
   expect(observed.reservations).toHaveLength(2);
-  for (const reservation of observed.reservations) expect.soft(reservation.isCancelled()).toBe(false);
+  for (const reservation of observed.reservations) expect.soft(reservation.cancellation.aborted).toBe(false);
   expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "phone" });
 });

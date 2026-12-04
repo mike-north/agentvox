@@ -110,7 +110,7 @@ usage() {
   vox link [options]         mint a link for one phone call and print it
   vox doctor                 report what the running bridge is doing (read-only)
   vox stop [--hang-up]       stop the running bridge (refuses while a call is up)
-  vox mcp                    run the stdio MCP server that gives Claude the `say` tool
+  vox mcp                    run the stdio MCP server for `say`, `listen`, and `doctor`
   vox --version              print the version
 
 Run `vox say --help`, `vox start --help`, `vox probe --help`, `vox link --help`,
@@ -161,7 +161,7 @@ Environment: VOX_PORT (default 7331), CLAUDE_CODE_SESSION_ID (set by Claude Code
 # Registration help is available without starting Node or the stdio MCP server.
 mcp_usage() {
   printf '%s\n' 'Usage:
-  vox mcp                    run the stdio MCP server that gives Claude the `say` tool
+  vox mcp                    run the stdio MCP server for `say`, `listen`, and `doctor`
 
 Claude Code starts this server itself; you register it once:
   claude mcp add -s user vox -- vox mcp
@@ -223,6 +223,14 @@ check_say_text() {
     SAY_PROBLEM="say text is ${TEXT_POINTS} characters; the limit is ${SAY_MAX_CHARS}"
     return 1
   fi
+}
+
+# The shared field limit counts Unicode code points. Count UTF-8 lead bytes
+# independently of the caller's locale.
+check_reply_token_length() {
+  local LC_ALL=C
+  local leading=${1//[$'\x80'-$'\xbf']/}
+  [ "${#leading}" -le 64 ]
 }
 
 # Refuses text that holds a reply token, as the schema's refinement does; text already refused
@@ -351,6 +359,7 @@ cmd_say() {
     echo "vox: ${SAY_PROBLEM}" >&2
     exit 2
   fi
+  check_reply_token_length "${reply_token}" || say_usage_error "say: --reply-token exceeds 64 characters"
   local token_args=()
   [ -n "${reply_token}" ] && token_args=(--data-urlencode "replyToken=${reply_token}")
   [ -z "${request_id}" ] || token_args+=(--data-urlencode "requestId=${request_id}")

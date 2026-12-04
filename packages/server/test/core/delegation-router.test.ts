@@ -1508,6 +1508,9 @@ describe("DelegationRouter", () => {
       if (result.outcome !== "request") throw new Error("expected a reservation");
       expect(shell.validateDelivery(result.deliveryId)).toBe(true);
       expect(shell.queuedCount).toBe(0);
+      expect(h.events.filter((event) => event.kind === "request.entered")).toHaveLength(0);
+      expect(shell.beginOutput(result.deliveryId)).toBe(true);
+      shell.confirmOutput(result.deliveryId);
       expect(h.events.filter((event) => event.kind === "request.entered")).toHaveLength(1);
       shell.close();
     });
@@ -1520,7 +1523,7 @@ describe("DelegationRouter", () => {
       const pending = shell.listen("shell-session", 1000);
       h.router.onInputTranscript(inputDelta("run the checks", 100, 600));
       await h.router.onDelegation(delegation("d_1", 700));
-      expect(h.voice[0]?.content).toContain("reaching the waiting shell agent");
+      expect(h.voice[0]?.content).toContain("A shell listener was waiting. Receipt is unconfirmed.");
       expect(await pending).toMatchObject({ outcome: "request" });
       shell.close();
     });

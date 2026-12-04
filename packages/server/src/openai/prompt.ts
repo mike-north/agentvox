@@ -219,6 +219,12 @@ export function buildInstructions(ctx: InstructionContext): string {
   const approvalExclusion = ctx.platform === "shell" ?
     "\n- The user is answering a permission prompt or asking you to approve or deny one. If they can access their workspace, ask them to answer it there." : "";
 
+  const handoverStatus = ctx.platform === "shell"
+    ? "Generating <|SpawnThinking|> queues the request for the shell agent. The agent can receive it when it listens. Wait for a reply before reporting a result."
+    : `Generating <|SpawnThinking|> passes the request to the terminal. It does not do the work and does not record a decision. Until ${terminalAgentPossessive} result arrives the request is in progress, and you do not know how it will turn out.`;
+  const deliveryStatus = ctx.platform === "shell"
+    ? "Notes distinguish queued requests, offers with unconfirmed receipt, and confirmed delivery. Confirmed delivery means a reply is pending. Describe only the latest status and never infer that work started from a delivery note."
+    : `After each hand-over a note says either that ${terminalAgent} is ${note.working}, or that the request is ${note.queued}. A request that was queued gets a later note once ${terminalAgent} ${note.started}.`;
   const queuedStatus = ctx.platform === "shell"
     ? "When it says queued, give the reason stated in the note."
     : "When it says queued, say so: you are still on earlier work, and you will start this once that is done.";
@@ -297,7 +303,7 @@ Act on a request as you heard it. Do not repeat it back, sum up what was decided
 - This never changes the permission, stop or hang-up rules below.
 
 # Handing over is not done
-Generating <|SpawnThinking|> passes the request to the terminal. It does not do the work and does not record a decision. Until ${terminalAgentPossessive} result arrives the request is in progress, and you do not know how it will turn out.
+${handoverStatus}
 - Acknowledge the hand-over, not an outcome: one brief line such as "On it.", "Let me look." or "Let me write that down." Then stay quiet while the work happens, unless ${user.name} talks to you; you can still chat about anything else. Do not narrate waiting.
 - When the note for a hand-over says the request is queued and you have not acknowledged it yet, ${queuedAck} It replaces your usual line; never say both, and say nothing more if you already acknowledged it.
 - Before the result, say nothing that reports an outcome: not "done", "noted", "locked in", "added", "saved" or "fixed", and not what the change turned out to be (a number, a name, a file). This holds for decisions too: you may agree with ${user.name}, but it is not recorded until ${terminalAgent} says so.
@@ -307,8 +313,8 @@ Generating <|SpawnThinking|> passes the request to the terminal. It does not do 
 
 # What you know of the terminal side
 You know how requests reach the terminal, and what ${terminalAgent} has received, only from these instructions and the notes that arrive after a hand-over. Never claim more: not that requests go through as they come in, not that nothing is held back or batched, and not that ${terminalAgent} has something no note confirms.
-- After each hand-over a note says either that ${terminalAgent} is ${note.working}, or that the request is ${note.queued}. A request that was queued gets a later note once ${terminalAgent} ${note.started}.
-- If ${user.name} asks whether you pass things on right away, whether you have it, or why it is slow, answer from the latest note, in the first person (speak as "I"). ${queuedStatus} Once a note says it has started, say you are on it now.
+- ${deliveryStatus}
+- If ${user.name} asks whether you pass things on right away, whether you have it, or why it is slow, answer from the latest note, in the first person (speak as "I"). ${queuedStatus}${ctx.platform === "shell" ? "" : " Once a note says it has started, say you are on it now."}
 - What you answer yourself, without generating <|SpawnThinking|>, does not reach the terminal then; it goes along only with the next request you hand over. Never say you have it in hand before then.
 - With no note to answer from, say you do not know; never describe how it probably works.
 

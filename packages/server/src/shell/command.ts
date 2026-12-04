@@ -13,24 +13,30 @@ import { DEFAULT_LISTEN_TIMEOUT, listenInputSchema, shellSessionIdSchema, userNa
 import { isConnectionFailure, parseBridgePort } from "../bridge-port.js";
 import { companionPageUrl } from "../page-url.js";
 import { agentToolEnvironment, PHONE_LINK_REFUSAL } from "../link-command.js";
-import { bridgeReady, listenRequest, shellPost, type ListenRequest, type ListenResult } from "./listen-client.js";
+import { bridgeReady, checkDelivery, confirmOutput, listenDeadline, listenRequest, shellPost, type ListenRequest, type ListenResult } from "./listen-client.js";
 
 function problem(message: string, code = 2): number {
   process.stderr.write(`vox: ${message}\n`);
   return code;
 }
 
-function writeOutput(text: string, budget?: { ms: number; exit: () => number }): Promise<void> {
+function writeOutput(text: string, budget: { ms: number; onTimeout: () => never; signal?: AbortSignal }): Promise<void> {
   return new Promise((resolve, reject) => {
     // A blocked pipe can keep the process alive even after its stream is destroyed.
-    const deadline = budget === undefined ? undefined : setTimeout(() => { process.exit(budget.exit()); }, budget.ms);
-    function failed(error: Error): void {
+    if (budget.signal?.aborted === true || budget.ms <= 0) budget.onTimeout();
+    const deadline = setTimeout(budget.onTimeout, budget.ms);
+    function cleanup(): void {
       clearTimeout(deadline);
+      budget.signal?.removeEventListener("abort", budget.onTimeout);
+    }
+    function failed(error: Error): void {
+      cleanup();
       reject(error);
     }
+    budget.signal?.addEventListener("abort", budget.onTimeout, { once: true });
     process.stdout.once("error", failed);
     process.stdout.write(text, (error) => {
-      clearTimeout(deadline);
+      cleanup();
       if (error) reject(error);
       else {
         process.stdout.off("error", failed);
@@ -44,7 +50,8 @@ const LISTEN_HELP = `Usage: vox listen [--session id] [--timeout seconds] [--cla
 
 Wait for one spoken request (default wait: 45 seconds). VOX_SESSION supplies the session ID.
 Delivery is at least once. Skip a request ID you already handled.
-Reuse --claim with the same UUID to recover a request before its lease expires.
+Reuse --claim with the same UUID to recover an attempt that has yet to receive
+permission to publish. After permission is granted, retry after the lease expires.
 With --follow, print one flushed line per request until stopped. With --json, each line
 is a listen result JSON object.
 Follow mode is equivalent to calling the MCP listen tool repeatedly. Reply with vox say
@@ -88,19 +95,28 @@ async function runListen(port: number, sessionId: string, timeout: number, json:
   try {
     const pollTimeout = follow ? Math.min(timeout, 1) : timeout;
     while (!isStopping()) {
-      const result = await listenRequest(port, sessionId, pollTimeout, claimId ?? randomUUID(), AbortSignal.timeout((pollTimeout + 2) * 1000));
+      const deadline = listenDeadline(pollTimeout);
+      let result = await listenRequest(port, sessionId, pollTimeout, claimId ?? randomUUID(), deadline);
       if (result.outcome === "request") {
-        await writeOutput(`${formatRequest(result, json, follow)}\n`, {
-          ms: Math.min(2000, result.expiresAt - Date.now()),
-          exit: () => isStopping() ? 6 : Date.now() >= result.expiresAt ? 7 : 8,
-        });
-        if (!follow) return 0;
-      } else if (isStopping()) {
+        const output = `${formatRequest(result, json, follow)}\n`;
+        result = await checkDelivery(port, sessionId, result, deadline, "output");
+        if (result.outcome === "request") {
+          const { deliveryId, expiresAt } = result;
+          await writeOutput(output, {
+            ms: Math.min(2000, expiresAt - Date.now()),
+            onTimeout: () => process.exit(isStopping() ? 6 : Date.now() >= expiresAt ? 7 : 8),
+          });
+          await confirmOutput(port, deliveryId);
+          if (!follow) return 0;
+          continue;
+        }
+      }
+      if (isStopping()) {
         return 6;
       } else if (follow && (result.outcome === "timeout" || result.outcome === "already-listening")) {
         if (result.outcome === "already-listening" || pollTimeout === 0) await delay(250);
       } else {
-        if (json && !follow) await writeOutput(`${JSON.stringify(result)}\n`, { ms: 2000, exit: () => 8 });
+        if (json && !follow) await writeOutput(`${JSON.stringify(result)}\n`, { ms: 2000, onTimeout: () => process.exit(8) });
         return listenExit(result);
       }
     }
@@ -180,7 +196,15 @@ async function startShell(port: number, user: string | null, voice: string | und
     if (!response.ok) return problem(`cannot make shell join link: ${await response.text()}`, 1);
     const link = invitation.parse(await response.json()).link ?? companionPageUrl(port, user);
     if (isStopping()) return 6;
-    await writeOutput(json ? `${JSON.stringify({ sessionId: id, link })}\n` : `Session: ${id}\nOpen: ${link}\n`);
+    await writeOutput(json ? `${JSON.stringify({ sessionId: id, link })}\n` : `Session: ${id}\nOpen: ${link}\n`, {
+      ms: 2000,
+      signal: stopping.signal,
+      onTimeout: () => {
+        if (child?.connected === true) child.disconnect();
+        process.exit(isStopping() ? 6 : 8);
+      },
+    });
+    if (isStopping()) return 6;
     if (child !== undefined) {
       const spawned = child;
       await new Promise<void>((resolve, reject) => {

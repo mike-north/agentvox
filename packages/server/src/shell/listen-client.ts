@@ -24,28 +24,59 @@ export async function bridgeReady(port: number, fetchImpl = socketFetch(port)): 
   } catch { return false; }
 }
 
+/** One budget covers the long poll, validation and the final output fence. */
+export function listenDeadline(timeout: number, cancellation?: AbortSignal): AbortSignal {
+  const deadline = AbortSignal.timeout((timeout + 5) * 1000);
+  return cancellation === undefined ? deadline : AbortSignal.any([cancellation, deadline]);
+}
+
+function transportFailure(signal: AbortSignal): ListenResult {
+  const reason: unknown = signal.reason;
+  return { outcome: signal.aborted && !(reason instanceof DOMException && reason.name === "TimeoutError") ? "cancelled" : "bridge-unavailable" };
+}
+
+function isTransportFailure(error: unknown, signal: AbortSignal): boolean {
+  return signal.aborted || error instanceof TypeError || (error instanceof DOMException && error.name === "TimeoutError");
+}
+
 export async function listenRequest(
   port: number, sessionId: string, timeout: number, claimId: string, signal: AbortSignal, fetchImpl = socketFetch(port),
 ): Promise<ListenResult> {
-  const transportFailure = (): ListenResult => {
-    const reason: unknown = signal.reason;
-    return { outcome: signal.aborted && !(reason instanceof DOMException && reason.name === "TimeoutError") ? "cancelled" : "bridge-unavailable" };
-  };
   try {
     const response = await shellPost(port, "/api/tools/listen", { sessionId, timeout, claimId }, signal, fetchImpl);
     if (!response.ok && response.status !== 409) throw new Error("listen failed (HTTP " + String(response.status) + ")");
     const result = listenResultSchema.parse(await response.json());
+    if (signal.aborted) return transportFailure(signal);
     if (result.outcome === "wrong-session" && !await bridgeReady(port, fetchImpl)) return { outcome: "bridge-unavailable" };
     if (result.outcome !== "request") return result;
-    const check = await shellPost(port, "/api/tools/listen/validate", { sessionId, deliveryId: result.deliveryId },
-      AbortSignal.any([signal, AbortSignal.timeout(2000)]), fetchImpl);
-    if (signal.aborted) return transportFailure();
-    if (check.status === 409) return { outcome: "wrong-session" };
-    if (check.status === 410) return { outcome: "delivery-expired" };
-    if (!check.ok) throw new Error("listen validation failed (HTTP " + String(check.status) + ")");
-    return Date.now() >= result.expiresAt ? { outcome: "delivery-expired" } : result;
+    return await checkDelivery(port, sessionId, result, signal, "validate", fetchImpl);
   } catch (err) {
-    if (signal.aborted || err instanceof TypeError || (err instanceof DOMException && err.name === "TimeoutError")) return transportFailure();
+    if (isTransportFailure(err, signal)) return transportFailure(signal);
     throw err;
   }
+}
+
+export async function checkDelivery(
+  port: number, sessionId: string, result: ListenRequest, signal: AbortSignal, phase: "validate" | "output",
+  fetchImpl = socketFetch(port),
+): Promise<ListenResult> {
+  try {
+    signal.throwIfAborted();
+    if (Date.now() >= result.expiresAt) return { outcome: "delivery-expired" };
+    const check = await shellPost(port, `/api/tools/listen/${phase}`, { sessionId, deliveryId: result.deliveryId },
+      AbortSignal.any([signal, AbortSignal.timeout(2000)]), fetchImpl);
+    signal.throwIfAborted();
+    if (check.status === 409) return { outcome: "wrong-session" };
+    if (check.status === 410) return { outcome: "delivery-expired" };
+    if (!check.ok) throw new Error(`listen ${phase} failed (HTTP ${String(check.status)})`);
+    return Date.now() >= result.expiresAt ? { outcome: "delivery-expired" } : result;
+  } catch (err) {
+    if (isTransportFailure(err, signal)) return transportFailure(signal);
+    throw err;
+  }
+}
+
+/** A lost confirmation leaves delivery uncertain until the agent replies. */
+export async function confirmOutput(port: number, deliveryId: string): Promise<void> {
+  await shellPost(port, "/api/tools/listen/receipt", { deliveryId }, AbortSignal.timeout(500)).catch(() => undefined);
 }

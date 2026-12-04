@@ -6,7 +6,7 @@
  * `node:http` with `socketPath`. The URL host stays `127.0.0.1`, so the bridge's `Host` guard
  * treats a socket request like any other; no `Origin` is sent, since the socket refuses one.
  *
- * Every outcome is a value, never a rejection, so a caller can word each one: nothing at the
+ * Every diagnostic outcome is a value, never a rejection, so a caller can word each one: nothing at the
  * path, nothing listening behind it, no answer in time, or the answer itself.
  */
 import { request } from "node:http";
@@ -20,10 +20,11 @@ export function socketFetch(port: number, home = homedir()): typeof fetch {
     const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
     const headers = new Headers(init?.headers);
     headers.set("host", "127.0.0.1");
+    const fail = (error: Error): void => { reject(new TypeError("fetch failed", { cause: error })); };
     const req = request({ socketPath, path: `${url.pathname}${url.search}`, method: init?.method ?? "GET", headers: Object.fromEntries(headers) }, (res) => {
       const chunks: Buffer[] = [];
       res.on("data", (chunk: Buffer) => { chunks.push(chunk); });
-      res.on("error", reject);
+      res.on("error", fail);
       res.on("end", () => {
         const status = res.statusCode ?? 500;
         const responseHeaders = new Headers();
@@ -34,7 +35,7 @@ export function socketFetch(port: number, home = homedir()): typeof fetch {
         resolve(new Response(body, { status, headers: responseHeaders }));
       });
     });
-    req.on("error", (err) => { reject(new TypeError("fetch failed", { cause: err })); });
+    req.on("error", fail);
     const signal = init?.signal;
     if (signal !== undefined && signal !== null) {
       const abort = (): void => { req.destroy(); reject(signal.reason instanceof Error ? signal.reason : new Error("request aborted")); };

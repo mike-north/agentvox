@@ -24,6 +24,8 @@ export interface ShellRouteDeps {
   readonly end: (id: string, signal: AbortSignal) => boolean | Promise<boolean>;
   readonly listen: (id: string, timeoutMs: number, signal: AbortSignal, claimId: string) => Promise<ListenResult>;
   readonly validateDelivery: (id: string, deliveryId: string) => "current" | "wrong-session" | "delivery-expired";
+  readonly beginOutput: (id: string, deliveryId: string) => "current" | "wrong-session" | "delivery-expired";
+  readonly confirmOutput: (deliveryId: string) => void;
   readonly mint: (id: string, user: string | null, signal: AbortSignal) => Promise<{ link: string } | "unconfigured" | null>;
   readonly status: () => { readonly id: string; readonly waiting: boolean; readonly queued: number } | null;
 }
@@ -66,12 +68,21 @@ export function registerShellRoutes(router: Router, deps: ShellRouteDeps): void 
     sendJson(res, result.outcome === "wrong-session" ? 409 : 200, result);
   }, { socketOnly: true });
 
-  registerLocalPost(router, "/api/tools/listen/validate", async (res, ctx) => {
-    const parsed = await parseBody(deliveryInput, res, ctx);
+  for (const [path, check] of [["validate", deps.validateDelivery], ["output", deps.beginOutput]] as const) {
+    registerLocalPost(router, `/api/tools/listen/${path}`, async (res, ctx) => {
+      const parsed = await parseBody(deliveryInput, res, ctx);
+      if (!parsed.ok || res.destroyed) return;
+      const { sessionId, deliveryId } = parsed.value;
+      const outcome = check(sessionId, deliveryId);
+      sendJson(res, outcome === "current" ? 200 : outcome === "wrong-session" ? 409 : 410, { outcome });
+    }, { socketOnly: true });
+  }
+
+  registerLocalPost(router, "/api/tools/listen/receipt", async (res, ctx) => {
+    const parsed = await parseBody(deliveryInput.pick({ deliveryId: true }), res, ctx);
     if (!parsed.ok || res.destroyed) return;
-    const { sessionId, deliveryId } = parsed.value;
-    const outcome = deps.validateDelivery(sessionId, deliveryId);
-    sendJson(res, outcome === "current" ? 200 : outcome === "wrong-session" ? 409 : 410, { outcome });
+    deps.confirmOutput(parsed.value.deliveryId);
+    sendJson(res, 200, { ok: true });
   }, { socketOnly: true });
 
   registerLocalPost(router, "/api/shell/invitation", async (res, ctx) => {

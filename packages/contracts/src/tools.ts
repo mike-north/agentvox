@@ -79,13 +79,14 @@ export const sayShape = {
   /**
    * The live call's reply token, from the latest Agent Vox message in the conversation. Optional
    * here so a newer client still works against an older bridge, whose messages carry none; the
-   * bridge refuses a say without the live call's token.
+   * bridge requires the live call's token for Claude replies. Shell replies use the shell
+   * session and request IDs.
    */
   replyToken: z
     .string()
     .max(REPLY_TOKEN_FIELD_MAX_CHARS)
     .optional()
-    .describe("For Claude replies, the reply token from the latest Agent Vox message in this conversation (it starts with vrt_)."),
+    .describe("For Claude replies, the reply token from the latest Agent Vox message in this conversation (it starts with vrt_). Shell replies use session and requestId."),
 };
 
 /** Complete `say` input as advertised to Claude. */

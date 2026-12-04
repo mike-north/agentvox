@@ -12,6 +12,8 @@ describe("ShellAgentAdapter", () => {
     expect(result).toMatchObject({ outcome: "request", request: request(id) });
     if (result.outcome !== "request") throw new Error("missing reservation");
     expect(adapter.validateDelivery(result.deliveryId)).toBe(true);
+    expect(adapter.beginOutput(result.deliveryId)).toBe(true);
+    adapter.confirmOutput(result.deliveryId);
   }
 
   const request = (id: string) => ({ id, exchange: [{ speaker: "user" as const, text: id }] });
@@ -91,6 +93,21 @@ describe("ShellAgentAdapter", () => {
     expect(adapter.validateDelivery(first.deliveryId)).toBe(false);
     expect(adapter.validateDelivery(second.deliveryId)).toBe(true);
     expect(await adapter.listen("session-a", 0)).toEqual({ outcome: "already-listening" });
+    adapter.close();
+  });
+
+  it("bug: a same-claim retry acquires a lease already granted permission to publish", async () => {
+    const adapter = new ShellAgentAdapter("session-a");
+    const claim = "retry-key";
+    await adapter.post(request("first"));
+    const first = await adapter.listen("session-a", 0, undefined, claim);
+    if (first.outcome !== "request") throw new Error("missing delivery");
+    expect(adapter.validateDelivery(first.deliveryId)).toBe(true);
+    expect(adapter.deliveryStatus("first")).toBe("uncertain");
+    expect(adapter.beginOutput(first.deliveryId)).toBe(true);
+    expect(await adapter.listen("session-a", 0, undefined, claim)).toEqual({ outcome: "already-listening" });
+    adapter.confirmOutput(first.deliveryId);
+    expect(adapter.deliveryStatus("first")).toBe("received");
     adapter.close();
   });
 

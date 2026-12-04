@@ -127,6 +127,13 @@ describe("buildInstructions", () => {
     expect(instructions).not.toContain("say the detail is on screen");
   });
 
+  it("bug: the shell prompt says delegation immediately passes work to the terminal", () => {
+    const instructions = buildInstructions({ userName: null, sessionLabel: "Shell agent", cwd: null, platform: "shell" });
+    expect(instructions).toContain("Generating <|SpawnThinking|> queues the request for the shell agent.");
+    expect(instructions).toContain("never infer that work started from a delivery note");
+    expect(instructions).not.toContain("Generating <|SpawnThinking|> passes the request to the terminal.");
+  });
+
   it("describes a shell session without claiming host interrupt support", () => {
     const instructions = buildInstructions({ userName: null, sessionLabel: "Shell agent", cwd: null, platform: "shell" });
     expect(instructions).toContain("the shell agent");
