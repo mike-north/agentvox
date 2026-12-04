@@ -11,6 +11,7 @@
  * Expected values follow the architecture design's "Envelopes" and "Transports" sections and the
  * plan's Task 12 (review focus 5), written by hand.
  *
+ * @see https://github.com/mike-north/agentvox/issues/256 (page lost while setup is opening)
  * @see https://www.rfc-editor.org/rfc/rfc6455#section-7.4 (close codes; 1009 "message too big")
  * @see ../../../../docs/superpowers/specs/2026-11-02-architecture-design.md ("Envelopes", "Transports")
  * @see ../../../../docs/plans/2026-11-02-architecture-plan.md (Task 12)
@@ -161,14 +162,15 @@ describe("the surface socket on the assembled bridge", () => {
   let events: EmitInput<EventKind>[];
   const clients: TestClient[] = [];
 
-  async function startBridge(): Promise<void> {
+  async function startBridge(beforeCreate?: () => Promise<void>): Promise<void> {
     sidebands = [];
     events = [];
     let created = 0;
     const deps: LiveSessionDeps = {
-      createSession: () => {
+      createSession: async () => {
+        await beforeCreate?.();
         created += 1;
-        return Promise.resolve({ session: { id: `live_${String(created)}` }, transport: { type: "webrtc", sdp: "v=0 answer" } });
+        return { session: { id: `live_${String(created)}` }, transport: { type: "webrtc", sdp: "v=0 answer" } };
       },
       connect: () => {
         const sideband = new FakeSideband();
@@ -296,6 +298,68 @@ describe("the surface socket on the assembled bridge", () => {
     const garbage = await connect(P2);
     garbage.send("{not json");
     expect(await garbage.closed).toBe(SOCKET_CLOSE.invalidFrame);
+  });
+
+  it("closes the session without going live when its page leaves during setup (#256)", async () => {
+    const entered = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    await startBridge(() => {
+      entered.resolve();
+      return gate.promise;
+    });
+    const owner = await connect({ ...P1, id: "setup-owner" });
+    const watcher = await connect(P2);
+    owner.command("c1", "call.start", { sdpOffer: "v=0 offer\r\n" });
+    try {
+      await entered.promise;
+      await watcher.next("state", (frame) => frame.state.call.phase === "connecting");
+      owner.close();
+      await vi.waitFor(() => {
+        expect(events.some((e) => e.kind === "page.socket.closed" && e.ids?.surface === "setup-owner")).toBe(true);
+      });
+    } finally {
+      gate.resolve();
+    }
+    await vi.waitFor(() => {
+      expect(sidebands[0]?.open).toBe(false);
+    });
+    expect((await watcher.next("event")).event).toEqual({ kind: "call.ended", by: "page-lost" });
+    await watcher.next("state", (frame) => frame.state.call.phase === "idle", 1);
+    expect(watcher.frames.some((frame) => frame.type === "state" && frame.state.call.phase === "live")).toBe(false);
+    expect(events.filter((e) => e.kind === "call.page-gone").map((e) => e.ids?.surface)).toEqual(["setup-owner"]);
+    expect(endedLog()).toEqual([{ by: "page-lost" }]);
+  });
+
+  it("keeps another page's queued start when the opening page leaves", async () => {
+    const entered = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    await startBridge(() => {
+      entered.resolve();
+      return gate.promise;
+    });
+    const owner = await connect({ ...P1, id: "departing-owner" });
+    const nextOwner = await connect({ ...P2, id: "next-owner" });
+    owner.command("first-start", "call.start", { sdpOffer: "v=0 first offer" });
+    try {
+      await entered.promise;
+      nextOwner.command("next-start", "call.start", { sdpOffer: "v=0 next offer" });
+      await vi.waitFor(() => {
+        expect(events.some((e) => e.kind === "surface.command" && e.ids?.command === "next-start")).toBe(true);
+      });
+      owner.close();
+      await vi.waitFor(() => {
+        expect(events.some((e) => e.kind === "page.socket.closed" && e.ids?.surface === "departing-owner")).toBe(true);
+      });
+    } finally {
+      gate.resolve();
+    }
+    expect((await nextOwner.next("ack", (frame) => frame.commandId === "next-start")).result).toEqual({
+      sdpAnswer: "v=0 answer",
+    });
+    expect(sidebands.map((sideband) => sideband.open)).toEqual([false, true]);
+    expect(events.filter((e) => e.kind === "voice.started").map((e) => e.ids?.surface)).toEqual(["next-owner"]);
+    expect(endedLog()).toEqual([]);
+    expect(nextOwner.frames.some((frame) => frame.type === "event" && frame.event.kind === "call.ended")).toBe(false);
   });
 
   it("hangs up 5 s after the call owner's socket closes, unless it reconnects in time", async () => {

@@ -208,7 +208,7 @@ const MAILBOX_OWNER_PREFIX = "mailbox:";
 const PAGE_GONE_GRACE_MS = 5000;
 
 /**
- * A call set-up that a hang-up cancelled: the session it opened (if any) was closed at once, and
+ * A cancelled call set-up: the session it opened (if any) was closed at once, and
  * the call it was for will not start.
  */
 export class CallSetupCancelledError extends Error {
@@ -236,7 +236,7 @@ export class BridgeStoppingError extends Error {
 interface CallSetup {
   /** The page (or mailbox phone) that asked for the call, which will own it. */
   readonly clientId: string | null;
-  /** Set by a hang-up that arrived before the set-up finished. */
+  /** The request no longer has authority to open a call. */
   cancelled: boolean;
   /** Wakes any preparation gate so cancelled storage cannot block the setup queue. */
   readonly releasePreparation: () => void;
@@ -317,8 +317,7 @@ function muteWithNoCall(): void {
 }
 
 /**
- * Whether a hang-up has cancelled `setup` by now. A function rather than a property read, since a
- * hang-up can cancel it while its set-up awaits OpenAI.
+ * Whether `setup` was cancelled while awaiting asynchronous work.
  */
 function wasCancelled(setup: CallSetup): boolean {
   return setup.cancelled;
@@ -909,11 +908,12 @@ export class AgentVoxServer {
   }
 
   /**
-   * The page owning the call lost its last surface socket. A reload or a brief network blip
-   * reconnects within moments, so the call is only hung up after a grace period.
+   * A page that loses its last surface socket gives up its pending starts. An established
+   * call gets a grace period so its owner can reconnect after a brief interruption.
    */
   #pageGone(clientId: string): void {
     if (clientId.startsWith(MAILBOX_OWNER_PREFIX)) return;
+    this.#cancelPageSetups(clientId);
     if (this.#live === null || this.#callOwner !== clientId) return;
     this.#clearOwnerGoneTimer();
     this.#ownerGoneTimer = setTimeout(() => {
@@ -930,6 +930,29 @@ export class AgentVoxServer {
       void this.endVoice(null, "page-lost");
     }, PAGE_GONE_GRACE_MS);
     this.#ownerGoneTimer.unref();
+  }
+
+  #cancelPageSetups(clientId: string): void {
+    const setups = this.#setups.filter((setup) => setup.clientId === clientId && !setup.cancelled);
+    if (setups.length === 0) return;
+    for (const setup of setups) {
+      setup.cancelled = true;
+      setup.releasePreparation();
+    }
+    this.#emit({
+      level: "info",
+      src: "bridge",
+      kind: "call.page-gone",
+      msg: "the page starting the call is gone; cancelling setup",
+      ids: { surface: clientId },
+      data: {},
+    });
+    // The ending event describes the shared call. Other owners keep their live or pending calls.
+    if (this.#callPhase() === "idle") {
+      this.#broadcast({ kind: "call.ended", by: "page-lost" });
+      this.#emit({ level: "info", src: "bridge", kind: "call.ended", msg: "call setup ended because its page was lost", data: { by: "page-lost" } });
+    }
+    this.#publishState();
   }
 
   /** Whether the page holds a surface socket. */
@@ -1055,6 +1078,7 @@ export class AgentVoxServer {
       this.#emit({ level: "info", src: "bridge", kind: "call.replaced", msg: "closing previous voice session", data: {} });
       await this.#closeLive(this.#live, "replaced");
       this.#live = null;
+      if (wasCancelled(setup)) throw new CallSetupCancelledError();
     }
     const bound = this.boundSession;
     const createStartedAt = Date.now();
@@ -1082,7 +1106,7 @@ export class AgentVoxServer {
         level: "info",
         src: "bridge",
         kind: "call.setup-cancelled",
-        msg: `voice session ${live.sessionId} opened after its call was hung up; closing it`,
+        msg: `voice session ${live.sessionId} opened after its call setup was cancelled; closing it`,
         ids: { call: live.sessionId, ...(clientId === null ? {} : { surface: clientId }) },
         data: {},
       });
