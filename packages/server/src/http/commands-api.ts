@@ -78,13 +78,20 @@ export function registerCommandRoutes(router: Router, deps: CommandRoutesDeps): 
       return;
     }
     const response = new CommandResponse();
-    if (res.destroyed) response.abort();
+    /** Whether this request's connection closed before its answer was written. */
+    let requestClosed = res.destroyed;
+    if (requestClosed) response.abort();
     else {
       res.once("finish", () => { response.finish(); });
-      res.once("close", () => { response.abort(); });
+      res.once("close", () => {
+        requestClosed = true;
+        response.abort();
+      });
     }
     const result = await deps.dispatch(surface, command, "connection", response);
-    if (response.signal.aborted || res.destroyed) return;
+    // The bridge can also void the answer (its session closed first); the request still gets an
+    // answer, and the page learns the call ended from state.
+    if (requestClosed || res.destroyed) return;
     try {
       sendJson(res, 200, result);
     } catch (error) {

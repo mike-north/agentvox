@@ -164,6 +164,13 @@ export interface AgentVoxServerOptions {
    */
   readonly placementWaitMs?: () => number;
   /**
+   * How long a call start whose page connection dropped waits for that page to reconnect and
+   * replay it; the surface socket's `SETUP_RECONNECT_MS` when omitted (tests shorten it or set 0).
+   * A session that opened before the drop is also under {@link PAGE_GONE_GRACE_MS}, which ends it
+   * when that passes, so a window longer than that grace does not keep such a session open.
+   */
+  readonly setupReconnectMs?: number;
+  /**
    * The user's home directory: the bridge's private socket is `<home>/.agentvox/run/<port>.sock`.
    * Required rather than defaulted, so no caller, a test above all, binds the real user's socket by
    * leaving it out.
@@ -241,8 +248,17 @@ interface CallSetup {
   readonly clientId: string | null;
   /** The call this setup was authorized to continue by handover. */
   handover: symbol | undefined;
-  /** A command response owns this setup independently of its surface id. */
+  /**
+   * Whether a transport writes this setup's SDP answer and reports when it did (a surface command
+   * or the mailbox). Such a setup's session stays `connecting` until the answer is written; a
+   * direct start, with no transport to report, is live as soon as its session opens.
+   */
   readonly hasResponseLifetime: boolean;
+  /**
+   * Tells the transport its pending answer no longer opens a call, because the session it names
+   * closed before the answer was written; a later replay is then refused rather than handed it.
+   */
+  readonly voidAnswer: () => void;
   /** The session this setup promoted, if its answer is still tied to a response. */
   promoted?: LiveVoiceSession;
   /** The first reason the request lost authority to open a call. */
@@ -405,8 +421,11 @@ export class AgentVoxServer {
   /** Whether the terminal asked for the microphone to be muted; reset per call. */
   #muted = false;
   #live: LiveVoiceSession | null = null;
-  /** An opened provider session is still connecting while its transport writes the SDP. */
-  #awaitingAnswer: LiveVoiceSession | null = null;
+  /**
+   * An opened provider session that is still connecting while its transport writes the SDP, and
+   * how to tell that transport the answer is void if the session closes first.
+   */
+  #awaitingAnswer: { readonly live: LiveVoiceSession; readonly voidAnswer: () => void } | null = null;
   /**
    * The call being wound down, while the router records how it ended (requests and replies it
    * leaves behind): those events belong to that call, though it no longer accepts appends.
@@ -519,7 +538,8 @@ export class AgentVoxServer {
             pageHtml: () => readFile(join(opts.publicDir, "remote.html")),
             reserveCall: (call, mailboxId) => {
               const laptop = this.#liveCall() === "laptop" ? this.#live : null;
-              const reserved = this.#reserveVoiceSession({ ...call, clientId: `${MAILBOX_OWNER_PREFIX}${call.clientId}` }, mailboxId, true);
+              // The mailbox writes its answer once and has no replay to refuse.
+              const reserved = this.#reserveVoiceSession({ ...call, clientId: `${MAILBOX_OWNER_PREFIX}${call.clientId}` }, mailboxId, () => undefined);
               return {
                 handOver: () => reserved.handOver(laptop),
                 answerOffer: async () => (await reserved.start()).sdpAnswer,
@@ -562,6 +582,7 @@ export class AgentVoxServer {
       store: this.#stateStore,
       dispatch: (surface, command, transport, response) => this.#dispatcher.dispatch(surface, command, transport, response),
       emit: this.#emit,
+      ...(opts.setupReconnectMs === undefined ? {} : { setupReconnectMs: opts.setupReconnectMs }),
       onSurfaceSeen: (id) => {
         this.#emit({ level: "info", src: "surface", kind: "page.socket.opened", msg: "surface socket opened", ids: { surface: id }, data: {} });
         this.#pageBack(id);
@@ -1104,7 +1125,7 @@ export class AgentVoxServer {
 
   #broadcastCallEnding(live: LiveVoiceSession, by: CallEndedBy): void {
     // An unwritten answer has no media holder, and an ending event can close a waiting tab.
-    if (this.#awaitingAnswer !== live) this.#broadcast({ kind: "call.ended", by });
+    if (this.#awaitingAnswer?.live !== live) this.#broadcast({ kind: "call.ended", by });
   }
 
   #recordCallEnding(by: HangUpSource | BridgeHangUpCause): void {
@@ -1118,11 +1139,25 @@ export class AgentVoxServer {
   }
 
   /**
+   * `live` is closing before its answer was written: the answer can no longer open a call, so its
+   * transport is told and a page replaying the start is refused instead of given a dead session.
+   * Runs after the close is recorded, so the transport's abandonment finds nothing left to close.
+   */
+  #voidUnwrittenAnswer(live: LiveVoiceSession): void {
+    const awaiting = this.#awaitingAnswer;
+    if (awaiting?.live !== live) return;
+    // The session stays unanswered (and `connecting`) until it has closed; it is voided once.
+    this.#awaitingAnswer = { live, voidAnswer: () => undefined };
+    awaiting.voidAnswer();
+  }
+
+  /**
    * Closes `live` because of `request`, showing the call as `ending` until it has. The request is
    * remembered until the session ends, however long after this returns; the first one stands.
    */
   async #closeLive(live: LiveVoiceSession, request: CloseRequest): Promise<void> {
     if (!this.#closeRequests.has(live)) this.#closeRequests.set(live, request);
+    this.#voidUnwrittenAnswer(live);
     this.#closing += 1;
     this.#publishState();
     try {
@@ -1173,17 +1208,19 @@ export class AgentVoxServer {
   }
 
   /**
-   * A page that loses its last surface socket gives up its pending starts. An established
-   * call gets a grace period so its owner can reconnect after a brief interruption.
+   * The page owning the call lost its last surface socket. A reload or a brief network blip
+   * reconnects within moments, so the call is only hung up after a grace period. A start whose
+   * answer is still unwritten is not governed here: its own command response abandons it (see
+   * `abandonResponse`), after the surface socket's reconnect window.
    */
   #pageGone(clientId: string): void {
     if (clientId.startsWith(MAILBOX_OWNER_PREFIX)) return;
-    this.#cancelPageSetups(clientId);
     if (this.#live === null || this.#callOwner !== clientId) return;
     this.#clearOwnerGoneTimer();
     this.#ownerGoneTimer = setTimeout(() => {
       this.#ownerGoneTimer = null;
-      if (this.#live === null || this.#callOwner !== clientId || this.#pagePresent(clientId)) return;
+      // A session already closing (its unwritten answer abandoned, or a hang-up) has its ending recorded.
+      if (this.#live === null || this.#callOwner !== clientId || this.#pagePresent(clientId) || this.#closeRequests.has(this.#live)) return;
       this.#emit({
         level: "info",
         src: "bridge",
@@ -1197,23 +1234,12 @@ export class AgentVoxServer {
     this.#ownerGoneTimer.unref();
   }
 
-  #cancelPageSetups(clientId: string): void {
-    const setups = this.#setups.filter((setup) => setup.clientId === clientId && !setup.hasResponseLifetime && setup.cancellation === undefined);
-    if (setups.length === 0) return;
-    for (const setup of setups) {
-      setup.cancellation ??= new CallSetupCancelledError(PAGE_LOST_SETUP_MESSAGE);
-      setup.releasePreparation();
-    }
-    this.#recordLostSetup(clientId);
-    this.#publishState();
-  }
-
   #recordLostSetup(clientId: string): void {
     this.#emit({
       level: "info",
       src: "bridge",
       kind: "call.page-gone",
-      msg: "the page starting the call is gone; cancelling setup",
+      msg: "the page connection starting the call is gone; cancelling setup",
       ids: { surface: clientId },
       data: {},
     });
@@ -1254,7 +1280,7 @@ export class AgentVoxServer {
     if (response?.signal.aborted === true) throw new CallSetupCancelledError(PAGE_LOST_SETUP_MESSAGE);
     if (this.#stopping) throw new BridgeStoppingError();
     if (this.#shell?.closed === true) throw new CallSetupCancelledError("The shell session ended. Hang up its call before starting another.");
-    const reservation = this.#reserveVoiceSession(call, undefined, response !== undefined);
+    const reservation = this.#reserveVoiceSession(call, undefined, response === undefined ? undefined : () => { response.abort(); });
     if (response === undefined) return reservation.start();
     // The transport keeps this signal alive until it finishes writing the answer.
     const cancel = reservation.abandonResponse;
@@ -1278,7 +1304,7 @@ export class AgentVoxServer {
    * A successful start transfers ownership to the live call. Preparation can no longer release it,
    * but an unanswered command can still close the exact session its setup promoted.
    */
-  #reserveVoiceSession(call: VoiceCallRequest, mailboxId?: string, hasResponseLifetime = false): {
+  #reserveVoiceSession(call: VoiceCallRequest, mailboxId?: string, voidAnswer?: () => void): {
     readonly start: () => Promise<{ sdpAnswer: string; sessionId: string }>;
     readonly cancellation: AbortSignal;
     readonly release: (reason?: CallSetupCancelledError) => void;
@@ -1291,7 +1317,8 @@ export class AgentVoxServer {
     let ready: () => void = () => undefined;
     const prepared = new Promise<void>((resolve) => { ready = resolve; });
     const cancellation = new AbortController();
-    const setup: CallSetup = { clientId: call.clientId, handover: undefined, hasResponseLifetime,
+    const setup: CallSetup = { clientId: call.clientId, handover: undefined,
+      hasResponseLifetime: voidAnswer !== undefined, voidAnswer: voidAnswer ?? (() => undefined),
       releasePreparation: () => { cancellation.abort(); ready(); },
     };
     this.#setups.push(setup);
@@ -1458,7 +1485,7 @@ export class AgentVoxServer {
     }
     this.#live = live;
     if (setup.hasResponseLifetime) setup.promoted = live;
-    this.#awaitingAnswer = setup.promoted ?? null;
+    this.#awaitingAnswer = setup.promoted === undefined ? null : { live, voidAnswer: setup.voidAnswer };
     this.#startupUsed = true;
     this.#startupAbandoned = null;
     const continuation = setup.handover ?? (this.#shellDrop?.owner === clientId ? this.#shellDrop.call : undefined);
@@ -1535,6 +1562,7 @@ export class AgentVoxServer {
     const ended = (why: string, sideband?: SidebandClose) => {
       if (this.#live !== live) return;
       this.#live = null;
+      this.#voidUnwrittenAnswer(live);
       this.#awaitingAnswer = null;
       this.#replyTokens.retire();
       const request = this.#closeRequests.get(live) ?? null;
@@ -2145,7 +2173,7 @@ export class AgentVoxServer {
   #callPhase(): CallPhase {
     if (this.#setups.some((setup) => setup.cancellation === undefined)) return "connecting";
     if (this.#live === null) return "idle";
-    if (this.#live === this.#awaitingAnswer) return "connecting";
+    if (this.#live === this.#awaitingAnswer?.live) return "connecting";
     return this.#closing > 0 ? "ending" : "live";
   }
 

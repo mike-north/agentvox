@@ -95,8 +95,12 @@ export class CommandResponse {
   }
 }
 
-/** The retry guidance for a start whose response can no longer reach the page. */
-export const PAGE_LOST_SETUP_MESSAGE = "The page left while the call was being set up. Start the call again.";
+/**
+ * The retry guidance for a start whose answer could not be written to any connection of the page
+ * that sent it. The page may still be open (its connection dropped and did not come back in
+ * time), so this names the lost connection rather than claiming the page left.
+ */
+export const PAGE_LOST_SETUP_MESSAGE = "The connection to Agent Vox dropped while the call was being set up. Start the call again.";
 
 /** What each command does, given the sending surface and its validated arguments. */
 export type CommandHandlers = {

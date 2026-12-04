@@ -109,6 +109,8 @@ let failMute: boolean;
 let nextCommandId: number;
 /** Every event the bridge emitted, in order. */
 let events: EmitInput<EventKind>[];
+/** Runs synchronously on each event the bridge emits, so a test can act at an exact point. */
+let onEvent: ((event: EmitInput<EventKind>) => void) | null = null;
 /** What the injected session resolver does for an id; defaults to "no such session". */
 let resolveBound: (sessionId: string) => Promise<BoundSession>;
 /** How long a placed call waits for a page before it lapses; long, unless a test shortens it. */
@@ -166,6 +168,7 @@ beforeEach(async () => {
     liveSessionDeps: deps,
     emit: (event) => {
       events.push(event);
+      onEvent?.(event);
     },
     socketValidationSupported: () => Promise.resolve(true),
     resolveBoundSession: (sessionId) => resolveBound(sessionId),
@@ -176,6 +179,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  onEvent = null;
   await server.close();
 });
 
@@ -572,7 +576,7 @@ describe("POST /api/surface/commands", () => {
         type: "rejected",
         commandId: "unfinished",
         reason: "not-allowed-now",
-        message: "The page left while the call was being set up. Start the call again.",
+        message: "The connection to Agent Vox dropped while the call was being set up. Start the call again.",
       });
       expect(createCount).toBe(replace ? 2 : 1);
       expect(state().call.phase).toBe(replace ? "live" : "idle");
@@ -583,6 +587,19 @@ describe("POST /api/surface/commands", () => {
       broadcast.mockRestore();
       controller.abort();
     }
+  });
+
+  it("still answers an HTTP start whose session the terminal hung up before the answer was written", async () => {
+    // The hang-up lands after the session opened and before the request is answered: the bridge
+    // voids the answer, and the request must still get one rather than hang open.
+    onEvent = (event) => {
+      if (event.kind === "surface.ack" && event.ids?.command === "voided") void server.endVoice();
+    };
+    const res = await send(P1, "call.start", { sdpOffer: "v=0 offer" }, "voided");
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ type: "ack", commandId: "voided" });
+    await until(() => sidebands[0]?.open === false, "the hung-up session to close");
+    expect(state().call.phase).toBe("idle");
   });
 
   it("does not establish a call when the router finishes a fallback response after an SDP write throws", async () => {

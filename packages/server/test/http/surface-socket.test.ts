@@ -11,6 +11,10 @@
  * Expected values follow the architecture design's "Envelopes" and "Transports" sections and the
  * plan's Task 12 (review focus 5), written by hand.
  *
+ * A call start whose connection drops before its SDP answer is written waits a reconnect window
+ * for the same surface to replay it (`SETUP_RECONNECT_MS`, 5 s); tests of abandonment pin that
+ * window to 0, the setting with no window, or shorten it.
+ *
  * @see https://github.com/mike-north/agentvox/issues/256 (page lost while setup is opening)
  * @see https://www.rfc-editor.org/rfc/rfc6455#section-7.4 (close codes; 1009 "message too big")
  * @see ../../../../docs/superpowers/specs/2026-11-02-architecture-design.md ("Envelopes", "Transports")
@@ -33,7 +37,7 @@ import type { CommandAnswer } from "../../src/bridge/commands.js";
 import { BridgeStateStore } from "../../src/bridge/state-store.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { Router } from "../../src/http/router.js";
-import { SURFACE_SOCKET_PATH, SurfaceSocket } from "../../src/http/surface-socket.js";
+import { SETUP_RECONNECT_MS, SURFACE_SOCKET_PATH, SurfaceSocket } from "../../src/http/surface-socket.js";
 import type { LiveSessionDeps, SidebandEvents, SidebandLike } from "../../src/openai/live-session.js";
 import type { EmitInput, EventKind } from "../../src/observability/events.js";
 import { AgentVoxServer } from "../../src/server.js";
@@ -49,6 +53,9 @@ class FakeSideband implements SidebandLike {
   readonly sent: ConnectClientEvent[] = [];
   open = true;
 
+  /** Delays the close a `session.close` asks for until this settles, as the provider's answer would. */
+  constructor(readonly closeDelay?: Promise<void>) {}
+
   on<K extends keyof SidebandEvents>(event: K, listener: (...args: SidebandEvents[K]) => void): void {
     // Only the close and event channels matter here; TypeScript cannot narrow K across the generic index.
     const l: unknown = listener;
@@ -63,7 +70,9 @@ class FakeSideband implements SidebandLike {
 
   send(event: ConnectClientEvent): void {
     this.sent.push(event);
-    if (event.type === "session.close") this.close();
+    if (event.type !== "session.close") return;
+    if (this.closeDelay === undefined) this.close();
+    else void this.closeDelay.then(() => { this.close(); });
   }
 
   close(): void {
@@ -161,6 +170,28 @@ function gate(): { promise: Promise<void>; release: () => void } {
 }
 
 const P1: SurfaceIdentity = { host: "page", role: "media", id: "p1" };
+/**
+ * Holds the server's first write of `commandId`'s ack without ever completing it, as a socket
+ * that dropped mid-write would: the session is open and its answer unwritten.
+ */
+function holdAnswerWrite(commandId: string): { held: Promise<void>; restore: () => void } {
+  // eslint-disable-next-line @typescript-eslint/unbound-method -- the mock forwards with the original socket as receiver
+  const originalSend = ServerWebSocket.prototype.send;
+  const holding = gate();
+  let held = false;
+  const spy = vi.spyOn(ServerWebSocket.prototype, "send").mockImplementation(function (this: ServerWebSocket, data, options, callback) {
+    if (!held && typeof data === "string" && data.includes('"type":"ack"') && data.includes(`"commandId":"${commandId}"`)) {
+      held = true;
+      holding.release();
+      return;
+    }
+    originalSend.call(this, data, options, callback);
+  });
+  return { held: holding.promise, restore: () => { spy.mockRestore(); } };
+}
+
+/** The setting with no reconnect window: a dropped connection abandons its unwritten answer at once. */
+const NO_RECONNECT_WINDOW = { setupReconnectMs: 0 };
 const P2: SurfaceIdentity = { host: "page", role: "media", id: "p2" };
 
 describe("the surface socket on the assembled bridge", () => {
@@ -171,7 +202,10 @@ describe("the surface socket on the assembled bridge", () => {
   let events: EmitInput<EventKind>[];
   const clients: TestClient[] = [];
 
-  async function startBridge(beforeCreate?: () => Promise<void>): Promise<void> {
+  /** When set, sessions opened from now on close only once it settles. */
+  let sidebandCloseDelay: Promise<void> | undefined;
+
+  async function startBridge(beforeCreate?: () => Promise<void>, opts: { setupReconnectMs?: number } = {}): Promise<void> {
     sidebands = [];
     events = [];
     let created = 0;
@@ -182,7 +216,7 @@ describe("the surface socket on the assembled bridge", () => {
         return { session: { id: `live_${String(created)}` }, transport: { type: "webrtc", sdp: "v=0 answer" } };
       },
       connect: () => {
-        const sideband = new FakeSideband();
+        const sideband = new FakeSideband(sidebandCloseDelay);
         sidebands.push(sideband);
         return sideband;
       },
@@ -196,6 +230,7 @@ describe("the surface socket on the assembled bridge", () => {
       emit: (event) => {
         events.push(event);
       },
+      ...opts,
     });
     wsUrl = `ws://127.0.0.1:${String(await server.listen())}${SURFACE_SOCKET_PATH}`;
   }
@@ -212,6 +247,7 @@ describe("the surface socket on the assembled bridge", () => {
 
   afterEach(async () => {
     vi.useRealTimers();
+    sidebandCloseDelay = undefined;
     for (const client of clients.splice(0)) client.close();
     await server.close();
   });
@@ -319,7 +355,7 @@ describe("the surface socket on the assembled bridge", () => {
     await startBridge(() => {
       entered.release();
       return create.promise;
-    });
+    }, NO_RECONNECT_WINDOW);
     const owner = await connect({ ...P1, id: "setup-owner" });
     // This page is still preparing an offer locally and has not sent call.start.
     const watcher = await connect(P2);
@@ -353,7 +389,7 @@ describe("the surface socket on the assembled bridge", () => {
     await startBridge(() => {
       entered.release();
       return create.promise;
-    });
+    }, NO_RECONNECT_WINDOW);
     const sender = await connect(P1);
     const watcher = await connect(P1);
     sender.command("abandoned", "call.start", { sdpOffer: "v=0 offer" });
@@ -376,14 +412,14 @@ describe("the surface socket on the assembled bridge", () => {
     expect(watcher.frames.some((frame) => frame.type === "state" && frame.state.call.phase === "live")).toBe(false);
   });
 
-  it("replays the page-loss rejection without opening another session", async () => {
+  it("with no reconnect window, replays the lost-connection refusal without opening another session", async () => {
     const entered = gate();
     const create = gate();
     const createSession = vi.fn(() => {
       entered.release();
       return create.promise;
     });
-    await startBridge(createSession);
+    await startBridge(createSession, NO_RECONNECT_WINDOW);
     const owner = await connect(P1);
     const offer = { sdpOffer: "v=0 offer" };
     owner.command("start", "call.start", offer);
@@ -403,7 +439,7 @@ describe("the surface socket on the assembled bridge", () => {
       type: "rejected",
       commandId: "start",
       reason: "not-allowed-now",
-      message: "The page left while the call was being set up. Start the call again.",
+      message: "The connection to Agent Vox dropped while the call was being set up. Start the call again.",
     });
     expect(createSession).toHaveBeenCalledTimes(1);
     expect(sidebands[0]?.open).toBe(false);
@@ -411,17 +447,14 @@ describe("the surface socket on the assembled bridge", () => {
 
   it("refuses replay after an SDP answer write fails without affecting a replacement", async () => {
     const createSession = vi.fn(() => Promise.resolve());
-    await startBridge(createSession);
+    await startBridge(createSession, NO_RECONNECT_WINDOW);
     const owner = await connect(P1);
     const watcher = await connect(P2);
     // eslint-disable-next-line @typescript-eslint/unbound-method -- the mock forwards with the original socket as receiver
     const originalSend = ServerWebSocket.prototype.send;
-    const writing = gate();
-    let failWrite: (() => void) | undefined;
     const write = vi.spyOn(ServerWebSocket.prototype, "send").mockImplementation(function (this: ServerWebSocket, data, options, callback) {
       if (typeof data === "string" && data.includes('"type":"ack"') && data.includes('"commandId":"unwritten"') && callback !== undefined) {
-        failWrite = () => { callback(new Error("answer write failed")); };
-        writing.release();
+        callback(new Error("answer write failed"));
         return;
       }
       originalSend.call(this, data, options, callback);
@@ -431,25 +464,20 @@ describe("the surface socket on the assembled bridge", () => {
       type: "rejected",
       commandId: "unwritten",
       reason: "not-allowed-now",
-      message: "The page left while the call was being set up. Start the call again.",
+      message: "The connection to Agent Vox dropped while the call was being set up. Start the call again.",
     };
-    const reconnected = await connect(P1);
     try {
       owner.command("unwritten", "call.start", offer);
-      await writing.promise;
-      const from = reconnected.frames.length;
-      reconnected.command("unwritten", "call.start", offer);
-      reconnected.hello(P1);
-      await reconnected.next("state", (frame) => frame.state.call.phase === "connecting", from);
-      expect(reconnected.frames.some((frame) => frame.type === "ack")).toBe(false);
-      failWrite?.();
+      await vi.waitFor(() => { expect(sidebands[0]?.open).toBe(false); });
       await watcher.next("state", (frame) => frame.state.call.phase === "idle", 1);
-      expect(await reconnected.next("rejected")).toEqual(refusal);
     } finally {
       write.mockRestore();
     }
-    expect(sidebands[0]?.open).toBe(false);
+    expect(watcher.frames.some((frame) => frame.type === "state" && frame.state.call.phase === "live")).toBe(false);
     expect(createSession).toHaveBeenCalledTimes(1);
+    const reconnected = await connect(P1);
+    reconnected.command("unwritten", "call.start", offer);
+    expect(await reconnected.next("rejected")).toEqual(refusal);
     watcher.command("replacement", "call.start", offer);
     await watcher.next("state", (frame) => frame.state.call.phase === "live");
     const from = reconnected.frames.length;
@@ -459,13 +487,326 @@ describe("the surface socket on the assembled bridge", () => {
     expect(sidebands[1]?.open).toBe(true);
   });
 
+  it("regression: a page whose socket drops while connecting and reconnects within the window gets its call (#262)", async () => {
+    // Own id: an earlier test's socket closing late is logged here too.
+    const PAGE: SurfaceIdentity = { ...P1, id: "blip-page" };
+    // Before the reconnect window, the drop cancelled the setup and the replay was refused.
+    // The default window is the one in force here: 5 s, long enough for a blip's reconnect.
+    expect(SETUP_RECONNECT_MS).toBe(5_000);
+    const entered = gate();
+    const create = gate();
+    const createSession = vi.fn(() => {
+      entered.release();
+      return create.promise;
+    });
+    await startBridge(createSession);
+    const owner = await connect(PAGE);
+    const watcher = await connect(P2);
+    const offer = { sdpOffer: "v=0 offer" };
+    owner.command("start", "call.start", offer);
+    try {
+      await entered.promise;
+      owner.close();
+      await vi.waitFor(() => {
+        expect(events.some((e) => e.kind === "surface.closed" && e.ids?.surface === PAGE.id)).toBe(true);
+      });
+    } finally {
+      create.release();
+    }
+    // The session opened while no connection could receive its answer: it waits, still connecting.
+    await vi.waitFor(() => { expect(sidebands).toHaveLength(1); });
+    expect(server.stateStore.state.call.phase).toBe("connecting");
+    expect(sidebands[0]?.open).toBe(true);
+    const reconnected = await connect(PAGE);
+    reconnected.command("start", "call.start", offer);
+    expect(await reconnected.next("ack")).toMatchObject({ commandId: "start", result: { sdpAnswer: "v=0 answer" } });
+    await watcher.next("state", (frame) => frame.state.call.phase === "live", 1);
+    expect(createSession).toHaveBeenCalledTimes(1);
+    expect(sidebands[0]?.open).toBe(true);
+    expect(events.some((e) => e.kind === "call.page-gone")).toBe(false);
+  });
+
+  it("a replay from a new connection of the same page takes the answer over before the old one closes", async () => {
+    // Own id: an earlier test's socket closing late is logged here too.
+    const PAGE: SurfaceIdentity = { ...P1, id: "handover-page" };
+    const entered = gate();
+    const create = gate();
+    const createSession = vi.fn(() => {
+      entered.release();
+      return create.promise;
+    });
+    await startBridge(createSession, NO_RECONNECT_WINDOW);
+    const stale = await connect(PAGE);
+    const offer = { sdpOffer: "v=0 offer" };
+    stale.command("start", "call.start", offer);
+    let fresh: TestClient;
+    try {
+      await entered.promise;
+      fresh = await connect(PAGE);
+      fresh.command("start", "call.start", offer);
+      // The stale socket closing no longer abandons an answer the fresh one holds, even with no window.
+      stale.close();
+      await vi.waitFor(() => {
+        expect(events.some((e) => e.kind === "surface.closed" && e.ids?.surface === PAGE.id)).toBe(true);
+      });
+    } finally {
+      create.release();
+    }
+    expect(await fresh.next("ack")).toMatchObject({ commandId: "start", result: { sdpAnswer: "v=0 answer" } });
+    await vi.waitFor(() => { expect(server.stateStore.state.call.phase).toBe("live"); });
+    expect(createSession).toHaveBeenCalledTimes(1);
+    expect(sidebands[0]?.open).toBe(true);
+  });
+
+  it("a replay takes over an answer whose write to the old connection is still in flight, and that write failing later is ignored", async () => {
+    const createSession = vi.fn(() => Promise.resolve());
+    await startBridge(createSession, NO_RECONNECT_WINDOW);
+    const PAGE: SurfaceIdentity = { ...P1, id: "inflight-page" };
+    const stale = await connect(PAGE);
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- the mock forwards with the original socket as receiver
+    const originalSend = ServerWebSocket.prototype.send;
+    const writing = gate();
+    let failWrite: (() => void) | undefined;
+    const write = vi.spyOn(ServerWebSocket.prototype, "send").mockImplementation(function (this: ServerWebSocket, data, options, callback) {
+      // Only the first write of the answer hangs: that is the stale connection's.
+      if (failWrite === undefined && typeof data === "string" && data.includes('"type":"ack"') && data.includes('"commandId":"inflight"') && callback !== undefined) {
+        failWrite = () => { callback(new Error("answer write failed")); };
+        writing.release();
+        return;
+      }
+      originalSend.call(this, data, options, callback);
+    });
+    const offer = { sdpOffer: "v=0 offer" };
+    try {
+      stale.command("inflight", "call.start", offer);
+      await writing.promise;
+      expect(server.stateStore.state.call.phase).toBe("connecting");
+      const fresh = await connect(PAGE);
+      fresh.command("inflight", "call.start", offer);
+      expect(await fresh.next("ack")).toMatchObject({ commandId: "inflight", result: { sdpAnswer: "v=0 answer" } });
+      await vi.waitFor(() => { expect(server.stateStore.state.call.phase).toBe("live"); });
+      failWrite?.();
+    } finally {
+      write.mockRestore();
+    }
+    expect(server.stateStore.state.call.phase).toBe("live");
+    expect(sidebands[0]?.open).toBe(true);
+    expect(createSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("a replay inside the window is refused when the terminal hung up the unanswered session meanwhile", async () => {
+    // Own id: an earlier test's socket closing late is logged here too.
+    const PAGE: SurfaceIdentity = { ...P1, id: "hung-up-page" };
+    const entered = gate();
+    const create = gate();
+    const createSession = vi.fn(() => {
+      entered.release();
+      return create.promise;
+    });
+    await startBridge(createSession);
+    const owner = await connect(PAGE);
+    const offer = { sdpOffer: "v=0 offer" };
+    owner.command("start", "call.start", offer);
+    try {
+      await entered.promise;
+      owner.close();
+      await vi.waitFor(() => {
+        expect(events.some((e) => e.kind === "surface.closed" && e.ids?.surface === PAGE.id)).toBe(true);
+      });
+    } finally {
+      create.release();
+    }
+    await vi.waitFor(() => { expect(sidebands).toHaveLength(1); });
+    expect(await server.endVoice()).toBe(true);
+    await vi.waitFor(() => { expect(server.stateStore.state.call.phase).toBe("idle"); });
+    const reconnected = await connect(PAGE);
+    reconnected.command("start", "call.start", offer);
+    // Not the closed session's SDP: the page would wait on a call that no longer exists.
+    expect(await reconnected.next("rejected")).toEqual({
+      type: "rejected",
+      commandId: "start",
+      reason: "not-allowed-now",
+      message: "The connection to Agent Vox dropped while the call was being set up. Start the call again.",
+    });
+    expect(reconnected.frames.some((frame) => frame.type === "ack")).toBe(false);
+    expect(createSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("a page whose socket drops after its session opened, with the answer unwritten, reconnects and gets the call", async () => {
+    // Own id: an earlier test's socket closing late is logged here too.
+    const PAGE: SurfaceIdentity = { ...P1, id: "opened-page" };
+    await startBridge();
+    const owner = await connect(PAGE);
+    const watcher = await connect({ ...P2, id: "opened-watcher" });
+    const write = holdAnswerWrite("opened");
+    const offer = { sdpOffer: "v=0 offer" };
+    try {
+      owner.command("opened", "call.start", offer);
+      await write.held;
+      // Fake from before the drop, so the owner-gone and reconnect timers it arms are the fakes.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      owner.close();
+      await vi.waitFor(() => {
+        expect(events.some((e) => e.kind === "page.socket.closed" && e.ids?.surface === PAGE.id)).toBe(true);
+      });
+    } catch (error) {
+      vi.useRealTimers();
+      throw error;
+    } finally {
+      write.restore();
+    }
+    expect(server.stateStore.state.call.phase).toBe("connecting");
+    const reconnected = await connect(PAGE);
+    reconnected.command("opened", "call.start", offer);
+    expect(await reconnected.next("ack")).toMatchObject({ commandId: "opened", result: { sdpAnswer: "v=0 answer" } });
+    await watcher.next("state", (frame) => frame.state.call.phase === "live", 1);
+    // The owner-gone timer the drop armed was cleared by the reconnect: the call outlives it.
+    vi.advanceTimersByTime(10_000);
+    vi.useRealTimers();
+    expect(server.stateStore.state.call.phase).toBe("live");
+    expect(sidebands[0]?.open).toBe(true);
+    expect(endedLog()).toEqual([]);
+  });
+
+  it("a replay is refused when the session was hung up while a dropped connection still held its answer", async () => {
+    // Own id: an earlier test's socket closing late is logged here too.
+    const PAGE: SurfaceIdentity = { ...P1, id: "held-voided-page" };
+    await startBridge();
+    const owner = await connect(PAGE);
+    const write = holdAnswerWrite("held");
+    const offer = { sdpOffer: "v=0 offer" };
+    try {
+      owner.command("held", "call.start", offer);
+      await write.held;
+      // A half-open socket: the write is buffered, the hang-up comes first, the drop is seen later.
+      expect(await server.endVoice()).toBe(true);
+      owner.close();
+      await vi.waitFor(() => {
+        expect(events.some((e) => e.kind === "surface.closed" && e.ids?.surface === PAGE.id)).toBe(true);
+      });
+    } finally {
+      write.restore();
+    }
+    await vi.waitFor(() => { expect(server.stateStore.state.call.phase).toBe("idle"); });
+    const reconnected = await connect(PAGE);
+    reconnected.command("held", "call.start", offer);
+    expect(await reconnected.next("rejected")).toEqual({
+      type: "rejected",
+      commandId: "held",
+      reason: "not-allowed-now",
+      message: "The connection to Agent Vox dropped while the call was being set up. Start the call again.",
+    });
+    expect(reconnected.frames.some((frame) => frame.type === "ack")).toBe(false);
+  });
+
+  it("a replay on a new connection is refused when the hung-up session's answer is still held by a half-open one", async () => {
+    // Own id: an earlier test's socket closing late is logged here too.
+    const PAGE: SurfaceIdentity = { ...P1, id: "half-open-page" };
+    await startBridge();
+    const stale = await connect(PAGE);
+    const write = holdAnswerWrite("half-open");
+    const offer = { sdpOffer: "v=0 offer" };
+    try {
+      stale.command("half-open", "call.start", offer);
+      await write.held;
+      // The bridge still sees the stale connection as open: the page's side noticed the drop first.
+      expect(await server.endVoice()).toBe(true);
+      await vi.waitFor(() => { expect(server.stateStore.state.call.phase).toBe("idle"); });
+    } finally {
+      write.restore();
+    }
+    const fresh = await connect(PAGE);
+    fresh.command("half-open", "call.start", offer);
+    expect(await fresh.next("rejected")).toEqual({
+      type: "rejected",
+      commandId: "half-open",
+      reason: "not-allowed-now",
+      message: "The connection to Agent Vox dropped while the call was being set up. Start the call again.",
+    });
+    expect(fresh.frames.some((frame) => frame.type === "ack")).toBe(false);
+  });
+
+  it("a page whose socket drops after its session opened and never returns leaves one page-lost ending", async () => {
+    // Own id: an earlier test's socket closing late is logged here too.
+    const PAGE: SurfaceIdentity = { ...P1, id: "vanished-page" };
+    // The provider answers the close after both timers have fired, so the session is still `#live`.
+    const providerClose = gate();
+    sidebandCloseDelay = providerClose.promise;
+    await startBridge();
+    const owner = await connect(PAGE);
+    const write = holdAnswerWrite("vanished");
+    try {
+      owner.command("vanished", "call.start", { sdpOffer: "v=0 offer" });
+      await write.held;
+      // Both the reconnect window and the owner-gone grace start at this close.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      owner.close();
+      await vi.waitFor(() => {
+        expect(events.some((e) => e.kind === "page.socket.closed" && e.ids?.surface === PAGE.id)).toBe(true);
+      });
+      vi.advanceTimersByTime(5_000);
+      await Promise.resolve();
+      vi.advanceTimersByTime(5_000);
+    } finally {
+      vi.useRealTimers();
+      write.restore();
+      providerClose.release();
+    }
+    await vi.waitFor(() => { expect(sidebands[0]?.open).toBe(false); });
+    await vi.waitFor(() => { expect(server.stateStore.state.call.phase).toBe("idle"); });
+    expect(endedLog()).toEqual([{ by: "page-lost" }]);
+  });
+
+  it("a reconnect after the window gets the lost-connection refusal and leaves no voice session open", async () => {
+    // Own id: an earlier test's socket closing late is logged here too.
+    const PAGE: SurfaceIdentity = { ...P1, id: "late-page" };
+    const createSession = vi.fn(() => Promise.resolve());
+    await startBridge(createSession, { setupReconnectMs: 500 });
+    const owner = await connect(PAGE);
+    const offer = { sdpOffer: "v=0 offer" };
+    // The answer is never written: the socket is gone before the session opens.
+    const entered = gate();
+    const create = gate();
+    createSession.mockImplementationOnce(() => {
+      entered.release();
+      return create.promise;
+    });
+    owner.command("late", "call.start", offer);
+    try {
+      await entered.promise;
+      owner.close();
+      await vi.waitFor(() => {
+        expect(events.some((e) => e.kind === "surface.closed" && e.ids?.surface === PAGE.id)).toBe(true);
+      });
+    } finally {
+      create.release();
+    }
+    // The billed session opens inside the window and waits for a reconnect that never comes.
+    await vi.waitFor(() => { expect(sidebands).toHaveLength(1); });
+    expect(server.stateStore.state.call.phase).toBe("connecting");
+    expect(sidebands[0]?.open).toBe(true);
+    await vi.waitFor(() => { expect(sidebands[0]?.open).toBe(false); }, { timeout: 2_000 });
+    await vi.waitFor(() => { expect(server.stateStore.state.call.phase).toBe("idle"); });
+    expect(endedLog()).toEqual([{ by: "page-lost" }]);
+    const reconnected = await connect(PAGE);
+    reconnected.command("late", "call.start", offer);
+    expect(await reconnected.next("rejected")).toEqual({
+      type: "rejected",
+      commandId: "late",
+      reason: "not-allowed-now",
+      message: "The connection to Agent Vox dropped while the call was being set up. Start the call again.",
+    });
+    expect(createSession).toHaveBeenCalledTimes(1);
+    expect(sidebands.map((sideband) => sideband.open)).toEqual([false]);
+  });
+
   it("keeps another page's queued start when the opening page leaves", async () => {
     const entered = gate();
     const create = gate();
     await startBridge(() => {
       entered.release();
       return create.promise;
-    });
+    }, NO_RECONNECT_WINDOW);
     const owner = await connect({ ...P1, id: "departing-owner" });
     const nextOwner = await connect({ ...P2, id: "next-owner" });
     owner.command("first-start", "call.start", { sdpOffer: "v=0 first offer" });
