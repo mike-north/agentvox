@@ -6,7 +6,7 @@
  * @see ../../../../AGENTS.md ("Secrets stay on the laptop")
  * @see https://platform.openai.com/docs/guides/error-codes
  */
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import OpenAI from "openai";
@@ -26,7 +26,8 @@ const MASKED_KEY = "sk-...abcd";
 const OPENAI_401_TEXT = `Incorrect API key provided: ${MASKED_KEY}. You can find your API key at https://platform.openai.com/account/api-keys.`;
 const API_KEY = "test-key-not-real";
 const PROJECT_ID = "fake-project-for-start-failure";
-const SDP_OFFER = "v=0\r\na=ice-pwd:fixture-password\r\n";
+const ICE_PASSWORD = "fakeicepassword123456789";
+const SDP_OFFER = `v=0\r\na=ice-pwd:${ICE_PASSWORD}\r\n`;
 
 /** A sideband the test drives: it lets the test emit server events and closes on request. */
 class FakeSideband implements SidebandLike {
@@ -116,6 +117,7 @@ let failSideband: boolean;
 
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "agentvox-openai-error-"));
+  await mkdir(join(dir, "events"));
   terminal = [];
   log = new EventLog({ dir: join(dir, "events"), run: newRunId(), sinks: [(e) => terminal.push(humanLine(e))] });
   sideband = new FakeSideband();
@@ -127,6 +129,11 @@ beforeEach(async () => {
     if (refusal === null) throw new Error("Expected no OpenAI request");
     return Promise.resolve(refusal);
   };
+  page = null;
+  await listen(API_KEY);
+});
+
+async function listen(apiKey: string | null): Promise<void> {
   const client = new OpenAI({
     apiKey: API_KEY,
     project: PROJECT_ID,
@@ -134,9 +141,8 @@ beforeEach(async () => {
     logLevel: "off",
     fetch: () => fetchResponse(),
   });
-  page = null;
   server = new AgentVoxServer({
-    config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: API_KEY, openaiProjectId: PROJECT_ID },
+    config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: apiKey, openaiProjectId: PROJECT_ID },
     publicDir: dir,
     home: privateHome(),
     emit: log.emit,
@@ -154,7 +160,7 @@ beforeEach(async () => {
     },
   });
   wsUrl = `ws://127.0.0.1:${String(await server.listen())}${SURFACE_SOCKET_PATH}`;
-});
+}
 
 afterEach(async () => {
   page?.close();
@@ -209,7 +215,7 @@ describe("OpenAI call-start diagnostics", () => {
         type: "invalid_request_error",
         code: "model_not_found",
         param: "session.model",
-        message: "ice-pwd:fixture-password\nx-request-id: fixture-echoed-request",
+        message: `ice-pwd:${ICE_PASSWORD}\nx-request-id: fixture-echoed-request`,
       },
       request_headers: { Authorization: "fixture-header-kept-private" },
     }, { status: 400, headers: { "x-request-id": "fixture-response-header" } });
@@ -224,7 +230,7 @@ describe("OpenAI call-start diagnostics", () => {
     expect(line).toContain('"code":"model_not_found"');
     expect(line).toContain("The requested model was not found or is not enabled for this project.");
     expect(page?.raw.join("\n")).not.toContain("model_not_found");
-    expect(await diagnosticOutput()).not.toMatch(/session\.model|ice-pwd|fixture-password|x-request-id|fixture-echoed-request|fixture-header-kept-private|fixture-response-header/);
+    expect(await diagnosticOutput()).not.toMatch(/session\.model|ice-pwd|fakeicepassword123456789|x-request-id|fixture-echoed-request|fixture-header-kept-private|fixture-response-header/);
   });
 
   it.each([
@@ -237,11 +243,22 @@ describe("OpenAI call-start diagnostics", () => {
     expect(await expectStartFailure({ status: 400, detail: { code } })).toContain(hint);
   });
 
-  it("shows an unknown code without a hint and omits an invalid type", async () => {
-    refusal = Response.json({ error: { type: "invalid type", code: "constructor" } }, { status: 400 });
+  it.each([
+    ["unknown identifier", "constructor"],
+    ["ICE password", ICE_PASSWORD],
+    ["masked key echo", `echo_${MASKED_KEY}`],
+  ])("omits an unrecognized provider code carrying %s", async (_kind, code) => {
+    refusal = Response.json({ error: { type: "invalid_request_error", code } }, { status: 400 });
     await startCall();
-    expect(await expectStartFailure({ status: 400, detail: { code: "constructor" } }))
-      .toMatch(/\(HTTP 400\) \{"code":"constructor"\}$/);
+    await expectStartFailure({ status: 400, detail: { type: "invalid_request_error" } });
+    expect(await diagnosticOutput()).not.toContain(code);
+  });
+
+  it("omits an unrecognized provider type while preserving an allowed code", async () => {
+    refusal = Response.json({ error: { type: "fixture_unknown_type", code: "model_not_found" } }, { status: 400 });
+    await startCall();
+    await expectStartFailure({ status: 400, detail: { code: "model_not_found" } });
+    expect(await diagnosticOutput()).not.toContain("fixture_unknown_type");
   });
 
   it("omits identifier-shaped credential echoes", async () => {
@@ -279,6 +296,44 @@ describe("OpenAI call-start diagnostics", () => {
     await startCall();
     expect(await expectStartFailure({ status: 403 })).toMatch(/\(HTTP 403\)$/);
     expect(await diagnosticOutput()).not.toMatch(/invalid_request_error|model_not_found/);
+  });
+
+  it("refuses Call without an API key without recording a start failure", async () => {
+    await server.close();
+    await listen(null);
+    expect(await startCall()).toMatchObject({ reason: "unavailable" });
+    expect(await startFailures()).toHaveLength(0);
+    expect(terminal.some((line) => line.includes("voice.start-failed"))).toBe(false);
+  });
+
+  it("blocks new starts and omits late failures when the signal handler closes the bridge", async () => {
+    let requested = (): void => undefined;
+    let respond = (_response: Response): void => undefined;
+    const entered = new Promise<void>((resolve) => { requested = resolve; });
+    const response = new Promise<Response>((resolve) => { respond = resolve; });
+    let requests = 0;
+    fetchResponse = () => {
+      requests += 1;
+      requested();
+      return response;
+    };
+
+    const call = { sdpOffer: SDP_OFFER, clientId: "tab-1", userName: null };
+    const pending = server.createVoiceSession(call);
+    await entered;
+    // SIGINT and SIGTERM both enter shutdown through close().
+    const closing = server.close();
+    const late = server.createVoiceSession(call);
+    const settled = Promise.allSettled([pending, late, closing]);
+    respond(Response.json({ error: { code: "model_not_found" } }, { status: 400 }));
+    const [cancelled, refused, closed] = await settled;
+    await log.flush();
+    expect(await startFailures()).toHaveLength(0);
+    expect(terminal.some((line) => line.includes("voice.start-failed"))).toBe(false);
+    expect(cancelled).toMatchObject({ status: "rejected", reason: { name: "CallSetupCancelledError" } });
+    expect(refused).toMatchObject({ status: "rejected", reason: { message: "The bridge is stopping." } });
+    expect(closed).toMatchObject({ status: "fulfilled" });
+    expect(requests).toBe(1);
   });
 
   it("records a sideband construction failure once with bridge attribution", async () => {

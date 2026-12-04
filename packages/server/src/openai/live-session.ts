@@ -309,7 +309,7 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
     try {
       created = await resolved.createSession(params, credentials);
     } catch (err) {
-      throw new OpenAiCreateError(err, credentials);
+      throw new OpenAiCreateError(err);
     }
     return new LiveVoiceSession({
       sessionId: created.session.id,

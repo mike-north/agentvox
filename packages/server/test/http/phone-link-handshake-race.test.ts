@@ -217,7 +217,7 @@ it("bug: stopping the mailbox releases preparation and discards late signing", a
   await h.server.close();
   expect(h.server.stateStore.state.call.phase).toBe("idle");
   h.signing.release();
-  await h.failed.entered;
+  await expect(h.exchange).rejects.toThrow(/stopping/i);
   expect(h.voiceCreates()).toBe(0);
   expect(h.phone.call()).toBeNull();
   expect(h.server.stateStore.state.call.phase).toBe("idle");

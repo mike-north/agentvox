@@ -420,6 +420,7 @@ export class AgentVoxServer {
    * about to exit, so no new call may start or be placed, since the exit would cut it.
    */
   #stopping = false;
+  #shutdownStarted = false;
   /** Last unexpected end; person-driven call actions clear it alongside placements. */
   #dropped: CallDropReason | null = null;
   /** Marks a waiting placement lapsed once it has waited too long. */
@@ -655,7 +656,8 @@ export class AgentVoxServer {
     try {
       await this.#hangUp({ host: "cli", role: "launcher", id: "stop" });
     } catch (err) {
-      this.#stopping = false;
+      // A signal may have started shutdown while the hang-up was pending.
+      this.#stopping = this.#shutdownStarted;
       throw err;
     }
     return { ok: true, outcome: "stopping" };
@@ -1031,6 +1033,7 @@ export class AgentVoxServer {
       if (status === 401 || status === 403) this.#voiceSettingsRefused = true;
       if (wasCancelled(setup)) throw new CallSetupCancelledError();
       if (this.#stopping) throw new BridgeStoppingError();
+      if (err instanceof VoiceUnavailableError) throw err;
       const detail = provider?.detail;
       const hint = startFailureHint(detail?.code);
       const failure = provider === undefined ? "the bridge could not start the call" : "the call could not start at OpenAI";
@@ -1326,6 +1329,8 @@ export class AgentVoxServer {
    * process right after leaves no phone call's state in the bucket and no child running.
    */
   async close(): Promise<void> {
+    this.#shutdownStarted = true;
+    this.#stopping = true;
     clearInterval(this.#reportSweep);
     this.#cancelSetups();
     this.#sayNotices.close();

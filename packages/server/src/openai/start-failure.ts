@@ -1,15 +1,48 @@
 /**
  * Converts OpenAI create failures into bridge-written surface copy and safe diagnostics.
- * Provider diagnostics are limited to HTTP status and validated type/code identifiers.
+ * Provider diagnostics are limited to HTTP status and allow-listed type/code identifiers.
  * Authentication and access failures carry status alone. Provider message and param fields
- * never reach the page, terminal or event log.
+ * never reach the page, terminal or event log. After a 401 or 403 the bridge re-reads .env
+ * on the next Call, so pressing Call again picks up corrected settings without a restart.
  *
  * @see https://platform.openai.com/docs/guides/error-codes
  * @see ../../../../AGENTS.md ("Secrets stay on the laptop")
  */
 import { APIConnectionError, APIError } from "openai";
 import type { OpenAiStartErrorDetail } from "../observability/events.js";
-import { redact } from "../observability/redact.js";
+
+const OPENAI_ERROR_TYPES = new Set([
+  "authentication_error",
+  "insufficient_quota",
+  "invalid_request_error",
+  "permission_error",
+  "rate_limit_error",
+  "server_error",
+  "service_unavailable_error",
+]);
+
+const OPENAI_ERROR_CODES = new Set([
+  "api_key_spend_limit_exceeded",
+  "billing_hard_limit_reached",
+  "concurrency_limit_exceeded",
+  "context_length_exceeded",
+  "credit_balance_exhausted",
+  "insufficient_quota",
+  "invalid_api_key",
+  "invalid_parameter",
+  "invalid_value",
+  "missing_required_parameter",
+  "model_not_enabled",
+  "model_not_found",
+  "organization_spend_limit_exceeded",
+  "organization_usage_limit_exceeded",
+  "project_spend_limit_exceeded",
+  "rate_limit_exceeded",
+  "server_error",
+  "server_is_overloaded",
+  "slow_down",
+  "unsupported_value",
+]);
 
 /** The HTTP status OpenAI answered a failed start with; null when it was not reached or `err` is not OpenAI's. */
 export function startFailureStatus(err: unknown): number | null {
@@ -23,36 +56,30 @@ export class OpenAiCreateError extends Error {
   readonly status: number | null;
   readonly detail: OpenAiStartErrorDetail | undefined;
 
-  constructor(err: unknown, credentials: { readonly apiKey: string; readonly projectId: string | null }) {
+  constructor(err: unknown) {
     super(startFailureReason(err));
     this.name = "OpenAiCreateError";
     this.status = startFailureStatus(err);
-    this.detail = providerDetail(err, this.status, credentials);
+    this.detail = providerDetail(err, this.status);
   }
 }
 
 function providerDetail(
   err: unknown,
   status: number | null,
-  credentials: { readonly apiKey: string; readonly projectId: string | null },
 ): OpenAiStartErrorDetail | undefined {
   if (status === null || status === 401 || status === 403 || !(err instanceof APIError)) return undefined;
   const body: unknown = err.error;
   if (typeof body !== "object" || body === null || Array.isArray(body)) return undefined;
   const fields = body as Record<string, unknown>;
-  const type = identifier(fields["type"], credentials);
-  const code = identifier(fields["code"], credentials);
+  const type = identifier(fields["type"], OPENAI_ERROR_TYPES);
+  const code = identifier(fields["code"], OPENAI_ERROR_CODES);
   if (type === undefined && code === undefined) return undefined;
   return { ...(type === undefined ? {} : { type }), ...(code === undefined ? {} : { code }) };
 }
 
-function identifier(
-  value: unknown,
-  { apiKey, projectId }: { readonly apiKey: string; readonly projectId: string | null },
-): string | undefined {
-  if (typeof value !== "string" || value.length === 0 || value.length > 64 || /[^a-z0-9_.-]/.test(value)) return undefined;
-  if ((apiKey !== "" && value.includes(apiKey)) || (projectId && value.includes(projectId)) || redact(value) !== value) return undefined;
-  return value;
+function identifier(value: unknown, allowed: ReadonlySet<string>): string | undefined {
+  return typeof value === "string" && allowed.has(value) ? value : undefined;
 }
 
 /** A terminal hint for codes whose meaning the bridge can explain. */
