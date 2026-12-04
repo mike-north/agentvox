@@ -151,6 +151,7 @@ function harness(overrides: { fake?: FakeStore; store?: MailboxStore } = {}): Ha
         opened = true;
         return result;
       },
+      answerWritten: () => undefined,
       cancellation: cancellation.signal,
       release: () => { if (!opened) cancellation.abort(); },
     };

@@ -231,6 +231,8 @@ export interface ReservedPhoneCall {
   readonly handOver: () => Promise<void>;
   /** Opens this reserved call, yielding its SDP answer; refuses after cancellation. */
   readonly answerOffer: () => Promise<string>;
+  /** Establishes this call once the sealed SDP answer has been written to the mailbox. */
+  readonly answerWritten: () => void;
   /** Aborts when a hang-up or release invalidates this offer's still-pending work. */
   readonly cancellation: AbortSignal;
   /** Cancels unfinished setup without waiting for storage; a successful start makes it a no-op. */
@@ -1030,7 +1032,7 @@ export class MailboxService {
       reservation.cancellation.throwIfAborted();
       const answerSdp = await reservation.answerOffer();
       this.#preparing.delete(reservation);
-      // The session is up from here on, whether or not the phone ever receives the answer.
+      // The session owns the mailbox while its sealed SDP answer is being written.
       this.#answeredMailboxId = p.id;
       try {
         const accepted = await sealClaimantAnswer(replyKey, p.id, offer.attempt, { sdp: answerSdp, call: callChannelOf(routes) });
@@ -1052,6 +1054,7 @@ export class MailboxService {
         }
         return;
       }
+      reservation.answerWritten();
       this.#emit({
         level: "info",
         kind: "mailbox.answered",

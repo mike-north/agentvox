@@ -27,6 +27,7 @@ import {
   type SurfaceIdentity,
 } from "@agtvox/contracts";
 import type { ConnectClientEvent } from "openai/resources/live/sideband/sideband";
+import { WebSocket as ServerWebSocket } from "ws";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CommandAnswer } from "../../src/bridge/commands.js";
 import { BridgeStateStore } from "../../src/bridge/state-store.js";
@@ -246,7 +247,11 @@ describe("the surface socket on the assembled bridge", () => {
     const ack = await p1.next("ack", (a) => a.commandId === "c1");
     expect(ack.result).toEqual({ sdpAnswer: "v=0 answer" });
     const live = await p1.next("state", (s) => s.state.call.phase === "live");
-    expect(live.rev).toBeLessThanOrEqual(ack.rev);
+    expect(live.rev).toBeGreaterThan(ack.rev);
+    expect(p1.frames.find((frame) => frame.type === "state" && frame.rev === ack.rev)).toMatchObject({
+      state: { call: { phase: "connecting" } },
+    });
+    expect(p1.frames.indexOf(ack)).toBeLessThan(p1.frames.indexOf(live));
     await p2.next("state", (s) => s.state.call.phase === "live");
     expect(p2.frames.some((f) => f.type === "ack")).toBe(false);
     expect(p2.raw.some((text) => text.includes("v=0 answer"))).toBe(false);
@@ -402,6 +407,56 @@ describe("the surface socket on the assembled bridge", () => {
     });
     expect(createSession).toHaveBeenCalledTimes(1);
     expect(sidebands[0]?.open).toBe(false);
+  });
+
+  it("refuses replay after an SDP answer write fails without affecting a replacement", async () => {
+    const createSession = vi.fn(() => Promise.resolve());
+    await startBridge(createSession);
+    const owner = await connect(P1);
+    const watcher = await connect(P2);
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- the mock forwards with the original socket as receiver
+    const originalSend = ServerWebSocket.prototype.send;
+    const writing = gate();
+    let failWrite: (() => void) | undefined;
+    const write = vi.spyOn(ServerWebSocket.prototype, "send").mockImplementation(function (this: ServerWebSocket, data, options, callback) {
+      if (typeof data === "string" && data.includes('"type":"ack"') && data.includes('"commandId":"unwritten"') && callback !== undefined) {
+        failWrite = () => { callback(new Error("answer write failed")); };
+        writing.release();
+        return;
+      }
+      originalSend.call(this, data, options, callback);
+    });
+    const offer = { sdpOffer: "v=0 offer" };
+    const refusal = {
+      type: "rejected",
+      commandId: "unwritten",
+      reason: "not-allowed-now",
+      message: "The page left while the call was being set up. Start the call again.",
+    };
+    const reconnected = await connect(P1);
+    try {
+      owner.command("unwritten", "call.start", offer);
+      await writing.promise;
+      const from = reconnected.frames.length;
+      reconnected.command("unwritten", "call.start", offer);
+      reconnected.hello(P1);
+      await reconnected.next("state", (frame) => frame.state.call.phase === "connecting", from);
+      expect(reconnected.frames.some((frame) => frame.type === "ack")).toBe(false);
+      failWrite?.();
+      await watcher.next("state", (frame) => frame.state.call.phase === "idle", 1);
+      expect(await reconnected.next("rejected")).toEqual(refusal);
+    } finally {
+      write.mockRestore();
+    }
+    expect(sidebands[0]?.open).toBe(false);
+    expect(createSession).toHaveBeenCalledTimes(1);
+    watcher.command("replacement", "call.start", offer);
+    await watcher.next("state", (frame) => frame.state.call.phase === "live");
+    const from = reconnected.frames.length;
+    reconnected.command("unwritten", "call.start", offer);
+    expect(await reconnected.next("rejected", () => true, from)).toEqual(refusal);
+    expect(createSession).toHaveBeenCalledTimes(2);
+    expect(sidebands[1]?.open).toBe(true);
   });
 
   it("keeps another page's queued start when the opening page leaves", async () => {

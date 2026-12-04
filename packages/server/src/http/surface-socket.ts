@@ -39,7 +39,7 @@ import {
 } from "@agtvox/contracts";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
 import { z } from "zod";
-import type { CommandDispatcher } from "../bridge/commands.js";
+import { CommandResponse, type CommandDispatcher } from "../bridge/commands.js";
 import type { BridgeStateStore, StateChange } from "../bridge/state-store.js";
 import type { EventSink } from "../observability/events.js";
 import type { Router } from "./router.js";
@@ -86,7 +86,7 @@ export interface SurfaceSocketDeps {
 interface Connection {
   readonly ws: WebSocket;
   /** Starts whose SDP answers still need to be written to this connection. */
-  readonly starts: Set<AbortController>;
+  readonly starts: Set<CommandResponse>;
   /** Whether this client can validate the call-drop state extension. */
   readonly dropSignal: boolean;
   /** Who it is, once it said `hello`; null until then. */
@@ -215,17 +215,18 @@ export class SurfaceSocket {
       });
       return;
     }
-    const response = new AbortController();
+    const response = new CommandResponse();
     conn.starts.add(response);
-    void this.#deps.dispatch(surface, { id, name, args }, "connection", response.signal).then((answer) => {
+    void this.#deps.dispatch(surface, { id, name, args }, "connection", response).then((answer) => {
       if (conn.ws.readyState !== conn.ws.OPEN) {
         conn.starts.delete(response);
         response.abort();
         return;
       }
-      conn.ws.send(JSON.stringify(answer), (error) => {
+      conn.ws.send(JSON.stringify(answer), { binary: false }, (error) => {
         conn.starts.delete(response);
         if (error) response.abort();
+        else response.finish();
       });
     });
   }

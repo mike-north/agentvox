@@ -32,6 +32,7 @@ import { SURFACE_COMMANDS_PATH } from "../../src/http/commands-api.js";
 import { SurfaceSocket } from "../../src/http/surface-socket.js";
 import type { LiveSessionDeps, SidebandClose, SidebandEvents, SidebandLike } from "../../src/openai/live-session.js";
 import type { EmitInput, EventKind } from "../../src/observability/events.js";
+import { PageSession, type PageSessionEffect } from "../../src/web/page-session.js";
 import { AgentVoxServer } from "../../src/server.js";
 import { fakeStore, type FakeStore } from "../mailbox/fake-store.js";
 import { postJson } from "./helpers.js";
@@ -439,7 +440,7 @@ describe("POST /api/surface/commands", () => {
   it("starts a call: an ack carrying the SDP answer, and the bridge shows the call", async () => {
     const res = await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ type: "ack", commandId: "c1", rev: server.stateStore.rev, result: { sdpAnswer: "v=0 answer" } });
+    expect(res.body).toEqual({ type: "ack", commandId: "c1", rev: server.stateStore.rev - 1, result: { sdpAnswer: "v=0 answer" } });
     expect(state().call).toEqual({ phase: "live", media: "laptop", placement: null, tokenGeneration: 1 });
   });
 
@@ -488,10 +489,22 @@ describe("POST /api/surface/commands", () => {
     expect(state().call.phase).toBe("idle");
   });
 
-  it.each([false, true])("handles a disconnected promoted start with replacement=%s", async (replace) => {
+  it.each(["abandon", "pagehide", "replace", "deliver"] as const)("handles a promoted HTTP answer held before the write (%s)", async (scenario) => {
+    const replace = scenario === "replace";
+    let now = 0;
+    const waiting = new PageSession({ now: () => now });
+    waiting.handle({ type: "loaded", remote: false, linkSpent: false });
+    const effects: PageSessionEffect[] = [];
+    const phases: BridgeState["call"]["phase"][] = [];
+    const unsubscribe = server.stateStore.subscribe(({ state, rev, run }) => {
+      phases.push(state.call.phase);
+      effects.push(...waiting.handle({ type: "state", state, rev, run }));
+    });
     let holdResponse!: (response: ServerResponse) => void;
     const atWrite = new Promise<ServerResponse>((resolve) => { holdResponse = resolve; });
-    const end = vi.spyOn(ServerResponse.prototype, "end").mockImplementationOnce(function (this: ServerResponse) {
+    let finishResponse: (() => void) | undefined;
+    const end = vi.spyOn(ServerResponse.prototype, "end").mockImplementationOnce(function (this: ServerResponse, ...args) {
+      finishResponse = () => { this.end(...args); };
       holdResponse(this);
       return this;
     });
@@ -506,12 +519,29 @@ describe("POST /api/surface/commands", () => {
       }),
       signal: controller.signal,
     });
-    const aborted = expect(start).rejects.toMatchObject({ name: "AbortError" });
+    const result = start.catch((error: unknown) => error);
     try {
       const response = await atWrite;
       end.mockRestore();
       expect(response.writableFinished).toBe(false);
-      expect(state().call.phase).toBe("live");
+      expect.soft(state().call.phase).toBe("connecting");
+      expect.soft(effects).toEqual([{ kind: "show-duplicate" }]);
+      now = 4_000;
+      if (scenario === "deliver") {
+        // Hold the actual JSON body and headers, then let Node finish the original response.
+        finishResponse?.();
+        const delivered = await result;
+        expect(delivered).toBeInstanceOf(Response);
+        if (!(delivered instanceof Response)) throw new Error("the held response failed");
+        expect(await delivered.json()).toMatchObject({ type: "ack", result: { sdpAnswer: "v=0 answer" } });
+        await until(() => state().call.phase === "live", "the written answer to establish the call");
+        await send(P1, "call.hangUp");
+        expect(effects).toEqual([
+          { kind: "show-duplicate" }, { kind: "leave-duplicate" },
+          { kind: "close-tab", message: "The call ended in the other tab. You can close this tab." },
+        ]);
+        return;
+      }
       if (replace) {
         const replacement = await postJson(`${baseUrl}${SURFACE_COMMANDS_PATH}`, {
           surface: P1,
@@ -520,9 +550,14 @@ describe("POST /api/surface/commands", () => {
         expect(replacement.body).toMatchObject({ type: "ack" });
         expect(sidebands[0]?.open).toBe(false);
       }
+      if (scenario === "pagehide") {
+        // The departing page attempts a keepalive hang-up before the answer socket closes.
+        expect((await send(P1, "call.hangUp")).body).toMatchObject({ type: "ack" });
+        expect.soft(broadcast).not.toHaveBeenCalledWith({ kind: "call.ended", by: "page" });
+      }
       const closed = new Promise<void>((resolve) => { response.once("close", resolve); });
       controller.abort();
-      await aborted;
+      expect(await result).toMatchObject({ name: "AbortError" });
       await closed;
       if (replace) {
         expect(state().call.phase).toBe("live");
@@ -530,12 +565,45 @@ describe("POST /api/surface/commands", () => {
       } else {
         await until(() => state().call.phase === "idle", "the promoted call to end");
         expect(sidebands[0]?.open).toBe(false);
+        expect.soft(phases).not.toContain("live");
+        expect.soft(effects).toEqual([{ kind: "show-duplicate" }, { kind: "leave-duplicate" }]);
       }
+      expect.soft((await send(P1, "call.start", { sdpOffer: "v=0 offer" }, "unfinished")).body).toEqual({
+        type: "rejected",
+        commandId: "unfinished",
+        reason: "not-allowed-now",
+        message: "The page left while the call was being set up. Start the call again.",
+      });
+      expect(createCount).toBe(replace ? 2 : 1);
+      expect(state().call.phase).toBe(replace ? "live" : "idle");
       expect(broadcast).not.toHaveBeenCalledWith({ kind: "call.ended", by: "page-lost" });
     } finally {
+      unsubscribe();
       end.mockRestore();
       broadcast.mockRestore();
       controller.abort();
+    }
+  });
+
+  it("does not establish a call when the router finishes a fallback response after an SDP write throws", async () => {
+    const writeHead = vi.spyOn(ServerResponse.prototype, "writeHead").mockImplementationOnce(() => {
+      throw new Error("synthetic SDP write failure");
+    });
+    const phases: BridgeState["call"]["phase"][] = [];
+    const unsubscribe = server.stateStore.subscribe(({ state }) => { phases.push(state.call.phase); });
+    const offer = { sdpOffer: "v=0 offer" };
+    try {
+      expect((await send(P1, "call.start", offer, "failed-write")).status).toBe(500);
+      await until(() => state().call.phase === "idle", "the failed answer write to close its call");
+      expect(phases).not.toContain("live");
+      expect(sidebands[0]?.open).toBe(false);
+      expect((await send(P1, "call.start", offer, "failed-write")).body).toMatchObject({
+        type: "rejected", reason: "not-allowed-now",
+      });
+      expect(createCount).toBe(1);
+    } finally {
+      unsubscribe();
+      writeHead.mockRestore();
     }
   });
 

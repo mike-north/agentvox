@@ -37,7 +37,7 @@ import { sendJson } from "./http/router.js";
 import { bridgeSocketPath, callDropReason, type CallDropReason, type CallEndedBy } from "@agtvox/contracts";
 import { readFile } from "node:fs/promises";
 import { deriveBridgeState } from "./bridge/derive-state.js";
-import { CommandDispatcher, CommandRefusal, type CommandHandlers } from "./bridge/commands.js";
+import { CommandDispatcher, CommandRefusal, PAGE_LOST_SETUP_MESSAGE, type CommandHandlers, type CommandResponse } from "./bridge/commands.js";
 import { ReplyTokens } from "./bridge/reply-token.js";
 import { BridgeStateStore } from "./bridge/state-store.js";
 import type { Server as HttpServer } from "node:http";
@@ -220,9 +220,6 @@ export class CallSetupCancelledError extends Error {
     this.name = "CallSetupCancelledError";
   }
 }
-
-/** The retry guidance for a start whose response can no longer reach the page. */
-const PAGE_LOST_SETUP_MESSAGE = "The page left while the call was being set up. Start the call again.";
 
 /** The reason a call start or placement is refused once the bridge has agreed to stop. */
 const BRIDGE_STOPPING_REASON = "The bridge is stopping.";
@@ -408,6 +405,8 @@ export class AgentVoxServer {
   /** Whether the terminal asked for the microphone to be muted; reset per call. */
   #muted = false;
   #live: LiveVoiceSession | null = null;
+  /** An opened provider session is still connecting while its transport writes the SDP. */
+  #awaitingAnswer: LiveVoiceSession | null = null;
   /**
    * The call being wound down, while the router records how it ended (requests and replies it
    * leaves behind): those events belong to that call, though it no longer accepts appends.
@@ -520,10 +519,11 @@ export class AgentVoxServer {
             pageHtml: () => readFile(join(opts.publicDir, "remote.html")),
             reserveCall: (call, mailboxId) => {
               const laptop = this.#liveCall() === "laptop" ? this.#live : null;
-              const reserved = this.#reserveVoiceSession({ ...call, clientId: `${MAILBOX_OWNER_PREFIX}${call.clientId}` }, mailboxId);
+              const reserved = this.#reserveVoiceSession({ ...call, clientId: `${MAILBOX_OWNER_PREFIX}${call.clientId}` }, mailboxId, true);
               return {
                 handOver: () => reserved.handOver(laptop),
                 answerOffer: async () => (await reserved.start()).sdpAnswer,
+                answerWritten: reserved.answerWritten,
                 cancellation: reserved.cancellation,
                 release: reserved.release,
               };
@@ -560,7 +560,7 @@ export class AgentVoxServer {
     });
     this.#surfaces = new SurfaceSocket({
       store: this.#stateStore,
-      dispatch: (surface, command, transport, responseSignal) => this.#dispatcher.dispatch(surface, command, transport, responseSignal),
+      dispatch: (surface, command, transport, response) => this.#dispatcher.dispatch(surface, command, transport, response),
       emit: this.#emit,
       onSurfaceSeen: (id) => {
         this.#emit({ level: "info", src: "surface", kind: "page.socket.opened", msg: "surface socket opened", ids: { surface: id }, data: {} });
@@ -661,7 +661,7 @@ export class AgentVoxServer {
     });
     polling.registerSnapshot(this.#router);
     registerCommandRoutes(this.#router, {
-      dispatch: (surface, command, transport, responseSignal) => this.#dispatcher.dispatch(surface, command, transport, responseSignal),
+      dispatch: (surface, command, transport, response) => this.#dispatcher.dispatch(surface, command, transport, response),
       polling,
     });
     if (opts.exit !== undefined) {
@@ -1095,11 +1095,16 @@ export class AgentVoxServer {
     return true;
   }
 
-  /** Ends `live`, telling every surface and the event log the same `by`. */
+  /** Ends `live`, logging why and notifying surfaces if its answer was written. */
   async #hangUpLive(live: LiveVoiceSession, by: HangUpSource | BridgeHangUpCause): Promise<void> {
-    this.#broadcast({ kind: "call.ended", by });
+    this.#broadcastCallEnding(live, by);
     this.#recordCallEnding(by);
     await this.#closeLive(live, by);
+  }
+
+  #broadcastCallEnding(live: LiveVoiceSession, by: CallEndedBy): void {
+    // An unwritten answer has no media holder, and an ending event can close a waiting tab.
+    if (this.#awaitingAnswer !== live) this.#broadcast({ kind: "call.ended", by });
   }
 
   #recordCallEnding(by: HangUpSource | BridgeHangUpCause): void {
@@ -1137,7 +1142,7 @@ export class AgentVoxServer {
   async #endVoiceForAgent(): Promise<void> {
     const live = this.#live;
     if (live === null) return;
-    this.#broadcast({ kind: "call.ended", by: "agent" });
+    this.#broadcastCallEnding(live, "agent");
     this.#emit({
       level: "info",
       src: "bridge",
@@ -1162,7 +1167,7 @@ export class AgentVoxServer {
   async #moveCallToPhone(): Promise<void> {
     const live = this.#live;
     if (live === null || this.#liveCall() !== "laptop") return;
-    this.#broadcast({ kind: "call.ended", by: "moved-to-phone" });
+    this.#broadcastCallEnding(live, "moved-to-phone");
     this.#emit({ level: "info", src: "bridge", kind: "call.moved-to-phone", msg: "voice session moving to the phone", data: {} });
     await this.#closeLive(live, "moved-to-phone");
   }
@@ -1245,19 +1250,23 @@ export class AgentVoxServer {
    * The new call starts unmuted: a mute recorded from the request on is kept and applied when its
    * session opens. A hang-up before the set-up finishes cancels it ({@link CallSetupCancelledError}).
    */
-  async createVoiceSession(call: VoiceCallRequest, responseSignal?: AbortSignal): Promise<{ sdpAnswer: string; sessionId: string }> {
-    if (responseSignal?.aborted === true) throw new CallSetupCancelledError(PAGE_LOST_SETUP_MESSAGE);
+  async createVoiceSession(call: VoiceCallRequest, response?: CommandResponse): Promise<{ sdpAnswer: string; sessionId: string }> {
+    if (response?.signal.aborted === true) throw new CallSetupCancelledError(PAGE_LOST_SETUP_MESSAGE);
     if (this.#stopping) throw new BridgeStoppingError();
     if (this.#shell?.closed === true) throw new CallSetupCancelledError("The shell session ended. Hang up its call before starting another.");
-    const reservation = this.#reserveVoiceSession(call, undefined, responseSignal !== undefined);
-    if (responseSignal === undefined) return reservation.start();
+    const reservation = this.#reserveVoiceSession(call, undefined, response !== undefined);
+    if (response === undefined) return reservation.start();
     // The transport keeps this signal alive until it finishes writing the answer.
     const cancel = reservation.abandonResponse;
-    responseSignal.addEventListener("abort", cancel, { once: true });
+    response.signal.addEventListener("abort", cancel, { once: true });
+    void response.written.then((written) => {
+      response.signal.removeEventListener("abort", cancel);
+      if (written) reservation.answerWritten();
+    });
     try {
       return await reservation.start();
     } catch (error) {
-      responseSignal.removeEventListener("abort", cancel);
+      response.signal.removeEventListener("abort", cancel);
       throw error;
     }
   }
@@ -1274,6 +1283,7 @@ export class AgentVoxServer {
     readonly cancellation: AbortSignal;
     readonly release: (reason?: CallSetupCancelledError) => void;
     readonly abandonResponse: () => void;
+    readonly answerWritten: () => void;
     readonly handOver: (laptop: LiveVoiceSession | null) => Promise<void>;
   } {
     if (this.#stopping) throw new BridgeStoppingError();
@@ -1331,6 +1341,12 @@ export class AgentVoxServer {
       },
       cancellation: cancellation.signal,
       release,
+      answerWritten: () => {
+        const live = setup.promoted;
+        if (live === undefined || this.#live !== live || this.#closeRequests.has(live)) return;
+        this.#awaitingAnswer = null;
+        this.#publishStatus();
+      },
       abandonResponse: () => {
         const live = setup.promoted;
         if (live !== undefined) {
@@ -1407,6 +1423,7 @@ export class AgentVoxServer {
       this.#emit({ level: "info", src: "bridge", kind: "call.replaced", msg: "closing previous voice session", data: {} });
       await this.#closeLive(this.#live, "replaced");
       this.#live = null;
+      this.#awaitingAnswer = null;
     }
     const beforeCreate = setupCancellation(setup);
     if (beforeCreate !== undefined) throw beforeCreate;
@@ -1440,6 +1457,8 @@ export class AgentVoxServer {
       throw cancellation;
     }
     this.#live = live;
+    if (setup.hasResponseLifetime) setup.promoted = live;
+    this.#awaitingAnswer = setup.promoted ?? null;
     this.#startupUsed = true;
     this.#startupAbandoned = null;
     const continuation = setup.handover ?? (this.#shellDrop?.owner === clientId ? this.#shellDrop.call : undefined);
@@ -1452,7 +1471,7 @@ export class AgentVoxServer {
     if (this.#muted) this.#mirrorMute(live, true);
     this.#callOwner = clientId;
     this.#clearOwnerGoneTimer();
-    // The session's 0 ms is (close enough to) now: the SDP exchange just completed.
+    // The provider session's 0 ms is close to now, when it returned its SDP answer.
     this.#delegation.onVoiceStarted(Date.now(), userName, instructions);
     live.on("started", () => {
       const sinceCreateMs = Date.now() - createStartedAt;
@@ -1516,6 +1535,7 @@ export class AgentVoxServer {
     const ended = (why: string, sideband?: SidebandClose) => {
       if (this.#live !== live) return;
       this.#live = null;
+      this.#awaitingAnswer = null;
       this.#replyTokens.retire();
       const request = this.#closeRequests.get(live) ?? null;
       this.#closeRequests.delete(live);
@@ -1573,7 +1593,6 @@ export class AgentVoxServer {
       data: { createMs, user, boundTo: bound?.label ?? null },
     });
     this.#emit({ level: "debug", src: "bridge", kind: "call.summary-coverage", msg: "call summary facts recorded", data: {} });
-    if (setup.hasResponseLifetime) setup.promoted = live;
     this.#forgetSetup(setup);
     this.#publishStatus();
     return { sdpAnswer: live.sdpAnswer, sessionId: live.sessionId };
@@ -2120,11 +2139,13 @@ export class AgentVoxServer {
 
   /**
    * Where the call is: `connecting` while any set-up not cancelled is pending (including one that
-   * will replace a live call), `ending` while a hang-up waits for the live session to close.
+   * will replace a live call) or its answer is unwritten. Only an answered session can be
+   * `live` or `ending`.
    */
   #callPhase(): CallPhase {
     if (this.#setups.some((setup) => setup.cancellation === undefined)) return "connecting";
     if (this.#live === null) return "idle";
+    if (this.#live === this.#awaitingAnswer) return "connecting";
     return this.#closing > 0 ? "ending" : "live";
   }
 
@@ -2174,9 +2195,9 @@ export class AgentVoxServer {
   /** What each surface command does; see the architecture plan's Task 10 handler table. */
   #commandHandlers(): CommandHandlers {
     return {
-      "call.start": async (surface, { sdpOffer, user }, responseSignal) => {
+      "call.start": async (surface, { sdpOffer, user }, response) => {
         try {
-          const { sdpAnswer } = await this.createVoiceSession({ sdpOffer, clientId: surface.id, userName: user ?? null }, responseSignal);
+          const { sdpAnswer } = await this.createVoiceSession({ sdpOffer, clientId: surface.id, userName: user ?? null }, response);
           return { sdpAnswer };
         } catch (err) {
           if (err instanceof VoiceUnavailableError) throw new CommandRefusal("unavailable", err.message);

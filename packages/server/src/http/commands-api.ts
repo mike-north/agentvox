@@ -24,8 +24,8 @@
  */
 import { commandEnvelopeSchema, surfaceIdentitySchema } from "@agtvox/contracts";
 import { z } from "zod";
-import type { CommandDispatcher } from "../bridge/commands.js";
-import { disconnectSignal, registerLocalPost } from "./api.js";
+import { CommandResponse, type CommandDispatcher } from "../bridge/commands.js";
+import { registerLocalPost } from "./api.js";
 import { sendJson, type Router } from "./router.js";
 import type { SurfacePolling } from "./surface-polling.js";
 
@@ -77,8 +77,20 @@ export function registerCommandRoutes(router: Router, deps: CommandRoutesDeps): 
       sendJson(res, 200, await deps.dispatch(surface, command, "connection"));
       return;
     }
-    const signal = disconnectSignal(res);
-    const result = await deps.dispatch(surface, command, "connection", signal);
-    if (!signal.aborted && !res.destroyed) sendJson(res, 200, result);
+    const response = new CommandResponse();
+    if (res.destroyed) response.abort();
+    else {
+      res.once("finish", () => { response.finish(); });
+      res.once("close", () => { response.abort(); });
+    }
+    const result = await deps.dispatch(surface, command, "connection", response);
+    if (response.signal.aborted || res.destroyed) return;
+    try {
+      sendJson(res, 200, result);
+    } catch (error) {
+      // The router can finish a fallback response, which never carried this answer.
+      response.abort();
+      throw error;
+    }
   });
 }

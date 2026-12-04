@@ -11,9 +11,11 @@
  *
  * Invariants:
  *  - an `ack` means the command was applied: its `rev` is read after the handler resolved, so the
- *    state at that revision reflects it;
+ *    state at that revision reflects it. A call-start ack carries the SDP while the call is
+ *    still connecting; a later state can mark it live once that answer has been written;
  *  - a command is identified by (surface id, command id): a repeat, even while the first is still
- *    running, runs nothing and gets the identical answer. One bounded, insertion-ordered map
+ *    running, runs nothing. A replay of a successful call start waits for the original write
+ *    and receives a refusal if that write was abandoned. One bounded, insertion-ordered map
  *    holds every surface's outcomes (oldest evicted first), since a POST names its own surface id
  *    and the number of ids is otherwise unbounded;
  *  - every command is logged as `surface.command` and, when applied, `surface.ack`, except the
@@ -71,9 +73,34 @@ export class CommandRefusal extends Error {
 /** Associates safe diagnostic metadata with a rejection without changing its wire envelope. */
 const refusalCauses = new WeakMap<RejectedEnvelope, PhoneLinkFailureCause>();
 
+/** What a connection can confirm about writing a command answer to its peer. */
+export class CommandResponse {
+  readonly #controller = new AbortController();
+  readonly signal: AbortSignal = this.#controller.signal;
+  #settle: (written: boolean) => void = () => undefined;
+  readonly written = new Promise<boolean>((resolve) => { this.#settle = resolve; });
+  #settled = false;
+
+  finish(): void {
+    if (this.#settled) return;
+    this.#settled = true;
+    this.#settle(true);
+  }
+
+  abort(): void {
+    if (this.#settled) return;
+    this.#settled = true;
+    this.#controller.abort();
+    this.#settle(false);
+  }
+}
+
+/** The retry guidance for a start whose response can no longer reach the page. */
+export const PAGE_LOST_SETUP_MESSAGE = "The page left while the call was being set up. Start the call again.";
+
 /** What each command does, given the sending surface and its validated arguments. */
 export type CommandHandlers = {
-  readonly [N in CommandName]: (surface: SurfaceIdentity, args: CommandArgs<N>, responseSignal?: AbortSignal) => Promise<CommandResult<N>>;
+  readonly [N in CommandName]: (surface: SurfaceIdentity, args: CommandArgs<N>, response?: CommandResponse) => Promise<CommandResult<N>>;
 };
 
 /** A command as a transport received it: an id, any name, unvalidated arguments. */
@@ -120,13 +147,20 @@ export class CommandDispatcher {
    * before; resolves to the answer for its sender. Only the first dispatch supplies the response
    * lifetime for handlers that need it. Never rejects.
    */
-  dispatch(surface: SurfaceIdentity, command: IncomingCommand, transport: CommandTransport, responseSignal?: AbortSignal): Promise<CommandAnswer> {
+  dispatch(surface: SurfaceIdentity, command: IncomingCommand, transport: CommandTransport, response?: CommandResponse): Promise<CommandAnswer> {
     // JSON of a two-string array cannot collide the way joined text could ("a:b" + "c" vs "a" + "b:c").
     const key = JSON.stringify([surface.id, command.id]);
     const known = this.#outcomes.get(key);
     if (known !== undefined) return known;
-    const outcome = this.#run(surface, command, transport, responseSignal);
-    this.#outcomes.set(key, outcome);
+    const outcome = this.#run(surface, command, transport, response);
+    // The original writer needs the SDP immediately. A replay can only use it once the
+    // original connection has written it, even if the replay arrived during that write.
+    const replay = command.name === "call.start" && response !== undefined
+      ? outcome.then(async (answer) => answer.type === "ack" && !await response.written
+        ? rejected(command.id, "not-allowed-now", PAGE_LOST_SETUP_MESSAGE)
+        : answer)
+      : outcome;
+    this.#outcomes.set(key, replay);
     while (this.#outcomes.size > this.#limit) {
       const oldest = this.#outcomes.keys().next();
       if (oldest.done === true) break;
@@ -135,7 +169,7 @@ export class CommandDispatcher {
     return outcome;
   }
 
-  async #run(surface: SurfaceIdentity, command: IncomingCommand, transport: CommandTransport, responseSignal?: AbortSignal): Promise<CommandAnswer> {
+  async #run(surface: SurfaceIdentity, command: IncomingCommand, transport: CommandTransport, response?: CommandResponse): Promise<CommandAnswer> {
     const ids = { surface: surface.id, command: command.id };
     const started = Date.now();
     // The exception to the two lines every command leaves: see SELF_RECORDING_COMMANDS.
@@ -150,7 +184,7 @@ export class CommandDispatcher {
         data: { name: command.name },
       });
     }
-    const answer = await this.#answer(surface, command, transport, responseSignal);
+    const answer = await this.#answer(surface, command, transport, response);
     const durMs = Date.now() - started;
     if (answer.type === "ack") {
       if (!selfRecording) {
@@ -178,7 +212,7 @@ export class CommandDispatcher {
     return answer;
   }
 
-  async #answer(surface: SurfaceIdentity, command: IncomingCommand, transport: CommandTransport, responseSignal?: AbortSignal): Promise<CommandAnswer> {
+  async #answer(surface: SurfaceIdentity, command: IncomingCommand, transport: CommandTransport, response?: CommandResponse): Promise<CommandAnswer> {
     const { id, name } = command;
     if (!isCommandName(name)) return rejected(id, "unknown-command", `There is no command named "${name}".`);
     if (!SURFACE_ALLOW_LIST[surface.role].includes(name)) {
@@ -187,7 +221,7 @@ export class CommandDispatcher {
     if (transport === "stored" && SECRET_RESULT_COMMANDS.includes(name)) {
       return rejected(id, "not-allowed", `${name} answers with a secret, so it needs a connection transport.`);
     }
-    return this.#apply(surface, id, name, command.args, responseSignal);
+    return this.#apply(surface, id, name, command.args, response);
   }
 
   // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-parameters -- N ties one command's schema, handler and result together inside the body (correlated union, TypeScript #47109)
@@ -196,14 +230,14 @@ export class CommandDispatcher {
     commandId: string,
     name: N,
     rawArgs: unknown,
-    responseSignal?: AbortSignal,
+    response?: CommandResponse,
   ): Promise<CommandAnswer> {
     const parsed = ARGS_SCHEMAS[name].safeParse(rawArgs);
     if (!parsed.success) return rejected(commandId, "invalid-args", z.prettifyError(parsed.error));
     const handler: CommandHandlers[N] = this.#handlers[name];
     let result: CommandResult<N>;
     try {
-      result = await handler(surface, parsed.data, responseSignal);
+      result = await handler(surface, parsed.data, response);
     } catch (error) {
       if (error instanceof CommandRefusal) {
         const answer = rejected(commandId, error.reason, error.message);
