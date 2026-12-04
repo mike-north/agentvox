@@ -58,7 +58,7 @@ import { OpenAiCreateError, startFailureHint } from "./openai/start-failure.js";
 import { redact } from "./observability/redact.js";
 import type { ServerConfig, VoiceSettings } from "./config.js";
 import { DelegationRouter, type ShellDisposition } from "./core/delegation-router.js";
-import { reportShellNotice, shellDispositionNotice, shellRefusal } from "./shell/disposition.js";
+import { reportShellNotice, shellDispositionNotice, shellRefusal, type NoticeOutcome } from "./shell/disposition.js";
 import { HookArrivals } from "./observability/hook-arrivals.js";
 import type { SayCall } from "./http/api.js";
 import { VoiceUnavailableError, registerApiRoutes } from "./http/api.js";
@@ -435,7 +435,11 @@ export class AgentVoxServer {
    */
   #stopping = false;
   #shutdownStarted = false;
-  #shellShutdown: Promise<void> | undefined;
+  /**
+   * The shell call's closing notice, once a stop or shutdown has started telling it: its outcome,
+   * or null when there was no caller to tell.
+   */
+  #shellShutdown: Promise<NoticeOutcome | null> | undefined;
   /** Last unexpected end; person-driven call actions clear it alongside placements. */
   #dropped: CallDropReason | null = null;
   /** Marks a waiting placement lapsed once it has waited too long. */
@@ -679,16 +683,16 @@ export class AgentVoxServer {
     const phase = blocking();
     if (phase === null) {
       this.#stopping = true;
-      await this.#settleShellForShutdown();
-      return { ok: true, outcome: "stopping" };
+      return stoppingAnswer(await this.#settleShellForShutdown());
     }
     if (!options.hangUp) {
       return { ok: false, outcome: "call-not-idle", phase, session: this.boundSession?.label ?? null };
     }
     // Refuse new calls from here on, so none comes up between the hang-up and the exit.
     this.#stopping = true;
+    let told: NoticeOutcome | null;
     try {
-      await this.#settleShellForShutdown();
+      told = await this.#settleShellForShutdown();
       await this.#hangUp({ host: "cli", role: "launcher", id: "stop" });
     } catch (err) {
       // A signal may have started shutdown while the hang-up was pending.
@@ -696,7 +700,7 @@ export class AgentVoxServer {
       if (!this.#shutdownStarted) this.#shellShutdown = undefined;
       throw err;
     }
-    return { ok: true, outcome: "stopping" };
+    return stoppingAnswer(told);
   }
 
   /** Only unsupported checking falls back to the listing; a failed proof stays a refusal. */
@@ -705,13 +709,18 @@ export class AgentVoxServer {
       ? Promise.resolve(true) : socketValidationSupported({ platform: this.#opts.platform ?? process.platform }));
   }
 
-  #settleShellForShutdown(): Promise<void> {
+  #settleShellForShutdown(): Promise<NoticeOutcome | null> {
     return this.#shellShutdown ??= this.#reportShellShutdown();
   }
 
-  async #reportShellShutdown(): Promise<void> {
+  /**
+   * Retires the shell session's requests and tells the shell call what became of them. Resolves
+   * with what the caller was told, or null when no call could be told (none is up, or it is
+   * already being closed).
+   */
+  async #reportShellShutdown(): Promise<NoticeOutcome | null> {
     const shell = this.#shell;
-    if (shell === null) return;
+    if (shell === null) return null;
     // A setup queued before stop cannot replace the call while its notice is playing.
     this.#cancelSetups();
     const live = this.#live;
@@ -721,13 +730,17 @@ export class AgentVoxServer {
       : this.#delegation.settleShellSession(shell, this.#shellCall, "bridge-stopping");
     // Keep a long poll open until the listener itself shuts down, so it sees bridge loss.
     if (!shell.waiting) shell.close();
-    if (live === null || this.#closeRequests.has(live)) return;
-    if (!await reportShellNotice(live, shellDispositionNotice(notices, "stop"), true)) {
+    if (live === null || this.#closeRequests.has(live)) return null;
+    // A notice that cannot be appended at all was not heard either.
+    const outcome = await reportShellNotice(live, shellDispositionNotice(notices, "stop"), true)
+      ?? { confirmed: false, unconfirmed: { notice: true, refusals: 0 } };
+    if (!outcome.confirmed) {
       this.#emit({
         level: "warn", src: "voice", kind: "voice.shutdown-notice-unconfirmed",
-        msg: "The closing notice or a request refusal could not be confirmed by the voice transcript.", data: {},
+        msg: "The closing notice or a request refusal could not be confirmed by the voice transcript.", data: outcome.unconfirmed,
       });
     }
+    return outcome;
   }
 
   /** Verify with the runner this bridge owns, so shutdown also stops the ownership probe. */
@@ -966,7 +979,7 @@ export class AgentVoxServer {
       return;
     }
     pending.attemptedOn = live;
-    void attempt.then((confirmed) => {
+    void attempt.then(({ confirmed }) => {
       if (!confirmed) this.#warnShellEndNotice();
       else if (this.#shellEndNotice === pending && pending.attemptedOn === live) {
         // Keep the marker for this media session, but never repeat confirmed dispositions.
@@ -1405,7 +1418,7 @@ export class AgentVoxServer {
       if (shellCall !== undefined && this.#shell?.closed === true) {
         const refusal = reportShellNotice(live, shellRefusal(event.delegation.id, "end"));
         if (refusal === null) this.#warnShellEndNotice();
-        else void refusal.then((confirmed) => { if (!confirmed) this.#warnShellEndNotice(); });
+        else void refusal.then(({ confirmed }) => { if (!confirmed) this.#warnShellEndNotice(); });
         return;
       }
       void this.#delegation.onDelegation(event, shellCall);
@@ -2310,4 +2323,13 @@ function closeServer(server: HttpServer | null): Promise<void> {
 /** Human label for a session when only its working directory is known. */
 export function labelForCwd(cwd: string): string {
   return basename(cwd) || cwd;
+}
+
+/**
+ * The agreeing answer to a stop, naming what the shell call may not have heard when its closing
+ * notice or a late refusal was not confirmed before the call was hung up.
+ */
+function stoppingAnswer(told: NoticeOutcome | null): StopBridgeResponse {
+  if (told === null || told.confirmed) return { ok: true, outcome: "stopping" };
+  return { ok: true, outcome: "stopping", unconfirmed: told.unconfirmed };
 }

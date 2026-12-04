@@ -639,7 +639,9 @@ it("bug: a closing phrase or a missing late refusal lets graceful stop cut off d
   await openThroughPlayout();
   h.voiceEvent({ event_id: "ev_refusal_spoken", type: "session.output_transcript.delta", client_event_id: refusal.event_id,
     delta: "I can't take that request because the bridge is stopping.", start_ms: 5000, end_ms: 5001 });
-  expect((await stopping).status).toBe(200);
+  const stopped = await stopping;
+  expect(stopped.status).toBe(200);
+  expect(stopped.body).toEqual({ ok: true, outcome: "stopping" });
   expect(h.voiceSends().some((event) => event.type === "session.close")).toBe(true);
   expect(emit).not.toHaveBeenCalledWith(expect.objectContaining({ kind: "voice.shutdown-notice-unconfirmed" }));
 });
@@ -653,8 +655,12 @@ it("bug: graceful stop hangs indefinitely when no output can confirm the closing
   const clock = vi.spyOn(globalThis, "setTimeout").mockImplementation((callback, ms, ...args) =>
     schedule(callback, ms === 12_000 ? 10 : ms, ...args));
   try {
-    expect((await h.post("/api/bridge/stop", { hangUp: true })).status).toBe(200);
-    expect(emit).toHaveBeenCalledWith(expect.objectContaining({ kind: "voice.shutdown-notice-unconfirmed" }));
+    const stopped = await h.post("/api/bridge/stop", { hangUp: true });
+    expect(stopped.status).toBe(200);
+    // bug #269: the stop result says the caller may not have heard the closing notice.
+    expect(stopped.body).toEqual({ ok: true, outcome: "stopping", unconfirmed: { notice: true, refusals: 0 } });
+    expect(emit).toHaveBeenCalledWith(expect.objectContaining({ kind: "voice.shutdown-notice-unconfirmed",
+      data: { notice: true, refusals: 0 } }));
     expect(h.voiceSends().filter((event) => event.type === "session.commentary.append")).toHaveLength(1);
     expect(h.voiceSends().some((event) => event.type === "session.close")).toBe(true);
   } finally {
@@ -683,12 +689,13 @@ it.each(["bridge stop", "session end"])("bug: %s appends an over-limit list of d
   if (notice?.type !== "session.commentary.append" || typeof notice.event_id !== "string") throw new Error("expected disposition notice");
   expect(getEncoding("o200k_base").encode(notice.content).length).toBeLessThan(SAY_TOKEN_LIMIT);
   expect(notice.content).toContain("Requests dropped: 32.");
-  expect(notice.content).toContain("Requests with unconfirmed receipt: 0.");
-  expect(notice.content).toContain("Requests handed to the host transport: 0.");
+  // bug #269: a disposition that did not occur is not spoken, so the summary stays short to say.
+  expect(notice.content).not.toContain("Requests with unconfirmed receipt");
+  expect(notice.content).not.toContain("Requests handed to the host transport");
   const opening = path === "session end" ? "The shell session ended. This call remains open, but I can't take any more requests." : "I can't take any more requests.";
   const closingLine = path === "bridge stop" ? " The bridge is stopping." : "";
   h.voiceEvent({ event_id: "ev_final", type: "session.output_transcript.delta", client_event_id: notice.event_id,
-    delta: `${opening} Requests dropped: 32. Requests with unconfirmed receipt: 0. Requests handed to the host transport: 0. No further replies will be spoken for those requests.${closingLine}`,
+    delta: `${opening} Requests dropped: 32. No further replies will be spoken for those requests.${closingLine}`,
     start_ms: 70_000, end_ms: 70_001 });
   expect((await settled).status).toBe(200);
   expect(h.server.stateStore.state.call.phase).toBe(path === "session end" ? "live" : "idle");
@@ -715,8 +722,9 @@ it("bug: session end treats a local append or a closing-only transcript as dispo
   await h.call();
   await queueRequest(h);
   const schedule = globalThis.setTimeout;
+  // Shortens the notice's waits: its start allowance, and the time a partial transcript earns.
   const clock = vi.spyOn(globalThis, "setTimeout").mockImplementation((callback, ms, ...args) =>
-    schedule(callback, ms === 12_000 ? 30 : ms, ...args));
+    schedule(callback, ms !== undefined && ms >= 2_000 ? 30 : ms, ...args));
   try {
     expect((await h.end()).status).toBe(200);
     const notice = h.voiceSends().find((event) => event.type === "session.commentary.append");
