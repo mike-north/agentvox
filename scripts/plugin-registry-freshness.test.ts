@@ -170,8 +170,9 @@ const PORT_NOT_DIGITS_AT_48123 =
 
 // Each shared value is mutated at its single definition only, so a generated shell client or a
 // shared function that kept its own copy (a schema literal, a pasted message, Bash wording) keeps
-// the old value and fails below. The route and the MCP tool are not run here: they call the shared
-// functions probed below, and a literal of their own fails the typecheck once the outcome changes.
+// the old value and fails below. The route and the MCP tool are not run here. A copy of an outcome
+// name in either fails the typecheck once the outcome is renamed, but a copied status would not:
+// their own tests pin today's statuses.
 it("regenerated shell clients follow changed routes, port, allow rule, refusal outcomes and statuses, and say wording", async () => {
   const root = copyOfMarketplace();
   const env = validationEnvironment("");

@@ -26,7 +26,7 @@
 # rest as text, so text that looks like an option can still be spoken. The Node subcommands exit with their program's status, or 1 when the
 # package has not been built.
 #
-# Environment: VOX_PORT (a whole number from 1 to 65535, default DEFAULT_PORT; a set value that is not one is
+# Environment: VOX_PORT (a whole number from 1 to 65535, defaulting to DEFAULT_PORT below; a set value that is not one is
 # refused with exit 2 and nothing is sent); CLAUDE_CODE_SESSION_ID, set by Claude Code for commands
 # its Bash tool runs, identifies the speaking session.
 set -uo pipefail
