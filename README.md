@@ -285,13 +285,16 @@ same machine. Keep the session ID, then repeat this agent loop.
 export VOX_SESSION="paste-session-id-here"
 vox listen --timeout 60 &
 wait $!
-# Work on the request printed by listen.
-vox say --request "<request ID from listen>" "A short spoken reply."
+# For a new ID, do the work and save the reply as pending.
+# For a handled ID with a pending reply, reuse the saved reply.
+vox say --request "<request ID from listen>" "<saved reply>"
 ```
 
 Re-arm `vox listen` after each reply. Delivery is at least once. A request can appear again with
 the same request ID after a cancellation, crash, retry, or lease expiry. Skip work for request
-IDs you have already handled. If you lost the reply result, retry `say` with the same ID.
+IDs you have already handled. Save each ID, reply, and pending disposition before the first send.
+If an ID reappears with a pending disposition, submit the saved reply with the same ID, even
+if the first send never happened.
 Listen exits with 0 for a request, 3 for timeout, 4 for transport loss, 5 for a wrong or ended
 session, 6 for busy or cancelled, 7 for an expired or superseded delivery, and 8 if CLI output
 could not flush in time.

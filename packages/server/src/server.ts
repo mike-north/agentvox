@@ -34,7 +34,7 @@
 import type { PhoneLinkFailureCause } from "@agtvox/contracts";
 import { describeLinkFailure } from "./mailbox/link-failure.js";
 import { sendJson } from "./http/router.js";
-import { bridgeSocketPath, callDropReason, SAY_TOKEN_LIMIT, type CallDropReason, type CallEndedBy } from "@agtvox/contracts";
+import { bridgeSocketPath, callDropReason, type CallDropReason, type CallEndedBy } from "@agtvox/contracts";
 import { readFile } from "node:fs/promises";
 import { deriveBridgeState } from "./bridge/derive-state.js";
 import { CommandDispatcher, CommandRefusal, type CommandHandlers } from "./bridge/commands.js";
@@ -58,6 +58,7 @@ import { startFailureReason, startFailureStatus } from "./openai/start-failure.j
 import { redact } from "./observability/redact.js";
 import type { ServerConfig, VoiceSettings } from "./config.js";
 import { DelegationRouter, type ShellDisposition } from "./core/delegation-router.js";
+import { reportShellNotice, shellDispositionNotice, shellRefusal } from "./shell/disposition.js";
 import { HookArrivals } from "./observability/hook-arrivals.js";
 import type { SayCall } from "./http/api.js";
 import { VoiceUnavailableError, registerApiRoutes } from "./http/api.js";
@@ -390,7 +391,7 @@ export class AgentVoxServer {
   readonly #endedShellSessions = new Set<string>();
   #shellStartLink: { link: string | null; mailboxId: string | null } | null = null;
   #shellCall: symbol | undefined;
-  #shellEndNotice: { call: symbol; notices: readonly ShellDisposition[] } | undefined;
+  #shellEndNotice: { call: symbol; notices: readonly ShellDisposition[]; attemptedOn?: LiveVoiceSession } | undefined;
   #shellDrop: { call: symbol; owner: string } | null = null;
   #startupUsed = false;
   #startupAbandoned: string | null = null;
@@ -712,57 +713,19 @@ export class AgentVoxServer {
     // A setup queued before stop cannot replace the call while its notice is playing.
     this.#cancelSetups();
     const live = this.#live;
-    const notices = shell.closed ? [] : this.#delegation.settleShellSession(shell, this.#shellCall, "bridge-stopping");
+    const pending = this.#shellEndNotice;
+    const notices = shell.closed
+      ? pending !== undefined && pending.call === this.#shellCall ? pending.notices : []
+      : this.#delegation.settleShellSession(shell, this.#shellCall, "bridge-stopping");
     // Keep a long poll open until the listener itself shuts down, so it sees bridge loss.
     if (!shell.waiting) shell.close();
     if (live === null || this.#closeRequests.has(live)) return;
-
-    const intro = 'Speak one closing notice now. Say "I can’t take any more requests" and give the dispositions below. Then end with "The bridge is stopping."';
-    const detail = `${intro}\n${notices.map(({ text }) => text).join("\n")}`;
-    const counts = { dropped: 0, uncertain: 0, "handed-off": 0 };
-    for (const { kind } of notices) counts[kind] += 1;
-    const summary = `${intro}\nDropped: ${String(counts.dropped)}. Receipt uncertain: ${String(counts.uncertain)}. Handed to the host transport without a spoken reply: ${String(counts["handed-off"])}.`;
-    // UTF-8 bytes are a conservative upper bound on the append's token count.
-    const content = Buffer.byteLength(detail) < SAY_TOKEN_LIMIT ? detail : summary;
-
-    const session = live;
-    const played = await new Promise<boolean>((resolve) => {
-      let noticeId: string | null = null;
-      let tail: ReturnType<typeof setTimeout> | undefined;
-      let transcript = "";
-      let audioUntil = 0;
-      const deadline = setTimeout(closed, 12_000);
-      function finish(confirmed: boolean): void {
-        clearTimeout(deadline);
-        clearTimeout(tail);
-        session.off("outputTranscript", output);
-        session.off("closed", closed);
-        session.off("disconnected", closed);
-        resolve(confirmed);
-      }
-      function closed(): void { finish(false); }
-      function output(event: { readonly delta: string; readonly start_ms: number; readonly end_ms: number; readonly client_event_id?: string }): void {
-        const duration = event.end_ms - event.start_ms;
-        // Appended context can be echoed as a zero-duration transcript; only its attributed
-        // spoken output can end the wait.
-        if (event.client_event_id !== noticeId || duration <= 0) return;
-        clearTimeout(tail);
-        transcript = (transcript + event.delta).slice(-256);
-        audioUntil = Math.max(audioUntil, Date.now() + duration);
-        if (/(?:^|[.!?]\s+)The bridge is stopping\.$/i.test(transcript.trim())) {
-          tail = setTimeout(() => { finish(true); }, audioUntil - Date.now() + 300);
-        }
-      }
-      session.on("outputTranscript", output);
-      session.on("closed", closed);
-      session.on("disconnected", closed);
-      noticeId = session.tryAppend({ kind: "commentary", delegationId: null, content });
-      if (noticeId === null) closed();
-    });
-    if (!played) this.#emit({
-      level: "warn", src: "voice", kind: "voice.shutdown-notice-unconfirmed",
-      msg: "The closing notice did not finish within the voice channel's remaining time.", data: {},
-    });
+    if (!await reportShellNotice(live, shellDispositionNotice(notices, "stop"), true)) {
+      this.#emit({
+        level: "warn", src: "voice", kind: "voice.shutdown-notice-unconfirmed",
+        msg: "The closing notice or a request refusal could not be confirmed by the voice transcript.", data: {},
+      });
+    }
   }
 
   /** Verify with the runner this bridge owns, so shutdown also stops the ownership probe. */
@@ -973,7 +936,7 @@ export class AgentVoxServer {
       const pinned = setups.find((setup) => setup.handover !== undefined) ?? (this.#live === null ? setups[0] : undefined);
       const call = this.#shellCall ?? pinned?.handover;
       const notices = this.#delegation.settleShellSession(previous, call, "shell-session-ended");
-      if (call !== undefined && notices.length > 0) this.#shellEndNotice = { call, notices };
+      if (call !== undefined) this.#shellEndNotice = { call, notices };
       for (const setup of setups) {
         if (setup === pinned) continue;
         setup.cancelled = true;
@@ -983,7 +946,7 @@ export class AgentVoxServer {
       this.#endedShellSessions.add(id);
       this.#bindingGeneration += 1;
       previous.close();
-      if (this.#live !== null && !this.#closeRequests.has(this.#live)) this.#tellShellSessionEnded(this.#shellCall);
+      if (this.#live !== null && !this.#closeRequests.has(this.#live)) this.#tellShellSessionEnded(this.#live, this.#shellCall);
       this.#mailbox?.retireInvalidInvitation();
       this.#replyTokens.retire();
       this.#publishStatus();
@@ -991,13 +954,30 @@ export class AgentVoxServer {
     });
   }
 
-  #tellShellSessionEnded(call: symbol | undefined): void {
-    const pending = this.#shellEndNotice;
-    if (pending !== undefined && pending.call === call) {
-      if (this.#delegation.tellShellSessionEnded(pending.notices)) this.#shellEndNotice = undefined;
+  #tellShellSessionEnded(live: LiveVoiceSession, call: symbol | undefined): void {
+    if (this.#stopping || call === undefined) return;
+    const pending = this.#shellEndNotice ??= { call, notices: [] };
+    if (pending.call !== call || pending.attemptedOn === live) return;
+    const attempt = reportShellNotice(live, shellDispositionNotice(pending.notices, "end"));
+    if (attempt === null) {
+      this.#warnShellEndNotice();
       return;
     }
-    this.#delegation.tellShellSessionEnded();
+    pending.attemptedOn = live;
+    void attempt.then((confirmed) => {
+      if (!confirmed) this.#warnShellEndNotice();
+      else if (this.#shellEndNotice === pending && pending.attemptedOn === live) {
+        // Keep the marker for this media session, but never repeat confirmed dispositions.
+        this.#shellEndNotice = { call, notices: [], attemptedOn: live };
+      }
+    });
+  }
+
+  #warnShellEndNotice(): void {
+    this.#emit({
+      level: "warn", src: "voice", kind: "voice.shell-end-notice-unconfirmed",
+      msg: "A shell session end notice or request refusal could not be confirmed by the voice transcript.", data: {},
+    });
   }
 
   #shellBindingReserved(): boolean {
@@ -1396,16 +1376,18 @@ export class AgentVoxServer {
         data: { sinceCreateMs },
       });
       this.#delegation.onVoiceReady();
-      if (this.#live === live && this.#shell?.closed === true) this.#tellShellSessionEnded(shellCall);
+      if (this.#live === live && this.#shell?.closed === true) this.#tellShellSessionEnded(live, shellCall);
     });
     live.on("delegation", (event) => {
       if (this.#live !== live || this.#closeRequests.has(live) || event.delegation.target !== "client") return;
-      if (this.#stopping && shellCall !== undefined) {
-        live.trySend({ kind: "commentary", delegationId: event.delegation.id,
-          content: 'This new request was refused because the bridge is stopping. Tell the caller "I can’t take that request because the bridge is stopping."' });
-      } else if (!this.#stopping && this.#shell?.closed !== true) {
-        void this.#delegation.onDelegation(event, shellCall);
+      if (this.#stopping) return;
+      if (shellCall !== undefined && this.#shell?.closed === true) {
+        const refusal = reportShellNotice(live, shellRefusal(event.delegation.id, "end"));
+        if (refusal === null) this.#warnShellEndNotice();
+        else void refusal.then((confirmed) => { if (!confirmed) this.#warnShellEndNotice(); });
+        return;
       }
+      void this.#delegation.onDelegation(event, shellCall);
     });
     // When the user or the voice model last spoke in this call, for reading how long a dropped
     // call had been quiet (an idle teardown) versus mid-conversation (a lost connection).

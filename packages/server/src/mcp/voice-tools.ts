@@ -24,7 +24,7 @@ import { readPackageVersion } from "../package-version.js";
 import { doctorInputSchema, listenInputSchema, listenResultSchema, shellSessionIdSchema, SAY_RESULT_TEXT, sayInputSchema, sayResultSchema, sayTokenRefusalSchema } from "@agtvox/contracts";
 import { inspectBridge } from "../doctor-command.js";
 import { socketFetch } from "../socket-http.js";
-import { checkDelivery, confirmOutput, listenDeadline, listenRequest, type ListenRequest, type ListenResult } from "../shell/listen-client.js";
+import { checkDelivery, confirmOutput, listenDeadline, listenRequest, writeListenOutput, type ListenRequest, type ListenResult } from "../shell/listen-client.js";
 
 /** How long to wait for the local server before giving up on a tool call. */
 const REQUEST_TIMEOUT_MS = 5000;
@@ -245,15 +245,7 @@ export async function main(): Promise<void> {
     if (remaining <= 0) {
       return send({ ...message, result: listenToolResult({ outcome: "delivery-expired" }, "delivery-expired", true) });
     }
-    // Unlike write()'s return value, the callback waits for this specific response to flush.
-    const deadline = setTimeout(() => { process.exit(8); }, Math.min(2000, remaining));
-    try {
-      await new Promise<void>((resolve, reject) => {
-        process.stdout.write(encoded, (error) => { if (error) reject(error); else resolve(); });
-      });
-    } finally {
-      clearTimeout(deadline);
-    }
+    await writeListenOutput(encoded, expiresAt);
     await confirmOutput(target.port, deliveryId);
   };
   process.stdin.once("end", () => { void transport.close(); });

@@ -432,6 +432,7 @@ export interface EventCatalogue {
   "voice.command.sent": { readonly kind: VoiceCommandKind; readonly chars: number };
   /** No voice session was up to take an append. */
   "voice.shutdown-notice-unconfirmed": Record<string, never>;
+  "voice.shell-end-notice-unconfirmed": Record<string, never>;
   "voice.command.dropped": { readonly kind: VoiceCommandKind; readonly chars: number };
   /**
    * An append still held a stop or hang-up phrase when it reached the router's exit, so outside

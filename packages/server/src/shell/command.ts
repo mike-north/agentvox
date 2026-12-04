@@ -13,7 +13,7 @@ import { DEFAULT_LISTEN_TIMEOUT, listenInputSchema, shellSessionIdSchema, userNa
 import { parseBridgePort } from "../bridge-port.js";
 import { companionPageUrl } from "../page-url.js";
 import { agentToolEnvironment, PHONE_LINK_REFUSAL } from "../link-command.js";
-import { bridgeReady, checkDelivery, confirmOutput, listenDeadline, listenRequest, shellPost, type ListenRequest, type ListenResult } from "./listen-client.js";
+import { bridgeReady, checkDelivery, confirmOutput, listenDeadline, listenRequest, shellPost, writeListenOutput, writeOutput, type ListenRequest, type ListenResult } from "./listen-client.js";
 
 const EXIT = {
   success: 0,
@@ -32,32 +32,6 @@ type ExitCode = (typeof EXIT)[keyof typeof EXIT];
 function problem(message: string, code: ExitCode = EXIT.usage): ExitCode {
   process.stderr.write(`vox: ${message}\n`);
   return code;
-}
-
-function writeOutput(text: string, budget: { ms: number; onTimeout: () => never; signal?: AbortSignal }): Promise<void> {
-  return new Promise((resolve, reject) => {
-    // A blocked pipe can keep the process alive even after its stream is destroyed.
-    if (budget.signal?.aborted === true || budget.ms <= 0) budget.onTimeout();
-    const deadline = setTimeout(budget.onTimeout, budget.ms);
-    function cleanup(): void {
-      clearTimeout(deadline);
-      budget.signal?.removeEventListener("abort", budget.onTimeout);
-    }
-    function failed(error: Error): void {
-      cleanup();
-      reject(error);
-    }
-    budget.signal?.addEventListener("abort", budget.onTimeout, { once: true });
-    process.stdout.once("error", failed);
-    process.stdout.write(text, (error) => {
-      cleanup();
-      if (error) reject(error);
-      else {
-        process.stdout.off("error", failed);
-        resolve();
-      }
-    });
-  });
 }
 
 const EXIT_HELP = {
@@ -142,10 +116,7 @@ async function runListen(port: number, sessionId: string, timeout: number, json:
         result = await checkDelivery(port, sessionId, result, deadline, "output");
         if (result.outcome === "request") {
           const { deliveryId, expiresAt } = result;
-          await writeOutput(output, {
-            ms: Math.min(2000, expiresAt - Date.now()),
-            onTimeout: () => process.exit(isStopping() ? EXIT.busyOrCancelled : Date.now() >= expiresAt ? EXIT.staleDelivery : EXIT.blockedOutput),
-          });
+          await writeListenOutput(output, expiresAt, isStopping);
           await confirmOutput(port, deliveryId);
           if (!follow) return EXIT.success;
           continue;

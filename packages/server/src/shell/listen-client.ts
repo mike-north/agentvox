@@ -1,6 +1,7 @@
 /**
  * Shared listen transport and outcomes for the CLI and MCP. Check the lease before exposing
- * the request to an agent. The queue retains the request until say completes the turn.
+ * the request to an agent and bound the stdout flush by that same lease. The queue retains the
+ * request until say completes the turn.
  */
 import { listenResultSchema } from "@agtvox/contracts";
 import type { z } from "zod";
@@ -77,6 +78,42 @@ export async function checkDelivery(
     if (isTransportFailure(err, signal)) return transportFailure(signal);
     throw err;
   }
+}
+
+/** The process exits if a request cannot flush within both the lease and the stdout budget. */
+export function writeListenOutput(text: string, expiresAt: number, cancelled?: () => boolean): Promise<void> {
+  const remaining = expiresAt - Date.now();
+  const flushMs = 2000;
+  return writeOutput(text, {
+    ms: Math.min(flushMs, remaining),
+    onTimeout: () => process.exit(cancelled?.() === true ? 6 : remaining <= flushMs ? 7 : 8),
+  });
+}
+
+export function writeOutput(text: string, budget: { ms: number; onTimeout: () => never; signal?: AbortSignal }): Promise<void> {
+  return new Promise((resolve, reject) => {
+    // A blocked pipe can keep the process alive even after its stream is destroyed.
+    if (budget.signal?.aborted === true || budget.ms <= 0) budget.onTimeout();
+    const deadline = setTimeout(budget.onTimeout, budget.ms);
+    function cleanup(): void {
+      clearTimeout(deadline);
+      budget.signal?.removeEventListener("abort", budget.onTimeout);
+    }
+    function failed(error: Error): void {
+      cleanup();
+      reject(error);
+    }
+    budget.signal?.addEventListener("abort", budget.onTimeout, { once: true });
+    process.stdout.once("error", failed);
+    process.stdout.write(text, (error) => {
+      cleanup();
+      if (error) reject(error);
+      else {
+        process.stdout.off("error", failed);
+        resolve();
+      }
+    });
+  });
 }
 
 /** A lost confirmation leaves delivery uncertain until the agent replies. */

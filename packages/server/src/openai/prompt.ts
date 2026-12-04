@@ -394,10 +394,10 @@ const QUOTE_STEPS = [MAX_QUOTED_USER_CHARS, 100, 40, 0] as const;
  * Live API's token limit (`frame` is told the quote's bound, for any other quote it sets in); the bare reply when even an unquoted frame does not fit (it was
  * accepted by `say` at a budget below the limit, so it always fits alone).
  */
-function framed(reply: string, saidSince: string, frame: (quote: string | null, max: number) => string): string {
+function framed(reply: string, saidSince: string, agent: string, frame: (quote: string | null, max: number) => string): string {
   for (const max of QUOTE_STEPS) {
     const quote = max === 0 || saidSince.trim() === "" ? null : quotedUserWords(saidSince, max);
-    const text = `${frame(quote, max)} Claude's result: ${reply}`;
+    const text = `${frame(quote, max)} ${agent}'s result: ${reply}`;
     if (estimateSayTokens(text) <= SAY_TOKEN_LIMIT) return text;
   }
   return reply;
@@ -409,9 +409,9 @@ function framed(reply: string, saidSince: string, frame: (quote: string | null, 
  * date and lets it skip what the user already settled, so a question the user just answered is not
  * asked again. `saidSince` is the user's own words, quoted only through {@link quotedUserWords}.
  */
-export function staleReplyCommentary(reply: string, saidSince: string, user: Addressee): string {
-  return framed(reply, saidSince, (quote) =>
-    `${user.nameAtStart} has spoken since Claude wrote this result${quote === null ? "" : `, saying: "${quote}"`}. Say only what still applies, in your own words, and skip anything ${user.name} already answered or changed.`,
+export function staleReplyCommentary(reply: string, saidSince: string, user: Addressee, agent = "Claude"): string {
+  return framed(reply, saidSince, agent, (quote) =>
+    `${user.nameAtStart} has spoken since ${agent} wrote this result${quote === null ? "" : `, saying: "${quote}"`}. Say only what still applies, in your own words, and skip anything ${user.name} already answered or changed.`,
   );
 }
 
@@ -421,8 +421,8 @@ export function staleReplyCommentary(reply: string, saidSince: string, user: Add
  * so the model gives the whole of it again rather than treating it as given, and names what the user
  * said since, as {@link reofferedReplyCommentary} does.
  */
-export function cutReplyCommentary(reply: string, saidSince: string, user: Addressee): string {
-  return framed(reply, saidSince, (quote) =>
+export function cutReplyCommentary(reply: string, saidSince: string, user: Addressee, agent = "Claude"): string {
+  return framed(reply, saidSince, agent, (quote) =>
     `${user.nameAtStart} heard only the start of this result: you were cut off before its end.${quote === null ? "" : ` Since then, ${user.name} said: "${quote}".`} Say it again now, whole, in your own words, if it still applies, and skip anything ${user.name} already answered or changed.`,
   );
 }
@@ -432,8 +432,8 @@ export function cutReplyCommentary(reply: string, saidSince: string, user: Addre
  * and was never spoken. It names what the user said since, so the model can drop what no longer
  * applies, and says the reply has not been heard, so the model does not treat it as already given.
  */
-export function reofferedReplyCommentary(reply: string, saidSince: string, user: Addressee): string {
-  return framed(reply, saidSince, (quote) =>
+export function reofferedReplyCommentary(reply: string, saidSince: string, user: Addressee, agent = "Claude"): string {
+  return framed(reply, saidSince, agent, (quote) =>
     `${user.nameAtStart} has not heard this result yet: it reached you while they were speaking.${quote === null ? "" : ` Since then, ${user.name} said: "${quote}".`} Say it now, in your own words, if it still applies, and skip anything ${user.name} already answered or changed.`,
   );
 }
@@ -459,9 +459,9 @@ export const DROPPED_REPLY_PHRASES = {
  * own words, quoted through {@link quotedUserWords}, "" when unknown), since a new call may not have it in
  * view, and says the result may be out of date, since time has passed.
  */
-export function droppedReplyCommentary(reply: string, askedWith: string, saidSince: string, user: Addressee): string {
-  return framed(reply, saidSince, (quote, max) => {
+export function droppedReplyCommentary(reply: string, askedWith: string, saidSince: string, user: Addressee, agent = "Claude"): string {
+  return framed(reply, saidSince, agent, (quote, max) => {
     const request = max === 0 || askedWith.trim() === "" ? null : quotedUserWords(askedWith, max);
-    return `${DROPPED_REPLY_PHRASES.opening}, Claude answered ${user.possessive} request${request === null ? "" : ` "${request}"`}, and ${user.name} ${DROPPED_REPLY_PHRASES.maybeUnheard}. It may be out of date.${quote === null ? "" : ` Since then, ${user.name} said: "${quote}".`} Say it now, whole, in your own words, if it still applies, and skip anything ${user.name} already answered or changed.`;
+    return `${DROPPED_REPLY_PHRASES.opening}, ${agent} answered ${user.possessive} request${request === null ? "" : ` "${request}"`}, and ${user.name} ${DROPPED_REPLY_PHRASES.maybeUnheard}. It may be out of date.${quote === null ? "" : ` Since then, ${user.name} said: "${quote}".`} Say it now, whole, in your own words, if it still applies, and skip anything ${user.name} already answered or changed.`;
   });
 }

@@ -12,7 +12,8 @@ import { ShellAgentAdapter } from "../../src/shell/adapter.js";
 import { MAILBOX_URL_TTL_MS } from "../../src/mailbox/mailbox.js";
 import { randomUUID } from "node:crypto";
 import { request } from "node:http";
-import { commandResultSchemas, listenResultSchema } from "@agtvox/contracts";
+import { getEncoding } from "js-tiktoken";
+import { commandResultSchemas, listenResultSchema, SAY_TOKEN_LIMIT } from "@agtvox/contracts";
 import { afterEach, expect, it, vi } from "vitest";
 import { FAKE_SDP_ANSWER, startBridge, type BridgeExtras } from "../conformance/bridge-fixture.js";
 import { FAST_MAILBOX_TIMINGS, openOnPhone } from "../mailbox/fake-phone.js";
@@ -84,6 +85,22 @@ it.each(["connecting", "live"])("bug: ending a %s shell call permits a Claude re
   await h.server.endVoice(null, "phone-link-failed");
   h.server.bindSession(CLAUDE);
   expect(h.server.boundSession?.sessionId).toBe(CLAUDE.sessionId);
+});
+
+it("bug: private-socket recovery requires the original start connection or revives a retired invitation", async () => {
+  const fake = fakeStore();
+  const h = await fixture({ mailbox: { store: fake.store, timings: FAST_MAILBOX_TIMINGS } });
+  const started = await h.bind();
+  expect(started.status).toBe(200);
+  const generation = h.server.stateStore.state.session?.bindingGeneration;
+  const recover = (sessionId: string) => h.post("/api/shell/start-result", { sessionId });
+  const published = h.server.shellStatus()?.id;
+  expect(published).toBe(SHELL);
+  expect(await recover(published ?? "")).toMatchObject({ status: 200, body: started.body });
+  expect(h.server.stateStore.state.session?.bindingGeneration).toBe(generation);
+  expect((await recover(randomUUID())).status).toBe(409);
+  await h.end();
+  expect((await recover(SHELL)).status).toBe(409);
 });
 
 it("bug: an unused invitation survives the end of its issuing shell generation", async () => {
@@ -493,12 +510,13 @@ it("bug: stalled legacy phone mint blocks shell start and end", async () => {
   expect(h.server.stateStore.state.remoteLink).toBeNull();
 });
 
-it("bug: unrelated transcripts close the call early and late delegations vanish during graceful stop", async () => {
+it("bug: a closing phrase or a missing late refusal lets graceful stop cut off dispositions", async () => {
+  const emit = vi.fn();
   const signing = gate();
   const signStarted = gate();
   cleanup.push(() => { signing.release(); return Promise.resolve(); });
   const fake = fakeStore();
-  const h = await fixture({ exit: () => undefined, mailbox: { store: { ...fake.store, async presign(...args) {
+  const h = await fixture({ emit, exit: () => undefined, mailbox: { store: { ...fake.store, async presign(...args) {
     if (args[1].endsWith("/status")) {
       signStarted.release();
       await signing.promise;
@@ -516,7 +534,7 @@ it("bug: unrelated transcripts close the call early and late delegations vanish 
   void replacement.catch(() => undefined);
   const stopping = h.post("/api/bridge/stop", { hangUp: true });
   const closingNotice = () => h.voiceSends().find((event) => event.type === "session.commentary.append" &&
-    event.content.startsWith("Speak one closing notice"));
+    event.content.includes("The bridge is stopping."));
   await expect.poll(closingNotice).toMatchObject({ content: expect.stringContaining(
     "The request about “Check the release” was handed to the host transport, but no further reply will be spoken.\nThe request about “Inspect the build” was dropped from the queue.",
   ) as unknown });
@@ -530,17 +548,31 @@ it("bug: unrelated transcripts close the call early and late delegations vanish 
     delta: "The bridge is stopping.", start_ms: 4000, end_ms: 4001 });
   h.voiceEvent({ event_id: "ev_echo", type: "session.output_transcript.delta", client_event_id: noticeId,
     delta: "The bridge is stopping.", start_ms: 4002, end_ms: 4002 });
-  h.voiceEvent({ event_id: "ev_late", type: "session.delegation.created", offset_ms: 4010,
+  const openThroughPlayout = async () => {
+    await new Promise<void>((resolve) => { setTimeout(resolve, 350); });
+    expect(h.voiceSends().some((event) => event.type === "session.close")).toBe(false);
+  };
+  await openThroughPlayout();
+  h.voiceEvent({ event_id: "ev_closing_only", type: "session.output_transcript.delta", client_event_id: noticeId,
+    delta: "I can’t take any more requests. The bridge is stopping.", start_ms: 4003, end_ms: 4004 });
+  await openThroughPlayout();
+  h.voiceEvent({ event_id: "ev_final_a", type: "session.output_transcript.delta", client_event_id: noticeId,
+    delta: "I can't take any more requests. The request about Check the release was handed to the host transport, ",
+    start_ms: 4500, end_ms: 4501 });
+  h.voiceEvent({ event_id: "ev_final_b", type: "session.output_transcript.delta", client_event_id: noticeId,
+    delta: "but no further reply will be spoken. The request about Inspect the build was dropped from the queue. The bridge is stopping.",
+    start_ms: 4501, end_ms: 4502 });
+  // A delegation arriving during the closing notice's estimated playout also needs a refusal.
+  h.voiceEvent({ event_id: "ev_late", type: "session.delegation.created", offset_ms: 4510,
     delegation: { id: "d_late", target: "client", type: "delegation" } });
-  expect(h.voiceSends()).toContainEqual(expect.objectContaining({ type: "session.commentary.append", delegation_id: "d_late",
-    content: expect.stringContaining("I can’t take that request") as unknown }));
-  await new Promise<void>((resolve) => { setTimeout(resolve, 350); });
-  expect(h.voiceSends().some((event) => event.type === "session.close")).toBe(false);
-  h.voiceEvent({ event_id: "ev_final", type: "session.output_transcript.delta", client_event_id: noticeId,
-    delta: "I can't take any more requests. One request was handed over and one was dropped. The bridge is stopping.", start_ms: 4500, end_ms: 4600 });
-  expect(h.voiceSends().some((event) => event.type === "session.close")).toBe(false);
+  const refusal = h.voiceSends().find((event) => event.type === "session.commentary.append" && event.delegation_id === "d_late");
+  if (typeof refusal?.event_id !== "string") throw new Error("expected late refusal ID");
+  await openThroughPlayout();
+  h.voiceEvent({ event_id: "ev_refusal_spoken", type: "session.output_transcript.delta", client_event_id: refusal.event_id,
+    delta: "I can't take that request because the bridge is stopping.", start_ms: 5000, end_ms: 5001 });
   expect((await stopping).status).toBe(200);
   expect(h.voiceSends().some((event) => event.type === "session.close")).toBe(true);
+  expect(emit).not.toHaveBeenCalledWith(expect.objectContaining({ kind: "voice.shutdown-notice-unconfirmed" }));
 });
 
 it("bug: graceful stop hangs indefinitely when no output can confirm the closing notice", async () => {
@@ -561,31 +593,102 @@ it("bug: graceful stop hangs indefinitely when no output can confirm the closing
   }
 });
 
-it("bug: graceful stop appends an over-limit list of dropped work", async () => {
+it.each(["bridge stop", "session end"])("bug: %s appends an over-limit list of dropped work", async (path) => {
   const h = await fixture({ exit: () => undefined });
   await h.bind();
   await h.call();
-  for (let index = 0; index < 8; index += 1) {
+  for (let index = 0; index < 32; index += 1) {
     const id = `d_many_${String(index)}`;
     const ms = 1000 + 2000 * index;
     h.voiceEvent({ event_id: `input_${id}`, type: "session.input_transcript.delta",
       delta: "Review the integration report and check it against the notes from yesterday's call.",
       start_ms: ms, end_ms: ms + 500 });
-    h.voiceEvent({ event_id: `delegate_${id}`, type: "session.delegation.created", offset_ms: ms + 600,
+    h.voiceEvent({ event_id: `delegate_${id}`, type: "session.delegation.created", offset_ms: ms + 1500,
       delegation: { id, target: "client", type: "delegation" } });
     await expect.poll(() => h.server.shellStatus()?.queued).toBe(index + 1);
   }
-  const stopping = h.post("/api/bridge/stop", { hangUp: true });
+  const settled = path === "session end" ? h.end() : h.post("/api/bridge/stop", { hangUp: true });
   const closing = () => h.voiceSends().filter((event) => event.type === "session.commentary.append");
   await expect.poll(closing).toHaveLength(1);
   const notice = closing()[0];
-  if (notice?.type !== "session.commentary.append" || typeof notice.event_id !== "string") throw new Error("expected closing notice");
-  expect(notice.content).toContain("Dropped: 8.");
-  expect(Buffer.byteLength(notice.content)).toBeLessThan(500);
+  if (notice?.type !== "session.commentary.append" || typeof notice.event_id !== "string") throw new Error("expected disposition notice");
+  expect(getEncoding("o200k_base").encode(notice.content).length).toBeLessThan(SAY_TOKEN_LIMIT);
+  expect(notice.content).toContain("Requests dropped: 32.");
+  expect(notice.content).toContain("Requests with unconfirmed receipt: 0.");
+  expect(notice.content).toContain("Requests handed to the host transport: 0.");
+  const opening = path === "session end" ? "The shell session ended. This call remains open, but I can't take any more requests." : "I can't take any more requests.";
+  const closingLine = path === "bridge stop" ? " The bridge is stopping." : "";
   h.voiceEvent({ event_id: "ev_final", type: "session.output_transcript.delta", client_event_id: notice.event_id,
-    delta: "Eight requests were dropped. The bridge is stopping.", start_ms: 18000, end_ms: 18001 });
-  expect((await stopping).status).toBe(200);
+    delta: `${opening} Requests dropped: 32. Requests with unconfirmed receipt: 0. Requests handed to the host transport: 0. No further replies will be spoken for those requests.${closingLine}`,
+    start_ms: 70_000, end_ms: 70_001 });
+  expect((await settled).status).toBe(200);
+  expect(h.server.stateStore.state.call.phase).toBe(path === "session end" ? "live" : "idle");
 }, 10_000);
+
+it("bug: an unavailable transport at session end suppresses its notice when voice becomes ready", async () => {
+  const h = await fixture();
+  await h.bind();
+  await h.call();
+  await queueRequest(h);
+  h.setVoiceWritable(false);
+  expect((await h.end()).status).toBe(200);
+  expect(h.voiceSends().some((event) => event.type === "session.commentary.append")).toBe(false);
+  h.setVoiceWritable(true);
+  h.voiceEvent({ event_id: "ev_ready_after_refusal", type: "session.started", session: { id: "live_1" } });
+  expect(h.voiceSends()).toContainEqual(expect.objectContaining({ type: "session.commentary.append",
+    content: expect.stringContaining("The request about “Check the release” was dropped from the queue.") as unknown }));
+});
+
+it("bug: session end treats a local append or a closing-only transcript as disposition delivery", async () => {
+  const emit = vi.fn();
+  const h = await fixture({ emit });
+  await h.bind();
+  await h.call();
+  await queueRequest(h);
+  const schedule = globalThis.setTimeout;
+  const clock = vi.spyOn(globalThis, "setTimeout").mockImplementation((callback, ms, ...args) =>
+    schedule(callback, ms === 12_000 ? 30 : ms, ...args));
+  try {
+    expect((await h.end()).status).toBe(200);
+    const notice = h.voiceSends().find((event) => event.type === "session.commentary.append");
+    if (typeof notice?.event_id !== "string") throw new Error("expected session end notice");
+    h.voiceEvent({ event_id: "ev_end_only", type: "session.output_transcript.delta", client_event_id: notice.event_id,
+      delta: "The shell session ended.", start_ms: 2000, end_ms: 2001 });
+    await expect.poll(() => emit.mock.calls).toContainEqual([expect.objectContaining({ kind: "voice.shell-end-notice-unconfirmed" })]);
+    expect(h.server.stateStore.state.call.phase).toBe("live");
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it.each(["queued", "unheard"] as const)("bug: a %s shell reply is framed as Claude's result", async (kind) => {
+  const h = await fixture();
+  await h.bind();
+  await h.call();
+  const requestId = await takeRequest(h);
+  if (kind === "queued") await queueRequest(h, "d_queued_elsewhere", "Inspect the build separately");
+  const text = "The release passed its readiness checks.";
+  const replies = () => h.voiceSends().filter((event) => event.type === "session.commentary.append" && event.content.includes(text));
+  const schedule = globalThis.setTimeout;
+  const clock = vi.spyOn(globalThis, "setTimeout").mockImplementation((callback, ms, ...args) =>
+    schedule(callback, ms === 10_000 ? 50 : ms, ...args));
+  try {
+    expect((await h.post("/api/tools/say", { session: SHELL, requestId, text })).body).toMatchObject({ outcome: "sent" });
+    await expect.poll(replies).toHaveLength(2);
+    const [initial, reoffer] = replies();
+    const attributed = expect.stringContaining("the shell agent's result:") as unknown;
+    if (kind === "queued") {
+      expect(initial).toMatchObject({ content: attributed });
+      expect(initial).toMatchObject({ content: expect.stringContaining("since the shell agent wrote this result") as unknown });
+    } else {
+      expect(initial).toMatchObject({ content: text });
+      expect(reoffer).toMatchObject({ content: expect.stringContaining("has not heard this result yet") as unknown });
+    }
+    expect(reoffer).toMatchObject({ content: attributed });
+  } finally {
+    clock.mockRestore();
+  }
+});
 
 it("bug: MCP cancellation after validation hides unconfirmed shell work on session end", async () => {
   const offered = gate();
@@ -671,7 +774,7 @@ it("bug: graceful stop drops a delegation still capturing its final speech witho
     event.content.includes("A spoken request that was still being captured was dropped."));
   if (typeof notice?.event_id !== "string") throw new Error("expected closing notice ID");
   h.voiceEvent({ event_id: "ev_stop", type: "session.output_transcript.delta", client_event_id: notice.event_id,
-    delta: "A request was dropped. The bridge is stopping.", start_ms: 2000, end_ms: 2001 });
+    delta: "I can't take any more requests. A spoken request that was still being captured was dropped. The bridge is stopping.", start_ms: 2000, end_ms: 2001 });
   expect((await stopping).status).toBe(200);
 });
 

@@ -1679,12 +1679,6 @@ export class DelegationRouter {
     return notices;
   }
 
-  /** Brings a connecting call or handover up to date if its shell session ended in flight. */
-  tellShellSessionEnded(notices: readonly ShellDisposition[] = []): boolean {
-    return this.#voice({ kind: "commentary", delegationId: null, content:
-      `The shell session ended. This call remains open. Tell the user, including each disposition below. Do not delegate, offer to resend requests, or promise more agent work in this call.\n${notices.map(({ text }) => text).join("\n")}` });
-  }
-
   onSessionBound(binding: { readonly sameSession: boolean; readonly previous: EndingBinding | null; readonly preservePending?: boolean }): void {
     if (this.#isClosed()) return;
     const observingGap = this.#gap !== null;
@@ -2416,7 +2410,8 @@ export class DelegationRouter {
     const newer = target === null ? [] : this.#waiting().filter((r) => !this.#outlivedCall.has(r.id));
     const stale = newer.length > 0;
     const saidSince = newer.map((r) => this.#requestWords.get(r.id) ?? "").join(" ");
-    const content = stale ? staleReplyCommentary(text, saidSince, this.#user()) : text;
+    const agent = this.#deps.agent()?.describe().platform === "shell" ? "the shell agent" : undefined;
+    const content = stale ? staleReplyCommentary(text, saidSince, this.#user(), agent) : text;
     // Before the reply goes, the older reply for this request is settled by it: replaced if the
     // model never began it or is saying it now, voiced if it began and stopped. That holds even
     // when the voice then refuses this reply. A cut reply's re-offer is left pending.
@@ -2427,6 +2422,7 @@ export class DelegationRouter {
       requestId: target?.id ?? null,
       text,
       reoffer: false,
+      ...(agent === undefined ? {} : { agent }),
       staleSince: stale ? saidSince : null,
       askedWith: target === null ? "" : (this.#requestWords.get(target.id) ?? ""),
       quotedSince: "",
@@ -2539,12 +2535,12 @@ export class DelegationRouter {
     const saidSince = reply.staleSince !== null ? staleQuote(reply.staleSince, sinceTurns) : sinceTurns.join(" ");
     // A cut reply is told as cut even when stale: as stale alone, the model takes it as said.
     const content = afterDrop
-      ? droppedReplyCommentary(reply.text, reply.askedWith, saidSince, this.#user())
+      ? droppedReplyCommentary(reply.text, reply.askedWith, saidSince, this.#user(), reply.agent)
       : cut
-      ? cutReplyCommentary(reply.text, saidSince, this.#user())
+      ? cutReplyCommentary(reply.text, saidSince, this.#user(), reply.agent)
       : stale
-        ? staleReplyCommentary(reply.text, saidSince, this.#user())
-        : reofferedReplyCommentary(reply.text, saidSince, this.#user());
+        ? staleReplyCommentary(reply.text, saidSince, this.#user(), reply.agent)
+        : reofferedReplyCommentary(reply.text, saidSince, this.#user(), reply.agent);
     if (!this.#voice({ kind: "commentary", delegationId: this.#keyFor(reply.requestId), content })) {
       this.#replyUnheard(reply, "quiet");
       if (afterDrop) this.#emitReleased(reply, "voice-refused");

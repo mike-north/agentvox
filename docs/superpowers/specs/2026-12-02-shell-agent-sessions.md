@@ -21,7 +21,10 @@ still permit the change. Retiring an uncommitted offer clears its reservation ti
 Lifecycle requests that disconnect while waiting to commit leave the binding alone. Repeating a
 committed start or end for the same ID safely recovers its result without rebinding. If a reused
 bridge commits and the CLI cannot print its join record, the CLI reports the session UUID on stderr.
-Repeat startup with `--session <id>` and the same options to recover that join record. Recovery only reads the result of the current binding.
+Repeat startup with `--session <id>` and the same options to recover that join record. Recovery
+only reads the result of the current binding.
+Any process with access to the private socket can recover a pending invitation by its session ID.
+The recovery route shares the trust boundary of the other private-socket commands.
 
 With `CLAUDECODE` set, startup refuses an existing bridge before binding or minting. A fresh
 bridge must acknowledge the requested binding over the invoking parent's startup channel. Failed
@@ -65,11 +68,14 @@ confirms handoff to its transport. A matching reply also confirms receipt. A flu
 prove the host started an agent turn. Ending or gracefully stopping the session settles all
 outstanding work. On a live call the issuing caller is told which requests were dropped, which
 had uncertain receipt, and which were handed to the host transport but can no longer get a
-spoken reply. Graceful bridge stop refuses new delegations aloud and sends one closing notice.
-Long lists are summarized by disposition. The bridge waits up to twelve seconds for the notice's
-own attributed speech and estimated playout, then closes. The bridge logs when it cannot confirm
-the notice. A disconnected caller cannot receive speech, and the bridge has no listener-side
-playback receipt.
+spoken reply. Session end and graceful bridge stop summarize long lists by disposition. Both
+refuse new delegations aloud. The bridge waits up to twelve seconds for attributed speech of
+the notices themselves, with an allowance for estimated playout. Stop then closes the call.
+Session end leaves the call open, observes its notice in the background, and retains
+unconfirmed dispositions for a committed handover.
+The bridge logs an unconfirmed-notice warning if it lacks transcript evidence. The voice
+transcript is evidence of what the model said. The bridge has no listener-side playback receipt.
+A disconnected caller cannot receive speech.
 A bridge crash loses its in-memory queue. Neither the queue nor these notices survive restart.
 
 The agent replies with `vox say --session <id> --request <request-id>` and then arms another
@@ -97,8 +103,9 @@ up to two seconds to flush a request, within the delivery lease. Consumers of fo
 Ctrl-C or SIGTERM lets the current bounded poll and output finish before exiting with code 6.
 One-shot listen exits with 0 for a request, 3 for timeout, 4 for transport loss, 5 for the wrong
 or ended session, 6 for busy or cancelled, and 7 for an expired or superseded delivery.
-Code 8 means the CLI could not flush its output in time. Session startup also bounds output and
-abandons its provisional child on timeout or interruption before committing.
+Code 8 means the process reached its stdout flush deadline before the lease expired. Session
+startup also bounds output and abandons its provisional child on timeout or interruption before
+committing.
 
 ## Secrets
 

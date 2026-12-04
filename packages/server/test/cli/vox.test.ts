@@ -103,6 +103,13 @@ describe("voice-shell-session skill", () => {
   const skill = readFileSync(new URL("../../../../agent-plugins/agentvox/skills/voice-shell-session/SKILL.md", import.meta.url), "utf8");
   const actions = ["session start", "listen", "say", "session end"];
 
+  it("bug: invitation recovery guidance omits the private-socket trust boundary", () => {
+    const spec = readFileSync(new URL("../../../../docs/superpowers/specs/2026-12-02-shell-agent-sessions.md", import.meta.url), "utf8");
+    for (const guide of [skill, spec]) {
+      expect(guide).toMatch(/any process with access to the (?:bridge’s )?private socket can recover\s+a pending invitation/i);
+    }
+  });
+
   it("bug: the skill names commands or flags that the installed vox CLI refuses", async () => {
     const opts = { command: installFixture({ built: true }), env: NODE_SUBCOMMAND_ENV, timeoutMs: 12_000 };
     const commands = [...skill.matchAll(/`(vox [^`\n]+)`|^ *(vox [^`\n]+)$/gm)].map((match) => {
@@ -173,7 +180,7 @@ describe("voice-shell-session skill", () => {
       .toEqual(expected);
   }, 30_000);
 
-  it("bug: a handled ID with an interrupted reply blocks the documented listener loop", async () => {
+  it("bug: the documented replay skips a saved reply before its first send or uses the wrong default wait", async () => {
     const command = installFixture({ built: true });
     const started = await run(["session", "start", "--json"], { command });
     const { sessionId } = z.object({ sessionId: z.uuid() }).parse(JSON.parse(started.stdout));
@@ -182,30 +189,33 @@ describe("voice-shell-session skill", () => {
     await adapter.post({ id: "first", exchange: [{ speaker: "user", text: "Check the release." }] });
     await adapter.post({ id: "second", exchange: [{ speaker: "user", text: "Check the build." }] });
     const listenExample = /`vox (listen --session "\$session_id") &`/.exec(skill)?.[1];
-    const sayExample = /`vox (say --session "\$session_id" --request "\$request_id" -- "\$reply")`/.exec(skill)?.[1];
-    expect(sayExample).toBeDefined();
-    const args = (example: string, id: string, reply: string) => example.split(" ").map((arg) =>
-      arg === '"$session_id"' ? sessionId : arg === '"$request_id"' ? id : arg === '"$reply"' ? reply : arg);
-    const listen = () => run(args(listenExample ?? "", "", ""), { command });
+    const replayExample = /\x60{3}bash\n([\s\S]*?)\n\s*\x60{3}/.exec(skill)?.[1];
+    if (listenExample === undefined || replayExample === undefined) throw new Error("expected the documented listen and replay examples");
+    const waits = vi.spyOn(adapter, "listen");
+    const listen = () => run(listenExample.replace('"$session_id"', sessionId).split(" "), { command });
     const first = await listen();
     expect(first.stdout).toContain("Request: first");
-    // The host saved both values, then was interrupted before it ran say.
-    const saved = new Map([["first", "The release is ready."]]);
+    expect(waits.mock.calls[0]?.[1]).toBe(45_000);
+    // The persisted record exists, but the host stopped before it ran say.
+    const saved = { reply: "The release is ready.", disposition: "pending" };
     const clock = vi.spyOn(Date, "now");
-    const now = Date.now();
-    clock.mockReturnValue(now + 11_000);
+    clock.mockReturnValue(Date.now() + 11_000);
     try {
       const replay = await listen();
       expect(replay.stdout).toContain("Request: first");
-      const id = /^Request: (.+)$/m.exec(replay.stdout)?.[1] ?? "";
-      const reply = saved.get(id);
-      if (reply === undefined) throw new Error("expected the saved reply");
-      expect(await run(args(sayExample ?? "", id, reply), { command })).toMatchObject({ code: 0, stdout: expect.stringContaining("Sent") as unknown });
+      const env = { PATH: `${dirname(command)}:${NODE_PATH}`, session_id: sessionId,
+        request_id: /^Request: (.+)$/m.exec(replay.stdout)?.[1] ?? "", ...saved };
+      const executeReplay = (disposition: string) => run(["-c", replayExample], {
+        command: "/bin/bash", env: { ...env, disposition },
+      });
+      expect(await executeReplay("completed")).toMatchObject({ code: 0, stdout: "" });
+      expect(events).toHaveLength(0);
+      expect(await executeReplay(saved.disposition)).toMatchObject({ code: 0, stdout: expect.stringContaining("Sent") as unknown });
       expect((await listen()).stdout).toContain("Request: second");
     } finally {
       clock.mockRestore();
     }
-    expect(events.map(({ requestId, text }) => ({ requestId, text }))).toEqual([{ requestId: "first", text: saved.get("first") }]);
+    expect(events.map(({ requestId, text }) => ({ requestId, text }))).toEqual([{ requestId: "first", text: saved.reply }]);
   }, 15_000);
 
 });
@@ -774,6 +784,65 @@ describe("vox listen --follow", () => {
       await socket.close();
     }
   }, 10_000);
+
+  it.each([{ lease: 1200, code: 7 }, { lease: 10_000, code: 8 }])(
+    "bug: a stalled listen stdout write within a $lease ms lease exits differently in CLI and MCP",
+    async ({ lease, code }) => {
+      const preload = join(mkdtempSync(join(tmpdir(), "vox-listen-flush-")), "stall.mjs");
+      const timestamp = 1_800_000_000_000;
+      // Start the lease clock at the stalled write so subprocess scheduling before the fence
+      // cannot turn this into a test of expiry during validation.
+      writeFileSync(preload, `
+const now = Date.now;
+let stalledAt;
+Date.now = () => ${String(timestamp)} + (stalledAt === undefined ? 0 : now() - stalledAt);
+const write = process.stdout.write.bind(process.stdout);
+process.stdout.write = (text, ...args) => {
+  if (String(text).includes('"outcome":"request"')) {
+    stalledAt = now();
+    process.stderr.write("request write stalled\\n");
+    return false;
+  }
+  return write(text, ...args);
+};
+`);
+      const router = new Router();
+      router.on("POST", "/api/tools/listen", (_req, res) => {
+        sendJson(res, 200, { outcome: "request", expiresAt: timestamp + lease,
+          deliveryId: "10000000-0000-4000-8000-000000000002", request });
+      });
+      router.on("POST", "/api/tools/listen/validate", (_req, res) => { sendJson(res, 200, { outcome: "current" }); });
+      const fence = vi.fn();
+      router.on("POST", "/api/tools/listen/output", (_req, res) => {
+        fence();
+        sendJson(res, 200, { outcome: "current" });
+      });
+      const receipt = vi.fn();
+      router.on("POST", "/api/tools/listen/receipt", (_req, res) => {
+        receipt();
+        sendJson(res, 200, {});
+      });
+      const bridgePort = await freePort();
+      const socket = await listenPrivately(router, TEST_HOME, bridgePort);
+      const env = { ...NODE_SUBCOMMAND_ENV, VOX_PORT: String(bridgePort), VOX_SESSION: id, NODE_OPTIONS: `--import=${preload}` };
+      try {
+        expect(await run(["listen", "--timeout", "0", "--json"], { command: installFixture({ built: true }), env }))
+          .toMatchObject({ code, stderr: "request write stalled\n" });
+        const mcp = own(spawn(process.execPath, [MCP_BUNDLE], { env, cwd: SCRATCH_CWD, stdio: "pipe" }));
+        let stderr = "";
+        mcp.stderr.setEncoding("utf8").on("data", (text: string) => { stderr += text; });
+        const result = new Promise<number | null>((resolve) => { mcp.once("close", resolve); });
+        mcp.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call",
+          params: { name: "listen", arguments: { timeout: 0 } } }) + "\n");
+        expect(await result).toBe(code);
+        expect(stderr).toBe("request write stalled\n");
+        expect(fence).toHaveBeenCalledTimes(2);
+        expect(receipt).not.toHaveBeenCalled();
+      } finally {
+        await socket.close();
+      }
+    }, 10_000,
+  );
 
   it("bug: a suspended CLI prints a request after the delivery lease expires", async () => {
     const adapter = shellAdapter = new ShellAgentAdapter(id);

@@ -17,7 +17,9 @@ in the same environment so the commands can reach its private socket.
    local companion page on the bridge's machine. If a reused bridge reports a startup output
    failure, use the UUID from stderr as `session_id` and run
    `vox session start --session "$session_id" --json` with the same options to recover the join
-   record.
+   record. Any process with access to the bridge’s private socket can recover a pending invitation
+   using its session ID. Keep private-socket access within the same trust boundary as the bridge’s
+   other local commands.
 2. Run `vox listen --session "$session_id" &` as a background job. Save its job handle or Bash
    PID and wait for its result in the same shell. Bash exposes the PID as `$!`, which you can
    save as `listener_pid` and pass to `wait "$listener_pid"`. One-shot listen waits 45 seconds
@@ -26,20 +28,28 @@ in the same environment so the commands can reach its private socket.
 3. Delivery is at least once. After a listener stalls or its lease expires, two hosts can both
    see the same request ID. Run a single listener if the hosts do not share their handled IDs.
    Keep each handled ID with its saved reply and disposition where a restarted listener can
-   read them. On replay of a handled ID, skip the work and submit the saved reply if its disposition is still pending,
+   read them. Set `request_id` from the `Request:` line. For a handled ID, skip directly to step 5
    even if the first send never happened.
-4. For a new ID, do the work. Read the `User` lines as the request and the `Voice model` lines as conversation
-   context. Act on the request as transcribed. Ask one short question if it seems wrong or you
-   need a decision. The main agent sends the spoken reply for work it delegates.
-5. Before attempting to reply, save the ID from `Request:` as `request_id` and your spoken
-   reply as `reply` together in the handled record. Run
-   `vox say --session "$session_id" --request "$request_id" -- "$reply"` on its own. Use one or
-   two speakable sentences when possible, with at most six and at most 900 characters. Keep code,
-   paths, lists, and long output in the terminal. Explain any question or choice aloud so the
-   user can answer without a screen. With several questions, say how many, name them, and ask
-   one at a time unless the user asks for all of them. The bridge also applies a token budget,
-   so shorten the text if it reports that the reply is too long.
-6. Read the reply outcome, even on exit code 0. A sent reply or a reply that could not reach
+4. For a new ID, do the work. Read the `User` lines as the request and the `Voice model` lines as
+   conversation context. Act on the request as transcribed. Ask one short question if it seems
+   wrong or you need a decision. The main agent sends the spoken reply for work it delegates.
+   Save `request_id`, the spoken reply as `reply`, and its disposition as `pending` together before
+   attempting to send. Use one or two speakable sentences when possible,
+   with at most six and at most 900 characters. Keep code, paths, lists, and long output in the
+   terminal. Explain any question or choice aloud so the user can answer without a screen.
+   With several questions, say how many, name them, and ask one at a time unless the user asks for
+   all of them. Shorten the text if the bridge reports that it exceeds the token budget.
+5. Load the handled record's saved reply and disposition into `reply` and `disposition`.
+   Run this Bash example for that record.
+
+   ```bash
+   if [[ "$disposition" == pending ]]; then
+     vox say --session "$session_id" --request "$request_id" -- "$reply"
+   fi
+   ```
+
+6. If the saved disposition already records completion, listen again. After a send, read the reply
+   outcome even on exit code 0. A sent reply or a reply that could not reach
    the originating live call completes the request. Record that disposition and give any
    unspoken reply in the terminal. If the bridge is down, give the reply in the terminal and
    keep the saved reply pending until the session is confirmed gone or the bridge reports
