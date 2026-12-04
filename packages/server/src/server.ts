@@ -1096,8 +1096,8 @@ export class AgentVoxServer {
       throw err;
     });
     // The replacement's sideband can report readiness while the laptop is still closing.
-    let readyDuringHandover = false;
-    const rememberReady = (): void => { readyDuringHandover = true; };
+    const handover = { ready: false };
+    const rememberReady = (): void => { handover.ready = true; };
     if (movingToPhone && !wasCancelled(setup)) {
       live.on("started", rememberReady);
       try {
@@ -1240,7 +1240,7 @@ export class AgentVoxServer {
       data: { createMs, user, boundTo: bound?.label ?? null },
     });
     this.#emit({ level: "debug", src: "bridge", kind: "call.summary-coverage", msg: "call summary facts recorded", data: {} });
-    if (readyDuringHandover) onReady();
+    if (handover.ready) onReady();
     this.#forgetSetup(setup);
     this.#publishStatus();
     return { sdpAnswer: live.sdpAnswer, sessionId: live.sessionId };

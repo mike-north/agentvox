@@ -77,7 +77,7 @@ async function heldOffer(options: OfferOptions = {}) {
           if (signal === undefined) throw new Error("phone create has no deadline");
           signal.throwIfAborted();
           await new Promise<never>((_resolve, reject) => {
-            signal.addEventListener("abort", () => reject(new Error("synthetic create timeout")), { once: true });
+            signal.addEventListener("abort", () => { reject(new Error("synthetic create timeout")); }, { once: true });
           });
         }
       }
