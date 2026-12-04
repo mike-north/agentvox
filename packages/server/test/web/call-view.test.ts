@@ -561,6 +561,13 @@ describe("deriveCallView requestDelivery", () => {
     expect(viewWith(["taken-up"]).requestDelivery).toEqual({ tone: "working", text: "Claude is working" });
   });
 
+  it("bug: shell transport handoff appears as Claude working", () => {
+    const session = HEALTHY_STATE.session;
+    if (session === null) throw new Error("expected a bound session");
+    expect(viewWith(["taken-up"], null, { session: { ...session, agent: "shell" } }).requestDelivery)
+      .toEqual({ tone: "pending", text: "Waiting for the shell reply" });
+  });
+
   it("describes the oldest request and counts the later ones", () => {
     expect(viewWith(["taken-up", "queued"]).requestDelivery).toEqual({
       tone: "working",

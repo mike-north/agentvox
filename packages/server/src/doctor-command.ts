@@ -420,12 +420,25 @@ export async function inspectBridge(
     );
   }
   const { snapshot, raw } = polled;
+  let shellLine: string | null = null;
+  if (snapshot.state.session?.agent === "shell") {
+    try {
+      const response = await fetchImpl(`http://127.0.0.1:${String(port)}/api/shell/status`, { signal: AbortSignal.timeout(DOCTOR_TIMEOUT_MS) });
+      const rawStatus: unknown = await response.json();
+      const status = z.object({ shell: z.object({ id: z.string(), waiting: z.boolean(), queued: z.number().int() }).nullable() }).safeParse(rawStatus);
+      if (response.ok && status.success && status.data.shell !== null) {
+        const shell = status.data.shell;
+        shellLine = `Shell: id ${shell.id}, listen ${shell.waiting ? "waiting" : "not waiting"}, ${String(shell.queued)} queued`;
+      } else shellLine = "Shell: status unavailable";
+    } catch { shellLine = "Shell: status unavailable"; }
+  }
   const bucket = snapshot.state.features.remoteLinks ? await bucketLines(env, location.home, readBucketSettings) : [];
   const signing = snapshot.state.features.remoteLinks ? [await phoneLinkSigningLine(fetchImpl)] : [];
   return {
     ok: true,
     report: [
       formatReport(port, snapshot, bridgeIdentity, unknownFieldNames(raw), nameNotUsed, socketAnswer),
+      ...(shellLine === null ? [] : [shellLine]),
       ...signing,
       ...bucket,
       ...configLines(location, snapshot.state.features.voice?.missing ?? []),

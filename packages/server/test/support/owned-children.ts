@@ -24,6 +24,7 @@
  */
 import { spawnSync, type ChildProcess } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
+import { isRunning } from "../../e2e/harness/process-liveness.js";
 
 /** How long a child gets to exit after SIGTERM, between tests, before it is killed. */
 const TERM_GRACE_MS = 3_000;
@@ -42,17 +43,6 @@ interface Owned {
 }
 
 const owned = new Set<Owned>();
-
-/** Whether a process with this id exists (signal 0 checks without signalling). */
-function exists(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    // ESRCH: gone. EPERM: the pid now belongs to another user, so it is not the process we started.
-    return false;
-  }
-}
 
 /**
  * Registers `child` with the worker, which stops it after the current test and whenever the
@@ -80,7 +70,7 @@ export function ownPidFile(path: string): void {
     pid,
     running: () => {
       const id = pid();
-      return id !== undefined && exists(id);
+      return id !== undefined && isRunning(id);
     },
   });
 }

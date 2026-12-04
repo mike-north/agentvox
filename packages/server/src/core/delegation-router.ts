@@ -156,6 +156,7 @@ import type {
 import type { AgentAdapter } from "../bridge/agent-adapter.js";
 import { RequestLedger, type EndedState, type RequestRecord, type RequestTransition } from "../bridge/request-ledger.js";
 import { maskReplyTokens, type CorrelationIds, type SayOutcome } from "@agtvox/contracts";
+import type { ShellAgentAdapter } from "../shell/adapter.js";
 import type { EmitInput, EntrySource, EventKind, EventSink, TriggerIgnoredWhy, UndeliveredReason } from "../observability/events.js";
 
 /**
@@ -644,6 +645,12 @@ const TRANSITION_EVENTS = {
  */
 export const HANG_UP_MAX_SPEECH_WAIT_MS = 600;
 
+/** Work retired when the shell session or bridge stops. */
+export interface ShellDisposition {
+  readonly kind: "dropped" | "uncertain" | "handed-off";
+  readonly text: string;
+}
+
 /**
  * Fixed allowance added after the phrase's audio ends, for the WebRTC jitter buffer and the
  * network path to the listener's speaker, so closing the session does not clip the phrase.
@@ -1035,7 +1042,7 @@ export class DelegationRouter {
    * that falls inside the user's turn first waits for that turn's last fragments
    * ({@link SpeechSettleTimings}), so the request ends where the user stopped.
    */
-  async onDelegation(event: DelegationCreatedEvent): Promise<void> {
+  async onDelegation(event: DelegationCreatedEvent, call?: symbol): Promise<void> {
     if (this.#isClosed()) return;
     if (event.delegation.target !== "client") return;
     const id = event.delegation.id;
@@ -1051,6 +1058,7 @@ export class DelegationRouter {
     });
     const binding = this.#bindings;
     const conversation = this.#conversation;
+    if (call !== undefined) this.#shellCaptures.set(id, call);
     const cutting = this.#cutChain.run(async () => {
       const cut = await this.#cutRequest(id, event.offset_ms, delegatedAt, binding);
       if (cut === null) return null;
@@ -1071,6 +1079,7 @@ export class DelegationRouter {
       return { cut, contextRows, intendedRows, completeContext, stored };
     });
     const prepared = await cutting;
+    if (call !== undefined && !this.#shellCaptures.delete(id)) return;
     if (this.#isClosed()) return;
     if (prepared === null) {
       if (conversation !== this.#conversation) return;
@@ -1082,13 +1091,13 @@ export class DelegationRouter {
         ids: { request: id },
         data: {},
       });
-      this.#voiceAbout(id, "commentary", reboundTell(this.#user().name));
+      if (call === undefined) this.#voiceAbout(id, "commentary", reboundTell(this.#user().name));
       return;
     }
     const { cut, contextRows, intendedRows, completeContext, stored } = prepared;
     const repeated = cut.repeats.filter((r) => this.#inFlight(r) !== null);
-    if (repeated.length > 0) {
-      // Every word it carries is already with Claude, under the request that claimed it.
+    if (cut.repeats.length > 0) {
+      // The original requests still own these words, even if their agent has yet to receive them.
       const first = this.#ledger.inFlight()[0];
       const behind = first !== undefined && !repeated.includes(first.id);
       this.#emit({
@@ -1098,7 +1107,13 @@ export class DelegationRouter {
         ids: { request: id },
         data: { repeatsInFlight: repeated.length },
       });
-      this.#voiceAbout(id, "thinking", behind ? QUEUED_ACK : HANDED_OVER_ACK);
+      if (repeated.length === 0) {
+        this.#voiceAbout(id, "thinking", "These words already belonged to an earlier request. Nothing new was handed over. Do not promise another turn.");
+        return;
+      }
+      const shell = this.#deps.agent()?.describe().platform === "shell";
+      const notes = shell ? repeated.map((requestId) => this.#shellStatusNote(requestId)) : [];
+      this.#voiceAbout(id, "thinking", shell ? [...new Set(notes)].join(" ") : behind ? QUEUED_ACK : HANDED_OVER_ACK);
       return;
     }
     const exchange = composeExchange(cut.turns, this.#spokenSays);
@@ -1129,7 +1144,7 @@ export class DelegationRouter {
         kind: "thinking",
         delegationId: id,
         content:
-          `No spoken request text was captured; ask ${this.#user().name} to repeat what they want Claude to do.`,
+          `No spoken request text was captured; ask ${this.#user().name} to repeat what they want ${this.#deps.agent()?.describe().platform === "shell" ? "the shell agent" : "Claude"} to do.`,
       });
       return;
     }
@@ -1144,17 +1159,17 @@ export class DelegationRouter {
     if (context === undefined) for (const utterance of utterances) this.#emit({ level: "debug", kind: "utterance.fallback", msg: "request carries conversation", ids: { request: id }, data: { utterance, atMs: this.#now() } });
     // Work ahead of it is a spoken request still in flight, or a turn the session is running for
     // anything else (a prompt typed in the terminal): either way the request waits for it.
-    const behindWork = this.#sessionBusy ? "running" : this.#ledger.inFlight().length > 0 ? "queued" : null;
+    const behindWork = this.#sessionBusy ? "running" : this.#ledger.inFlight().length > 0 || this.#deps.agent()?.readyForRequest === false ? "queued" : null;
     const behind = behindWork !== null;
     for (const utterance of utterances) this.#emit({ level: "debug", kind: "utterance.queued", msg: "utterance request queued", ids: { request: id }, data: { utterance, atMs: this.#now(), behindWork } });
     if (this.#recapActive) this.#recapRequests.add(id);
     this.#ledger.queue(id);
     this.#armWindow(id);
     const startedAt = this.#now();
+    const agent = this.#deps.agent();
     try {
-      const agent = this.#deps.agent();
       if (agent === null) throw new Error(NO_SESSION_BOUND);
-      await agent.post({ id, exchange, ...optional({ context }) });
+      await agent.post({ id, exchange, ...optional({ context }) }, call);
       if (this.#isClosed()) return;
       const handoverMs = this.#now() - startedAt;
       // Quotes the user's words only, and only while the transcript is logged; the voice lines
@@ -1178,8 +1193,10 @@ export class DelegationRouter {
       if (record === null) return;
       // Read again after the hand-over, which takes time: a turn the session started meanwhile is
       // ahead of it too, and one taken up meanwhile (the turn ahead ended) is not waiting.
-      const queued = (behind || this.#sessionBusy) && record.state !== "taken-up";
-      if (this.#voiceAbout(id, "thinking", queued ? QUEUED_ACK : HANDED_OVER_ACK) && queued) this.#toldQueued.add(id);
+      const shell = agent.describe().platform === "shell";
+      const queued = (shell || behind || this.#sessionBusy) && record.state !== "taken-up";
+      const note = shell ? this.#shellStatusNote(id, !behind) : queued ? QUEUED_ACK : HANDED_OVER_ACK;
+      if (this.#voiceAbout(id, "thinking", note) && queued) this.#toldQueued.add(id);
     } catch (err) {
       if (this.#isClosed()) return;
       const message = errorMessage(err);
@@ -1196,9 +1213,20 @@ export class DelegationRouter {
         reason: "post-failed",
         why: "no path to the session accepted it",
         withdraw: false,
-        tell: `The request could not reach Claude Code: ${reportedText(message, MAX_HANDOVER_ERROR_CHARS)}. Tell ${this.#user().name}.`,
+        tell: `The request could not reach ${agent?.describe().platform === "shell" ? "the shell agent" : "Claude Code"}: ${reportedText(message, MAX_HANDOVER_ERROR_CHARS)}. Tell ${this.#user().name}.`,
       });
     }
+  }
+
+  #shellStatusNote(id: string, listenerWasWaiting = false): string {
+    const state = this.#inFlight(id)?.state;
+    if (state === "taken-up") return "The request was handed to the host transport. A reply is pending.";
+    if (this.#ledger.inFlight()[0]?.id !== id) return "The request is queued behind an earlier request awaiting its shell reply.";
+    if (this.#shellOffers.has(id)) {
+      return "The request is being offered to the shell agent. Receipt is unconfirmed.";
+    }
+    if (listenerWasWaiting) return "A shell listener was waiting. Receipt is unconfirmed.";
+    return "The request is queued until the shell agent listens. Tell the user it is still waiting.";
   }
 
   /** A quiet interval makes the accumulated fragments available without waiting for a request. */
@@ -1632,6 +1660,41 @@ export class DelegationRouter {
     this.#voice({ kind: "instructions", delegationId: null, content: "The Claude Code session was cleared. Do not speak as if earlier work is still in this session. Do not announce the clear unless asked." });
   }
 
+  /** Retires outstanding work and returns a disposition notice scoped to its originating call. */
+  settleShellSession(adapter: ShellAgentAdapter, call: symbol | undefined, reason: "shell-session-ended" | "bridge-stopping"): ShellDisposition[] {
+    if (this.#isClosed()) return [];
+    const notices: ShellDisposition[] = [];
+    for (const [id, owner] of this.#shellCaptures) {
+      this.#emit({ level: "warn", kind: "request.undelivered", msg: "the shell request was dropped before speech capture finished",
+        ids: { request: id }, data: { reason, sinceHandoverMs: 0 } });
+      if (owner === call) notices.push({ kind: "dropped", text: "A spoken request that was still being captured was dropped." });
+    }
+    this.#shellCaptures.clear();
+    this.#bindings += 1;
+    this.#sessionBusy = false;
+    this.#forgetTurn();
+    this.#movedFrom = null;
+    this.#releaseLeftByDrop("conversation-ended");
+    for (const record of this.#ledger.inFlight()) {
+      const delivery = adapter.deliveryStatus(record.id);
+      if (adapter.ownsRequest(record.id, call)) {
+        const excerpt = reportedText(this.#requestWords.get(record.id) ?? "", 80);
+        const subject = excerpt === "" ? "A spoken request" : `The request about “${excerpt}”`;
+        const disposition = delivery === "queued" ? "was dropped from the queue."
+          : delivery === "uncertain" ? "may have reached the shell agent, but receipt was unconfirmed and no further reply will be spoken."
+          : "was handed to the host transport, but no further reply will be spoken.";
+        notices.push({ kind: delivery === "queued" ? "dropped" : delivery, text: `${subject} ${disposition}` });
+      }
+      if (record.state === "taken-up" || (delivery === "uncertain" && record.state === "delivered")) {
+        this.#stopFollowing(record, false, reason, delivery === "uncertain");
+      } else {
+        this.#undeliver(record.id, { reason, why: "the shell request was withdrawn", withdraw: false, tell: null });
+      }
+    }
+    this.#statusChanged();
+    return notices;
+  }
+
   onSessionBound(binding: { readonly sameSession: boolean; readonly previous: EndingBinding | null; readonly preservePending?: boolean }): void {
     if (this.#isClosed()) return;
     const observingGap = this.#gap !== null;
@@ -1811,11 +1874,16 @@ export class DelegationRouter {
         });
         if (event.requestId !== null) this.#onRequestReceived(event.requestId, "hook");
         return;
+      case "request.offered":
+        this.#shellOffers.add(event.requestId);
+        if (this.#toldQueued.has(event.requestId)) this.#voiceAbout(event.requestId, "thinking",
+          "Background only. The request was offered to the shell agent. Receipt is unconfirmed.");
+        return;
       case "request.taken-up":
-        // The plugin reports once the prompt is submitted, so the turn has begun.
+        // The adapter has evidence of delivery to its session.
         this.#sessionBusy = true;
         this.#openTurnIfNone(this.#recapRequests.has(event.requestId));
-        this.#onRequestReceived(event.requestId, "plugin");
+        this.#onRequestReceived(event.requestId, this.#deps.agent()?.describe().platform === "shell" ? "shell-output" : "plugin");
         return;
       case "request.reoffered":
         if (this.#inFlight(event.requestId)?.turn === null) {
@@ -1849,6 +1917,7 @@ export class DelegationRouter {
       }
       this.#earlyOutcomeWords.end(record.id);
       this.#toldQueued.delete(record.id);
+      this.#shellOffers.delete(record.id);
       // A request the bridge stopped following is not a delivery outcome any surface is shown.
       if (transition.state !== "stopped-following" && !this.#closingBinding) {
         this.#lastEndedInBinding = { id: record.id, delivery: transition.state };
@@ -1874,7 +1943,9 @@ export class DelegationRouter {
       case "taken-up":
       case "answered": {
         const turn = record.turn ?? 0;
-        const msg = transition.state === "taken-up" ? `taken up in turn ${String(turn)}` : `answered: turn ${String(turn)} ended`;
+        const msg = transition.state === "answered" ? `answered: turn ${String(turn)} ended`
+          : this.#deps.agent()?.describe().platform === "shell" ? "handed to the host transport; waiting for a shell reply"
+          : `taken up in turn ${String(turn)}`;
         this.#emit({ level: "info", kind: TRANSITION_EVENTS[transition.state], msg, ids, data: { turn }, durMs });
         return;
       }
@@ -1942,18 +2013,21 @@ export class DelegationRouter {
     if (turn === null) return 0;
     const records = this.#ledger.openForTurn(turn);
     const last = this.#ledger.mostRecentlyTakenUp(turn);
+    const shell = this.#deps.agent()?.describe().platform === "shell";
     for (const record of records) {
       this.#emit({
         level: "info",
         kind: "request.turn-ended",
-        msg: `Claude finished (${said ? "spoke a summary" : "said nothing"})`,
+        msg: shell ? "The shell agent submitted a reply" : `Claude finished (${said ? "spoke a summary" : "said nothing"})`,
         ids: { request: record.id },
         data: { summary: said ? "spoken" : "silent" },
       });
       this.#ledger.answer(record.id);
     }
     if (finalText !== null && last !== null) {
-      if (said) {
+      if (shell) {
+        this.#voiceAbout(last.id, "thinking", "The shell agent replied and its turn ended. No further result is pending for this request.");
+      } else if (said) {
         this.#voiceAbout(last.id, "thinking", TURN_ENDED_AFTER_SAY);
       } else {
         this.#voiceAbout(last.id, "thinking", this.#silentTurnNote(finalText));
@@ -1986,19 +2060,21 @@ export class DelegationRouter {
    * session, and the bridge no longer follows it. Nothing is withdrawn, and the voice model is
    * told silently, in words true for a re-bind to `sameSession` or to another one.
    */
-  #stopFollowing(record: RequestRecord, sameSession: boolean): void {
+  #stopFollowing(record: RequestRecord, sameSession: boolean, reason: "re-bound" | "shell-session-ended" | "bridge-stopping" = "re-bound", uncertain = false): void {
     const sinceHandoverMs = this.#msSinceHandover(record);
     const turn = record.turn;
     if (!this.#ledger.stopFollowing(record.id)) return;
     this.#emit({
       level: "info",
       kind: "request.stopped-following",
-      msg: `${turn === null ? "handed over and not yet started" : `taken up in turn ${String(turn)}`}; no longer followed after a re-bind, and still with Claude in that session`,
+      msg: reason === "re-bound"
+        ? `${turn === null ? "handed over and not yet started" : `taken up in turn ${String(turn)}`}; no longer followed after a re-bind, and still with Claude in that session`
+        : `shell delivery ${uncertain ? "was unconfirmed" : "was confirmed"}; no further reply after ${reason === "bridge-stopping" ? "bridge shutdown" : "session end"}`,
       ids: { request: record.id },
-      data: { reason: "re-bound", turn, sinceHandoverMs },
+      data: { reason, turn, sinceHandoverMs },
       durMs: sinceHandoverMs,
     });
-    this.#voiceAbout(record.id, "thinking", stoppedFollowingNote(this.#user().name, turn !== null, sameSession));
+    if (reason === "re-bound") this.#voiceAbout(record.id, "thinking", stoppedFollowingNote(this.#user().name, turn !== null, sameSession));
     this.#outlivedCall.delete(record.id);
   }
 
@@ -2068,7 +2144,7 @@ export class DelegationRouter {
 
   /** `via` names who reported the request taken up: its UserPromptSubmit hook or its plugin. */
   #onRequestReceived(requestId: string, via: EntrySource): void {
-    const source = via === "hook" ? "its UserPromptSubmit hook" : "its plugin";
+    const source = via === "hook" ? "its UserPromptSubmit hook" : via === "plugin" ? "its plugin" : "its receiving transport";
     const record = this.#inFlight(requestId);
     if (record?.state === "taken-up") return; // hook and plugin both report: the second is routine
     if (record === null) {
@@ -2088,11 +2164,14 @@ export class DelegationRouter {
     this.#ledger.clearWindow(requestId);
     this.#ledger.takenUp(requestId, this.#openTurnIfNone(this.#recapRequests.has(requestId)));
     if (this.#recapRequests.has(requestId)) this.#recapTurn = true;
-    if (this.#toldQueued.delete(requestId)) this.#voiceAbout(requestId, "thinking", STARTED_NOTE);
+    if (this.#toldQueued.delete(requestId)) this.#voiceAbout(requestId, "thinking", this.#deps.agent()?.describe().platform === "shell"
+      ? "Background only, nothing to say now. The request was handed to the host transport. A reply is pending. Mention this only if asked."
+      : STARTED_NOTE);
     this.#emit({
       level: "info",
       kind: "request.entered",
-      msg: `entered the session ${String(sinceHandoverMs)} ms after handover, per ${source}`,
+      msg: via === "shell-output" ? "request handed to the host transport or acknowledged by a matching reply"
+        : `entered the session ${String(sinceHandoverMs)} ms after handover, per ${source}`,
       ids: { request: requestId },
       data: { via, sinceHandoverMs },
     });
@@ -2131,6 +2210,7 @@ export class DelegationRouter {
     const record = this.#inFlight(requestId);
     if (record === null || record.state === "taken-up") return;
     const agent = this.#deps.agent();
+    if (agent?.deliveryWaitsForListener === true) return;
     if (agent?.deliveryRequiresTimelyClaim === true) {
       // A claim belongs to the host and cannot be cancelled by withdrawing an offer.
       if (!agent.withdraw(requestId)) {
@@ -2346,7 +2426,8 @@ export class DelegationRouter {
     const newer = target === null ? [] : this.#waiting().filter((r) => !this.#outlivedCall.has(r.id));
     const stale = newer.length > 0;
     const saidSince = newer.map((r) => this.#requestWords.get(r.id) ?? "").join(" ");
-    const content = stale ? staleReplyCommentary(text, saidSince, this.#user()) : text;
+    const agent: TrackedReply["agent"] = this.#deps.agent()?.describe().platform === "shell" ? "the shell agent" : undefined;
+    const content = stale ? staleReplyCommentary(text, saidSince, this.#user(), agent) : text;
     // Before the reply goes, the older reply for this request is settled by it: replaced if the
     // model never began it or is saying it now, voiced if it began and stopped. That holds even
     // when the voice then refuses this reply. A cut reply's re-offer is left pending.
@@ -2357,6 +2438,7 @@ export class DelegationRouter {
       requestId: target?.id ?? null,
       text,
       reoffer: false,
+      ...optional({ agent }),
       staleSince: stale ? saidSince : null,
       askedWith: target === null ? "" : (this.#requestWords.get(target.id) ?? ""),
       quotedSince: "",
@@ -2469,12 +2551,12 @@ export class DelegationRouter {
     const saidSince = reply.staleSince !== null ? staleQuote(reply.staleSince, sinceTurns) : sinceTurns.join(" ");
     // A cut reply is told as cut even when stale: as stale alone, the model takes it as said.
     const content = afterDrop
-      ? droppedReplyCommentary(reply.text, reply.askedWith, saidSince, this.#user())
+      ? droppedReplyCommentary(reply.text, reply.askedWith, saidSince, this.#user(), reply.agent)
       : cut
-      ? cutReplyCommentary(reply.text, saidSince, this.#user())
+      ? cutReplyCommentary(reply.text, saidSince, this.#user(), reply.agent)
       : stale
-        ? staleReplyCommentary(reply.text, saidSince, this.#user())
-        : reofferedReplyCommentary(reply.text, saidSince, this.#user());
+        ? staleReplyCommentary(reply.text, saidSince, this.#user(), reply.agent)
+        : reofferedReplyCommentary(reply.text, saidSince, this.#user(), reply.agent);
     if (!this.#voice({ kind: "commentary", delegationId: this.#keyFor(reply.requestId), content })) {
       this.#replyUnheard(reply, "quiet");
       if (afterDrop) this.#emitReleased(reply, "voice-refused");
@@ -2531,7 +2613,7 @@ export class DelegationRouter {
       });
       this.#armWindow(record.id);
     }
-    if (answered === 0 && waiting.length === 0) {
+    if (answered === 0 && waiting.length === 0 && this.#deps.agent()?.describe().platform !== "shell") {
       this.#emit({ level: "info", kind: "session.turn-ended", msg: "Claude finished a turn with no request open", data: {} });
     }
   }
@@ -3236,6 +3318,9 @@ export class DelegationRouter {
   #requestIds(requestId: string | null = this.#activeProjection()): CorrelationIds {
     return optional({ request: requestId }, true);
   }
+
+  readonly #shellOffers = new Set<string>();
+  readonly #shellCaptures = new Map<string, symbol>();
 
   #statusChanged(): void {
     this.#deps.onStatusChanged?.();

@@ -29,7 +29,8 @@ import { homedir } from "node:os";
 export const STOP_WAIT_MS = 5_000;
 
 /** How long `vox stop` waits for the bridge's answer; a hang-up closes the live session first. */
-const STOP_REQUEST_TIMEOUT_MS = 20_000;
+// A shell notice can use twelve seconds before Live's fifteen-second close deadline begins.
+const STOP_REQUEST_TIMEOUT_MS = 30_000;
 
 /** How often the wait looks at the port. */
 const POLL_MS = 50;

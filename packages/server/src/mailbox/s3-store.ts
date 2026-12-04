@@ -32,7 +32,7 @@ export interface MailboxStore {
    * what was written, or null when the bucket keeps no versions (S3 returns none, or the literal
    * `null`, for a bucket that was never versioned or has suspended it).
    */
-  putObject(key: string, body: Uint8Array, contentType: string): Promise<string | null>;
+  putObject(key: string, body: Uint8Array, contentType: string, signal?: AbortSignal): Promise<string | null>;
   /**
    * Reads the object at `key`, or resolves null when it does not exist. Never holds more than
    * `maxBytes + 1` bytes of it: an object larger than `maxBytes` rejects with
@@ -226,9 +226,10 @@ function isNotFound(err: unknown): boolean {
 export function createS3Store(opts: S3StoreOptions, client: S3Client = new S3Client({ region: opts.region })): MailboxStore {
   const { bucket } = opts;
   return {
-    async putObject(key, body, contentType) {
+    async putObject(key, body, contentType, abortSignal) {
       const res = await client.send(
         new PutObjectCommand({ Bucket: bucket, Key: key, Body: body, ContentType: contentType }),
+        optional({ abortSignal }),
       );
       const id = res.VersionId;
       return id === undefined || id === "" || id === "null" ? null : id;

@@ -1,26 +1,104 @@
 /**
- * Why a call could not start at OpenAI, in our own words, for the surface that asked.
- *
- * OpenAI's error text is never relayed: its 401 body echoes a masked form of the API key (its
- * first and last characters), and anything it sends is outside our control. So the reason is
- * chosen from the HTTP status alone, names the `.env` setting to check where one applies, and
- * carries the status so the person (or `vox doctor`'s reader) can tell the cases apart. The
- * upstream text stays out of every surface and every log line built from this reason. A 401 or 403
- * says to press Call again once `.env` is fixed: the next Call reads it again after either.
- *
- * It describes a start that failed; it is not the place for refusals the bridge decides itself
- * (a missing key, a call hung up while it was set up), which have their own messages.
+ * Converts OpenAI create failures into bridge-written surface copy and safe diagnostics.
+ * Provider diagnostics are limited to HTTP status and allow-listed type/code identifiers.
+ * Authentication and access failures carry status alone. Provider message and param fields
+ * never reach the page, terminal or event log. After a 401 or 403 the bridge re-reads .env
+ * on the next Call, so pressing Call again picks up corrected settings without a restart.
  *
  * @see https://platform.openai.com/docs/guides/error-codes
- * @see ../../../../AGENTS.md ("Secrets stay on the laptop")
+ * @see ../../../../AGENTS.md ("Secrets stay with the bridge host")
  */
+import { optional } from "../util/optional.js";
+import { isRecord } from "../util/record.js";
 import { APIConnectionError, APIError } from "openai";
+import type { OpenAiStartErrorDetail } from "../observability/events.js";
+
+const OPENAI_ERROR_TYPES = new Set([
+  "authentication_error",
+  "insufficient_quota",
+  "invalid_request_error",
+  "permission_error",
+  "rate_limit_error",
+  "server_error",
+  "service_unavailable_error",
+]);
+
+const OPENAI_ERROR_CODES = new Set([
+  "api_key_spend_limit_exceeded",
+  "billing_hard_limit_reached",
+  "concurrency_limit_exceeded",
+  "context_length_exceeded",
+  "credit_balance_exhausted",
+  "insufficient_quota",
+  "invalid_api_key",
+  "invalid_parameter",
+  "invalid_value",
+  "missing_required_parameter",
+  "model_not_enabled",
+  "model_not_found",
+  "organization_spend_limit_exceeded",
+  "organization_usage_limit_exceeded",
+  "project_spend_limit_exceeded",
+  "rate_limit_exceeded",
+  "server_error",
+  "server_is_overloaded",
+  "slow_down",
+  "unsupported_value",
+]);
 
 /** The HTTP status OpenAI answered a failed start with; null when it was not reached or `err` is not OpenAI's. */
 export function startFailureStatus(err: unknown): number | null {
   if (!(err instanceof APIError) || err instanceof APIConnectionError) return null;
   const status: unknown = err.status;
   return typeof status === "number" ? status : null;
+}
+
+/** A failed OpenAI create, with the upstream exception discarded at the API boundary. */
+export class OpenAiCreateError extends Error {
+  readonly status: number | null;
+  readonly detail: OpenAiStartErrorDetail | undefined;
+
+  constructor(err: unknown) {
+    super(startFailureReason(err));
+    this.name = "OpenAiCreateError";
+    this.status = startFailureStatus(err);
+    this.detail = providerDetail(err, this.status);
+  }
+}
+
+function providerDetail(
+  err: unknown,
+  status: number | null,
+): OpenAiStartErrorDetail | undefined {
+  if (status === null || status === 401 || status === 403 || !(err instanceof APIError)) return undefined;
+  const fields: unknown = err.error;
+  if (!isRecord(fields)) return undefined;
+  const type = identifier(fields["type"], OPENAI_ERROR_TYPES);
+  const code = identifier(fields["code"], OPENAI_ERROR_CODES);
+  if (type === undefined && code === undefined) return undefined;
+  return optional({ type, code });
+}
+
+function identifier(value: unknown, allowed: ReadonlySet<string>): string | undefined {
+  return typeof value === "string" && allowed.has(value) ? value : undefined;
+}
+
+/** A terminal hint for codes whose meaning the bridge can explain. */
+export function startFailureHint(code: string | undefined): string | undefined {
+  switch (code) {
+    case "model_not_found":
+    case "model_not_enabled":
+      return "The requested model was not found or is not enabled for this project.";
+    case "invalid_parameter":
+    case "invalid_value":
+    case "unsupported_value":
+      return "OpenAI rejected a call parameter.";
+    case "rate_limit_exceeded":
+    case "concurrency_limit_exceeded":
+      return "OpenAI reached a rate or concurrency limit. Try again in a moment.";
+    default:
+      return undefined;
+  }
 }
 
 /** The reason a failed call start reports, from `err` (what opening the voice session threw). */

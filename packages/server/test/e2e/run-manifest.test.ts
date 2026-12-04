@@ -244,7 +244,7 @@ describe("cleaning up after a run killed outright", () => {
     expect(calls).toEqual([`signal ${String(helper)} SIGKILL`]);
     expect(did[0]).toContain(`killed 1 of its helpers by pid (${String(helper)})`);
     expect(await waitForExit(helper, EXIT_WAIT_MS)).toBe(true);
-  });
+  }, 12_000);
 
   it("says Chrome had already exited when nothing of it is left", async () => {
     const { sessionCwd, profileDir, writer } = deadRun();

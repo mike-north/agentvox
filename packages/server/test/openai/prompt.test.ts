@@ -111,6 +111,39 @@ describe("reportedText", () => {
 describe("buildInstructions", () => {
   const text = buildInstructions(CTX);
 
+  it("bug: shell permission approvals are delegated and a caller named Claude is rewritten", () => {
+    const instructions = buildInstructions({ userName: "Claude", sessionLabel: "Claude's project", cwd: null, platform: "shell" });
+    expect(instructions).toContain('speaking with "Claude" out loud');
+    expect(instructions).toContain("answering a permission prompt");
+    expect(instructions).not.toContain("once I've finished what I'm on");
+    expect(instructions).not.toContain("must be relayed");
+    expect(instructions).toContain("Claude's project");
+  });
+
+  it("bug: shell instructions assume a phone caller can see and type in the terminal", () => {
+    const instructions = buildInstructions({ userName: "Robin", sessionLabel: "Shell agent", cwd: null, platform: "shell" });
+    expect(instructions).toContain("only point to the terminal when the caller can access it");
+    expect(instructions).not.toContain("can also see and type into");
+    expect(instructions).not.toContain("say the detail is on screen");
+  });
+
+  it("bug: the shell prompt acknowledges unconfirmed handoff with On it", () => {
+    const instructions = buildInstructions({ userName: null, sessionLabel: "Shell agent", cwd: null, platform: "shell" });
+    expect(instructions).toContain("Wait for a queue or transport note before acknowledging the hand-over.");
+    expect(instructions).toContain("A transport handoff does not prove that the agent received the request or started work.");
+    expect(instructions).not.toContain("On it.");
+    expect(instructions).not.toContain("Generating <|SpawnThinking|> passes the request to the terminal.");
+  });
+
+  it("describes a shell session without claiming host interrupt support", () => {
+    const instructions = buildInstructions({ userName: null, sessionLabel: "Shell agent", cwd: null, platform: "shell" });
+    expect(instructions).toContain("the shell agent");
+    expect(instructions).toContain("cannot be interrupted through this call");
+    expect(instructions).toContain("permission prompts cannot be answered through this call");
+    expect(instructions).not.toContain("Claude Code");
+    expect(instructions).not.toContain("Stopping the shell agent now");
+  });
+
   it.each([
     "Personality & tone",
     "Backchannel policy",
