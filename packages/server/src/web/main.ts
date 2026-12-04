@@ -151,7 +151,7 @@ if (transport.mode === "mailbox") {
   document.body.classList.add("mailbox");
 }
 /** The local page's connection to the bridge; null on a remote link's page. */
-const bridge: BridgeLink | null = linkSpentOnLoad ? null : transport.bridge;
+const bridge = linkSpentOnLoad ? null : transport.bridge;
 const isLocal = bridge !== null;
 
 // ---------- Facts ----------
@@ -798,19 +798,21 @@ function leaveDuplicate(): void {
 }
 
 /**
- * Tells the bridge to hang up this page's call, as the page is being left. The socket goes down
- * with the page, so the `call.hangUp` command is posted instead, with `keepalive` so the request
- * outlives the page.
+ * Posts the owner-scoped hang-up while the surface socket is reconnecting or the page is
+ * leaving. Keepalive lets the request outlive the page.
  */
-function sendHangUp(): void {
-  if (bridge === null) return;
+function postHangUp(): Promise<Response> {
   const command: CommandEnvelope = { type: "command", id: crypto.randomUUID(), name: "call.hangUp", args: {} };
-  void fetch(SURFACE_COMMANDS_PATH, {
+  return fetch(SURFACE_COMMANDS_PATH, {
     method: "POST",
     keepalive: true,
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ surface: pageSurface(transport.clientId), command }),
-  }).catch(() => undefined);
+  });
+}
+
+function sendHangUp(): void {
+  if (bridge !== null) void postHangUp().catch(() => undefined);
 }
 
 // ---------- Session decisions ----------
@@ -1064,11 +1066,19 @@ startButton.addEventListener("click", () => {
 });
 endButton.addEventListener("click", () => {
   if (bridge !== null) {
-    // The owner-scoped command cancels an in-flight takeover before the provider closes media.
-    void bridge.send("call.hangUp", {}).then((outcome) => {
-      if (!outcome.ok && facts.page === "active") update({ error: outcome.message });
-    });
-    if (voice.state === "connecting") voice.end();
+    const finish = voice.stopCaptureForHangUp();
+    const fallback = setTimeout(finish, 1000);
+    // The owner-scoped command cancels a takeover before the provider closes.
+    const command = bridge.canSend
+      ? bridge.send("call.hangUp", {}).then((outcome) => {
+        if (!outcome.ok && facts.page === "active") update({ error: outcome.message });
+      })
+      : postHangUp().then(() => undefined);
+    void command.then(() => {
+      clearTimeout(fallback);
+      finish();
+    }, () => undefined);
+    if (voice.state === "connecting") finish();
     return;
   }
   // The phone queues its desired end before stopping the connection that carries it.

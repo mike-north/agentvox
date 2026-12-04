@@ -11,7 +11,8 @@
  *
  * Invariants:
  *  - an `ack` means the command was applied: its `rev` is read after the handler resolved, so the
- *    state at that revision reflects it;
+ *    state at that revision reflects it. For `call.start` the acknowledgement hands off the
+ *    SDP answer, and the transport reports its delivery before the call is published live;
  *  - a command is identified by (surface id, command id): a repeat, even while the first is still
  *    running, runs nothing and gets the identical answer. One bounded, insertion-ordered map
  *    holds every surface's outcomes (oldest evicted first), since a POST names its own surface id
@@ -73,7 +74,7 @@ const refusalCauses = new WeakMap<RejectedEnvelope, PhoneLinkFailureCause>();
 
 /** What each command does, given the sending surface and its validated arguments. */
 export type CommandHandlers = {
-  readonly [N in CommandName]: (surface: SurfaceIdentity, args: CommandArgs<N>) => Promise<CommandResult<N>>;
+  readonly [N in CommandName]: (surface: SurfaceIdentity, args: CommandArgs<N>, delivery?: Promise<boolean>) => Promise<CommandResult<N>>;
 };
 
 /** A command as a transport received it: an id, any name, unvalidated arguments. */
@@ -119,12 +120,12 @@ export class CommandDispatcher {
    * Runs `command` from `surface`, received over `transport`, unless the same command was seen
    * before; resolves to the answer for its sender. Never rejects.
    */
-  dispatch(surface: SurfaceIdentity, command: IncomingCommand, transport: CommandTransport): Promise<CommandAnswer> {
+  dispatch(surface: SurfaceIdentity, command: IncomingCommand, transport: CommandTransport, delivery?: Promise<boolean>): Promise<CommandAnswer> {
     // JSON of a two-string array cannot collide the way joined text could ("a:b" + "c" vs "a" + "b:c").
     const key = JSON.stringify([surface.id, command.id]);
     const known = this.#outcomes.get(key);
     if (known !== undefined) return known;
-    const outcome = this.#run(surface, command, transport);
+    const outcome = this.#run(surface, command, transport, delivery);
     this.#outcomes.set(key, outcome);
     while (this.#outcomes.size > this.#limit) {
       const oldest = this.#outcomes.keys().next();
@@ -134,7 +135,7 @@ export class CommandDispatcher {
     return outcome;
   }
 
-  async #run(surface: SurfaceIdentity, command: IncomingCommand, transport: CommandTransport): Promise<CommandAnswer> {
+  async #run(surface: SurfaceIdentity, command: IncomingCommand, transport: CommandTransport, delivery?: Promise<boolean>): Promise<CommandAnswer> {
     const ids = { surface: surface.id, command: command.id };
     const started = Date.now();
     // The exception to the two lines every command leaves: see SELF_RECORDING_COMMANDS.
@@ -149,7 +150,7 @@ export class CommandDispatcher {
         data: { name: command.name },
       });
     }
-    const answer = await this.#answer(surface, command, transport);
+    const answer = await this.#answer(surface, command, transport, delivery);
     const durMs = Date.now() - started;
     if (answer.type === "ack") {
       if (!selfRecording) {
@@ -177,7 +178,7 @@ export class CommandDispatcher {
     return answer;
   }
 
-  async #answer(surface: SurfaceIdentity, command: IncomingCommand, transport: CommandTransport): Promise<CommandAnswer> {
+  async #answer(surface: SurfaceIdentity, command: IncomingCommand, transport: CommandTransport, delivery?: Promise<boolean>): Promise<CommandAnswer> {
     const { id, name } = command;
     if (!isCommandName(name)) return rejected(id, "unknown-command", `There is no command named "${name}".`);
     if (!SURFACE_ALLOW_LIST[surface.role].includes(name)) {
@@ -186,7 +187,7 @@ export class CommandDispatcher {
     if (transport === "stored" && SECRET_RESULT_COMMANDS.includes(name)) {
       return rejected(id, "not-allowed", `${name} answers with a secret, so it needs a connection transport.`);
     }
-    return this.#apply(surface, id, name, command.args);
+    return this.#apply(surface, id, name, command.args, delivery);
   }
 
   // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-parameters -- N ties one command's schema, handler and result together inside the body (correlated union, TypeScript #47109)
@@ -195,13 +196,14 @@ export class CommandDispatcher {
     commandId: string,
     name: N,
     rawArgs: unknown,
+    delivery?: Promise<boolean>,
   ): Promise<CommandAnswer> {
     const parsed = ARGS_SCHEMAS[name].safeParse(rawArgs);
     if (!parsed.success) return rejected(commandId, "invalid-args", z.prettifyError(parsed.error));
     const handler: CommandHandlers[N] = this.#handlers[name];
     let result: CommandResult<N>;
     try {
-      result = await handler(surface, parsed.data);
+      result = await handler(surface, parsed.data, delivery);
     } catch (error) {
       if (error instanceof CommandRefusal) {
         const answer = rejected(commandId, error.reason, error.message);

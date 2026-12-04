@@ -52,6 +52,7 @@ import type { CommandAnswer, IncomingCommand } from "../bridge/commands.js";
 import type { StateChange } from "../bridge/state-store.js";
 import { fromBase64Url, newKey, newMailboxId, open, seal } from "./crypto.js";
 import type { EmitInput, EventKind, EventSink } from "../observability/events.js";
+import { setTimeout as delay } from "node:timers/promises";
 import { openDesiredState, sealMailboxState, type DesiredState, type MailboxAck } from "./call-objects.js";
 import {
   LINK_VERSION,
@@ -171,12 +172,7 @@ export interface MailboxServiceOptions {
    * page the call moved to a phone that never gets it.
    */
   readonly stopping: () => boolean;
-  /**
-   * Ends the live session `answerOffer` just opened. Called only when the sealed answer could not
-   * be delivered: the phone never learns the SDP, so the session would otherwise stay up, billed and
-   * blocking every later call, with nobody on the other end.
-   */
-  readonly abortCall: () => Promise<void>;
+
   /**
    * The bridge's published state as the phone may see it (`remote-media`: no `remoteLink`),
    * with its run and revision; published to the phone while it holds the call.
@@ -229,10 +225,10 @@ export type PhoneCallRequest = VoiceCallRequest & { readonly clientId: string };
  */
 export interface ReservedPhoneCall {
   /**
-   * Opens the phone session. During handover, publishes its SDP while the laptop still owns the
-   * call, then commits the invitation after the phone establishes media.
+   * Opens the phone session, publishes its SDP and waits for the claimant to acknowledge media.
+   * A handover keeps the laptop in charge until that acknowledgement.
    */
-  readonly answerOffer: (commit: (moving: boolean) => void, publishStagedAnswer: (sdp: string) => Promise<void>) => Promise<string>;
+  readonly answerOffer: (commit: (moving: boolean) => void, publishStagedAnswer: (sdp: string, signal: AbortSignal) => Promise<void>) => Promise<string>;
   /** Aborts when a hang-up or release invalidates this offer's still-pending work. */
   readonly cancellation: AbortSignal;
   /** Cancels unfinished setup without waiting for storage; a successful start makes it a no-op. */
@@ -866,6 +862,20 @@ export class MailboxService {
     return { id: p.id, callKey: newKey(), statusGetUrl, controlPutUrl };
   }
 
+  /** Only the claimant can acknowledge its media using the call key sent with the SDP. */
+  async #waitForPhoneMedia(routes: CallRoutes, signal: AbortSignal): Promise<void> {
+    while (!signal.aborted) {
+      const desired = await abortable((async () => {
+        const body = await this.#opts.store.getObject(controlKey(routes.id), MAX_CONTROL_BYTES);
+        return body === null ? null : await openDesiredState(routes.callKey, routes.id, body);
+      })().catch(() => null), signal);
+      if (desired?.call === "ended") throw new Error("The phone hung up during setup.");
+      if (desired?.mediaReady === true) return;
+      await delay(this.#timings.controlPollMs, undefined, { signal });
+    }
+    signal.throwIfAborted();
+  }
+
   /** Call-time URL lifetime: {@link STATUS_URL_TTL_MS}, cut short to the signing credential's life. */
   async #statusTtl(): Promise<number> {
     const expiry = await this.#opts.store.credentialExpiry();
@@ -975,7 +985,7 @@ export class MailboxService {
     let reservation: ReservedPhoneCall | null = null;
     let clearExpiry: (() => void) | undefined;
     let opening = false;
-    const stagedAnswer = { writing: false, delivered: false };
+    const stagedAnswer = { writing: false };
     try {
       if (!p.current()) return;
       if (this.#opts.stopping()) {
@@ -1027,7 +1037,7 @@ export class MailboxService {
       };
       disarm();
       opening = true;
-      const answerSdp = await acceptedOffer.answerOffer((moving) => {
+      await acceptedOffer.answerOffer((moving) => {
         cancellation.throwIfAborted();
         if (!p.current()) throw new Error("The binding changed while preparing the phone call.");
         this.#preparing.set(acceptedOffer, null);
@@ -1040,35 +1050,15 @@ export class MailboxService {
             data: {},
           });
         }
-      }, async (sdp) => {
+      }, async (sdp, signal) => {
         stagedAnswer.writing = true;
-        const write = uploadAnswer(sdp, cancellation).finally(() => { stagedAnswer.writing = false; });
-        await abortable(write, cancellation);
-        stagedAnswer.delivered = true;
+        const write = uploadAnswer(sdp, signal).finally(() => { stagedAnswer.writing = false; });
+        await abortable(write, signal);
+        await this.#waitForPhoneMedia(routes, signal);
       });
       opening = false;
       this.#preparing.delete(reservation);
-      // A handover has already delivered its SDP. An idle phone still needs its answer.
       this.#answeredMailboxId = p.id;
-      try {
-        if (!stagedAnswer.delivered) await uploadAnswer(answerSdp);
-      } catch (err) {
-        const { message: error, cause } = describeMailboxFailure(err);
-        this.#emit({
-          level: "error",
-          kind: "mailbox.answer-upload-failed",
-          msg: `uploading the answer failed${this.#answeredMailboxId === p.id ? "; ending the call" : "; that call already ended"}: ${error}`,
-          ids: { mailbox: p.id },
-          data: { error, cause },
-        });
-        // An upload may fail after its call ended and another phone joined. Only
-        // the still-current answer owns the orphaned session this failure can end.
-        if (this.#answeredMailboxId === p.id) {
-          await this.#abortCall(p);
-          if (this.#answeredMailboxId === p.id) this.#answeredMailboxId = null;
-        }
-        return;
-      }
       this.#emit({
         level: "info",
         kind: "mailbox.answered",
@@ -1146,22 +1136,6 @@ export class MailboxService {
       ids: { mailbox: p.id },
       data: {},
     });
-  }
-
-  /** Ends the orphaned session through `abortCall`; its failure is logged, never thrown. */
-  async #abortCall(p: PendingMailbox): Promise<void> {
-    try {
-      await this.#opts.abortCall();
-    } catch (err) {
-      const { message: error, cause } = describeMailboxFailure(err);
-      this.#emit({
-        level: "error",
-        kind: "mailbox.abort-failed",
-        msg: `ending the unanswered call failed: ${error}`,
-        ids: { mailbox: p.id },
-        data: { error, cause },
-      });
-    }
   }
 
   /**

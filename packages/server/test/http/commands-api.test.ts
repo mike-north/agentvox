@@ -437,7 +437,7 @@ describe("POST /api/surface/commands", () => {
   it("starts a call: an ack carrying the SDP answer, and the bridge shows the call", async () => {
     const res = await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ type: "ack", commandId: "c1", rev: server.stateStore.rev, result: { sdpAnswer: "v=0 answer" } });
+    expect(res.body).toEqual({ type: "ack", commandId: "c1", rev: server.stateStore.rev - 1, result: { sdpAnswer: "v=0 answer" } });
     expect(state().call).toEqual({ phase: "live", media: "laptop", placement: null, tokenGeneration: 1 });
   });
 

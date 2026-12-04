@@ -167,12 +167,39 @@ export class VoiceClient {
     try {
       const connection = new RTCPeerConnection();
       this.#peer = connection;
+      let answerApplied = false;
+      let providerStarted = false;
+      let acknowledging = false;
+      const readiness: { acknowledgeMedia?: () => Promise<void> } = {};
+      const maybeLive = (): void => {
+        if (attempt !== this.#attempt || this.#state !== "connecting" || !answerApplied || !providerStarted || acknowledging) return;
+        const { acknowledgeMedia } = readiness;
+        if (acknowledgeMedia === undefined) {
+          this.#clearTimer();
+          this.#setState("live");
+          return;
+        }
+        if (connection.connectionState !== "connected" || this.#channel?.readyState !== "open" ||
+            this.#output?.getAudioTracks().some((track) => track.readyState === "live") !== true) return;
+        acknowledging = true;
+        void acknowledgeMedia().then(() => {
+          if (attempt !== this.#attempt) return;
+          this.#clearTimer();
+          this.#setState("live");
+        }, (err: unknown) => {
+          if (attempt !== this.#attempt) return;
+          this.#events.onError(describeError(err));
+          this.#cleanup();
+        });
+      };
       connection.addEventListener("track", (event) => {
+        if (connection !== this.#peer || event.track.kind !== "audio") return;
         const output = new MediaStream([event.track]);
         this.#output = output;
         this.#audio.srcObject = output;
         this.#events.onStreams(this.#microphone, output);
         this.resumeAudio();
+        maybeLive();
       });
       const reportTransition = (): void => {
         if (connection !== this.#peer) return;
@@ -196,6 +223,7 @@ export class VoiceClient {
             break;
           case "connected":
             this.#events.onPeer("ok");
+            maybeLive();
             break;
           default:
             break;
@@ -233,7 +261,11 @@ export class VoiceClient {
       // The data channel and its listeners must exist before the offer is created.
       const channel = connection.createDataChannel("oai-events");
       this.#channel = channel;
-      this.#listen(channel);
+      this.#listen(channel, () => {
+        providerStarted = true;
+        maybeLive();
+      });
+      channel.addEventListener("open", maybeLive);
 
       await connection.setLocalDescription(await connection.createOffer());
       await waitForIceGathering(connection);
@@ -242,9 +274,12 @@ export class VoiceClient {
 
       const answer = await this.#exchange(sdp, this.#clientId, attempt.signal);
       if (attempt !== this.#attempt) return; // ended while negotiating
+      if (answer.acknowledgeMedia !== undefined) readiness.acknowledgeMedia = answer.acknowledgeMedia;
       await connection.setRemoteDescription({ type: "answer", sdp: answer.sdp });
-      // Session creation was started by the HTTP request; wait for `session.started`.
+      if (attempt !== this.#attempt) return;
+      answerApplied = true;
       this.#armTimer(START_TIMEOUT_MS, "The voice session did not start in time.");
+      maybeLive();
     } catch (err) {
       // An attempt that was ended or replaced has already been cleaned up; its failure (often
       // just the abort) is not news, and cleaning up again would tear down the newer call.
@@ -284,6 +319,23 @@ export class VoiceClient {
     });
     this.#send({ type: muted ? "session.input_audio.mute" : "session.input_audio.unmute" });
     this.#events.onMuteChanged(muted);
+  }
+
+  /** Releases capture immediately and returns a provider close scoped to this attempt. */
+  stopCaptureForHangUp(): () => void {
+    const attempt = this.#attempt;
+    this.#stopCapture();
+    return () => {
+      if (attempt === this.#attempt) this.end();
+    };
+  }
+
+  #stopCapture(): void {
+    this.#follower?.stop();
+    this.#follower = null;
+    this.#sender = null;
+    this.#microphone?.getTracks().forEach((track) => { track.stop(); });
+    this.#microphone = null;
   }
 
   /** Gracefully ends the conversation, or abandons a connection attempt that is still in flight. */
@@ -334,7 +386,7 @@ export class VoiceClient {
     await sender.replaceTrack(track);
     // Ended while the sender switched: cleanup already released the call, and the follower
     // releases this capture.
-    if (connection !== this.#peer) throw new Error("The call ended while moving.");
+    if (connection !== this.#peer || sender !== this.#sender) throw new Error("The call ended while moving.");
     const previous = this.#microphone;
     this.#microphone = stream;
     // A mute pressed while the sender switched acted on the old track; this one must match it.
@@ -345,7 +397,7 @@ export class VoiceClient {
     this.#events.onStreams(stream, this.#output);
   }
 
-  #listen(channel: RTCDataChannel): void {
+  #listen(channel: RTCDataChannel, onStarted: () => void): void {
     channel.addEventListener("message", (message: MessageEvent<unknown>) => {
       // A released channel can still have queued messages; they no longer belong to this call.
       if (channel !== this.#channel) return;
@@ -353,8 +405,7 @@ export class VoiceClient {
       if (event === null) return;
       switch (event.type) {
         case "session.started":
-          this.#clearTimer();
-          this.#setState("live");
+          onStarted();
           break;
         case "session.closed": {
           const reason = callDropReason(event.reason ?? "unknown");
@@ -419,11 +470,7 @@ export class VoiceClient {
     this.#clearTimer();
     this.#attempt?.abort();
     this.#attempt = null;
-    this.#follower?.stop();
-    this.#follower = null;
-    this.#microphone?.getTracks().forEach((track) => {
-      track.stop();
-    });
+    this.#stopCapture();
     const channel = this.#channel;
     const peer = this.#peer;
     this.#channel = null;

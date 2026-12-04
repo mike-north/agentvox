@@ -15,6 +15,7 @@
  * any real one, and the bridge must still neither tell it the call's state nor act on its writes.
  */
 import { CONTROL_POLL_MS, ENDED_STATUS_KEPT_MS, OFFER_POLL_MS, STATUS_HEARTBEAT_MS, type MailboxTimings } from "../../src/mailbox/mailbox.js";
+import { sealDesiredState } from "../../src/mailbox/call-objects.js";
 import { open, seal } from "../../src/mailbox/crypto.js";
 import {
   OFFER_SCHEMA,
@@ -118,6 +119,7 @@ export interface FakePhone {
   readonly link: MailboxLink;
   /** Trades `sdp` for the bridge's answer through the mailbox, as `clientId`; rejects as the page would. */
   readonly exchange: (sdp: string, clientId: string) => Promise<string>;
+  readonly acknowledgeMedia: () => Promise<void>;
   /** Spends the pending exchange's answer budget after its upload; no real-time wait. */
   readonly elapseAnswerWait: () => Promise<void>;
   /** The call channel the accepted answer gave this phone; null until an exchange is accepted. */
@@ -140,7 +142,7 @@ function holderChannel(link: MailboxLink): CallRoutes {
 }
 
 /** Opens `mintedLink` (the page URL with its `#m=` fragment) on a fake phone over `fake`. */
-export async function openOnPhone(fake: FakeStore, mintedLink: string, legacyOffer = false): Promise<FakePhone> {
+export async function openOnPhone(fake: FakeStore, mintedLink: string, legacyOffer = false, autoAcknowledge = true): Promise<FakePhone> {
   const ticket = decodeLink(new URL(mintedLink).hash);
   if (ticket === null) throw new Error("not a remote link");
   const routes = sealedMeta(fake, ticket, ROUTES_META_NAME);
@@ -162,12 +164,23 @@ export async function openOnPhone(fake: FakeStore, mintedLink: string, legacyOff
   const clock = exchangeClock();
   const sdpExchange = mailboxExchange(link, null, fetchFn, clock.timers);
   let call: CallRoutes | null = null;
+  let mediaReady = false;
+  const acknowledgeMedia = async (): Promise<void> => {
+    if (call === null) throw new Error("The phone has no answer.");
+    const body = await sealDesiredState(call.callKey, call.id, {
+      seq: 0, mediaReady: true, call: "up", muted: false, microphoneLost: false,
+    });
+    await fetchStore(call.controlPutUrl, { method: "PUT", body: body.slice() });
+    mediaReady = true;
+  };
   return {
     link,
+    acknowledgeMedia,
     elapseAnswerWait: clock.elapseAnswerWait,
     exchange: async (sdp, clientId) => {
       const accepted = await sdpExchange(sdp, clientId, new AbortController().signal);
       call = accepted.call;
+      if (autoAcknowledge) await acknowledgeMedia();
       return accepted.sdp;
     },
     call: () => call,
@@ -176,6 +189,7 @@ export async function openOnPhone(fake: FakeStore, mintedLink: string, legacyOff
         call: call ?? holderChannel(link),
         ...follower,
         fetchFn,
+        mediaReady: () => mediaReady,
         now: fastNow,
         setTimer: (fn, ms) => {
           const handle = setTimeout(fn, ms / TIME_SCALE);

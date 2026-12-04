@@ -9,7 +9,8 @@ import { join } from "node:path";
 import { runInNewContext } from "node:vm";
 import { build } from "esbuild";
 import { beforeAll, expect, it, vi } from "vitest";
-import { bridgeEnvelopeSchema, commandResultSchemas } from "@agtvox/contracts";
+import { WebSocket } from "ws";
+import { bridgeEnvelopeSchema, commandResultSchemas, SURFACE_PROTOCOL } from "@agtvox/contracts";
 import type { BridgeState, ReceivedSurfaceEventBody } from "@agtvox/contracts";
 import type { CallFacts, CallView } from "../../../src/web/call-view.js";
 import type { VoiceClient } from "../../../src/web/voice-client.js";
@@ -26,6 +27,8 @@ interface Page {
   readonly view: CallView;
   readonly voice: VoiceClient;
   readonly onBridgeState: (state: BridgeState, rev: number, run: string) => void;
+  readonly transport: { readonly clientId: string };
+  readonly onBridgeLink: (link: "open" | "connecting" | "lost") => void;
   readonly onBridgeEvent: (event: ReceivedSurfaceEventBody) => void;
 }
 
@@ -45,6 +48,7 @@ class Element extends EventTarget {
   replaceChildren(): void { return; }
   querySelector(): null { return null; }
   querySelectorAll(): Element[] { return []; }
+  play(): Promise<void> { return Promise.resolve(); }
   getBoundingClientRect(): { left: number; width: number } { return { left: 0, width: 0 }; }
 }
 
@@ -67,12 +71,13 @@ beforeAll(async () => {
       name: "inert-page-edges",
       setup(builder) {
         builder.onLoad({ filter: /\/web\/main\.ts$/ }, (args) => ({
-          contents: readFileSync(args.path, "utf8") + "\nexport { facts, view, voice, onBridgeState, onBridgeEvent };",
+          contents: readFileSync(args.path, "utf8") + "\nexport { facts, view, voice, onBridgeState, onBridgeEvent, onBridgeLink, transport };",
           loader: "ts",
         }));
         builder.onLoad({ filter: /\/web\/bridge-connection\.ts$/ }, () => ({
           contents: `/** The page's socket edge: answers SDP locally and opens no connection. */
             export class BridgeConnection {
+              get canSend() { return !globalThis.socketUnavailable; }
               start() {} stop() {}
               send(name, args) {
                 globalThis.pageCommands.push({ name, args });
@@ -108,8 +113,8 @@ const IDLE: BridgeState = { ...LIVE, call: { phase: "idle", media: null, placeme
 
 /** A fresh, isolated page carrying one real media-client call behind inert browser boundaries. */
 function bootPage(mailbox?: {
-  readonly fragment: string; readonly routes: string; readonly fetchFn: typeof fetch; readonly rejectSdp?: boolean;
-}, sendPageCommand?: (name: string, args: unknown) => Promise<unknown>): {
+  readonly fragment: string; readonly routes: string; readonly fetchFn: typeof fetch; readonly rejectSdp?: boolean; readonly iceStalled?: boolean;
+}, sendPageCommand?: (name: string, args: unknown) => Promise<unknown>, localFetch?: typeof fetch): {
   commands: { name: string; args: unknown }[];
   stopTrack: ReturnType<typeof vi.fn>; applySdp: ReturnType<typeof vi.fn>; closePeer: ReturnType<typeof vi.fn>;
   page: Page; latestChannel: () => Channel; elements: Map<string, Element>; close: ReturnType<typeof vi.fn>;
@@ -124,6 +129,7 @@ function bootPage(mailbox?: {
   /** A negotiated browser peer whose media never leaves the test. */
   class Peer extends EventTarget {
     readonly iceGatheringState = "complete";
+    readonly connectionState = mailbox?.iceStalled === true ? "connecting" : "connected";
     readonly localDescription = { sdp: "v=0 offer" };
     addTrack(): void { return; }
     createDataChannel(): Channel {
@@ -135,7 +141,12 @@ function bootPage(mailbox?: {
     setLocalDescription(): Promise<void> { return Promise.resolve(); }
     setRemoteDescription(): Promise<void> {
       applySdp();
-      return mailbox?.rejectSdp === true ? Promise.reject(new Error("Synthetic browser SDP rejection.")) : Promise.resolve();
+      if (mailbox?.rejectSdp === true) return Promise.reject(new Error("Synthetic browser SDP rejection."));
+      if (mailbox !== undefined) {
+        const track = { kind: "audio", readyState: "live" };
+        this.dispatchEvent(Object.assign(new Event("track"), { track }));
+      }
+      return Promise.resolve();
     }
     close(): void { closePeer(); }
   }
@@ -149,11 +160,15 @@ function bootPage(mailbox?: {
   }
   const module: { exports: unknown } = { exports: {} };
   runInNewContext(bundle, {
-    module, pageCommands: commands, sendPageCommand, crypto, URL, URLSearchParams, AbortController, DOMException,
+    module, pageCommands: commands, sendPageCommand, socketUnavailable: localFetch !== undefined, crypto, URL, URLSearchParams, AbortController, DOMException,
     TextEncoder, TextDecoder, Uint8Array, Request, atob, btoa,
     history: { replaceState: () => undefined },
     HTMLElement: Element, HTMLButtonElement: Element, HTMLAudioElement: Element,
     SVGSVGElement: Element, SVGPathElement: Element, RTCPeerConnection: Peer,
+    MediaStream: class {
+      constructor(readonly tracks: unknown[]) {}
+      getAudioTracks(): unknown[] { return this.tracks; }
+    },
     document: {
       body: new Element(), documentElement: new Element(), title: "",
       querySelector: (selector: string) => mailbox !== undefined && selector.includes("voice-mailbox-routes") ? { content: mailbox.routes } : null, createElement: () => new Element(), addEventListener: () => undefined,
@@ -172,7 +187,7 @@ function bootPage(mailbox?: {
     navigator: { mediaDevices: { getUserMedia: () => Promise.resolve(microphone()) } },
     requestAnimationFrame: () => 0, setTimeout: mailbox === undefined ? () => 0 : setTimeout, clearTimeout,
     console: { warn: () => undefined },
-    fetch: mailbox?.fetchFn ?? (() => Promise.reject(new Error("a page lifecycle test must not open the network"))),
+    fetch: mailbox?.fetchFn ?? localFetch ?? (() => Promise.reject(new Error("a page lifecycle test must not open the network"))),
   });
   const page = module.exports as Page;
   return {
@@ -489,8 +504,18 @@ async function handoverBridge(connectingSideband?: number) {
   const fake = fakeStore();
   const moves = vi.fn();
   const answerFailed = vi.fn();
+  const controlReads = vi.fn();
   const h = await startBridge(0, {
-    mailbox: { store: fake.store, timings: FAST_MAILBOX_TIMINGS },
+    mailbox: {
+      store: {
+        ...fake.store,
+        getObject: (key, limit) => {
+          if (key.endsWith("/control")) controlReads();
+          return fake.store.getObject(key, limit);
+        },
+      },
+      timings: FAST_MAILBOX_TIMINGS,
+    },
     ...(connectingSideband === undefined ? {} : { connectingSideband }),
     emit: (event) => {
       if (event.kind === "call.moved-to-phone") moves();
@@ -498,11 +523,11 @@ async function handoverBridge(connectingSideband?: number) {
     },
   });
   let count = 0;
-  const send = async (name: string, args: unknown) => {
+  const send = async (name: string, args: unknown, id = "laptop-page") => {
     const response = await fetch(`http://127.0.0.1:${String(h.port)}/api/surface/commands`, {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({
-        surface: { host: "page", role: "media", id: "laptop-page" },
+        surface: { host: "page", role: "media", id },
         command: { type: "command", id: `page-${String(++count)}`, name, args },
       }),
     });
@@ -513,13 +538,18 @@ async function handoverBridge(connectingSideband?: number) {
     const result = await send("remoteLink.mint", {});
     return commandResultSchemas["remoteLink.mint"].parse(result.result).link;
   };
-  return { ...h, fake, send, mint, moves, answerFailed };
+  return { ...h, fake, send, mint, moves, answerFailed, controlReads };
 }
 
-it("the laptop Hang up button cancels a phone waiting for its sideband", async () => {
+it("Hang up stops laptop capture and cancels a staged phone while the surface socket is disconnected", async () => {
   const h = await handoverBridge(2);
   try {
-    const laptop = bootPage(undefined, h.send);
+    const commands = vi.fn<typeof fetch>((url, init) => {
+      expect(url).toBe("/api/surface/commands");
+      expect(init?.method).toBe("POST");
+      return fetch(`http://127.0.0.1:${String(h.port)}/api/surface/commands`, init);
+    });
+    const laptop = bootPage(undefined, (name, args): Promise<unknown> => h.send(name, args, laptop.page.transport.clientId), commands);
     laptop.page.onBridgeState(IDLE, 1, "run");
     await laptop.page.voice.start();
     laptop.latestChannel().message({ type: "session.started" });
@@ -528,7 +558,11 @@ it("the laptop Hang up button cancels a phone waiting for its sideband", async (
     const exchange = phone.exchange("v=0 synthetic phone", "phone");
     void exchange.catch(() => undefined);
     await vi.waitFor(() => { expect(h.sidebandCount()).toBe(2); });
+    laptop.page.onBridgeLink("open");
     laptop.elements.get("end")?.dispatchEvent(new Event("click"));
+    expect(laptop.stopTrack).toHaveBeenCalledOnce();
+    expect(commands).toHaveBeenCalledOnce();
+    expect(laptop.commands.map(({ name }) => name)).not.toContain("call.hangUp");
     await vi.waitFor(() => { expect(h.server.stateStore.state.call.phase).toBe("idle"); });
     h.openSideband();
     await expect(exchange).rejects.toBeInstanceOf(PhoneStartFailedError);
@@ -539,7 +573,8 @@ it("the laptop Hang up button cancels a phone waiting for its sideband", async (
   }
 });
 
-it("keeps the laptop call when the phone page rejects the staged SDP", async () => {
+it.each(["answer GET withheld", "SDP rejected", "ICE stalled"] as const)(
+  "ignores early sideband readiness and preserves the laptop with %s", async (failure) => {
   const deadline = new AbortController();
   const h = await handoverBridge();
   try {
@@ -551,16 +586,140 @@ it("keeps the laptop call when the phone page rejects the staged SDP", async () 
     const routes = new RegExp(`<meta name="${ROUTES_META_NAME}" content="([A-Za-z0-9_-]+)" />`).exec(html)?.[1];
     if (routes === undefined) throw new Error("missing test phone routes");
     vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
-    const phone = bootPage({ fragment: new URL(link).hash, routes, fetchFn: storeFetch(h.fake), rejectSdp: true });
-    await vi.waitFor(() => { expect(phone.applySdp).toHaveBeenCalledOnce(); }, { timeout: 2_000 });
-    expect(phone.page.voice.state).toBe("idle");
+    const read = storeFetch(h.fake);
+    const answerRead = vi.fn();
+    const phone = bootPage({
+      fragment: new URL(link).hash,
+      routes,
+      fetchFn: (url, init) => {
+        if ((url instanceof Request ? url.url : url.toString()).includes("/answer")) {
+          answerRead();
+          if (failure === "answer GET withheld") return Promise.resolve(new Response(null, { status: 403 }));
+        }
+        return read(url, init);
+      },
+      rejectSdp: failure === "SDP rejected",
+      iceStalled: failure === "ICE stalled",
+    });
+    await vi.waitFor(() => { expect(h.sidebandCount()).toBe(2); });
+    h.voiceEvent({ type: "session.started", event_id: "early-sideband", session: { id: "live_2" } });
+    await vi.waitFor(() => { expect(answerRead).toHaveBeenCalled(); });
+    if (failure === "answer GET withheld") {
+      expect(phone.applySdp).not.toHaveBeenCalled();
+    } else {
+      await vi.waitFor(() => { expect(phone.applySdp).toHaveBeenCalledOnce(); }, { timeout: 2_000 });
+      if (failure === "ICE stalled") phone.latestChannel().message({ type: "session.started" });
+    }
+    expect(phone.page.voice.state).toBe(failure === "SDP rejected" ? "idle" : "connecting");
+    // Let the bridge poll with the early provider event already delivered.
+    await vi.waitFor(() => { expect(h.controlReads).toHaveBeenCalled(); });
     expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "laptop" });
     deadline.abort();
     await vi.waitFor(() => { expect(h.answerFailed).toHaveBeenCalledOnce(); });
     expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "laptop" });
     expect(h.moves).not.toHaveBeenCalled();
+    phone.page.voice.release();
   } finally {
     vi.restoreAllMocks();
+    await h.server.close();
+  }
+});
+
+it("the real phone page acknowledges its media over the claimant channel before the laptop moves", async () => {
+  const h = await handoverBridge();
+  let releasePhone = (): void => undefined;
+  try {
+    expect((await h.send("call.start", { sdpOffer: "v=0 laptop" })).ok).toBe(true);
+    const link = await h.mint();
+    const ticket = await openOnPhone(h.fake, link);
+    const html = new TextDecoder().decode(h.fake.objects.get(`calls/${ticket.link.id}/index.html`));
+    const routes = new RegExp(`<meta name="${ROUTES_META_NAME}" content="([A-Za-z0-9_-]+)" />`).exec(html)?.[1];
+    if (routes === undefined) throw new Error("missing test phone routes");
+    const phone = bootPage({ fragment: new URL(link).hash, routes, fetchFn: storeFetch(h.fake) });
+    releasePhone = () => { phone.page.voice.release(); };
+    await vi.waitFor(() => { expect(phone.applySdp).toHaveBeenCalledOnce(); }, { timeout: 2000 });
+    await vi.waitFor(() => { expect(h.controlReads).toHaveBeenCalled(); });
+    expect(h.server.stateStore.state.call).toMatchObject({ media: "laptop", phase: "live" });
+    phone.latestChannel().message({ type: "session.started" });
+    await vi.waitFor(() => { expect(phone.page.voice.state).toBe("live"); });
+    await vi.waitFor(() => { expect(h.server.stateStore.state.call).toMatchObject({ media: "phone", phase: "live" }); });
+    expect(h.moves).toHaveBeenCalledOnce();
+  } finally {
+    releasePhone();
+    await h.server.close();
+  }
+});
+
+it("writes the laptop's SDP response before broadcasting a live call", async () => {
+  const h = await handoverBridge();
+  const socket = new WebSocket(`ws://127.0.0.1:${String(h.port)}/api/surface`);
+  const received: string[] = [];
+  try {
+    socket.on("open", () => {
+      socket.send(JSON.stringify({ type: "hello", protocol: SURFACE_PROTOCOL,
+        surface: { host: "page", role: "media", id: "answer-recipient" } }));
+    });
+    socket.on("message", (data: Buffer) => {
+      const frame = bridgeEnvelopeSchema.parse(JSON.parse(data.toString()));
+      if (frame.type === "ack" && frame.commandId === "start") {
+        expect(frame.result).toMatchObject({ sdpAnswer: FAKE_SDP_ANSWER });
+        received.push("SDP answer");
+      }
+      if (frame.type === "state") received.push(frame.state.call.phase);
+    });
+    await vi.waitFor(() => { expect(received).toEqual(["idle"]); });
+    socket.send(JSON.stringify({ type: "command", id: "start", name: "call.start", args: { sdpOffer: "v=0 laptop" } }));
+    await vi.waitFor(() => { expect(received).toEqual(["idle", "connecting", "SDP answer", "live"]); });
+  } finally {
+    socket.terminate();
+    await h.server.close();
+  }
+});
+
+it("only the connected laptop owner sees the move while another page's start is queued", async () => {
+  const h = await handoverBridge();
+  const sockets: WebSocket[] = [];
+  const connect = (page: Page, id: string): WebSocket => {
+    const socket = new WebSocket(`ws://127.0.0.1:${String(h.port)}/api/surface`);
+    sockets.push(socket);
+    socket.on("open", () => {
+      socket.send(JSON.stringify({ type: "hello", protocol: SURFACE_PROTOCOL, surface: { host: "page", role: "media", id } }));
+    });
+    socket.on("message", (data: Buffer) => {
+      const frame = bridgeEnvelopeSchema.parse(JSON.parse(data.toString()));
+      if (frame.type === "event") page.onBridgeEvent(frame.event);
+      if (frame.type === "state") page.onBridgeState(frame.state, frame.rev, frame.run);
+    });
+    return socket;
+  };
+  let finish = (): void => undefined;
+  try {
+    const laptop = bootPage(undefined, h.send);
+    connect(laptop.page, "laptop-page");
+    await vi.waitFor(() => { expect(laptop.page.facts.bridge?.state?.call.phase).toBe("idle"); });
+    await laptop.page.voice.start();
+    laptop.latestChannel().message({ type: "session.started" });
+    finish = h.holdClose();
+    const phone = await openOnPhone(h.fake, await h.mint(), false, false);
+    expect(await phone.exchange("v=0 staged phone", "test-phone")).toBe(FAKE_SDP_ANSWER);
+    const second = bootPage(undefined, (name, args) => h.send(name, args, "queued-laptop"));
+    connect(second.page, "queued-laptop");
+    await vi.waitFor(() => { expect(second.page.facts.bridge?.state?.call.phase).toBe("live"); });
+    const queued = second.page.voice.start();
+    await vi.waitFor(() => { expect(second.commands.map(({ name }) => name)).toContain("call.start"); });
+    await phone.acknowledgeMedia();
+    await vi.waitFor(() => { expect(h.voiceSends(0)).toContainEqual(expect.objectContaining({ type: "session.close" })); });
+    finish();
+    await queued;
+    second.latestChannel().message({ type: "session.started" });
+    await vi.waitFor(() => {
+      expect(laptop.page.view.screen).toMatchObject({ kind: "ended", title: "Call moved to your phone" });
+      expect(second.page.facts.endedHow).not.toBe("moved");
+      expect(second.page.voice.state).toBe("live");
+    });
+  } finally {
+    for (const socket of sockets) socket.terminate();
+    finish();
     await h.server.close();
   }
 });

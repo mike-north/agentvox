@@ -2,4 +2,6 @@
 "agentvox": patch
 ---
 
-Keep the laptop call running until the phone receives its answer and the voice provider confirms that phone media has started. If the phone cannot connect before setup expires, the laptop keeps the call and the phone asks for a fresh link. A successful move briefly overlaps two billed voice sessions. The laptop releases its microphone and leaves “Call moved to your phone” visible once the move completes.
+Keep the laptop call running until the phone applies its answer and confirms over its sealed call channel that WebRTC is connected, its data channel is open and remote audio is available. If setup fails before the move starts, the laptop keeps the call. A completed move leaves “Call moved to your phone” visible on the laptop tab that carried the call. Hang up stops laptop capture even while the bridge socket reconnects.
+
+Both provider sessions can be open and billed during the 30-second setup budget and up to 15 seconds of local waiting for close. Provider billing can outlast that window if the close does not reach the provider.

@@ -82,7 +82,7 @@ async function heldOffer(options: OfferOptions = {}) {
     return { sessionId, socketPath: "/tmp/synthetic-handshake.sock",
       token: null, label: sessionId, cwd: "/synthetic-handshake", interrupt: { kind: "none" as const } };
   };
-  const { server, port, holdClose, dropCall, sidebandCount, openSideband, disconnectSideband, voiceEvent } = await startBridge(0, {
+  const { server, port, holdClose, dropCall, sidebandCount, openSideband, disconnectSideband, voiceEvent, voiceSends } = await startBridge(0, {
     socketValidationSupported: () => Promise.resolve(false),
     resolveBoundSession: resolveSession,
     resolveListedSession: resolveSession,
@@ -201,7 +201,7 @@ async function heldOffer(options: OfferOptions = {}) {
   if (options.resolving !== undefined) await options.resolving.entered;
   const minted = await send("remoteLink.mint");
   if (minted.type !== "ack") throw new Error("test invitation unavailable");
-  const phone = await openOnPhone(fake, commandResultSchemas["remoteLink.mint"].parse(minted.result).link);
+  const phone = await openOnPhone(fake, commandResultSchemas["remoteLink.mint"].parse(minted.result).link, false, false);
   if (options.replaceLaptop === true) {
     releaseLaptopClose = holdClose();
     laptop = server.createVoiceSession({ sdpOffer: "v=0 replacement laptop", clientId: "replacement-laptop", userName: null });
@@ -211,13 +211,14 @@ async function heldOffer(options: OfferOptions = {}) {
   const firstMailboxId = phone.link.id;
   if (options.hangUpBeforeOffer === true) speakHangUp(voiceEvent);
   offered = true;
-  const phoneMediaStarted = (): void => {
+  const phoneMediaStarted = async (): Promise<void> => {
     voiceEvent({ type: "session.started", event_id: "phone-ready", session: { id: "live_2" } });
+    await phone.acknowledgeMedia();
   };
   const exchange = phone.exchange("v=0 synthetic phone", "synthetic-phone").then(async (sdp) => {
-    if (options.manualPhoneMedia !== true && (options.laptop === true || options.laptopGate !== undefined)) {
-      phoneMediaStarted();
-      if (!laptopCloseHeld) await vi.waitFor(() => { expect(moves).toContain("call.moved-to-phone"); });
+    if (options.manualPhoneMedia !== true) {
+      await phoneMediaStarted();
+      if ((options.laptop === true || options.laptopGate !== undefined) && !laptopCloseHeld) await vi.waitFor(() => { expect(moves).toContain("call.moved-to-phone"); });
     }
     return sdp;
   });
@@ -228,7 +229,7 @@ async function heldOffer(options: OfferOptions = {}) {
   else if (options.refusalWrite !== undefined) await Promise.race([signing.entered, options.refusalWrite.entered]);
 
   return { server, fake, phone, exchange, send, signing, failed, laterChoice, voiceCreates: () => voiceCreates, dropCall,
-    laptop, moves, events, phoneMediaStarted, releaseLaptopClose, sidebandCount, openSideband, disconnectSideband, voiceEvent,
+    laptop, moves, events, phoneMediaStarted, releaseLaptopClose, sidebandCount, openSideband, disconnectSideband, voiceEvent, voiceSends,
     holdLaptopClose: () => {
       laptopCloseHeld = true;
       releaseLaptopClose = holdClose();
@@ -387,7 +388,6 @@ it("releases the expired setup while shared credentials still block its refusal 
   const exchange = second.exchange("v=0 later phone", "later-phone");
   void exchange.catch(() => undefined);
   expect(await exchange).toBe(FAKE_SDP_ANSWER);
-  h.phoneMediaStarted();
   await vi.waitFor(() => { expect(h.server.stateStore.state.call.media).toBe("phone"); });
   expect(h.voiceCreates()).toBe(2);
   expect(h.fake.objects.has(`calls/${h.phone.link.id}/answer`)).toBe(false);
@@ -494,6 +494,30 @@ it.each(["stalled", "rejected"] as const)("preserves the laptop when the staged 
   }
 });
 
+it("expires an idle phone with its accepted answer PUT held and admits a second phone", async () => {
+  const deadline = new AbortController();
+  const answerWrite = gate();
+  vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
+  const h = await heldOffer({ answerWrite, holdOnlyFirst: true });
+  h.signing.release();
+  await answerWrite.entered;
+  expect(h.server.stateStore.state.call).toMatchObject({ phase: "connecting", media: "phone" });
+  deadline.abort();
+  await h.failed.entered;
+  expect(h.server.stateStore.state.call.phase).toBe("idle");
+
+  const minted = await h.send("remoteLink.mint");
+  if (minted.type !== "ack") throw new Error("test invitation unavailable");
+  const second = await openOnPhone(h.fake, commandResultSchemas["remoteLink.mint"].parse(minted.result).link);
+  expect(await second.exchange("v=0 second phone", "second-phone")).toBe(FAKE_SDP_ANSWER);
+  await vi.waitFor(() => { expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "phone" }); });
+  expect(h.voiceCreates()).toBe(2);
+  expect(h.voiceSends(0)).toContainEqual(expect.objectContaining({ type: "session.close" }));
+  expect(h.voiceSends(1)).not.toContainEqual(expect.objectContaining({ type: "session.close" }));
+  await h.phone.elapseAnswerWait();
+  await expect(h.exchange).rejects.toBeInstanceOf(NoAnswerError);
+});
+
 it("publishes the phone answer while the laptop owns the call and moves only after media starts", async () => {
   const h = await heldOffer({ laptop: true, phoneSidebandConnecting: true, manualPhoneMedia: true });
   h.signing.release();
@@ -502,7 +526,7 @@ it("publishes the phone answer while the laptop owns the call and moves only aft
   expect(await h.exchange).toBe(FAKE_SDP_ANSWER);
   expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "laptop" });
   expect(h.moves).toEqual([]);
-  h.phoneMediaStarted();
+  await h.phoneMediaStarted();
   await vi.waitFor(() => { expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "phone" }); });
   expect(h.moves).toEqual(["call.moved-to-phone"]);
 });
@@ -678,7 +702,7 @@ it("a cancelled offer releases a later phone while its old storage operation is 
   h.signing.release();
   await h.failed.entered;
   expect(h.voiceCreates()).toBe(1);
-  expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "phone" });
+  await vi.waitFor(() => { expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "phone" }); });
   expect(h.server.boundSession?.sessionId).toBe("later-session");
 });
 

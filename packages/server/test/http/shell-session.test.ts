@@ -398,6 +398,39 @@ it("keeps shell replies on the laptop while the phone sideband is connecting", a
   expect(h.voiceSends(1)).not.toContainEqual(append);
 });
 
+it("routes a request spoken on the staged phone exactly once after the laptop close", async () => {
+  const fake = fakeStore();
+  const moving = gate();
+  const h = await fixture({
+    mailbox: { store: fake.store, timings: FAST_MAILBOX_TIMINGS },
+    emit: (event) => { if (event.kind === "mailbox.handing-over") moving.release(); },
+  });
+  const start = await h.bind();
+  await h.call();
+  const phone = await openOnPhone(fake, (start.body as { link: string }).link);
+  const release = h.holdClose();
+  try {
+    expect(await phone.exchange("v=0 handover", "phone")).toBe(FAKE_SDP_ANSWER);
+    await moving.promise;
+    h.voiceEvent({ event_id: "phone-started", type: "session.started", session: { id: "live_2" } });
+    h.voiceEvent({ event_id: "phone-speech", type: "session.input_transcript.delta",
+      delta: "Check the phone deployment", start_ms: 1000, end_ms: 1500 });
+    h.voiceEvent({ event_id: "phone-delegation", type: "session.delegation.created",
+      offset_ms: 1600, delegation: { id: "phone-request", target: "client", type: "delegation" } });
+    expect(h.server.shellStatus()?.queued).toBe(0);
+  } finally {
+    release();
+  }
+  await vi.waitFor(() => { expect(h.server.shellStatus()?.queued).toBe(1); });
+  const result = listenResultSchema.parse((await h.listen()).body);
+  expect(result).toMatchObject({
+    outcome: "request", request: { id: "phone-request", exchange: [{ speaker: "user", text: "Check the phone deployment" }] },
+  });
+  if (result.outcome !== "request") throw new Error("expected shell reservation");
+  expect((await h.post("/api/tools/listen/validate", { sessionId: SHELL, deliveryId: result.deliveryId })).status).toBe(200);
+  expect(h.server.shellStatus()?.queued).toBe(0);
+});
+
 it("bug: the setup deadline can drop a committed phone and its inherited shell reply", async () => {
   const deadline = new AbortController();
   const fake = fakeStore();

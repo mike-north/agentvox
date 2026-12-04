@@ -155,18 +155,21 @@ browser, S3, OpenAI.
    opens or forges them. If a laptop page holds a call when the offer arrives, the bridge opens
    the phone's GPT-Live session first. Once the phone sideband connects, the bridge publishes the
    sealed SDP while the laptop still owns the call. The bridge starts closing the laptop session
-   when the provider reports that the phone's media session has started. If the phone still
-   holds its sideband when the close finishes, the bridge gives it call ownership and the laptop
-   page leaves “Call moved to your phone” visible. Both sessions are billed during setup overlap
-   and both devices can briefly have media connected. The phone's session is briefed with the
+   when the phone acknowledges media on its sealed control object. The phone sends that
+   acknowledgement after applying the SDP, connecting its peer, opening its data channel and
+   receiving a remote audio track. If the phone still holds its sideband when the close finishes,
+   the bridge gives it call ownership and the outgoing laptop tab leaves “Call moved to your phone”
+   visible. Both sessions can be billed during the 30-second setup budget and up to 15 seconds of
+   local waiting for close. Billing can continue if the provider does not receive a close. Both
+   devices can briefly have media connected. The phone's session is briefed with the
    retained conversation like any new session. A failed write, failed SDP application or expired
    setup before commit preserves the laptop call. A phone drop during the final laptop close can
    end both calls, and the laptop sees an ordinary ending. Spoken hang-up cancels existing phone
-   reservations and refuses new ones during playout. The laptop's Hang up button asks the bridge
-   to cancel setup before ending the call. An idle phone must connect its sideband before the
-   bridge accepts it. The accepted offer has one 30-second budget for preparation, queueing,
-   voice creation, sideband readiness and, for a handover, answer delivery and phone media
-   readiness. The budget stops at commit. A phone that can still read a failed-start refusal
+   reservations and refuses new ones during playout. The laptop's Hang up button stops local
+   capture immediately and asks the bridge to cancel setup before ending the call. The accepted
+   offer has one 30-second budget for preparation, queueing, voice creation, sideband readiness,
+   answer delivery and phone media acknowledgement, including for a call started from idle.
+   The budget stops at commit. A phone that can still read a failed-start refusal
    sees an explanation and asks for a fresh link. If another
    phone holds the call, the laptop answers with `outcome: { refused: "busy" }` and the phone
    says another phone has this call. A phone that

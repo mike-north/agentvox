@@ -271,7 +271,27 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
   #closePromise: Promise<void> | null = null;
   #resolveClose: (() => void) | null = null;
   #finished = false;
-  #mediaStarted = false;
+  #providerStarted = false;
+  #stagedConversation: (() => void)[] | null = null;
+
+  /** Keeps early conversation input until bridge ownership and routing are ready. */
+  stageConversation(): void {
+    this.#stagedConversation = [];
+  }
+
+  /** Replays conversation events in their arrival order once the bridge owns the session. */
+  promoteConversation(): void {
+    const pending = this.#stagedConversation;
+    this.#stagedConversation = null;
+    pending?.forEach((deliver) => { deliver(); });
+  }
+
+  #conversation(deliver: () => void): void {
+    const staged = this.#stagedConversation;
+    if (staged === null) deliver();
+    // Bound memory even if a provider floods the sideband during setup.
+    else if (staged.length < 1024) staged.push(deliver);
+  }
   /** Transport errors emitted synchronously by SDK send must count as refused handoffs. */
   #transportErrors = 0;
 
@@ -305,24 +325,16 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
     return this.#canSendAppend();
   }
 
-  /** The provider confirmed the WebRTC session started. */
-  get mediaStarted(): boolean {
-    return this.#mediaStarted;
+  /** The provider reported its session lifecycle start on the sideband. */
+  get providerStarted(): boolean {
+    return this.#providerStarted;
   }
 
   /** Waits for the control socket so the bridge can close an unsuccessful setup. */
   async waitForSideband(signal: AbortSignal): Promise<void> {
-    await this.#waitUntil("sidebandOpen", signal);
-  }
-
-  /** Waits for provider confirmation that the phone established media with its SDP answer. */
-  async waitForMedia(signal: AbortSignal): Promise<void> {
-    await this.#waitUntil("started", signal);
-  }
-
-  async #waitUntil(event: "sidebandOpen" | "started", signal: AbortSignal): Promise<void> {
     signal.throwIfAborted();
-    if (event === "sidebandOpen" ? this.sidebandOpen : this.mediaStarted && !this.finished) return;
+    if (this.sidebandOpen) return;
+    const event = "sidebandOpen";
     const closed = new Error("The phone voice session closed before it was ready.");
     if (this.finished) throw closed;
     return new Promise<void>((resolve, reject) => {
@@ -465,6 +477,7 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
   #finish(): void {
     if (this.#finished) return;
     this.#finished = true;
+    this.#stagedConversation = null;
     this.#sideband.close();
     this.#resolveClose?.();
   }
@@ -472,17 +485,17 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
   #handle(event: ConnectServerEvent): void {
     switch (event.type) {
       case "session.started":
-        this.#mediaStarted = true;
+        this.#providerStarted = true;
         this.emit("started", event);
         break;
       case "session.delegation.created":
-        this.emit("delegation", event);
+        this.#conversation(() => { this.emit("delegation", event); });
         break;
       case "session.input_transcript.delta":
-        this.emit("inputTranscript", event);
+        this.#conversation(() => { this.emit("inputTranscript", event); });
         break;
       case "session.output_transcript.delta":
-        this.emit("outputTranscript", event);
+        this.#conversation(() => { this.emit("outputTranscript", event); });
         break;
       case "session.closed":
         this.emit("closed", event);

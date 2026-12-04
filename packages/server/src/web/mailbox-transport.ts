@@ -21,6 +21,7 @@
  * instead retires the whole mailbox, before claimant/attempt selection. Answer reads bypass caches
  * so an already-polling phone can observe this terminal disposition promptly.
  */
+import { sealDesiredState } from "../mailbox/call-objects.js";
 import { newKey, open, seal, toBase64Url } from "../mailbox/crypto.js";
 import {
   ANSWER_SCHEMA,
@@ -324,6 +325,7 @@ export function mailboxTransport(
     settleCall = resolve;
   });
   let attemptsInFlight = 0;
+  let mediaReady = false;
   // Until the exchange is built, a failure can only be routes that do not open: no call, ever.
   let spent = (): boolean => true;
   const exchange: SdpExchange = async (sdp, cid, signal) => {
@@ -336,14 +338,31 @@ export function mailboxTransport(
       });
       const accepted = await (await inner)(sdp, cid, signal);
       settleCall(accepted.call);
-      return { sdp: accepted.sdp };
+      return {
+        sdp: accepted.sdp,
+        acknowledgeMedia: async () => {
+          const { call: channel } = accepted;
+          const body = await sealDesiredState(channel.callKey, channel.id, {
+            seq: 0, mediaReady: true, muted: false, call: "up", microphoneLost: false,
+          });
+          signal.throwIfAborted();
+          const response = await (fetchFn ?? fetch)(channel.controlPutUrl, {
+            method: "PUT",
+            headers: { "content-type": "application/octet-stream" },
+            body: body.slice(),
+            signal,
+          });
+          if (!response.ok) throw new PhoneStartFailedError();
+          mediaReady = true;
+        },
+      };
     } finally {
       attemptsInFlight -= 1;
       // A promise settles once: after an accepted attempt this changes nothing.
       if (attemptsInFlight === 0 && spent()) settleCall(null);
     }
   };
-  const callBridge = (follower: BridgeFollower): CallBridgeLink => callConnection(call, follower, fetchFn);
+  const callBridge = (follower: BridgeFollower): CallBridgeLink => callConnection(call, follower, () => mediaReady, fetchFn);
   return { mode: "mailbox", clientId, userName: null, exchange, bridge: null, callBridge };
 }
 
@@ -355,7 +374,7 @@ const NOT_ON_CALL_MESSAGE = "This phone is not on the call.";
  * exchange already says why; without a channel the connection reads nothing, and a command
  * settles `failed`. Stopping it before the exchange ends gives it no channel either.
  */
-function callConnection(call: Promise<CallRoutes | null>, follower: BridgeFollower, fetchFn?: typeof fetch): CallBridgeLink {
+function callConnection(call: Promise<CallRoutes | null>, follower: BridgeFollower, mediaReady: () => boolean, fetchFn?: typeof fetch): CallBridgeLink {
   let stopped = false;
   let abandon: () => void = () => undefined;
   const abandoned = new Promise<null>((resolve) => {
@@ -364,7 +383,7 @@ function callConnection(call: Promise<CallRoutes | null>, follower: BridgeFollow
     };
   });
   const connection = Promise.race([call, abandoned]).then((channel) =>
-    channel === null ? null : new MailboxConnection({ call: channel, ...follower, ...(fetchFn === undefined ? {} : { fetchFn }) }),
+    channel === null ? null : new MailboxConnection({ call: channel, ...follower, mediaReady, ...(fetchFn === undefined ? {} : { fetchFn }) }),
   );
   return {
     start: () => {

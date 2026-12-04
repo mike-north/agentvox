@@ -11,6 +11,7 @@ import type { BridgeConnection, LinkState } from "./bridge-connection.js";
  * structural slice of {@link BridgeConnection}, so a test can stand in for it.
  */
 export type BridgeLink = Pick<BridgeConnection, "start" | "stop" | "send">;
+export type LocalBridgeLink = BridgeLink & Pick<BridgeConnection, "canSend">;
 
 /** A call-scoped follower can reconcile a media ending before it abandons its final state. */
 export type CallBridgeLink = BridgeLink & {
@@ -23,7 +24,7 @@ export type CallBridgeLink = BridgeLink & {
  * page so the bridge can tell which page owns the call. Aborting `signal` abandons the exchange:
  * it stops any network work and rejects with the signal's reason.
  */
-export type SdpExchange = (sdp: string, clientId: string, signal: AbortSignal) => Promise<{ sdp: string }>;
+export type SdpExchange = (sdp: string, clientId: string, signal: AbortSignal) => Promise<{ sdp: string; acknowledgeMedia?: () => Promise<void> }>;
 
 /** Everything about this page load that depends on how the page was served. */
 export interface Transport {
@@ -47,7 +48,7 @@ export interface Transport {
    * The page's connection to the bridge, which carries its state, events and commands; null when
    * the page has no bridge to reach (a remote link's page). Not started until the page starts it.
    */
-  readonly bridge: BridgeLink | null;
+  readonly bridge: LocalBridgeLink | null;
   /**
    * Makes a connection to the bridge for one call, for a page that reaches the bridge only while
    * it holds a call (a remote link's page, through the mailbox): the same {@link BridgeLink}

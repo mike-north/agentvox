@@ -154,6 +154,11 @@ export class BridgeConnection {
     }
   }
 
+  /** Whether a command can leave immediately on the current connection. */
+  get canSend(): boolean {
+    return this.#greeted && this.#link === "open" && this.#socket?.readyState === OPEN;
+  }
+
   /** Sends a command once the connection is usable and resolves with how it ended. */
   send<N extends CommandName>(name: N, args: CommandArgs<N>): Promise<CommandOutcome<N>> {
     return new Promise((resolve) => {

@@ -65,6 +65,7 @@ export interface MailboxConnectionOptions {
   /** The link changed; called only on a change. */
   readonly onLink: (link: LinkState) => void;
   readonly fetchFn?: typeof fetch;
+  readonly mediaReady?: () => boolean;
   /** Runs `fn` after `ms`; returns a cancel. Defaults to `setTimeout`. */
   readonly setTimer?: (fn: () => void, ms: number) => () => void;
   /** Clock in ms for the staleness window. Defaults to `Date.now`. */
@@ -225,7 +226,7 @@ export class MailboxConnection {
     }
     this.#seq += 1;
     const seq = this.#seq;
-    const written: DesiredState = { seq, ...this.#desired };
+    const written: DesiredState = { seq, ...this.#desired, ...(!this.#greeted && this.#opts.mediaReady?.() === true ? { mediaReady: true } : {}) };
     const outcome = new Promise<CommandOutcome<N>>((resolve) => {
       this.#pending.push({
         name,

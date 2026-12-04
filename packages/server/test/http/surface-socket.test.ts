@@ -236,7 +236,7 @@ describe("the surface socket on the assembled bridge", () => {
     const ack = await p1.next("ack", (a) => a.commandId === "c1");
     expect(ack.result).toEqual({ sdpAnswer: "v=0 answer" });
     const live = await p1.next("state", (s) => s.state.call.phase === "live");
-    expect(live.rev).toBeLessThanOrEqual(ack.rev);
+    expect(live.rev).toBeGreaterThan(ack.rev);
     await p2.next("state", (s) => s.state.call.phase === "live");
     expect(p2.frames.some((f) => f.type === "ack")).toBe(false);
     expect(p2.raw.some((text) => text.includes("v=0 answer"))).toBe(false);

@@ -543,7 +543,6 @@ export class AgentVoxServer {
             }),
             dispatch: (surface, command, transport) => this.#dispatcher.dispatch(surface, command, transport),
             stopping: () => this.#stopping,
-            abortCall: () => this.endVoice(null, "phone-link-failed").then(() => undefined),
             onChanged: () => {
               this.#publishStatus();
             },
@@ -566,7 +565,7 @@ export class AgentVoxServer {
     });
     this.#surfaces = new SurfaceSocket({
       store: this.#stateStore,
-      dispatch: (surface, command, transport) => this.#dispatcher.dispatch(surface, command, transport),
+      dispatch: (surface, command, transport, delivery) => this.#dispatcher.dispatch(surface, command, transport, delivery),
       emit: this.#emit,
       onSurfaceSeen: (id) => {
         this.#emit({ level: "info", src: "surface", kind: "page.socket.opened", msg: "surface socket opened", ids: { surface: id }, data: {} });
@@ -667,7 +666,7 @@ export class AgentVoxServer {
     });
     polling.registerSnapshot(this.#router);
     registerCommandRoutes(this.#router, {
-      dispatch: (surface, command, transport) => this.#dispatcher.dispatch(surface, command, transport),
+      dispatch: (surface, command, transport, delivery) => this.#dispatcher.dispatch(surface, command, transport, delivery),
       polling,
     });
     if (opts.exit !== undefined) {
@@ -1235,7 +1234,7 @@ export class AgentVoxServer {
    * A successful start transfers ownership to the live call; later release is a no-op.
    */
   #reserveVoiceSession(call: VoiceCallRequest, mailboxId?: string, deadline?: AbortSignal): {
-    readonly start: (commit?: (moving: boolean) => void, publishStagedAnswer?: (sdp: string) => Promise<void>) => Promise<{ sdpAnswer: string; sessionId: string }>;
+    readonly start: (commit?: (moving: boolean) => void, publishStagedAnswer?: (sdp: string, signal: AbortSignal) => Promise<void>) => Promise<{ sdpAnswer: string; sessionId: string }>;
     readonly cancellation: AbortSignal;
     readonly release: () => void;
   } {
@@ -1261,7 +1260,7 @@ export class AgentVoxServer {
     // Release wakes a cancelled setup so failed preparation cannot hold every later call.
     let opened = false;
     let commit: ((moving: boolean) => void) | undefined;
-    let publishStagedAnswer: ((sdp: string) => Promise<void>) | undefined;
+    let publishStagedAnswer: ((sdp: string, signal: AbortSignal) => Promise<void>) | undefined;
     const started = this.#callSetups.then(async () => {
       await prepared;
       const result = await this.#startVoiceSession(call, setup, mailboxId, commit, publishStagedAnswer);
@@ -1329,7 +1328,7 @@ export class AgentVoxServer {
   }
 
   /** One call set-up; never runs concurrently with another (see {@link createVoiceSession}). */
-  async #startVoiceSession(call: VoiceCallRequest, setup: CallSetup, mailboxId: string | undefined, commit: ((moving: boolean) => void) | undefined, publishStagedAnswer: ((sdp: string) => Promise<void>) | undefined): Promise<{ sdpAnswer: string; sessionId: string }> {
+  async #startVoiceSession(call: VoiceCallRequest, setup: CallSetup, mailboxId: string | undefined, commit: ((moving: boolean) => void) | undefined, publishStagedAnswer: ((sdp: string, signal: AbortSignal) => Promise<void>) | undefined): Promise<{ sdpAnswer: string; sessionId: string }> {
     try {
       return await this.#openVoiceSession(call, setup, mailboxId !== undefined, commit, publishStagedAnswer);
     } catch (err) {
@@ -1377,7 +1376,7 @@ export class AgentVoxServer {
     this.#publishState();
   }
 
-  async #openVoiceSession(call: VoiceCallRequest, setup: CallSetup, isPhone: boolean, commit: ((moving: boolean) => void) | undefined, publishStagedAnswer: ((sdp: string) => Promise<void>) | undefined): Promise<{ sdpAnswer: string; sessionId: string }> {
+  async #openVoiceSession(call: VoiceCallRequest, setup: CallSetup, isPhone: boolean, commit: ((moving: boolean) => void) | undefined, publishStagedAnswer: ((sdp: string, signal: AbortSignal) => Promise<void>) | undefined): Promise<{ sdpAnswer: string; sessionId: string }> {
     const { sdpOffer, clientId, userName } = call;
     if (setup.cancelled) throw new CallSetupCancelledError();
     // A start that replaces a live call keeps the settings that call holds.
@@ -1417,15 +1416,32 @@ export class AgentVoxServer {
       voice: this.#opts.config.voice,
       instructions,
       sdpOffer,
-    }, this.#opts.liveSessionDeps, isPhone ? setup.voiceSignal : undefined);
+    }, this.#opts.liveSessionDeps, isPhone || publishStagedAnswer !== undefined ? setup.voiceSignal : undefined);
+    if (!isPhone && publishStagedAnswer !== undefined && !wasCancelled(setup)) {
+      try {
+        await publishStagedAnswer(live.sdpAnswer, setup.voiceSignal);
+      } catch (err) {
+        await live.close();
+        throw err;
+      }
+    }
     let movedToPhone = false;
+    const outgoingOwner = movingToPhone ? this.#callOwner : null;
+    if (isPhone) live.stageConversation();
     if (isPhone && !wasCancelled(setup)) {
       try {
         await live.waitForSideband(setup.voiceSignal);
-        if (movingToPhone && this.#live !== null) {
-          if (publishStagedAnswer === undefined) throw new Error("The phone has no answer channel.");
-          await publishStagedAnswer(live.sdpAnswer);
-          await live.waitForMedia(setup.voiceSignal);
+        if (publishStagedAnswer === undefined) throw new Error("The phone has no answer channel.");
+        const sideband = new AbortController();
+        const disconnected = (): void => { sideband.abort(new Error("The phone voice session closed before it was ready.")); };
+        live.on("closed", disconnected);
+        live.on("disconnected", disconnected);
+        if (live.finished) disconnected();
+        try {
+          await publishStagedAnswer(live.sdpAnswer, AbortSignal.any([setup.voiceSignal, sideband.signal]));
+        } finally {
+          live.off("closed", disconnected);
+          live.off("disconnected", disconnected);
         }
         setup.voiceSignal.throwIfAborted();
         if (this.#delegation.hangUpScheduled) throw new CallSetupCancelledError();
@@ -1591,7 +1607,7 @@ export class AgentVoxServer {
       ended("disconnected", close);
     });
     if (movedToPhone) {
-      this.#broadcast({ kind: "call.ended", by: "moved-to-phone" });
+      if (outgoingOwner !== null) this.#surfaces.broadcastEvent({ kind: "call.ended", by: "moved-to-phone" }, outgoingOwner);
       this.#emit({ level: "info", src: "bridge", kind: "call.moved-to-phone", msg: "voice session moved to the phone", data: {} });
     }
     const createMs = Date.now() - createStartedAt;
@@ -1605,9 +1621,10 @@ export class AgentVoxServer {
       data: { createMs, user, boundTo: bound?.label ?? null },
     });
     this.#emit({ level: "debug", src: "bridge", kind: "call.summary-coverage", msg: "call summary facts recorded", data: {} });
-    if (live.mediaStarted) onReady();
     this.#forgetSetup(setup);
     this.#publishStatus();
+    if (live.providerStarted) onReady();
+    live.promoteConversation();
     return { sdpAnswer: live.sdpAnswer, sessionId: live.sessionId };
   }
 
@@ -2108,7 +2125,8 @@ export class AgentVoxServer {
   async #hangUp(surface: SurfaceIdentity): Promise<void> {
     const idle = this.#callPhase() === "idle";
     const owner = this.#currentOwner();
-    if (!idle && surface.role === "media" && owner !== null && owner !== surface.id) {
+    const ownsLiveCall = this.#live !== null && this.#callOwner === surface.id;
+    if (!idle && surface.role === "media" && owner !== null && owner !== surface.id && !ownsLiveCall) {
       throw new CommandRefusal("not-allowed-now", "Another page holds the call.");
     }
     const hadPlacement = this.#placement !== null || this.#dropped !== null;
@@ -2218,10 +2236,22 @@ export class AgentVoxServer {
   /** What each surface command does; see the architecture plan's Task 10 handler table. */
   #commandHandlers(): CommandHandlers {
     return {
-      "call.start": async (surface, { sdpOffer, user }) => {
+      "call.start": async (surface, { sdpOffer, user }, delivery) => {
         try {
-          const { sdpAnswer } = await this.createVoiceSession({ sdpOffer, clientId: surface.id, userName: user ?? null });
-          return { sdpAnswer };
+          const request = { sdpOffer, clientId: surface.id, userName: user ?? null };
+          if (delivery === undefined) {
+            const { sdpAnswer } = await this.createVoiceSession(request);
+            return { sdpAnswer };
+          }
+          const reserved = this.#reserveVoiceSession(request);
+          void delivery.then((delivered) => { if (!delivered) reserved.release(); });
+          return await new Promise<{ sdpAnswer: string }>((resolve, reject) => {
+            void reserved.start(undefined, async (sdpAnswer, signal) => {
+              resolve({ sdpAnswer });
+              if (!(await delivery)) throw new CallSetupCancelledError();
+              signal.throwIfAborted();
+            }).catch(reject);
+          });
         } catch (err) {
           if (err instanceof VoiceUnavailableError) throw new CommandRefusal("unavailable", err.message);
           if (err instanceof CallSetupCancelledError || err instanceof BridgeStoppingError) {
