@@ -4,7 +4,6 @@
  * write is scheduled. Event files remain the source of truth for re-derivation. Temporary files
  * are created exclusively without following links before an atomic rename.
  */
-import { optional } from "../util/optional.js";
 import { createHash, randomBytes } from "node:crypto";
 import { constants } from "node:fs";
 import { open, rename, unlink } from "node:fs/promises";
@@ -29,7 +28,7 @@ function facts(event: LoggedEvent): LoggedEvent | null {
     }
   }
   return { v: 1, ts: event.ts, seq: event.seq, run: event.run, level: event.level, src: event.src, kind: event.kind, msg: "", data,
-    ...optional({ call: event.call }), ...optional({ request: event.request }), ...optional({ permission: event.permission }) };
+    ...(event.call === undefined ? {} : { call: event.call }), ...(event.request === undefined ? {} : { request: event.request }), ...(event.permission === undefined ? {} : { permission: event.permission }) };
 }
 
 /** One call's safe evidence, retained while its request outcomes can still change. */

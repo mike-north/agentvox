@@ -109,7 +109,6 @@
  *    (`core/microphone-notes.ts`): never again while it stays lost, again only after the call's
  *    microphone holder reports one back, and afresh in each call. Mute changes none of this.
  */
-import { Timers } from "../util/timers.js";
 import { SerialQueue } from "../util/serial-queue.js";
 import { truncate } from "../util/text.js";
 import { optional } from "../util/optional.js";
@@ -657,21 +656,20 @@ export interface ShellDisposition {
  */
 export const HANG_UP_PLAYOUT_TAIL_MS = 300;
 
+function defaultSetTimer(fn: () => void, ms: number): () => void {
+  const handle = setTimeout(fn, ms);
+  return () => {
+    clearTimeout(handle);
+  };
+}
+
 export class DelegationRouter {
   readonly #deps: DelegationRouterDeps;
   readonly #assembler = new TranscriptAssembler();
   /** Whether the router has closed and must refuse further work. */
   #closed = false;
   /** Cancels every timer still armed through the router. */
-  readonly #timers: Timers;
-  readonly #quietFlushMs: number;
-  readonly #speechSettle: SpeechSettleTimings;
-  readonly #deliveryConfirmMs: number;
-  readonly #busySilenceMs: number;
-  readonly #toolProgressThrottleMs: number;
-  readonly #permissionHoldMs: number;
-  readonly #replyPauseMs: number;
-  readonly #permissionQuestionWaitMs: number;
+  readonly #timers = new Set<() => void>();
   /** Ends each pending speech-settle wait when the router closes. */
   readonly #settleClosures = new Set<() => void>();
   /** Cuts in delegation order: a delegation waits for the one before it to be cut first. */
@@ -864,15 +862,6 @@ export class DelegationRouter {
 
   constructor(deps: DelegationRouterDeps) {
     this.#deps = deps;
-    this.#timers = new Timers(deps.setTimer);
-    this.#quietFlushMs = deps.quietFlushMs ?? DEFAULT_QUIET_FLUSH_MS;
-    this.#speechSettle = deps.speechSettle ?? DEFAULT_SPEECH_SETTLE;
-    this.#deliveryConfirmMs = deps.deliveryConfirmMs ?? DEFAULT_DELIVERY_CONFIRM_MS;
-    this.#busySilenceMs = deps.busySilenceMs ?? DEFAULT_BUSY_SILENCE_MS;
-    this.#toolProgressThrottleMs = deps.toolProgressThrottleMs ?? DEFAULT_TOOL_THROTTLE_MS;
-    this.#permissionHoldMs = deps.permissionHoldMs ?? DEFAULT_PERMISSION_HOLD_MS;
-    this.#replyPauseMs = deps.replyPauseMs ?? DEFAULT_REPLY_PAUSE_MS;
-    this.#permissionQuestionWaitMs = deps.permissionQuestionWaitMs ?? DEFAULT_PERMISSION_QUESTION_WAIT_MS;
     this.#replies = new ReplyTracker({
       now: () => this.#now(),
       setTimer: (fn, ms) => this.#setTimer(fn, ms),
@@ -894,7 +883,7 @@ export class DelegationRouter {
   close(): void {
     if (this.#isClosed()) return;
     this.#closed = true;
-    this.#timers.cancelAll();
+    for (const cancel of this.#timers) cancel();
     for (const finish of this.#settleClosures) finish();
   }
 
@@ -1028,7 +1017,7 @@ export class DelegationRouter {
       this.#earlyOutcomeWords.quiet();
       const tail = this.#splitter.flushStamped();
       if (tail !== null) this.#handleAssistantSentence(tail, this.#heldSentenceSpan());
-    }, this.#quietFlushMs);
+    }, this.#deps.quietFlushMs ?? DEFAULT_QUIET_FLUSH_MS);
     if (this.#questionWait !== null) this.#armQuestionPause();
   }
 
@@ -1333,7 +1322,7 @@ export class DelegationRouter {
    * Null when settling is off (a cap of 0).
    */
   #settleSpeech(since: number, waitedFor: "turn-end" | "words"): Promise<SettleOutcome | null> {
-    const { quietMs, capMs } = this.#speechSettle;
+    const { quietMs, capMs } = this.#deps.speechSettle ?? DEFAULT_SPEECH_SETTLE;
     if (capMs <= 0) return Promise.resolve(null);
     const remainingMs = Math.max(0, capMs - (this.#now() - since));
     if (remainingMs === 0) return Promise.resolve({ waitedFor, waitedMs: this.#now() - since, fragments: 0, lastFragmentMs: null, capped: true });
@@ -2107,7 +2096,7 @@ export class DelegationRouter {
    * taken up. Other requests' windows are untouched.
    */
   #armWindow(requestId: string): void {
-    const normalWindowMs = this.#deliveryConfirmMs;
+    const normalWindowMs = this.#deps.deliveryConfirmMs ?? DEFAULT_DELIVERY_CONFIRM_MS;
     const record = this.#inFlight(requestId);
     const remaining = record === null ? normalWindowMs : CLAIMED_REQUEST_START_BOUND_MS - this.#attemptElapsed(record);
     const windowMs = this.#deps.agent()?.deliveryRequiresTimelyClaim === true ? Math.max(0, Math.min(normalWindowMs, remaining)) : normalWindowMs;
@@ -2236,7 +2225,7 @@ export class DelegationRouter {
     }
     if (this.#sessionBusy) {
       const silentMs = this.#now() - this.#lastSessionActivityAt;
-      if (silentMs < this.#busySilenceMs) {
+      if (silentMs < (this.#deps.busySilenceMs ?? DEFAULT_BUSY_SILENCE_MS)) {
         // Still in a turn: the request may be queued behind it or wait for its next tool boundary.
         this.#emit({
           level: "info",
@@ -2278,7 +2267,7 @@ export class DelegationRouter {
       data: { summary },
     });
     const now = this.#now();
-    const throttle = this.#toolProgressThrottleMs;
+    const throttle = this.#deps.toolProgressThrottleMs ?? DEFAULT_TOOL_THROTTLE_MS;
     if (now - this.#lastToolThinkingAt < throttle) return;
     this.#lastToolThinkingAt = now;
     this.#voiceAbout(target.id, "thinking", progressNote(summary, this.#user().name));
@@ -2642,7 +2631,7 @@ export class DelegationRouter {
     }
     const codeword = this.#codewordFor(announcedTexts(event.toolName, event.description, this.#userName));
     this.#usedCodewords.add(codeword);
-    const holdMs = this.#permissionHoldMs;
+    const holdMs = this.#deps.permissionHoldMs ?? DEFAULT_PERMISSION_HOLD_MS;
     // On expiry the agent's own hold (the hook response's timeout) answers it; the router only
     // stops offering the phrases.
     const cancelTimer = this.#setTimer(() => {
@@ -2748,7 +2737,7 @@ export class DelegationRouter {
     const now = this.#now();
     if (now < this.#voicedReplyAudioUntil) return true;
     if (this.#replies.pending().length === 0) return false;
-    return now - Math.max(this.#lastOutputAt, this.#audioUntil) < this.#replyPauseMs;
+    return now - Math.max(this.#lastOutputAt, this.#audioUntil) < (this.#deps.replyPauseMs ?? DEFAULT_REPLY_PAUSE_MS);
   }
 
   /**
@@ -2757,7 +2746,7 @@ export class DelegationRouter {
    * out. The terminal dialog is Claude Code's own and shows meanwhile.
    */
   #waitToAsk(permissionId: string, delegationId: string | null): void {
-    const maxWaitMs = this.#permissionQuestionWaitMs;
+    const maxWaitMs = this.#deps.permissionQuestionWaitMs ?? DEFAULT_PERMISSION_QUESTION_WAIT_MS;
     this.#questionWait = {
       since: this.#now(),
       cancelCap: this.#setTimer(() => {
@@ -2785,8 +2774,8 @@ export class DelegationRouter {
     wait.cancelPause();
     const pauseMs =
       this.#replies.pending().length === 0
-        ? this.#quietFlushMs
-        : this.#replyPauseMs;
+        ? (this.#deps.quietFlushMs ?? DEFAULT_QUIET_FLUSH_MS)
+        : (this.#deps.replyPauseMs ?? DEFAULT_REPLY_PAUSE_MS);
     // From the end of the model's audio so far, when it runs past the fragment's arrival.
     const lastSpeechMs = Math.max(this.#lastOutputAt, this.#audioUntil);
     const dueMs = Math.max(0, lastSpeechMs + pauseMs - this.#now());
@@ -3349,9 +3338,22 @@ export class DelegationRouter {
 
   #setTimer(fn: () => void, ms: number): () => void {
     if (this.#closed) return () => undefined;
-    return this.#timers.after(ms, () => {
+    let active = true;
+    const cancelUnderlying = (this.#deps.setTimer ?? defaultSetTimer)(() => {
+      if (!active) return;
+      active = false;
+      this.#timers.delete(cancel);
+      cancelUnderlying();
       if (!this.#closed) fn();
-    });
+    }, ms);
+    const cancel = (): void => {
+      if (!active) return;
+      active = false;
+      this.#timers.delete(cancel);
+      cancelUnderlying();
+    };
+    this.#timers.add(cancel);
+    return cancel;
   }
 }
 

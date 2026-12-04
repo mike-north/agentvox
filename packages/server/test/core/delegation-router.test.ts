@@ -333,6 +333,74 @@ async function flushMicrotasks(): Promise<void> {
   await new Promise((r) => setTimeout(r, 0));
 }
 
+describe("router timer registration", () => {
+  const deps = {
+    agent: () => null,
+    sendVoice: () => false,
+    hangUp: () => Promise.resolve(),
+    ui: () => undefined,
+    now: () => 1_000_000,
+  };
+
+  it("reads the quiet delay and scheduler when the transcript arms the timer", () => {
+    const previous = vi.fn<ScheduleTimer>(() => () => undefined);
+    const current = vi.fn<ScheduleTimer>(() => () => undefined);
+    const options = { ...deps, quietFlushMs: 123, setTimer: previous };
+    const router = new DelegationRouter(options);
+    router.onVoiceStarted(1_000_000, null);
+    options.quietFlushMs = 321;
+    options.setTimer = current;
+
+    router.onOutputTranscript(outputDelta("Some words", 10, 20));
+
+    expect(previous).not.toHaveBeenCalled();
+    expect(current.mock.calls.map(([, ms]) => ms)).toContain(321);
+    expect(current.mock.calls.map(([, ms]) => ms)).not.toContain(123);
+    router.close();
+  });
+
+  it("registers a timer after its scheduler returns, even if the scheduler closes the router", () => {
+    const cancel = vi.fn();
+    const hangUp = vi.fn(deps.hangUp);
+    let fire: (() => void) | undefined;
+    const router = new DelegationRouter({
+      ...deps,
+      hangUp,
+      quietFlushMs: 123,
+      setTimer: (fn, ms) => {
+        if (ms !== 123) return () => undefined;
+        fire = fn;
+        router.close();
+        return cancel;
+      },
+    });
+    router.onVoiceStarted(1_000_000, null);
+
+    router.onOutputTranscript(outputDelta("Hanging up", 10, 20));
+
+    expect(fire).toBeDefined();
+    expect(cancel).not.toHaveBeenCalled();
+    fire?.();
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(hangUp).not.toHaveBeenCalled();
+  });
+
+  it("throws when a scheduler fires before returning its cancellation handle", () => {
+    const router = new DelegationRouter({
+      ...deps,
+      quietFlushMs: 123,
+      setTimer: (fn, ms) => {
+        if (ms === 123) fn();
+        return () => undefined;
+      },
+    });
+    router.onVoiceStarted(1_000_000, null);
+
+    expect(() => { router.onOutputTranscript(outputDelta("Some words", 10, 20)); }).toThrow(ReferenceError);
+    router.close();
+  });
+});
+
 describe("DelegationRouter", () => {
   it("attributes a slow context-only utterance to bridge delay without waiting for a request", async () => {
     const h = harness();

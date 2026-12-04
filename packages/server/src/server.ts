@@ -1776,7 +1776,7 @@ export class AgentVoxServer {
       callPhase: this.#callPhase(),
       callMedia: this.#callMedia(),
       placement: this.#placement,
-      ...optional({ dropped: this.#dropped }, true),
+      ...(this.#dropped === null ? {} : { dropped: this.#dropped }),
       tokenGeneration: this.#replyTokens.generation,
       muted: this.#muted,
       requests: this.#delegation.requestsInFlight(),
@@ -2276,7 +2276,7 @@ export class AgentVoxServer {
   #scopeIds(): CorrelationIds {
     const session = this.#shell?.id ?? this.#adapter?.session.sessionId ?? null;
     const call = this.#live?.sessionId ?? this.#endingCall;
-    return optional({ session, call }, true);
+    return { ...(session === null ? {} : { session }), ...(call === null ? {} : { call }) };
   }
 }
 

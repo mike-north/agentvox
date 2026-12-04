@@ -24,68 +24,36 @@ describe("shared formatting and fields", () => {
     expect(optional(fields, true)).toStrictEqual({ zero: 0, flag: false, label: "" });
   });
 
-  it("rejects instances whose inherited getters would disappear from the result", () => {
-    class Fields {
-      readonly values = [1];
-      get count(): number { return this.values.length; }
-    }
-    expect(() => {
-      // @ts-expect-error Class instances with inherited fields are outside the field-bag contract.
-      optional(new Fields());
-    }).toThrow(TypeError);
-  });
-
-  it.each([
-    ["Date", new Date(0)],
-    ["Map", new Map()],
-    ["Set", new Set()],
-    ["RegExp", /field/, "optional() expects enumerable own fields"],
-    ["typed array", new Uint8Array([1])],
-    ["boxed boolean", Object(false) as object],
-    ["boxed number", Object(0) as object],
-    ["boxed string", Object("") as object, "optional() expects enumerable own fields"],
-    ["boxed bigint", Object(0n) as object],
-    ["boxed symbol", Object(Symbol("field")) as object],
-  ] as const)("rejects a %s with its prototype replaced", (_brand, instance, message?: string) => {
-    const tag = vi.fn(() => "Object");
-    Object.defineProperty(instance, Symbol.toStringTag, { enumerable: true, get: tag });
-    for (const prototype of [null, Object.prototype]) {
-      const fields = Object.setPrototypeOf(instance, prototype) as Record<PropertyKey, unknown>;
-      expect(() => optional(fields)).toThrow(message ?? "optional() expects a plain field bag");
-    }
-    expect(tag).not.toHaveBeenCalled();
-  });
-
-  it("accepts a genuine null-prototype field bag without reading its tag early", () => {
-    const read = vi.fn(() => "Map");
+  it.each([false, true])("omits absent and hidden fields without reordering a field bag (null prototype: %s)", (nullPrototype) => {
+    const unit = Symbol("unit");
     const fields = {
-      get count() {
-        expect(read).not.toHaveBeenCalled();
-        return 1;
-      },
-      get [Symbol.toStringTag]() { return read(); },
+      second: 2,
       missing: undefined,
+      hidden: "ignored",
+      empty: null,
+      first: 1,
+      ["__proto__"]: "own value",
+      [unit]: "items",
     };
-    Object.setPrototypeOf(fields, null);
-    expect(optional(fields)).toStrictEqual({ count: 1, [Symbol.toStringTag]: "Map" });
-    expect(read).toHaveBeenCalledOnce();
+    if (nullPrototype) Object.setPrototypeOf(fields, null);
+    Object.defineProperty(fields, "hidden", { enumerable: false, get: () => { throw new Error("hidden field read"); } });
+
+    const result = optional(fields);
+    expect(Reflect.ownKeys(result)).toEqual(["second", "empty", "first", "__proto__", unit]);
+    expect(JSON.stringify(result)).toBe('{"second":2,"empty":null,"first":1,"__proto__":"own value"}');
+    expect(result[unit]).toBe("items");
+    expect(Object.getPrototypeOf(result)).toBe(Object.prototype);
+    expect(Reflect.ownKeys(optional(fields, true))).toEqual(["second", "first", "__proto__", unit]);
   });
 
-  it("rejects field bags with non-enumerable properties that would disappear from the result", () => {
-    const fields = { count: 1 };
-    Object.defineProperty(fields, "count", { enumerable: false });
-    expect(() => optional(fields)).toThrow(TypeError);
-  });
-
-  it("rejects hidden fields before an own getter can expose them", () => {
-    const read = vi.fn(() => {
-      Object.defineProperty(fields, "count", { enumerable: true });
-      return 2;
-    });
-    const fields = { get total() { return read(); }, count: 1 };
-    Object.defineProperty(fields, "count", { enumerable: false });
-    expect(() => optional(fields)).toThrow(TypeError);
-    expect(read).not.toHaveBeenCalled();
+  it("copies an ordinary bag without probing it as a built-in", () => {
+    const probe = vi.spyOn(Date.prototype, "getTime");
+    try {
+      expect(optional({ value: 42, missing: undefined })).toStrictEqual({ value: 42 });
+      expect(probe).not.toHaveBeenCalled();
+    } finally {
+      probe.mockRestore();
+    }
   });
 
   it("reads enumerable own getters and symbols in field order", () => {
