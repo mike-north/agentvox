@@ -437,7 +437,11 @@ export interface EventCatalogue {
   /** The bridge sent the voice model an append. */
   "voice.command.sent": { readonly kind: VoiceCommandKind; readonly chars: number };
   /** No voice session was up to take an append. */
-  "voice.shutdown-notice-unconfirmed": Record<string, never>;
+  /**
+   * A stop's wait for the shell call's closing speech ended with some of it unconfirmed: the
+   * notice itself, and how many late refusals.
+   */
+  "voice.shutdown-notice-unconfirmed": { readonly notice: boolean; readonly refusals: number };
   "voice.shell-end-notice-unconfirmed": Record<string, never>;
   "voice.command.dropped": { readonly kind: VoiceCommandKind; readonly chars: number };
   /**

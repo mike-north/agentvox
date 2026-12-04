@@ -86,9 +86,11 @@ export {
   STOP_BLOCKING_PHASES,
   stopBridgeRequestSchema,
   stopBridgeResponseSchema,
+  stopUnconfirmedSpeechSchema,
   type StopBlockingPhase,
   type StopBridgeRequest,
   type StopBridgeResponse,
+  type StopUnconfirmedSpeech,
 } from "./bridge-stop.js";
 export { voiceCommandSchema, type VoiceCommand } from "./voice.js";
 export {
