@@ -63,6 +63,8 @@ export type PageSessionInput =
   | { readonly type: "no-state-yet" }
   /** This page's own call changed phase. */
   | { readonly type: "local-call"; readonly phase: LocalCallPhase }
+  /** The laptop's own offer was accepted, with the latest confirmed bridge state. */
+  | { readonly type: "local-start-acknowledged"; readonly state: BridgeState | null }
   /** A media-plane loss is tentative on the phone until its final bridge state can be read. */
   | { readonly type: "media-dropped"; readonly reason: CallDropReason }
   /** The bounded final read completed; null means the media fallback remains all we know. */
@@ -119,7 +121,7 @@ export class PageSession {
   /** Retained after local media idle so current bridge state can settle a media-only loss. */
   #provisionalLocalLoss: OwnedLocalCall | null = null;
   #localCall: LocalCallPhase = "idle";
-  /** This media attempt has reached the bridge, so a bridge ending applies to it. */
+  /** The bridge accepted this media attempt, so a bridge ending applies to it. */
   #callAcknowledged = false;
   /** Whether the last bridge state carried a drop, including before this page held any call. */
   #bridgeDropped = false;
@@ -157,6 +159,10 @@ export class PageSession {
           return [{ kind: "finish-call", fallback }];
         }
         return [];
+      case "local-start-acknowledged":
+        if (this.#localCall === "idle") return [];
+        this.#callAcknowledged = true;
+        return input.state === null ? [] : this.#ownCallEffects(input.state.call);
       case "media-dropped":
         if (this.#remote) this.#pendingMediaDrop = input.reason;
         else this.#provisionalLocalLoss = this.#ownedLocalCall;
@@ -206,10 +212,8 @@ export class PageSession {
     const clearDrop: PageSessionEffect[] = !restarted && this.#bridgeDropped && state.call.dropped === undefined
       ? [{ kind: "clear-call-drop" }] : [];
     this.#bridgeDropped = state.call.dropped !== undefined;
-    const ownMedia = this.#remote ? "phone" : "laptop";
-    if (this.#localCall !== "idle" && state.call.media === ownMedia && (state.call.phase === "connecting" || state.call.phase === "live")) {
+    if (this.#remote && this.#localCall !== "idle" && state.call.media === "phone" && (state.call.phase === "connecting" || state.call.phase === "live")) {
       this.#callAcknowledged = true;
-      if (!this.#remote && state.call.media === "laptop") this.#ownedLocalCall = { run, rev };
     }
     const provisional = this.#provisionalLocalLoss;
     if (provisional !== null && provisional.run === run && rev > provisional.rev) {
@@ -226,12 +230,21 @@ export class PageSession {
         return [...clearDrop, { kind: "close-tab", message: "You can close this tab." }];
       }
     }
-    if (this.#localCall !== "idle" && this.#callAcknowledged) {
-      if (state.call.dropped !== undefined) return [...clearDrop, { kind: "release-call", dropped: state.call.dropped }];
-      if (state.call.phase === "ending") return [...clearDrop, { kind: "end-call" }];
-      if (state.call.phase === "idle" && state.call.placement === null) return [...clearDrop, { kind: "release-call", dropped: null }];
-    }
+    const ownCallEffects = this.#ownCallEffects(state.call);
+    if (ownCallEffects.length > 0) return [...clearDrop, ...ownCallEffects];
     return [...clearDrop, ...(this.#remote ? [] : this.#localState(state))];
+  }
+
+  /** Only an accepted laptop offer can turn shared call state into a local ending. */
+  #ownCallEffects(call: BridgeState["call"]): PageSessionEffect[] {
+    if (this.#localCall === "idle" || !this.#callAcknowledged) return [];
+    if (!this.#remote && this.#run !== null && call.media === "laptop" && (call.phase === "connecting" || call.phase === "live")) {
+      this.#ownedLocalCall = { run: this.#run, rev: this.#rev };
+    }
+    if (call.dropped !== undefined) return [{ kind: "release-call", dropped: call.dropped }];
+    if (call.phase === "ending") return [{ kind: "end-call" }];
+    if (call.phase === "idle" && call.placement === null) return [{ kind: "release-call", dropped: null }];
+    return [];
   }
 
   /** Starting and deferring are local-page decisions; a phone's link already chose its call. */

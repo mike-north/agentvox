@@ -308,7 +308,7 @@ describe("the surface socket on the assembled bridge", () => {
     expect(await garbage.closed).toBe(SOCKET_CLOSE.invalidFrame);
   });
 
-  it("closes the session without going live when its page leaves during setup (#256)", async () => {
+  it("closes abandoned setup without ending another page’s local setup (#256)", async () => {
     const entered = gate();
     const create = gate();
     await startBridge(() => {
@@ -316,6 +316,7 @@ describe("the surface socket on the assembled bridge", () => {
       return create.promise;
     });
     const owner = await connect({ ...P1, id: "setup-owner" });
+    // This page is still preparing an offer locally and has not sent call.start.
     const watcher = await connect(P2);
     owner.command("c1", "call.start", { sdpOffer: "v=0 offer\r\n" });
     try {
@@ -331,11 +332,47 @@ describe("the surface socket on the assembled bridge", () => {
     await vi.waitFor(() => {
       expect(sidebands[0]?.open).toBe(false);
     });
-    expect((await watcher.next("event")).event).toEqual({ kind: "call.ended", by: "page-lost" });
     await watcher.next("state", (frame) => frame.state.call.phase === "idle", 1);
     expect(watcher.frames.some((frame) => frame.type === "state" && frame.state.call.phase === "live")).toBe(false);
     expect(events.filter((e) => e.kind === "call.page-gone").map((e) => e.ids?.surface)).toEqual(["setup-owner"]);
     expect(endedLog()).toEqual([{ by: "page-lost" }]);
+    watcher.command("next-start", "call.start", { sdpOffer: "v=0 second offer" });
+    await watcher.next("ack", (frame) => frame.commandId === "next-start");
+    expect(watcher.frames.some((frame) => frame.type === "event" && frame.event.kind === "call.ended")).toBe(false);
+    expect(server.stateStore.state.call.phase).toBe("live");
+  });
+
+  it("replays the page-loss rejection without opening another session", async () => {
+    const entered = gate();
+    const create = gate();
+    const createSession = vi.fn(() => {
+      entered.release();
+      return create.promise;
+    });
+    await startBridge(createSession);
+    const owner = await connect(P1);
+    const offer = { sdpOffer: "v=0 offer" };
+    owner.command("start", "call.start", offer);
+    let reconnected: TestClient;
+    try {
+      await entered.promise;
+      owner.close();
+      await vi.waitFor(() => {
+        expect(server.stateStore.state.call.phase).toBe("idle");
+      });
+      reconnected = await connect(P1);
+      reconnected.command("start", "call.start", offer);
+    } finally {
+      create.release();
+    }
+    expect(await reconnected.next("rejected")).toEqual({
+      type: "rejected",
+      commandId: "start",
+      reason: "not-allowed-now",
+      message: "The page left while the call was being set up. Start the call again.",
+    });
+    expect(createSession).toHaveBeenCalledTimes(1);
+    expect(sidebands[0]?.open).toBe(false);
   });
 
   it("keeps another page's queued start when the opening page leaves", async () => {

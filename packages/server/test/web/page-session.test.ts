@@ -332,12 +332,24 @@ describe("PageSession and bridge-confirmed call endings", () => {
     expect(session.handle({ type: "state", rev: nextRev(session), run: "r1", state: dropped })).toEqual([]);
   });
 
-  it("releases an acknowledged call that drops before session.started reaches the page", () => {
+  it("keeps preparing a local offer when another tab's connecting call returns to idle", () => {
+    const { session } = localPage();
+    session.handle({ type: "state", rev: nextRev(session), run: "r1", state: IDLE });
+    session.handle({ type: "local-call", phase: "connecting" });
+    const otherSetup: BridgeState = { ...LIVE, call: { ...LIVE.call, phase: "connecting" } };
+    expect(session.handle({ type: "state", rev: nextRev(session), run: "r1", state: otherSetup })).toEqual([]);
+    expect(session.handle({ type: "state", rev: nextRev(session), run: "r1", state: IDLE })).toEqual([]);
+  });
+
+  it.each([false, true])("releases a call that drops before session.started (drop before ack: %s)", (dropBeforeAck) => {
     const { session } = localPage();
     session.handle({ type: "state", rev: nextRev(session), run: "r1", state: IDLE });
     session.handle({ type: "local-call", phase: "connecting" });
     session.handle({ type: "state", rev: nextRev(session), run: "r1", state: LIVE });
-    expect(session.handle({ type: "state", rev: nextRev(session), run: "r1", state: dropped })).toEqual([
+    const receiveDrop = () => session.handle({ type: "state", rev: nextRev(session), run: "r1", state: dropped });
+    const acknowledge = (state: BridgeState) => session.handle({ type: "local-start-acknowledged", state });
+    expect(dropBeforeAck ? receiveDrop() : acknowledge(LIVE)).toEqual([]);
+    expect(dropBeforeAck ? acknowledge(dropped) : receiveDrop()).toEqual([
       { kind: "release-call", dropped: "connection-lost" },
     ]);
   });

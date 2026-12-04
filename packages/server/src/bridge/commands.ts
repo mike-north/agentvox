@@ -73,7 +73,7 @@ const refusalCauses = new WeakMap<RejectedEnvelope, PhoneLinkFailureCause>();
 
 /** What each command does, given the sending surface and its validated arguments. */
 export type CommandHandlers = {
-  readonly [N in CommandName]: (surface: SurfaceIdentity, args: CommandArgs<N>) => Promise<CommandResult<N>>;
+  readonly [N in CommandName]: (surface: SurfaceIdentity, args: CommandArgs<N>, responseSignal?: AbortSignal) => Promise<CommandResult<N>>;
 };
 
 /** A command as a transport received it: an id, any name, unvalidated arguments. */
@@ -117,14 +117,15 @@ export class CommandDispatcher {
 
   /**
    * Runs `command` from `surface`, received over `transport`, unless the same command was seen
-   * before; resolves to the answer for its sender. Never rejects.
+   * before; resolves to the answer for its sender. Only the first dispatch supplies the response
+   * lifetime for handlers that need it. Never rejects.
    */
-  dispatch(surface: SurfaceIdentity, command: IncomingCommand, transport: CommandTransport): Promise<CommandAnswer> {
+  dispatch(surface: SurfaceIdentity, command: IncomingCommand, transport: CommandTransport, responseSignal?: AbortSignal): Promise<CommandAnswer> {
     // JSON of a two-string array cannot collide the way joined text could ("a:b" + "c" vs "a" + "b:c").
     const key = JSON.stringify([surface.id, command.id]);
     const known = this.#outcomes.get(key);
     if (known !== undefined) return known;
-    const outcome = this.#run(surface, command, transport);
+    const outcome = this.#run(surface, command, transport, responseSignal);
     this.#outcomes.set(key, outcome);
     while (this.#outcomes.size > this.#limit) {
       const oldest = this.#outcomes.keys().next();
@@ -134,7 +135,7 @@ export class CommandDispatcher {
     return outcome;
   }
 
-  async #run(surface: SurfaceIdentity, command: IncomingCommand, transport: CommandTransport): Promise<CommandAnswer> {
+  async #run(surface: SurfaceIdentity, command: IncomingCommand, transport: CommandTransport, responseSignal?: AbortSignal): Promise<CommandAnswer> {
     const ids = { surface: surface.id, command: command.id };
     const started = Date.now();
     // The exception to the two lines every command leaves: see SELF_RECORDING_COMMANDS.
@@ -149,7 +150,7 @@ export class CommandDispatcher {
         data: { name: command.name },
       });
     }
-    const answer = await this.#answer(surface, command, transport);
+    const answer = await this.#answer(surface, command, transport, responseSignal);
     const durMs = Date.now() - started;
     if (answer.type === "ack") {
       if (!selfRecording) {
@@ -177,7 +178,7 @@ export class CommandDispatcher {
     return answer;
   }
 
-  async #answer(surface: SurfaceIdentity, command: IncomingCommand, transport: CommandTransport): Promise<CommandAnswer> {
+  async #answer(surface: SurfaceIdentity, command: IncomingCommand, transport: CommandTransport, responseSignal?: AbortSignal): Promise<CommandAnswer> {
     const { id, name } = command;
     if (!isCommandName(name)) return rejected(id, "unknown-command", `There is no command named "${name}".`);
     if (!SURFACE_ALLOW_LIST[surface.role].includes(name)) {
@@ -186,7 +187,7 @@ export class CommandDispatcher {
     if (transport === "stored" && SECRET_RESULT_COMMANDS.includes(name)) {
       return rejected(id, "not-allowed", `${name} answers with a secret, so it needs a connection transport.`);
     }
-    return this.#apply(surface, id, name, command.args);
+    return this.#apply(surface, id, name, command.args, responseSignal);
   }
 
   // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-parameters -- N ties one command's schema, handler and result together inside the body (correlated union, TypeScript #47109)
@@ -195,13 +196,14 @@ export class CommandDispatcher {
     commandId: string,
     name: N,
     rawArgs: unknown,
+    responseSignal?: AbortSignal,
   ): Promise<CommandAnswer> {
     const parsed = ARGS_SCHEMAS[name].safeParse(rawArgs);
     if (!parsed.success) return rejected(commandId, "invalid-args", z.prettifyError(parsed.error));
     const handler: CommandHandlers[N] = this.#handlers[name];
     let result: CommandResult<N>;
     try {
-      result = await handler(surface, parsed.data);
+      result = await handler(surface, parsed.data, responseSignal);
     } catch (error) {
       if (error instanceof CommandRefusal) {
         const answer = rejected(commandId, error.reason, error.message);

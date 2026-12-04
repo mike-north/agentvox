@@ -460,6 +460,32 @@ describe("POST /api/surface/commands", () => {
     expect(sidebands[0]?.open).toBe(true);
   });
 
+  it("closes a late session when its HTTP start request disconnects", async () => {
+    const release = holdCreation();
+    const controller = new AbortController();
+    const start = fetch(`${baseUrl}${SURFACE_COMMANDS_PATH}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        surface: P1,
+        command: { type: "command", id: "abandoned", name: "call.start", args: { sdpOffer: "v=0 offer" } },
+      }),
+      signal: controller.signal,
+    });
+    const aborted = expect(start).rejects.toMatchObject({ name: "AbortError" });
+    try {
+      await until(() => createCount === 1, "the HTTP set-up to reach OpenAI");
+      expect(state().call.phase).toBe("connecting");
+      controller.abort();
+      await aborted;
+      await until(() => state().call.phase === "idle", "the disconnected request to lose its reservation");
+    } finally {
+      release();
+    }
+    await until(() => sidebands[0]?.open === false, "the late session to close");
+    expect(state().call.phase).toBe("idle");
+  });
+
   it("lets the latest start win while an earlier set-up is still pending", async () => {
     const release = holdCreation();
     const fromP1 = send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });

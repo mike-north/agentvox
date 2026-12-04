@@ -212,11 +212,14 @@ const PAGE_GONE_GRACE_MS = 5000;
  * the call it was for will not start.
  */
 export class CallSetupCancelledError extends Error {
-  constructor() {
-    super("The call was hung up while it was being set up.");
+  constructor(message = "The call was hung up while it was being set up.") {
+    super(message);
     this.name = "CallSetupCancelledError";
   }
 }
+
+/** The retry guidance for a start whose response can no longer reach the page. */
+const PAGE_LOST_SETUP_MESSAGE = "The page left while the call was being set up. Start the call again.";
 
 /** The reason a call start or placement is refused once the bridge has agreed to stop. */
 const BRIDGE_STOPPING_REASON = "The bridge is stopping.";
@@ -236,8 +239,10 @@ export class BridgeStoppingError extends Error {
 interface CallSetup {
   /** The page (or mailbox phone) that asked for the call, which will own it. */
   readonly clientId: string | null;
-  /** The request no longer has authority to open a call. */
-  cancelled: boolean;
+  /** An HTTP response owns this setup independently of sockets with the same surface id. */
+  readonly hasResponseLifetime: boolean;
+  /** The first reason the request lost authority to open a call. */
+  cancellation?: CallSetupCancelledError;
   /** Wakes any preparation gate so cancelled storage cannot block the setup queue. */
   readonly releasePreparation: () => void;
 }
@@ -317,10 +322,10 @@ function muteWithNoCall(): void {
 }
 
 /**
- * Whether `setup` was cancelled while awaiting asynchronous work.
+ * Reads the current cancellation, which can change while awaiting asynchronous work.
  */
-function wasCancelled(setup: CallSetup): boolean {
-  return setup.cancelled;
+function setupCancellation(setup: CallSetup): CallSetupCancelledError | undefined {
+  return setup.cancellation;
 }
 
 /** The peer-report budget shared by every surface that reports while holding no call. */
@@ -620,7 +625,7 @@ export class AgentVoxServer {
     });
     polling.registerSnapshot(this.#router);
     registerCommandRoutes(this.#router, {
-      dispatch: (surface, command, transport) => this.#dispatcher.dispatch(surface, command, transport),
+      dispatch: (surface, command, transport, responseSignal) => this.#dispatcher.dispatch(surface, command, transport, responseSignal),
       polling,
     });
     if (opts.exit !== undefined) {
@@ -933,10 +938,10 @@ export class AgentVoxServer {
   }
 
   #cancelPageSetups(clientId: string): void {
-    const setups = this.#setups.filter((setup) => setup.clientId === clientId && !setup.cancelled);
+    const setups = this.#setups.filter((setup) => setup.clientId === clientId && !setup.hasResponseLifetime && setup.cancellation === undefined);
     if (setups.length === 0) return;
     for (const setup of setups) {
-      setup.cancelled = true;
+      setup.cancellation ??= new CallSetupCancelledError(PAGE_LOST_SETUP_MESSAGE);
       setup.releasePreparation();
     }
     this.#emit({
@@ -947,9 +952,8 @@ export class AgentVoxServer {
       ids: { surface: clientId },
       data: {},
     });
-    // The ending event describes the shared call. Other owners keep their live or pending calls.
+    // Only the departed page owns this setup. Other pages may still be preparing their offers.
     if (this.#callPhase() === "idle") {
-      this.#broadcast({ kind: "call.ended", by: "page-lost" });
       this.#emit({ level: "info", src: "bridge", kind: "call.ended", msg: "call setup ended because its page was lost", data: { by: "page-lost" } });
     }
     this.#publishState();
@@ -982,9 +986,19 @@ export class AgentVoxServer {
    * The new call starts unmuted: a mute recorded from the request on is kept and applied when its
    * session opens. A hang-up before the set-up finishes cancels it ({@link CallSetupCancelledError}).
    */
-  createVoiceSession(call: VoiceCallRequest): Promise<{ sdpAnswer: string; sessionId: string }> {
-    if (this.#stopping) return Promise.reject(new BridgeStoppingError());
-    return this.#reserveVoiceSession(call).start();
+  async createVoiceSession(call: VoiceCallRequest, responseSignal?: AbortSignal): Promise<{ sdpAnswer: string; sessionId: string }> {
+    if (responseSignal?.aborted === true) throw new CallSetupCancelledError(PAGE_LOST_SETUP_MESSAGE);
+    const reservation = this.#reserveVoiceSession(call, responseSignal !== undefined);
+    if (responseSignal === undefined) return reservation.start();
+    const cancel = (): void => {
+      reservation.release(new CallSetupCancelledError(PAGE_LOST_SETUP_MESSAGE));
+    };
+    responseSignal.addEventListener("abort", cancel, { once: true });
+    try {
+      return await reservation.start();
+    } finally {
+      responseSignal.removeEventListener("abort", cancel);
+    }
   }
 
   /**
@@ -993,15 +1007,15 @@ export class AgentVoxServer {
    * Releasing only this setup lets failed or expired storage work finish harmlessly later.
    * A successful start transfers ownership to the live call; later release is a no-op.
    */
-  #reserveVoiceSession(call: VoiceCallRequest): {
+  #reserveVoiceSession(call: VoiceCallRequest, hasResponseLifetime = false): {
     readonly start: () => Promise<{ sdpAnswer: string; sessionId: string }>;
     readonly isCancelled: () => boolean;
-    readonly release: () => void;
+    readonly release: (reason?: CallSetupCancelledError) => void;
   } {
     if (this.#stopping) throw new BridgeStoppingError();
     let ready: () => void = () => undefined;
     const prepared = new Promise<void>((resolve) => { ready = resolve; });
-    const setup: CallSetup = { clientId: call.clientId, cancelled: false, releasePreparation: ready };
+    const setup: CallSetup = { clientId: call.clientId, hasResponseLifetime, releasePreparation: ready };
     this.#setups.push(setup);
     // Queue at acceptance, not after storage: later starts keep their existing request order.
     // Release wakes a cancelled setup so failed preparation cannot hold every later call.
@@ -1019,7 +1033,7 @@ export class AgentVoxServer {
     let requested = false;
     return {
       start: () => {
-        if (wasCancelled(setup)) return Promise.reject(new CallSetupCancelledError());
+        if (setup.cancellation !== undefined) return Promise.reject(setup.cancellation);
         if (!requested) {
           requested = true;
           this.#muted = false;
@@ -1031,11 +1045,11 @@ export class AgentVoxServer {
         }
         return started;
       },
-      isCancelled: () => wasCancelled(setup),
-      release: () => {
+      isCancelled: () => setup.cancellation !== undefined,
+      release: (reason = new CallSetupCancelledError()) => {
         // Preparation no longer owns cancellation once its voice start succeeded.
         if (opened) return;
-        setup.cancelled = true;
+        setup.cancellation ??= reason;
         this.#forgetSetup(setup);
         ready();
         this.#publishState();
@@ -1061,7 +1075,7 @@ export class AgentVoxServer {
   /** Marks every call set-up requested so far cancelled; each closes its session as soon as it opens. */
   #cancelSetups(): void {
     for (const setup of this.#setups) {
-      setup.cancelled = true;
+      setup.cancellation ??= new CallSetupCancelledError();
       setup.releasePreparation();
     }
     this.#publishState();
@@ -1069,7 +1083,7 @@ export class AgentVoxServer {
 
   async #openVoiceSession(call: VoiceCallRequest, setup: CallSetup): Promise<{ sdpAnswer: string; sessionId: string }> {
     const { sdpOffer, clientId, userName } = call;
-    if (setup.cancelled) throw new CallSetupCancelledError();
+    if (setup.cancellation !== undefined) throw setup.cancellation;
     // A start that replaces a live call keeps the settings that call holds.
     const missing = this.#live === null ? this.#voiceMissingAfterReread() : this.#voiceMissing();
     const apiKey = this.#voiceSettings.openaiApiKey;
@@ -1078,7 +1092,8 @@ export class AgentVoxServer {
       this.#emit({ level: "info", src: "bridge", kind: "call.replaced", msg: "closing previous voice session", data: {} });
       await this.#closeLive(this.#live, "replaced");
       this.#live = null;
-      if (wasCancelled(setup)) throw new CallSetupCancelledError();
+      const cancellation = setupCancellation(setup);
+      if (cancellation !== undefined) throw cancellation;
     }
     const bound = this.boundSession;
     const createStartedAt = Date.now();
@@ -1099,9 +1114,10 @@ export class AgentVoxServer {
       // it again, so a corrected setting works without a restart.
       const status = startFailureStatus(err);
       if (status === 401 || status === 403) this.#voiceSettingsRefused = true;
-      throw err;
+      throw setupCancellation(setup) ?? err;
     });
-    if (wasCancelled(setup)) {
+    const cancellation = setupCancellation(setup);
+    if (cancellation !== undefined) {
       this.#emit({
         level: "info",
         src: "bridge",
@@ -1111,7 +1127,7 @@ export class AgentVoxServer {
         data: {},
       });
       await live.close();
-      throw new CallSetupCancelledError();
+      throw cancellation;
     }
     this.#live = live;
     // The call is now the live call: it gets its own reply token, and none from before works.
@@ -1740,7 +1756,7 @@ export class AgentVoxServer {
    * will replace a live call), `ending` while a hang-up waits for the live session to close.
    */
   #callPhase(): CallPhase {
-    if (this.#setups.some((setup) => !setup.cancelled)) return "connecting";
+    if (this.#setups.some((setup) => setup.cancellation === undefined)) return "connecting";
     if (this.#live === null) return "idle";
     return this.#closing > 0 ? "ending" : "live";
   }
@@ -1756,7 +1772,7 @@ export class AgentVoxServer {
    * owner. Null when nobody does, or the owner did not identify itself.
    */
   #currentOwner(): string | null {
-    const pending = this.#setups.filter((setup) => !setup.cancelled).at(-1);
+    const pending = this.#setups.filter((setup) => setup.cancellation === undefined).at(-1);
     if (pending !== undefined) return pending.clientId;
     return this.#live === null ? null : this.#callOwner;
   }
@@ -1788,9 +1804,9 @@ export class AgentVoxServer {
   /** What each surface command does; see the architecture plan's Task 10 handler table. */
   #commandHandlers(): CommandHandlers {
     return {
-      "call.start": async (surface, { sdpOffer, user }) => {
+      "call.start": async (surface, { sdpOffer, user }, responseSignal) => {
         try {
-          const { sdpAnswer } = await this.createVoiceSession({ sdpOffer, clientId: surface.id, userName: user ?? null });
+          const { sdpAnswer } = await this.createVoiceSession({ sdpOffer, clientId: surface.id, userName: user ?? null }, responseSignal);
           return { sdpAnswer };
         } catch (err) {
           if (err instanceof VoiceUnavailableError) throw new CommandRefusal("unavailable", err.message);

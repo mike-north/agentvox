@@ -6,7 +6,8 @@
  * By default (`answer: "response"`) the command goes to the dispatcher as a `connection`
  * transport, since the answer goes back on this very request, and the answer is the dispatcher's
  * `ack` or `rejected` envelope with `200`: a refused command is a normal answer, not an HTTP
- * error. That is the mode `vox link` relies on to receive a secret result.
+ * error. A call setup depends on that response staying open to deliver its SDP answer.
+ * That is the mode `vox link` relies on to receive a secret result.
  *
  * A polling caller opts in with `answer: "poll"`: the command runs as a `stored` transport, its
  * answer is queued for the surface's next poll, and this request gets `202 { ok: true }`. A
@@ -72,6 +73,19 @@ export function registerCommandRoutes(router: Router, deps: CommandRoutesDeps): 
       sendJson(res, 202, { ok: true });
       return;
     }
-    sendJson(res, 200, await deps.dispatch(surface, command, "connection"));
+    if (command.name !== "call.start") {
+      sendJson(res, 200, await deps.dispatch(surface, command, "connection"));
+      return;
+    }
+    const response = new AbortController();
+    const onClose = (): void => { response.abort(); };
+    if (res.destroyed) response.abort();
+    else res.once("close", onClose);
+    try {
+      const result = await deps.dispatch(surface, command, "connection", response.signal);
+      if (!response.signal.aborted) sendJson(res, 200, result);
+    } finally {
+      res.off("close", onClose);
+    }
   });
 }
