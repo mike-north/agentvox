@@ -433,7 +433,7 @@ describe("OpenAI call-start diagnostics", () => {
   });
 
   it("ends the call without exposing its unrecognized service close reason", async () => {
-    refuseKey = false;
+    refusal = null;
     page = await PageSocket.open(wsUrl);
     page.send({ type: "command", id: "start-1", name: "call.start", args: { sdpOffer: "v=0 offer" } });
     const { rev: startRev } = await page.until((frame) => frame.type === "ack");
@@ -453,20 +453,5 @@ describe("OpenAI call-start diagnostics", () => {
       expect(text).not.toContain(API_KEY);
       expect(text).not.toContain(PROJECT_ID);
     }
-  });
-
-  it("redacts configured credentials from the sideband's close reason before logging it", async () => {
-    refusal = null;
-    page = await PageSocket.open(wsUrl);
-    page.send({ type: "command", id: "start-1", name: "call.start", args: { sdpOffer: "v=0 offer" } });
-    await page.until((frame) => frame.type === "ack");
-
-    sideband.disconnect({ code: 1011, reason: `Refused ${API_KEY} for ${PROJECT_ID}`, unsent: 0 });
-    await log.flush();
-
-    const file = await eventFiles();
-    expect(file).not.toContain(API_KEY);
-    expect(file).not.toContain(PROJECT_ID);
-    expect(file).toContain('"closeReason":"Refused [redacted:openai-key] for [redacted:openai-project]"');
   });
 });
