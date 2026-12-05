@@ -1,5 +1,43 @@
 # @agtvox/plugin
 
+## 0.7.0
+
+### Minor Changes
+
+- [#130](https://github.com/mike-north/agentvox/pull/130) [`0d52db7`](https://github.com/mike-north/agentvox/commit/0d52db7ca6f6862fe587f261898144a1cd4f1865) Thanks [@mike-north](https://github.com/mike-north)! - Rename the plugin to `agentvox` and register `/vox` as a global command, with `/agentvox:vox`
+  available when the shortcut is already taken. The former `/vox:voice` command becomes `/vox`
+  or `/agentvox:vox`; the phone-link command becomes `/agentvox:link`, with no global link shortcut.
+  Only a directly typed phone-link command can mint, including through Remote Control.
+
+  Replace an existing `vox@agentvox` installation:
+
+  ```bash
+  claude plugin uninstall vox@agentvox -s user
+  claude plugin marketplace update agentvox
+  claude plugin install agentvox@agentvox -s user
+  ```
+
+  Use `-s project` or `-s local` in both plugin commands if that was the installation scope, then
+  restart your Claude Code sessions. Updating the marketplace leaves the old identity enabled but
+  unavailable, with the error `Plugin vox not found in marketplace agentvox`. Uninstalling it
+  removes that stale registration; installing the new identity restores the commands.
+
+  The marketplace also supports native Codex installation; voice sessions still require Claude Code.
+
+- [#136](https://github.com/mike-north/agentvox/pull/136) [`bf482b0`](https://github.com/mike-north/agentvox/commit/bf482b0910f78579de6cce2fc76918906f9d8b0f) Thanks [@mike-north](https://github.com/mike-north)! - Type `/agentvox:vox-feedback` to prepare a bug report, enhancement request or general feedback about Agent Vox. The draft excludes conversation content and identifying details, requires your approval before filing, and stays available to copy if GitHub CLI or repository access is unavailable.
+
+### Patch Changes
+
+- [#288](https://github.com/mike-north/agentvox/pull/288) [`728fe00`](https://github.com/mike-north/agentvox/commit/728fe00cb3704019c539b1b835bc63d925f7961e) Thanks [@mike-north](https://github.com/mike-north)! - Before saving delayed conversation context, the terminal plugin checks whether the bridge is still on the same binding. If it detects a rebind, it leaves the old context out.
+
+- [#288](https://github.com/mike-north/agentvox/pull/288) [`728fe00`](https://github.com/mike-north/agentvox/commit/728fe00cb3704019c539b1b835bc63d925f7961e) Thanks [@mike-north](https://github.com/mike-north)! - The Bash tool now refuses explicit phone-link requests with leading shell redirections. Ordinary redirected commands still run.
+
+- [#288](https://github.com/mike-north/agentvox/pull/288) [`728fe00`](https://github.com/mike-north/agentvox/commit/728fe00cb3704019c539b1b835bc63d925f7961e) Thanks [@mike-north](https://github.com/mike-north)! - Keep the status band connected, displaying valid spoken-reply notices and claiming requests, when a poll includes a malformed notice with an unexpected `constructor` field.
+
+- [#288](https://github.com/mike-north/agentvox/pull/288) [`728fe00`](https://github.com/mike-north/agentvox/commit/728fe00cb3704019c539b1b835bc63d925f7961e) Thanks [@mike-north](https://github.com/mike-north)! - Bridge startup now reports an error naming `server.log` when the log is a named pipe, avoiding a startup hang. Existing logs must be regular files owned by the current user.
+
+- [#288](https://github.com/mike-north/agentvox/pull/288) [`728fe00`](https://github.com/mike-north/agentvox/commit/728fe00cb3704019c539b1b835bc63d925f7961e) Thanks [@mike-north](https://github.com/mike-north)! - Retry the call-start reply token handoff when the session fails to store the complete hidden message. Spoken replies can then use the current call's token as soon as the handoff succeeds.
+
 ## 0.6.0
 
 ### Minor Changes
