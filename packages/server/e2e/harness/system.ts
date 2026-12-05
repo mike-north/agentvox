@@ -49,6 +49,43 @@ export async function exec(
   }
 }
 
+/** How a command {@link execOutcome} ran ended: its exit status and both outputs. */
+export interface CommandOutcome {
+  readonly code: number;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+/**
+ * Runs `file` with `args` like {@link exec}, but answers with the exit status and both outputs
+ * whatever the status, for a step whose exit status and stderr are themselves the evidence. A
+ * command that is killed (timed out, or the run abandoned) still rejects, naming why.
+ */
+export async function execOutcome(
+  file: string,
+  args: readonly string[],
+  opts: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number } = {},
+): Promise<CommandOutcome> {
+  const { timeoutMs = EXEC_TIMEOUT_MS, ...rest } = opts;
+  const what = `${file} ${args.slice(0, 2).join(" ")}`;
+  if (refusing !== null) throw new Error(`${what} was not started: ${refusing}`);
+  const pending = run(file, [...args], { ...rest, maxBuffer: 16 * 1024 * 1024, timeout: timeoutMs, killSignal: "SIGKILL" });
+  const child = pending.child;
+  running.set(child, what);
+  try {
+    const { stdout, stderr } = await pending;
+    return { code: 0, stdout, stderr };
+  } catch (err) {
+    if (killedByRun.has(child)) throw new Error(`${what} was killed: the run was abandoned`);
+    const failed = err as { killed?: boolean; code?: unknown; stdout?: unknown; stderr?: unknown };
+    if (failed.killed === true) throw new Error(`${what} timed out after ${String(timeoutMs)} ms and was killed`);
+    if (typeof failed.code !== "number") throw err;
+    return { code: failed.code, stdout: typeof failed.stdout === "string" ? failed.stdout : "", stderr: typeof failed.stderr === "string" ? failed.stderr : "" };
+  } finally {
+    running.delete(child);
+  }
+}
+
 /**
  * Kills (SIGKILL, by pid) every command {@link exec} still has running, for a run that has been
  * abandoned: their timers would die with the process and leave them behind. With `refuseNew`

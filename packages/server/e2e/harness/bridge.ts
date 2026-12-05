@@ -10,6 +10,10 @@
  * exercise another branch's bridge without stacking on it. Types come from this checkout; the
  * seam's shape is shared by every branch that has the `liveSessionDeps` option.
  *
+ * The bridge is given an exit, as `vox start` gives it one, so `vox stop` works against it: a
+ * scenario that stops the bridge the way a person does sees the bridge close, and the runner's
+ * own teardown then finds it closed already. The exit closes the bridge; it never ends the run.
+ *
  * A phone-link run also hands the bridge a mailbox: the run's LocalStack bucket in `config.mailbox`
  * and a store aimed at LocalStack through the `mailboxStore` seam (`localstack.ts`), so the bridge
  * mints and answers through its own mailbox code without reaching AWS. Other runs keep remote
@@ -52,8 +56,13 @@ export interface RunningBridge {
    * returns the session's pid, which names its inbox socket.
    */
   bind(sessionId: string): Promise<number>;
-  /** Closes the bridge and flushes its event log. */
+  /** Closes the bridge and flushes its event log; every call after the first awaits the same close. */
   close(): Promise<void>;
+  /**
+   * Whether the bridge has exited because a stop it agreed to (`POST /api/bridge/stop`, what
+   * `vox stop` sends) told it to, rather than the runner closing it.
+   */
+  readonly exitedOnStop: boolean;
 }
 
 /** Imports one module of the checkout's server source. */
@@ -140,7 +149,21 @@ export async function startBridge(opts: StartBridgeOptions): Promise<RunningBrid
     ...(opts.liveSessionDeps === null ? { rereadVoiceSettings: () => env.rereadVoiceSettings(process.env) } : {}),
     ...(probeDeps === null ? {} : { liveSessionDeps: probeDeps }),
   };
-  const server = new Server(options);
+  let closing: Promise<void> | null = null;
+  let exitedOnStop = false;
+  const close = (): Promise<void> =>
+    (closing ??= (async () => {
+      await server.close();
+      await events.close();
+    })());
+  // An older checkout's options may lack `exit`; it then mounts no stop route, as before.
+  const server = new Server({
+    ...options,
+    exit: () => {
+      exitedOnStop = true;
+      void close();
+    },
+  });
   const port = await server.listen();
   // Read through `unknown`: a checkout without a private socket has no such property.
   const reported = (server as unknown as { readonly socketPath?: unknown }).socketPath;
@@ -157,9 +180,9 @@ export async function startBridge(opts: StartBridgeOptions): Promise<RunningBrid
       server.bindSession(session);
       return Number(basename(session.socketPath, ".sock"));
     },
-    close: async () => {
-      await server.close();
-      await events.close();
+    close,
+    get exitedOnStop() {
+      return exitedOnStop;
     },
   };
 }

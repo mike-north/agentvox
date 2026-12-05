@@ -23,6 +23,7 @@ import type { HeadlessChrome } from "./chrome.js";
 import type { LocalstackMailbox, PhoneLink } from "./localstack.js";
 import type { RequestAudioTiming } from "./run-checks.js";
 import type { SayPath, ScratchSession } from "./scratch-session.js";
+import type { CommandOutcome } from "./system.js";
 import type { VoiceStandIn } from "./voice-stand-in.js";
 
 /** Tier A simulates the voice model; Tier B uses the real GPT-Live (local only, costs money). */
@@ -136,6 +137,14 @@ export interface ScenarioContext {
   endCallAsPageLost(): Promise<void>;
   /** Adds a line to the report's log excerpts. */
   note(line: string): void;
+  /**
+   * Runs the checkout's `vox` with `args` against the run's bridge, as a shell agent or a person
+   * at a terminal would: the run's port and bridge home, and no Claude Code markers in its
+   * environment. Answers with the exit status and both outputs whatever the status. A scenario
+   * that plays a shell agent uses it through `shell-agent.ts`; `vox stop` through it stops the
+   * run's bridge, which the runner's teardown then finds closed.
+   */
+  readonly vox: (args: readonly string[], timeoutMs?: number) => Promise<CommandOutcome>;
 }
 
 /** One scenario: a file in `e2e/scenarios/` default-exports one of these, or an array of variants. */

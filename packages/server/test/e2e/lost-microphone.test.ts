@@ -29,7 +29,7 @@ function report(seq: number): LoggedEvent {
   return { seq, kind: "surface.command", data: { name: "call.reportMicrophone" } } as unknown as LoggedEvent;
 }
 function commentary(content: string): RecordedCommand {
-  return { atMs: 1, type: "session.commentary.append", delegationId: null, content };
+  return { atMs: 1, type: "session.commentary.append", delegationId: null, content, eventId: null };
 }
 function evidence(over: Partial<LossEvidence> = {}): LossEvidence {
   return { events: [report(1)], commands: [commentary(NOTE)], phrases: PHRASES, spoken: PHRASES.spokenLine, sent: [true], ...over };
