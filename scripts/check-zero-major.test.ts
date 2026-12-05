@@ -385,6 +385,10 @@ describe("pnpm version-packages", () => {
     for (const file of ["check-zero-major.ts", "sync-plugin-versions.ts"]) {
       await copyFile(join(import.meta.dirname, file), join(root, "scripts", file));
     }
+    // The scripts import the server's shared error-message helper by relative path.
+    const helper = "packages/server/src/util/error-message.ts";
+    await mkdir(join(root, dirname(helper)), { recursive: true });
+    await copyFile(join(repo, helper), join(root, helper));
 
     const pluginDir = "agent-plugins/agentvox";
     const metadata = '{"version":"0.1.0"}\n';
