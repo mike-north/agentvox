@@ -1167,7 +1167,7 @@ describe("DelegationRouter", () => {
 
   it("releases failed requests' utterance metadata even when failures exceed ledger history", async () => {
     const h = harness();
-    Object.assign(h.agent, { postContext: () => Promise.resolve(true) });
+    Object.assign(h.agent, { context: () => Promise.resolve(true) });
     h.postShouldFail = true;
     const requestIds = Array.from({ length: DEFAULT_HISTORY_LIMIT + 1 }, (_, index) => `d_failed_${String(index)}`);
     // Capture the private map through the first request's utterance insertion so the test can check retention directly.

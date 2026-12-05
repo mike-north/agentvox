@@ -121,7 +121,8 @@ describe("bridge shutdown", () => {
   it("refuses a new call while shutdown is waiting for the old voice session to close", async () => {
     sideband.holdClose = true;
     const closing = server.close();
-    expect(sideband.closeRequested).toBe(true);
+    // Shutdown first lets a shell caller's closing notice settle, then closes the live call.
+    await vi.waitFor(() => { expect(sideband.closeRequested).toBe(true); });
 
     let startSettled = false;
     const starting = postSocketJson(requireSocket(server.socketPath), "/api/surface/commands", {

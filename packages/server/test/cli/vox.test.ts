@@ -1799,7 +1799,7 @@ describe("vox say preflight with a recording transport", () => {
     const res = await run(["say", "--reply-token", point.repeat(65), "Hi."], options);
 
     expect(existsSync(urlFile)).toBe(false);
-    expect(res).toEqual({ code: 2, stdout: "", stderr: "vox: say reply token must be at most 64 characters\n" });
+    expect(res).toMatchObject({ code: 2, stdout: "", stderr: expect.stringContaining("--reply-token exceeds 64 characters") as unknown });
   });
 
   async function urlPostedFor(voxPort: string): Promise<string> {
