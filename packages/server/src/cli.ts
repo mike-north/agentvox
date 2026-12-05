@@ -570,7 +570,7 @@ async function runStop(argv: readonly string[]): Promise<void> {
     refuseVoxPort(port.message);
     return;
   }
-  const outcome = await stopBridge(port.port, request.hangUp, { env: process.env });
+  const outcome = await stopBridge(port.port, request.hangUp, { env: process.env, progress: (message) => { process.stderr.write(message); } });
   process.stdout.write(outcome.stdout);
   process.stderr.write(outcome.stderr);
   process.exitCode = outcome.code;

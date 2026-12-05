@@ -71,8 +71,12 @@ beforeAll(async () => {
               start() {} stop() {}
               send(name, args) {
                 globalThis.pageCommands.push({ name, args });
-                const result = name === "call.start" ? { sdpAnswer: "v=0 answer" }
-                  : name === "remoteLink.mint" ? { id: "qr-link", link: "https://fake.s3/page#m=key", expiresAt: "2099-01-01T00:00:00.000Z" } : undefined;
+                if (name === "call.start") {
+                  return new Promise((resolve) => {
+                    globalThis.pageStartAcks.push((rev) => resolve({ ok: true, rev, result: { sdpAnswer: "v=0 answer" } }));
+                  });
+                }
+                const result = name === "remoteLink.mint" ? { id: "qr-link", link: "https://fake.s3/page#m=key", expiresAt: "2099-01-01T00:00:00.000Z" } : undefined;
                 return Promise.resolve({ ok: true, rev: 1, result });
               }
             }`, loader: "js",
@@ -104,12 +108,13 @@ const IDLE: BridgeState = { ...LIVE, call: { phase: "idle", media: null, placeme
 function bootPage(mailbox?: { readonly fragment: string; readonly routes: string; readonly fetchFn: typeof fetch }): {
   commands: { name: string; args: unknown }[];
   stopTrack: ReturnType<typeof vi.fn>; applySdp: ReturnType<typeof vi.fn>; closePeer: ReturnType<typeof vi.fn>;
-  page: Page; latestChannel: () => Channel; elements: Map<string, Element>; close: ReturnType<typeof vi.fn>;
+  page: Page; acknowledgeStart: (rev: number, run: string) => Promise<void>; latestChannel: () => Channel; elements: Map<string, Element>; close: ReturnType<typeof vi.fn>;
 } {
   const elements = new Map<string, Element>();
   const close = vi.fn();
   const commands: { name: string; args: unknown }[] = [];
   const channels: Channel[] = [];
+  const startAcks: ((rev: number) => void)[] = [];
   const stopTrack = vi.fn();
   const applySdp = vi.fn();
   const closePeer = vi.fn();
@@ -138,7 +143,7 @@ function bootPage(mailbox?: { readonly fragment: string; readonly routes: string
   }
   const module: { exports: unknown } = { exports: {} };
   runInNewContext(bundle, {
-    module, pageCommands: commands, crypto, URL, URLSearchParams, AbortController, DOMException,
+    module, pageCommands: commands, pageStartAcks: startAcks, crypto, URL, URLSearchParams, AbortController, DOMException,
     TextEncoder, TextDecoder, Uint8Array, Request, atob, btoa,
     history: { replaceState: () => undefined },
     HTMLElement: Element, HTMLButtonElement: Element, HTMLAudioElement: Element,
@@ -166,6 +171,13 @@ function bootPage(mailbox?: { readonly fragment: string; readonly routes: string
   const page = module.exports as Page;
   return {
     page, elements, close, commands, stopTrack, applySdp, closePeer,
+    acknowledgeStart: async (rev, run) => {
+      await vi.waitFor(() => { expect(startAcks).toHaveLength(1); });
+      const ack = startAcks.shift();
+      if (ack === undefined) throw new Error("start command did not reach the bridge");
+      page.onBridgeState(LIVE, rev, run);
+      ack(rev);
+    },
     latestChannel: () => {
       const channel = channels.at(-1);
       if (channel === undefined) throw new Error("media channel was not created");
@@ -178,10 +190,11 @@ function bootPage(mailbox?: { readonly fragment: string; readonly routes: string
 async function openCall(): Promise<ReturnType<typeof bootPage> & { channel: Channel }> {
   const h = bootPage();
   h.page.onBridgeState(IDLE, 1, "run");
-  await h.page.voice.start();
+  const start = h.page.voice.start();
+  await h.acknowledgeStart(2, "run");
+  await start;
   const channel = h.latestChannel();
   channel.message({ type: "session.started" });
-  h.page.onBridgeState(LIVE, 2, "run");
   expect(h.page.voice.state).toBe("live");
   return { ...h, channel };
 }
@@ -310,7 +323,9 @@ it("starting from the dropped screen is the ordinary Start call: the drop clears
   const h = await openCall();
   h.channel.dispatchEvent(new Event("close"));
   expect(h.page.view.screen).toMatchObject({ kind: "start", label: "Start call" });
-  await h.page.voice.start();
+  const start = h.page.voice.start();
+  await h.acknowledgeStart(3, "run");
+  await start;
   expect(h.page.voice.state).toBe("connecting");
   expect(h.page.facts.dropped).toBeUndefined();
   expect(h.page.facts.page).toBe("active");
@@ -350,15 +365,18 @@ it("does not treat a new bridge run or its retired predecessor as proof of an in
   expect(h.page.view.screen).toMatchObject({ kind: "start", label: "Start call" });
 });
 
-it("keeps a fresh page and pre-start idle state from canceling a new explicit attempt", async () => {
+it("keeps preparing an offer when another tab abandons its setup", async () => {
   const h = bootPage();
   h.page.onBridgeState(IDLE, 1, "run");
   expect(h.page.view.screen).toMatchObject({ kind: "start", label: "Start call" });
-  await h.page.voice.start();
-  h.page.onBridgeState(IDLE, 2, "run");
+  const start = h.page.voice.start();
+  h.page.onBridgeState({ ...LIVE, call: { ...LIVE.call, phase: "connecting" } }, 2, "run");
+  h.page.onBridgeState(IDLE, 3, "run");
+  expect(h.commands.some((command) => command.name === "call.start")).toBe(false);
   expect(h.page.voice.state).toBe("connecting");
+  await h.acknowledgeStart(4, "run");
+  await start;
   h.latestChannel().message({ type: "session.started" });
-  h.page.onBridgeState(LIVE, 3, "run");
   expect(h.page.voice.state).toBe("live");
 });
 
@@ -366,11 +384,12 @@ it("keeps an explicit replacement isolated from old snapshots and released media
   const h = await openCall();
   h.channel.dispatchEvent(new Event("close"));
   h.page.onBridgeState(IDLE, 1, "new-run");
-  await h.page.voice.start();
+  const start = h.page.voice.start();
   h.page.onBridgeState(IDLE, 2, "new-run");
   expect(h.page.voice.state).toBe("connecting");
+  await h.acknowledgeStart(3, "new-run");
+  await start;
   h.latestChannel().message({ type: "session.started" });
-  h.page.onBridgeState(LIVE, 3, "new-run");
   h.page.onBridgeState(IDLE, 9, "run");
   h.page.onBridgeState(IDLE, 2, "new-run");
   h.channel.message({ type: "session.closed", reason: "connection_lost" });
@@ -383,10 +402,12 @@ it("keeps an explicit replacement isolated from old snapshots and released media
 it("does not mistake another device's call state for ownership of a pre-start laptop attempt", async () => {
   const h = bootPage();
   h.page.onBridgeState(IDLE, 1, "run");
-  await h.page.voice.start();
+  const start = h.page.voice.start();
   h.page.onBridgeState({ ...LIVE, call: { ...LIVE.call, media: "phone" } }, 2, "run");
   h.page.onBridgeState(IDLE, 3, "run");
   expect(h.page.voice.state).toBe("connecting");
+  await h.acknowledgeStart(4, "run");
+  await start;
 });
 
 it("does not let a different bridge run erase a genuine ended-call warning", async () => {

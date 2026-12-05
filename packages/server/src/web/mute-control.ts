@@ -50,6 +50,7 @@ const MUTE_FAILURE_KINDS: Record<MuteFailureReason, "refused" | "undelivered"> =
   "invalid-args": "refused",
   "not-allowed": "refused",
   "not-allowed-now": "refused",
+  superseded: "refused",
   unavailable: "refused",
   failed: "undelivered",
   "bridge-restarted": "undelivered",

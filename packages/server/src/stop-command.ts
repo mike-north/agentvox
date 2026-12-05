@@ -2,7 +2,7 @@
  * `vox stop`: the one supported way to stop a running bridge, for the person at the terminal.
  *
  * It posts to the bridge's own `POST /api/bridge/stop` route and then waits, a bounded time, for
- * the private socket to refuse connections, so "stopped" means the bridge is gone. The bridge, not this
+ * the bridge process to exit, so "stopped" includes all its cleanup. The bridge, not this
  * command, decides: it refuses while a call is not idle, because stopping would hang up someone's
  * live conversation, unless `--hang-up` says that is meant. Nothing here signals a process by pid
  * or port.
@@ -10,36 +10,40 @@
  * Like `vox link` it is a human's command with no MCP twin: an agent may run it only with the
  * user's go-ahead.
  *
- * Exit status: 0 when the bridge stopped or none was running; 1 when it refused, cannot be stopped
- * this way, or is still listening after the wait; 2 for a usage error.
+ * Exit status: 0 when the bridge stopped or no bridge answered on the private socket.
+ * Exit status 1 covers a refusal, a stop that cannot be verified, or a bridge still running
+ * after the wait. A usage error exits 2.
  *
  * @see ../../contracts/src/bridge-stop.ts
  */
 import { errorMessage } from "./util/error-message.js";
-import { connect } from "node:net";
 import { parseArgs } from "node:util";
 import { BRIDGE_STOP_PATH, stopBridgeResponseSchema, type StopBlockingPhase } from "@agtvox/contracts";
 import { isConnectionFailure } from "./bridge-port.js";
 import { sandboxUnreachableMessage } from "./doctor-command.js";
 import { socketFetch } from "./socket-http.js";
-import { bridgeSocketPath } from "@agtvox/contracts";
-import { homedir } from "node:os";
+import { BRIDGE_PROCESS_START_HEADER, isRunning as isProcessRunning } from "./util/process-liveness.js";
 
-/** How long `vox stop` waits for the port to stop answering once the bridge agreed to exit. */
-export const STOP_WAIT_MS = 5_000;
+/** Allows up to 20 s for creation and 15 s to close a late voice session, with time for other cleanup. */
+const STOP_WAIT_MS = 40_000;
+
+/** Keep quick responses quiet and tell the user if the stop takes longer. */
+const STOP_PROGRESS_MS = 250;
+
+const STOP_PROGRESS = "Waiting for Agent Vox to finish cleanup and exit.\n";
 
 /** How long `vox stop` waits for the bridge's answer; a hang-up closes the live session first. */
 // A shell notice can use twelve seconds before Live's fifteen-second close deadline begins.
 const STOP_REQUEST_TIMEOUT_MS = 30_000;
 
-/** How often the wait looks at the port. */
+/** How often the wait checks the bridge process. */
 const POLL_MS = 50;
 
 /** `vox stop --help`. */
 export const STOP_HELP = `Usage:
   vox stop [--hang-up]
 
-Asks the running bridge to exit, then waits up to a few seconds until its socket stops answering.
+Asks the running bridge to exit, then waits up to 40 seconds after it agrees.
 This is the supported way to stop the bridge; do not signal it by hand.
 
 If a call is up, starting, ending or placed and waiting for its page, the bridge refuses and
@@ -51,9 +55,9 @@ Options:
   --hang-up         end a call that is not idle, then stop
   --help, -h        this help
 
-Exit status: 0 when the bridge stopped, or none was running on the port; 1 when it refused
+Exit status: 0 when the bridge stopped or no bridge answered on the private socket; 1 when it refused
 because of a call, cannot be stopped this way (an older bridge), could not be reached from inside
-Claude Code's sandbox (it may well be running), or is still listening after the wait, with the
+Claude Code's sandbox (it may well be running), or is still running after the wait, with the
 reason on stderr; 2 for a usage error.
 
 Environment: VOX_PORT (default 7331)
@@ -103,8 +107,9 @@ export interface StopOutcome {
 /** Seams a test replaces; the real network when omitted. */
 export interface StopDeps {
   readonly fetchImpl?: typeof fetch;
-  /** Whether the selected bridge's socket accepts connections. */
-  readonly isListening?: (port: number) => Promise<boolean>;
+  /** Whether the process that accepted the stop still exists. */
+  readonly isRunning?: (pid: number, identity?: string) => boolean;
+  readonly progress?: (message: string) => void;
   readonly waitMs?: number;
   /** The environment `vox stop` runs in; decides whether a refused connection may be the sandbox's doing. */
   readonly env?: Readonly<Record<string, string | undefined>>;
@@ -112,21 +117,6 @@ export interface StopDeps {
 
 function failure(message: string): StopOutcome {
   return { code: 1, stdout: "", stderr: `vox: ${message}\n` };
-}
-
-/** Whether the private socket for the bridge on `port` accepts connections. */
-export function socketAccepts(port: number): Promise<boolean> {
-  return new Promise((resolve) => {
-    const socket = connect({ path: bridgeSocketPath(homedir(), port) });
-    socket.once("connect", () => {
-      socket.destroy();
-      resolve(true);
-    });
-    socket.once("error", () => {
-      socket.destroy();
-      resolve(false);
-    });
-  });
 }
 
 const PHASE_WORDS: Readonly<Record<StopBlockingPhase, string>> = {
@@ -142,7 +132,7 @@ const PHASE_WORDS: Readonly<Record<StopBlockingPhase, string>> = {
  */
 export async function stopBridge(port: number, hangUp: boolean, deps: StopDeps = {}): Promise<StopOutcome> {
   const fetchImpl = deps.fetchImpl ?? socketFetch(port);
-  const isListening = deps.isListening ?? socketAccepts;
+  const isRunning = deps.isRunning ?? isProcessRunning;
   const waitMs = deps.waitMs ?? STOP_WAIT_MS;
   const env = deps.env ?? process.env;
   let response: Response;
@@ -160,7 +150,7 @@ export async function stopBridge(port: number, hangUp: boolean, deps: StopDeps =
       if (env["SANDBOX_RUNTIME"] === "1") {
         return failure(`${sandboxUnreachableMessage(port)} Run vox stop from your own terminal.`);
       }
-      return { code: 0, stdout: `Agent Vox is not running on port ${String(port)}; nothing to stop.\n`, stderr: "" };
+      return { code: 0, stdout: "No Agent Vox bridge answered on the private socket.\n", stderr: "" };
     }
     if (err instanceof DOMException && err.name === "TimeoutError") return failure("Agent Vox did not answer in time");
     return failure(`Agent Vox request failed: ${errorMessage(err)}`);
@@ -181,12 +171,21 @@ export async function stopBridge(port: number, hangUp: boolean, deps: StopDeps =
       `a call is ${PHASE_WORDS[phase]}${where}, so Agent Vox was not stopped. If the person on the call agrees to end it, run vox stop --hang-up.`,
     );
   }
-  const deadline = Date.now() + waitMs;
-  while (await isListening(port)) {
-    if (Date.now() >= deadline) {
-      return failure(`Agent Vox agreed to stop but is still listening on port ${String(port)} after ${String(waitMs / 1000)} s`);
+  if (response.status !== 200) return failure(`Agent Vox refused the request (HTTP ${String(response.status)})`);
+  const { pid } = answer.data;
+  if (pid === undefined) return failure("Agent Vox agreed to stop, but this older bridge did not provide a process ID to verify its exit");
+  const deadline = performance.now() + waitMs;
+  const identity = response.headers.get(BRIDGE_PROCESS_START_HEADER) ?? undefined;
+  const progress = setTimeout(() => { deps.progress?.(STOP_PROGRESS); }, STOP_PROGRESS_MS).unref();
+  try {
+    while (isRunning(pid, identity)) {
+      if (performance.now() >= deadline) {
+        return failure(`Agent Vox agreed to stop but has not exited after ${String(waitMs / 1000)} s`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, POLL_MS));
     }
-    await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+  } finally {
+    clearTimeout(progress);
   }
   return { code: 0, stdout: `Agent Vox stopped (port ${String(port)}).\n`, stderr: "" };
 }

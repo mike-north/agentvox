@@ -92,6 +92,17 @@ describe("localTransport", () => {
     );
   });
 
+  it("retires a superseded exchange without hanging up the replacement on local cleanup", async () => {
+    const { bridge, sent } = fakeBridge(() => Promise.resolve({
+      ok: false, reason: "superseded", message: "Another connection took over this call setup.",
+    }));
+    const controller = new AbortController();
+    const exchange = localTransport("tab-1", null, bridge).exchange("v=0", "tab-1", controller.signal);
+    await expect(exchange).rejects.toThrow("Another connection took over this call setup.");
+    controller.abort();
+    expect(sent.map((command) => command.name)).toEqual(["call.start"]);
+  });
+
   it("abandons an aborted exchange: rejects with the abort, ignores the late answer, and hangs up the set-up", async () => {
     let answer: (outcome: unknown) => void = () => undefined;
     const { bridge, sent } = fakeBridge((name) =>

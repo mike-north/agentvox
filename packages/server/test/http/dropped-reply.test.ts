@@ -306,8 +306,9 @@ describe("a reply the call ended on before it was spoken", () => {
     const exchange = phone.exchange("v=0 phone-offer", "phone-client-1").catch(() => undefined);
     try {
       await vi.waitFor(() => {
-        expect(server.stateStore.state.call.phase).toBe("live");
+        expect(put.mock.calls.some(([key]) => key.endsWith("/answer"))).toBe(true);
       });
+      expect(server.stateStore.state.call.phase).toBe("connecting");
       sidebands[0]?.start();
       expect(await claudeSays(REPLY)).toBe("sent");
       failUpload();

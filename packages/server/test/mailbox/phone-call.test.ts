@@ -12,6 +12,7 @@
  */
 import type { BridgeState, SurfaceIdentity } from "@agtvox/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SurfaceSocket } from "../../src/http/surface-socket.js";
 import { MICROPHONE_NOTE_PHRASES } from "../../src/core/microphone-notes.js";
 import { fromBase64Url, open, toBase64Url } from "../../src/mailbox/crypto.js";
 import { OFFER_SCHEMA, offerAad } from "../../src/mailbox/link.js";
@@ -430,21 +431,27 @@ it("a laptop call taken over by a phone is told to the laptop page as moved to t
   expect(events.filter((e) => e.kind === "call.ended")).toEqual([]);
 });
 
-it("regression: ending a phone call whose answer could not be stored is the bridge's doing, not the terminal's", async () => {
-  const ended = await watchForCallEnded();
+it("logs a failed phone answer as bridge cleanup without broadcasting a call ending", async () => {
   const link = await mint();
   const phone = await openOnPhone(fake, link);
   const realPut = fake.store.putObject.bind(fake.store);
   const put = vi.spyOn(fake.store, "putObject").mockImplementation((key, body, contentType) =>
     key.endsWith("/answer") ? Promise.reject(new Error("bucket unavailable")) : realPut(key, body, contentType),
   );
+  const broadcast = vi.spyOn(SurfaceSocket.prototype, "broadcastEvent");
   const exchange = phone.exchange(PHONE_SDP, "phone-client-1").catch(() => undefined);
-  const ending = await ended();
-  await phone.elapseAnswerWait();
-  await exchange;
-  expect(ending).toEqual({ kind: "call.ended", by: "phone-link-failed" });
-  expect(events.filter((e) => e.kind === "call.ended").map((e) => e.data)).toEqual([{ by: "phone-link-failed" }]);
-  put.mockRestore();
+  try {
+    await vi.waitFor(() => {
+      expect(events.filter((e) => e.kind === "call.ended").map((e) => e.data)).toEqual([{ by: "phone-link-failed" }]);
+    });
+    expect(server.stateStore.state.call.phase).toBe("idle");
+    expect(broadcast).not.toHaveBeenCalledWith(expect.objectContaining({ kind: "call.ended" }));
+  } finally {
+    await phone.elapseAnswerWait();
+    await exchange;
+    broadcast.mockRestore();
+    put.mockRestore();
+  }
 });
 
 it("refuses a consumed-link cancellation through real dispatch without touching the accepted phone call", async () => {

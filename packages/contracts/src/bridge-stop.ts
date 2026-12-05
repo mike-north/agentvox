@@ -31,10 +31,10 @@ export type StopBlockingPhase = (typeof STOP_BLOCKING_PHASES)[number];
  * The bridge's answer: `stopping` (HTTP 200) when it will exit once this answer is written, or
  * `call-not-idle` (HTTP 409) when a call blocks the stop and nothing was stopped. `session` is
  * the label of the Claude Code session the bridge is bound to, which holds the call; null when
- * none is bound.
+ * none is bound. `pid` identifies the process whose exit the CLI waits for. Older bridges omit it.
  */
 export const stopBridgeResponseSchema = z.discriminatedUnion("outcome", [
-  z.strictObject({ ok: z.literal(true), outcome: z.literal("stopping") }),
+  z.strictObject({ ok: z.literal(true), outcome: z.literal("stopping"), pid: z.number().int().positive().max(2_147_483_647).exactOptional() }),
   z.strictObject({
     ok: z.literal(false),
     outcome: z.literal("call-not-idle"),

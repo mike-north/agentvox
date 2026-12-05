@@ -81,13 +81,14 @@ export type EndedDelivery = (typeof ENDED_DELIVERIES)[number];
 export const MOVED_REQUEST_STATUSES = ["withdrawn", "handed-over"] as const;
 export type MovedRequestStatus = (typeof MOVED_REQUEST_STATUSES)[number];
 
-/** Why the bridge did not apply a command. */
+/** Why a command did not receive an acknowledgement. */
 export const REJECT_REASONS = [
   "unknown-command",
   "invalid-args",
   "not-allowed",
   "not-allowed-now",
   "unavailable",
+  "superseded",
   "failed",
 ] as const;
 export type RejectReason = (typeof REJECT_REASONS)[number];
