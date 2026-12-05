@@ -6,8 +6,8 @@ import { execFile, type ChildProcess } from "node:child_process";
 import { createServer, connect } from "node:net";
 import { promisify } from "node:util";
 import { LIVE_BRIDGE_PORT } from "./bridge.js";
-export { isRunning } from "./process-liveness.js";
 import { childEnv } from "./child-env.js";
+export { isRunning } from "./process-liveness.js";
 
 const run = promisify(execFile);
 
