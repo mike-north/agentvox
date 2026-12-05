@@ -20,7 +20,8 @@
  * @see ../../../../docs/superpowers/specs/2026-11-02-architecture-design.md ("Envelopes", "Transports")
  * @see ../../../../docs/plans/2026-11-02-architecture-plan.md (Task 12)
  */
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -37,12 +38,13 @@ import type { CommandAnswer } from "../../src/bridge/commands.js";
 import { BridgeStateStore } from "../../src/bridge/state-store.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { Router } from "../../src/http/router.js";
+import { SURFACE_COMMANDS_PATH } from "../../src/http/commands-api.js";
 import { SETUP_RECONNECT_MS } from "../../src/http/pending-call-answers.js";
 import { SURFACE_SOCKET_PATH, SurfaceSocket } from "../../src/http/surface-socket.js";
 import type { LiveSessionDeps, SidebandEvents, SidebandLike } from "../../src/openai/live-session.js";
 import type { EmitInput, EventKind } from "../../src/observability/events.js";
 import { AgentVoxServer } from "../../src/server.js";
-import { listen, type RunningServer } from "./helpers.js";
+import { listen, postJson, type RunningServer } from "./helpers.js";
 import { privateHome } from "../support/private-home.js";
 
 /** A sideband that records what the bridge sent and drops once the session asks to close. */
@@ -194,6 +196,14 @@ function holdAnswerWrite(commandId: string): { held: Promise<void>; restore: () 
 /** The setting with no reconnect window: a dropped connection abandons its unwritten answer at once. */
 const NO_RECONNECT_WINDOW = { setupReconnectMs: 0 };
 const P2: SurfaceIdentity = { host: "page", role: "media", id: "p2" };
+
+it("documents the shared reconnect window and the two takeover behaviors", () => {
+  const source = readFileSync(new URL("../../src/http/surface-socket.ts", import.meta.url), "utf8");
+  const moduleComment = source.slice(0, source.indexOf("*/")).replaceAll(/\n\s*\*\s*/g, " ");
+  expect(moduleComment).toMatch(/HTTP and WebSocket share .*window/);
+  expect(moduleComment).toMatch(/takeover discards the old HTTP response/);
+  expect(moduleComment).toMatch(/superseded WebSocket receives no answer/);
+});
 
 describe("the surface socket on the assembled bridge", () => {
   let server: AgentVoxServer;
@@ -530,6 +540,61 @@ describe("the surface socket on the assembled bridge", () => {
     expect(events.some((e) => e.kind === "call.page-gone")).toBe(false);
   });
 
+  it.each(["HTTP", "WebSocket"] as const)("recovers a start dropped on %s over the other transport", async (initial) => {
+    const entered = gate();
+    const create = gate();
+    const createSession = vi.fn(() => {
+      entered.release();
+      return create.promise;
+    });
+    await startBridge(createSession);
+    const page = { ...P1, id: "cross-transport-page" };
+    const offer = { sdpOffer: "v=0 offer" };
+    const command = { type: "command", id: "start", name: "call.start", args: offer };
+    const url = new URL(SURFACE_COMMANDS_PATH, wsUrl);
+    url.protocol = "http:";
+    const controller = new AbortController();
+    const responseEvents = vi.spyOn(ServerResponse.prototype, "emit");
+    try {
+      if (initial === "HTTP") {
+        const pending = fetch(url, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ surface: page, command }),
+          signal: controller.signal,
+        }).catch((error: unknown) => error);
+        await entered.promise;
+        controller.abort();
+        expect(await pending).toMatchObject({ name: "AbortError" });
+        await vi.waitFor(() => {
+          expect(responseEvents.mock.calls.some(([event]) => event === "close")).toBe(true);
+        });
+        const replacement = await connect(page);
+        replacement.command(command.id, "call.start", offer);
+        create.release();
+        expect(await replacement.next("ack")).toMatchObject({ commandId: command.id, result: { sdpAnswer: "v=0 answer" } });
+      } else {
+        const socket = await connect(page);
+        socket.command(command.id, "call.start", offer);
+        await entered.promise;
+        socket.close();
+        await vi.waitFor(() => {
+          expect(events.some((event) => event.kind === "surface.closed" && event.ids?.surface === page.id)).toBe(true);
+        });
+        const replacement = postJson(url.href, { surface: page, command });
+        create.release();
+        expect((await replacement).body).toMatchObject({ type: "ack", commandId: command.id, result: { sdpAnswer: "v=0 answer" } });
+      }
+      expect(createSession).toHaveBeenCalledTimes(1);
+      expect(sidebands[0]?.open).toBe(true);
+      expect(server.stateStore.state.call.phase).toBe("live");
+    } finally {
+      responseEvents.mockRestore();
+      controller.abort();
+      create.release();
+    }
+  });
+
   it("a replay from a new connection of the same page takes the answer over before the old one closes", async () => {
     // Own id: an earlier test's socket closing late is logged here too.
     const PAGE: SurfaceIdentity = { ...P1, id: "handover-page" };
@@ -823,6 +888,7 @@ describe("the surface socket on the assembled bridge", () => {
     await vi.waitFor(() => { expect(sidebands[0]?.open).toBe(false); });
     await vi.waitFor(() => { expect(server.stateStore.state.call.phase).toBe("idle"); });
     expect(endedLog()).toEqual([{ by: "page-lost" }]);
+    expect(events.find((event) => event.kind === "call.ended")?.ids).toMatchObject({ surface: PAGE.id, call: "live_1" });
   });
 
   it("a reconnect after the window gets the lost-connection refusal and leaves no voice session open", async () => {

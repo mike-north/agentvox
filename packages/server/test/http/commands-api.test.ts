@@ -31,7 +31,8 @@ import { rereadVoiceSettings } from "../../src/env-file.js";
 import { SURFACE_COMMANDS_PATH } from "../../src/http/commands-api.js";
 import { SurfaceSocket } from "../../src/http/surface-socket.js";
 import type { LiveSessionDeps, SidebandClose, SidebandEvents, SidebandLike } from "../../src/openai/live-session.js";
-import type { EmitInput, EventKind } from "../../src/observability/events.js";
+import { summarizeCall } from "../../src/observability/call-summary.js";
+import type { EmitInput, EventKind, LoggedEvent } from "../../src/observability/events.js";
 import { PageSession, type PageSessionEffect } from "../../src/web/page-session.js";
 import { AgentVoxServer } from "../../src/server.js";
 import { fakeStore, type FakeStore } from "../mailbox/fake-store.js";
@@ -46,6 +47,7 @@ class FakeSideband implements SidebandLike {
   readonly #messages: ((event: unknown) => void)[] = [];
   readonly sent: ConnectClientEvent[] = [];
   open = true;
+  holdClose = false;
 
   constructor(private readonly failMute: boolean) {}
 
@@ -59,7 +61,7 @@ class FakeSideband implements SidebandLike {
   send(event: ConnectClientEvent): void {
     if (this.failMute && event.type === "session.input_audio.mute") throw new Error("sideband is not open");
     this.sent.push(event);
-    if (event.type === "session.close") this.close();
+    if (event.type === "session.close" && !this.holdClose) this.close();
   }
 
   /** Delivers `session.started` from the service, as the sideband does once the session is up. */
@@ -585,19 +587,95 @@ describe("POST /api/surface/commands", () => {
 
   it("settles a pending HTTP request during shutdown even if provider creation is gated", async () => {
     const release = holdCreation();
+    let shutdown: Promise<void> | undefined;
     try {
       const pending = send(P1, "call.start", offer, "stopping");
       await until(() => createCount === 1, "the HTTP set-up to reach OpenAI");
-      const shutdown = server.close();
+      shutdown = server.close();
       expect((await pending).body).toEqual({
         type: "rejected", commandId: "stopping", reason: "not-allowed-now", message: lostConnection,
       });
-      await shutdown;
       expect(sidebands).toHaveLength(0);
     } finally {
       release();
     }
-    await until(() => sidebands[0]?.open === false, "the late session to close");
+    await shutdown;
+    expect(sidebands[0]?.sent).toContainEqual(expect.objectContaining({ type: "session.close" }));
+    expect(sidebands[0]?.open).toBe(false);
+  });
+
+  it("refuses a pending replacement during shutdown while the previous session is still closing", async () => {
+    await send(P1, "call.start", offer);
+    const previous = sidebands[0];
+    if (previous === undefined) throw new Error("missing previous session");
+    previous.holdClose = true;
+    let shutdown: Promise<void> | undefined;
+    const pending = send(P2, "call.start", offer, "stopping-replacement");
+    try {
+      await until(() => previous.sent.some((event) => event.type === "session.close"), "replacement to start closing the previous session");
+      shutdown = server.close();
+      expect((await pending).body).toEqual({
+        type: "rejected", commandId: "stopping-replacement", reason: "not-allowed-now", message: lostConnection,
+      });
+      expect(previous.open).toBe(true);
+      expect(createCount).toBe(1);
+    } finally {
+      previous.close();
+      await shutdown;
+    }
+  });
+
+  it("settles shutdown and an HTTP request with the SDP write still held", async () => {
+    let holdResponse!: (response: ServerResponse) => void;
+    const atWrite = new Promise<ServerResponse>((resolve) => { holdResponse = resolve; });
+    const end = vi.spyOn(ServerResponse.prototype, "end").mockImplementationOnce(function (this: ServerResponse) {
+      holdResponse(this);
+      return this;
+    });
+    const pending = send(P1, "call.start", offer, "held-on-shutdown").catch((error: unknown) => error);
+    const response = await atWrite;
+    try {
+      expect(response.writableFinished).toBe(false);
+      const shutdown = server.close();
+      let settled = false;
+      void shutdown.then(() => { settled = true; });
+      await until(() => settled, "shutdown with the response write still held");
+      expect(await pending).toBeInstanceOf(Error);
+      expect(response.destroyed).toBe(true);
+      expect(response.writableFinished).toBe(false);
+      expect(sidebands[0]?.open).toBe(false);
+    } finally {
+      end.mockRestore();
+      response.destroy();
+    }
+  });
+
+  it("does not mark the previous call's summary page-lost when its replacement expires", async () => {
+    await send(P1, "call.start", offer);
+    const previous = sidebands[0];
+    if (previous === undefined) throw new Error("missing previous session");
+    previous.holdClose = true;
+    const disconnect = disconnectingStart(P2, "lost-replacement");
+    try {
+      await until(() => previous.sent.some((event) => event.type === "session.close"), "replacement to start closing the previous session");
+      await disconnect();
+      await until(() => events.some((event) => event.kind === "call.ended" && event.ids?.surface === P2.id), "the replacement to expire");
+      expect(createCount).toBe(1);
+      expect(previous.open).toBe(true);
+      expect.soft(events.filter((event) => event.kind === "call.ended" || event.kind === "call.page-gone"))
+        .toMatchObject([{ ids: { surface: P2.id } }, { ids: { surface: P2.id } }]);
+      expect.soft(events.filter((event) => event.kind === "call.ended" || event.kind === "call.page-gone")
+        .map((event) => event.ids?.call)).toEqual([undefined, undefined]);
+      previous.close();
+      const run = server.stateStore.run;
+      const logged: LoggedEvent[] = events.map(({ ids, ...event }, seq) => ({
+        ...event, ...ids, v: 1, run, seq, ts: "2026-01-01T00:00:00.000Z",
+      }));
+      expect(summarizeCall(logged, run, "live_1").drop).toEqual({ dropped: false, reason: null });
+    } finally {
+      previous.close();
+      await disconnect();
+    }
   });
 
   it.each(["abandon", "pagehide", "replace", "deliver"] as const)("handles a promoted HTTP answer held before the write (%s)", async (scenario) => {
@@ -653,6 +731,7 @@ describe("POST /api/surface/commands", () => {
         ]);
         return;
       }
+      const closed = new Promise<void>((resolve) => { response.once("close", resolve); });
       if (replace) {
         const replacement = await postJson(`${baseUrl}${SURFACE_COMMANDS_PATH}`, {
           surface: P1,
@@ -666,9 +745,12 @@ describe("POST /api/surface/commands", () => {
         expect((await send(P1, "call.hangUp")).body).toMatchObject({ type: "ack" });
         expect.soft(broadcast).not.toHaveBeenCalledWith({ kind: "call.ended", by: "page" });
       }
-      const closed = new Promise<void>((resolve) => { response.once("close", resolve); });
-      controller.abort();
-      expect(await result).toMatchObject({ name: "AbortError" });
+      if (scenario === "abandon") {
+        controller.abort();
+        expect(await result).toMatchObject({ name: "AbortError" });
+      } else {
+        expect(await result).toBeInstanceOf(Error);
+      }
       await closed;
       if (replace) {
         expect(state().call.phase).toBe("live");

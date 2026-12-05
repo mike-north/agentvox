@@ -13,13 +13,14 @@ export const SETUP_RECONNECT_MS = 5_000;
 export interface CallAnswerConnection {
   readonly closed: AbortSignal;
   readonly write: (answer: CommandAnswer, complete: (written: boolean) => void) => void;
-  /** Settles an HTTP request when its write is superseded or the bridge is stopping. */
+  /** Settles an HTTP request whose answer was superseded, voided during its write, or stopped. */
   readonly discard?: () => void;
 }
 
 interface Holder {
   readonly connection: CallAnswerConnection;
   readonly detach: () => void;
+  writing: boolean;
 }
 
 interface PendingStart {
@@ -50,11 +51,19 @@ export class PendingCallAnswers {
     if (start === undefined) {
       const response = new CommandResponse();
       const answer = this.dispatch(surface, command, "connection", response);
-      const pending = { key, response, answer };
+      const pending: PendingStart = { key, response, answer };
       start = pending;
       if (!response.signal.aborted) {
         this.#starts.set(key, pending);
-        response.signal.addEventListener("abort", () => { this.#forget(pending); }, { once: true });
+        response.signal.addEventListener("abort", () => {
+          this.#forget(pending);
+          const holder = pending.holder;
+          if (holder?.writing === true && holder.connection.discard !== undefined) {
+            holder.detach();
+            delete pending.holder;
+            holder.connection.discard();
+          }
+        }, { once: true });
       }
     }
     this.#attach(start, command.id, connection);
@@ -75,6 +84,7 @@ export class PendingCallAnswers {
     };
     const holder: Holder = {
       connection,
+      writing: false,
       detach: () => { connection.closed.removeEventListener("abort", lost); },
     };
     start.holder = holder;
@@ -82,6 +92,7 @@ export class PendingCallAnswers {
     previous?.connection.discard?.();
     void start.answer.then((answer) => {
       if (start.holder !== holder) return;
+      holder.writing = true;
       connection.write(answer.type === "ack" && start.response.signal.aborted ? lostSetupAnswer(id) : answer, (written) => {
         if (start.holder !== holder) return;
         if (!written) {

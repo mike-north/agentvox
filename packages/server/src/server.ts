@@ -372,12 +372,14 @@ export class AgentVoxServer {
   /**
    * Records an event with the ids the bridge has in scope added: the bound session and the live
    * call. Ids the event names itself win (a `say` from another session names that session).
+   * Setup events can supply their own call correlation without inheriting the current call.
    */
-  readonly #emit: EventSink = <K extends EventKind>(event: EmitInput<K>): void => {
-    const ids: CorrelationIds = { ...this.#scopeIds(), ...event.ids };
+  readonly #emit = <K extends EventKind>(event: EmitInput<K>, inheritCall = true): void => {
+    const ids: CorrelationIds = { ...this.#scopeIds(inheritCall), ...event.ids };
     this.#opts.emit?.(Object.keys(ids).length === 0 ? event : { ...event, ids });
   };
   readonly #router = new Router({ emit: this.#emit });
+  readonly #callAnswers: PendingCallAnswers;
   /** Port actually bound, known once {@link listen} resolves; the page's address derives from it. */
   #port: number | null = null;
   /** Surface (the page's id, or a mailbox phone's prefixed id) that owns the live call, when known. */
@@ -580,12 +582,12 @@ export class AgentVoxServer {
       emit: this.#emit,
     });
     const dispatch = this.#dispatcher.dispatch.bind(this.#dispatcher);
-    const callAnswers = new PendingCallAnswers(dispatch, opts.setupReconnectMs);
+    this.#callAnswers = new PendingCallAnswers(dispatch, opts.setupReconnectMs);
     this.#surfaces = new SurfaceSocket({
       store: this.#stateStore,
       dispatch,
       emit: this.#emit,
-      callAnswers,
+      callAnswers: this.#callAnswers,
       onSurfaceSeen: (id) => {
         this.#emit({ level: "info", src: "surface", kind: "page.socket.opened", msg: "surface socket opened", ids: { surface: id }, data: {} });
         this.#pageBack(id);
@@ -685,7 +687,7 @@ export class AgentVoxServer {
     });
     polling.registerSnapshot(this.#router);
     registerCommandRoutes(this.#router, {
-      callAnswers,
+      callAnswers: this.#callAnswers,
       dispatch,
       polling,
     });
@@ -1237,18 +1239,19 @@ export class AgentVoxServer {
     }, PAGE_GONE_GRACE_MS);
   }
 
-  #recordLostSetup(clientId: string): void {
+  #recordLostSetup(clientId: string, providerId?: string): void {
+    const ids = { surface: clientId, ...optional({ call: providerId }) };
     this.#emit({
       level: "info",
       src: "bridge",
       kind: "call.page-gone",
       msg: "the page connection starting the call is gone; cancelling setup",
-      ids: { surface: clientId },
+      ids,
       data: {},
-    });
+    }, false);
     // Only the departed page owns this setup. Other pages may still be preparing their offers.
     this.#emit({ level: "info", src: "bridge", kind: "call.ended", msg: "call setup ended because its page was lost",
-      ids: { surface: clientId }, data: { by: "page-lost" } });
+      ids, data: { by: "page-lost" } }, false);
   }
 
   /** Whether the page holds a surface socket. */
@@ -1381,7 +1384,7 @@ export class AgentVoxServer {
           if (this.#live !== live || this.#closeRequests.has(live)) return;
           // Shared state reflects the close. There is no media holder to notify, and a
           // call-ended event could interrupt another page that is still preparing an offer.
-          if (call.clientId !== null) this.#recordLostSetup(call.clientId);
+          if (call.clientId !== null) this.#recordLostSetup(call.clientId, live.sessionId);
           void this.#closeLive(live, "page-lost");
         } else if (setup.cancellation === undefined) {
           release(new CallSetupCancelledError(PAGE_LOST_SETUP_MESSAGE));
@@ -1720,8 +1723,8 @@ export class AgentVoxServer {
   /**
    * Stops the bridge: its adapter, the commands it started, mailbox, live call, router, surfaces and
    * listener. Resolves once the listener has closed, every command it started has exited, and the
-   * mailbox's erasures have landed or its short wait has run out, so a caller that exits the
-   * process right after leaves no phone call's state in the bucket and no child running.
+   * mailbox's erasures have landed or its short wait has run out. Cancelled voice setups also
+   * finish closing any sessions that OpenAI creates before the caller can exit the process.
    */
   async close(): Promise<void> {
     this.#shutdownStarted = true;
@@ -1739,10 +1742,14 @@ export class AgentVoxServer {
     const stoppingCommands = this.#commands.close();
     // The mailbox erases a phone call's last status as it stops; the process may exit right after.
     const erasing = this.#mailbox?.stop();
-    if (this.#live !== null) {
-      this.#closeRequests.set(this.#live, "bridge-stopping");
-      await this.#live.close();
+    const live = this.#live;
+    if (live !== null) {
+      if (!this.#closeRequests.has(live)) this.#closeRequests.set(live, "bridge-stopping");
+      this.#voidUnwrittenAnswer(live);
     }
+    // A pending answer can be refused while the provider is still creating or closing a session.
+    this.#callAnswers.close();
+    await live?.close();
     // Let the call settle its unheard replies, then end delivery before cancelling its transport:
     // shutdown is never reported as a failed request, and no deadline outlives the listeners.
     this.#delegation.close();
@@ -1756,7 +1763,9 @@ export class AgentVoxServer {
     const closingSocket = closeServer(this.#socketHttp);
     this.#shell?.close();
     await Promise.all([closeServer(this.#http), closingSocket]);
-    await erasing;
+    // Refuse pending answers before waiting for OpenAI. The setup queue owns late provider
+    // creation and its close handshake, even after the answer transport has gone away.
+    await Promise.all([erasing, this.#callSetups.run(() => undefined)]);
   }
 
   /**
@@ -2392,10 +2401,10 @@ export class AgentVoxServer {
     this.#surfaces.broadcastEvent(event);
   }
 
-  /** The ids every event gets: the bound session's (when known) and the live call's. */
-  #scopeIds(): CorrelationIds {
+  /** The bound session's id and, when inherited, the current call's provider id. */
+  #scopeIds(inheritCall: boolean): CorrelationIds {
     const session = this.#shell?.id ?? this.#adapter?.session.sessionId ?? null;
-    const call = this.#live?.sessionId ?? this.#endingCall;
+    const call = inheritCall ? this.#live?.sessionId ?? this.#endingCall : null;
     return { ...(session === null ? {} : { session }), ...(call === null ? {} : { call }) };
   }
 }

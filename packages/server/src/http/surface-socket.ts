@@ -15,9 +15,9 @@
  *    surface that replays the same command id, which takes the answer over. A holder that closes
  *    before the answer is written leaves it waiting five seconds for such a replay;
  *    after that the answer is abandoned, which cancels the setup and closes its voice session.
- *    The window is this transport's: an HTTP call start is abandoned as soon as its request closes.
- *    A connection whose answer a replay took over is not answered itself; a page replays only
- *    after its own socket closed;
+ *    HTTP and WebSocket share this window, and the replay can arrive over either transport.
+ *    A takeover discards the old HTTP response if it is still open. A superseded WebSocket
+ *    receives no answer for that start and can still carry other commands;
  *  - `event`s go to every greeted connection;
  *  - a frame that is not JSON or not an envelope closes it `4003`, an oversized one `1009`
  *    (enforced by `ws` itself). Either way only that connection closes;

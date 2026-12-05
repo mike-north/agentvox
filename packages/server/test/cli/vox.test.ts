@@ -88,7 +88,7 @@ import {
   MIXED_ONE_OVER_BUDGET,
   PUNCTUATION_AT_CAP,
 } from "../say-texts.js";
-import { listen, listenPrivately, type RunningServer, type RunningSocket } from "../http/helpers.js";
+import { listen, listenPrivately, postJson, type RunningServer, type RunningSocket } from "../http/helpers.js";
 import { guardedPath } from "../support/no-real-claude.js";
 import { isRunning } from "../../e2e/harness/process-liveness.js";
 import { own, ownPidFile } from "../support/owned-children.js";
@@ -3381,6 +3381,103 @@ describe("vox stop", () => {
       child.kill("SIGTERM");
     }
   }, 30_000);
+
+  it("refuses a pending SDP answer and closes the late provider session before CLI exit", async () => {
+    const bridgePort = await freePort();
+    const preload = join(SCRATCH_CWD, "gated-provider.mjs");
+    writeFileSync(preload, `
+      import { registerHooks } from "node:module";
+      const provider = ${JSON.stringify(`
+        import { EventEmitter, once } from "node:events";
+        import { writeSync } from "node:fs";
+        export class SidebandWS extends EventEmitter {
+          socket = { readyState: 1 };
+          constructor(_client, { session_id }) {
+            super();
+            if (session_id !== "live_shutdown") throw new Error("unexpected provider session");
+          }
+          send(event) {
+            if (event.type !== "session.close") throw new Error("unexpected sideband event");
+            const acknowledge = once(process, "message");
+            writeSync(1, "provider: session.close\\n");
+            process.send("closing");
+            void acknowledge.then(() => {
+              writeSync(1, "provider: session.closed\\n");
+              this.emit("event", { type: "session.closed", reason: "client_closed" });
+            });
+          }
+          close() {}
+        }
+      `)};
+      registerHooks({
+        resolve(specifier, context, next) {
+          if (specifier === "openai/resources/live/sideband/ws") {
+            return { url: "data:text/javascript," + encodeURIComponent(provider), shortCircuit: true };
+          }
+          return next(specifier, context);
+        },
+      });
+      globalThis.fetch = async (input) => {
+        if (new URL(input).origin !== "https://api.openai.com") throw new Error("unexpected provider URL");
+        const release = new Promise((resolve) => process.once("message", resolve));
+        process.send("creating");
+        await release;
+        return Response.json({ session: { id: "live_shutdown" }, transport: { type: "webrtc", sdp: "v=0 answer" } });
+      };
+    `);
+    const child = own(spawn(process.execPath, [
+      "--import", preload, CLI_BUNDLE, "start", "--port", String(bridgePort), "--no-open",
+      "--socket", join(SCRATCH_CWD, "absent.sock"), "--cwd", SCRATCH_CWD,
+    ], {
+      cwd: SCRATCH_CWD,
+      env: { ...NODE_SUBCOMMAND_ENV, VOX_PORT: String(bridgePort), OPENAI_API_KEY: "test-key-not-real", OPENAI_PROJECT_ID: "test-project" },
+      stdio: ["ignore", "pipe", "pipe", "ipc"],
+    }));
+    const nextProviderMessage = (): Promise<unknown> => new Promise((resolve) => { child.once("message", resolve); });
+    const creating = nextProviderMessage();
+    let stdout = "";
+    child.stdout?.setEncoding("utf8").on("data", (chunk: string) => { stdout += chunk; });
+    let stderr = "";
+    child.stderr?.setEncoding("utf8").on("data", (chunk: string) => { stderr += chunk; });
+    const exited = new Promise<number | null>((resolve) => { child.once("close", resolve); });
+    const baseUrl = `http://127.0.0.1:${String(bridgePort)}`;
+    const awaitProvider = (event: Promise<unknown>, phase: string): Promise<unknown> => Promise.race([
+      event,
+      exited.then((code) => { throw new Error(`CLI exited (${String(code)}) before provider ${phase}\n${stdout}${stderr}`); }),
+    ]);
+    const exitsWhileGated = (): Promise<boolean> => Promise.race([
+      exited.then(() => true),
+      new Promise<boolean>((resolve) => { setTimeout(() => { resolve(false); }, 300).unref(); }),
+    ]);
+    try {
+      await Promise.race([
+        vi.waitFor(() => { expect(existsSync(bridgeSocketPath(TEST_HOME, bridgePort))).toBe(true); }, { timeout: 5_000 }),
+        exited.then((code) => { throw new Error(`CLI exited (${String(code)}) before listening\n${stdout}${stderr}`); }),
+      ]);
+      const pending = postJson(`${baseUrl}/api/surface/commands`, {
+        surface: { host: "page", role: "media", id: "shutdown-page" },
+        command: { type: "command", id: "shutdown-start", name: "call.start", args: { sdpOffer: "v=0 offer" } },
+      });
+      // The rejection handler also covers a child that exits before the route can respond.
+      void pending.catch(() => undefined);
+      expect(await awaitProvider(creating, "creation")).toBe("creating");
+      child.kill("SIGTERM");
+      expect((await pending).body).toEqual({
+        type: "rejected", commandId: "shutdown-start", reason: "not-allowed-now",
+        message: "The connection to Agent Vox dropped while the call was being set up. Start the call again.",
+      });
+      expect(await exitsWhileGated()).toBe(false);
+      const closing = nextProviderMessage();
+      child.send("release creation");
+      expect(await awaitProvider(closing, "close request")).toBe("closing");
+      expect(await exitsWhileGated()).toBe(false);
+      child.send("acknowledge close");
+      expect(await exited).toBe(0);
+      expect(stdout).toContain("provider: session.close\nprovider: session.closed\n");
+    } finally {
+      if (child.connected) child.disconnect();
+    }
+  }, 20_000);
 
   it("says no bridge is running, and succeeds, when the port refuses", async () => {
     const closed = await freePort();
