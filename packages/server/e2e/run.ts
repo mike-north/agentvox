@@ -367,15 +367,16 @@ async function bindWhenListed(bridge: RunningBridge, session: ScratchSession): P
 }
 
 /**
- * Makes the scratch session's working directory: a git repository of the run's own on the
- * checkout's branch, with one empty commit. It sits outside every project of the user's, so the
- * session's project entry and transcripts are the run's alone and purge removes them whole.
+ * Makes the scratch session's working directory: a git repository of the run's own with one empty
+ * commit. Its fixed `call-loop` branch gives every checkout the same short, speakable answer and
+ * distinguishes it from an answer read from `main`. The directory sits outside every project of
+ * the user's, so the session's project entry and transcripts are the run's alone and purge removes
+ * them whole.
  */
-async function makeSessionCwd(runDir: string, checkout: string): Promise<string> {
+async function makeSessionCwd(runDir: string): Promise<string> {
   const cwd = join(runDir, "session");
   mkdirSync(cwd);
-  const branch = (await exec("git", ["branch", "--show-current"], { cwd: checkout })).trim() || "detached-checkout";
-  await exec("git", ["init", "--quiet", "-b", branch], { cwd });
+  await exec("git", ["init", "--quiet", "-b", "call-loop"], { cwd });
   const env = { ...process.env, GIT_AUTHOR_NAME: "call loop", GIT_AUTHOR_EMAIL: "call-loop@invalid", GIT_COMMITTER_NAME: "call loop", GIT_COMMITTER_EMAIL: "call-loop@invalid" };
   await exec("git", scratchCommitArgs(process.env["VOX_E2E_COMMIT_AUTHOR"] ?? "call loop <call-loop@invalid>"), { cwd, env });
   return cwd;
@@ -452,7 +453,7 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, opt
   const bridgeHome = makeBridgeHome(runsDir);
   const manifest = new ManifestWriter({ runnerPid: process.pid, scenario: scenario.name, runDir, sessionCwd, bridgeHome });
   try {
-    await makeSessionCwd(runDir, checkout);
+    await makeSessionCwd(runDir);
   } catch (err) {
     removeBridgeHome(bridgeHome, runsDir);
     throw err;
