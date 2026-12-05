@@ -1,5 +1,53 @@
 # agentvox
 
+## 0.7.0
+
+### Minor Changes
+
+- [#237](https://github.com/mike-north/agentvox/pull/237) [`dd7b688`](https://github.com/mike-north/agentvox/commit/dd7b6885dac663bdefc3ae5d8ecfd12166824b14) Thanks [@mike-north](https://github.com/mike-north)! - Run `vox listen --follow` to read shell-session requests continuously, with one flushed line per request or one JSON object per line with `--json`.
+
+- [#237](https://github.com/mike-north/agentvox/pull/237) [`dd7b688`](https://github.com/mike-north/agentvox/commit/dd7b6885dac663bdefc3ae5d8ecfd12166824b14) Thanks [@mike-north](https://github.com/mike-north)! - Add shell agent voice sessions with a private-socket listen loop and a headless bridge launcher. The installable `voice-shell-session` skill walks Bash-capable agents through the loop.
+
+- [#130](https://github.com/mike-north/agentvox/pull/130) [`0d52db7`](https://github.com/mike-north/agentvox/commit/0d52db7ca6f6862fe587f261898144a1cd4f1865) Thanks [@mike-north](https://github.com/mike-north)! - Rename the plugin to `agentvox` and register `/vox` as a global command, with `/agentvox:vox`
+  available when the shortcut is already taken. The former `/vox:voice` command becomes `/vox`
+  or `/agentvox:vox`; the phone-link command becomes `/agentvox:link`, with no global link shortcut.
+  Only a directly typed phone-link command can mint, including through Remote Control.
+
+  Replace an existing `vox@agentvox` installation:
+
+  ```bash
+  claude plugin uninstall vox@agentvox -s user
+  claude plugin marketplace update agentvox
+  claude plugin install agentvox@agentvox -s user
+  ```
+
+  Use `-s project` or `-s local` in both plugin commands if that was the installation scope, then
+  restart your Claude Code sessions. Updating the marketplace leaves the old identity enabled but
+  unavailable, with the error `Plugin vox not found in marketplace agentvox`. Uninstalling it
+  removes that stale registration; installing the new identity restores the commands.
+
+  The marketplace also supports native Codex installation; voice sessions still require Claude Code.
+
+- [#238](https://github.com/mike-north/agentvox/pull/238) [`8a03ae2`](https://github.com/mike-north/agentvox/commit/8a03ae230c0f3ca099a9b15640ef3376d236e3dc) Thanks [@mike-north](https://github.com/mike-north)! - Calls now use GPT-Live-1.1 because OpenAI deprecated `gpt-live-1` and will shut it down on
+  June 1, 2027 ([OpenAI deprecations](https://developers.openai.com/api/docs/deprecations)).
+
+### Patch Changes
+
+- [#133](https://github.com/mike-north/agentvox/pull/133) [`5357024`](https://github.com/mike-north/agentvox/commit/535702453370b153a7b5dc13c735a9761efa301d) Thanks [@mike-north](https://github.com/mike-north)! - A spoken request claimed by a busy session is followed for up to ten minutes per delivery attempt. If it has not started by then, the call can offer a retry; a prompt still held by the session may start later. Session loss and reported refusals are handled immediately, and a request proven never submitted can still be offered to its successor.
+
+- [#239](https://github.com/mike-north/agentvox/pull/239) [`e301008`](https://github.com/mike-north/agentvox/commit/e3010088ae0a9620ab2079a43cf2600ef1709557) Thanks [@mike-north](https://github.com/mike-north)! - Show OpenAI call-start HTTP status and validated error identifiers in the bridge terminal and event log, with hints for known codes.
+  Authentication and access failures show status only. Cancelled starts are omitted.
+
+- [#139](https://github.com/mike-north/agentvox/pull/139) [`a1b10f0`](https://github.com/mike-north/agentvox/commit/a1b10f0d1a80eb76c3ce526c11fb6c0d87e4a174) Thanks [@mike-north](https://github.com/mike-north)! - Phone link failures explain credential, permission, and connection problems. `vox doctor` reports whether the running bridge can resolve its signing credentials and the last phone link failure.
+
+- [#137](https://github.com/mike-north/agentvox/pull/137) [`e5a4b7d`](https://github.com/mike-north/agentvox/commit/e5a4b7d395bfa11dbcd3875647910628fc2a99fa) Thanks [@mike-north](https://github.com/mike-north)! - Call summaries are written without following links in their folder.
+
+- [#140](https://github.com/mike-north/agentvox/pull/140) [`97571b3`](https://github.com/mike-north/agentvox/commit/97571b3eb486f4de192a0de9d3958a11ea399646) Thanks [@mike-north](https://github.com/mike-north)! - Phone link failure details in the event log no longer include storage service messages.
+
+- [#134](https://github.com/mike-north/agentvox/pull/134) [`fbaf9db`](https://github.com/mike-north/agentvox/commit/fbaf9dbc85ac2ce9c460a8c0202ba93f7bedd5a4) Thanks [@mike-north](https://github.com/mike-north)! - Stopping the bridge cancels unfinished inbox posts and their timers, preventing delivery events after shutdown. Messages already accepted by the session remain with it.
+
+- [#261](https://github.com/mike-north/agentvox/pull/261) [`bbe3362`](https://github.com/mike-north/agentvox/commit/bbe33629737cb6bf01bef5cb14fbaa76088b2701) Thanks [@mike-north](https://github.com/mike-north)! - `vox start --port` rejects invalid port values before startup. Use decimal digits for a port from 1 to 65535.
+
 ## 0.6.0
 
 ### Minor Changes
