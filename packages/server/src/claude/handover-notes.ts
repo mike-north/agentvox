@@ -9,7 +9,7 @@
  * silent context (a thinking append), never a line the voice model reads out; the only speech it
  * asks for is the acknowledgement of the hand-over, and only when none has been given.
  *
- * Imports nothing, so both the router and the instructions can depend on it.
+ * The Claude phrasebook supplies the notes and instruction wording from these phrases.
  */
 
 /**

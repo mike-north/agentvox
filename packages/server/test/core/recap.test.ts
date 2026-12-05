@@ -3,13 +3,14 @@
  * quote agent results supplied through say. Its bounded context never promises later playback.
  * @see ../../../../docs/product-principles.md (principles 4 and 6)
  */
+import { claudePhrasebook } from "../../src/claude/phrasebook.js";
 import { describe, expect, it } from "vitest";
 import { RECAP_MAX_CHARS, buildRecap, type RecapSource } from "../../src/core/recap.js";
 import { containsTriggerPhrase } from "../../src/core/triggers.js";
 
 /** A complete empty observation, with each test supplying only the facts it establishes. */
 function source(overrides: Partial<RecapSource> = {}): RecapSource {
-  return { turns: [], openTurn: false, waiting: 0, takenUp: 0, sayText: null, gap: null, codeword: null, ...overrides };
+  return { agentName: claudePhrasebook.name, turns: [], openTurn: false, waiting: 0, takenUp: 0, sayText: null, gap: null, codeword: null, ...overrides };
 }
 
 describe("buildRecap", () => {

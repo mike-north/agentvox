@@ -24,16 +24,18 @@ afterAll(removeScratchDirs);
 const SERVER = resolve(import.meta.dirname, "../..");
 let moduleUrl: string;
 let routerUrl: string;
+let deliveryUrl: string;
 
 // The child exercises real event-loop resources; sharing compiled inputs avoids a loader per child.
 beforeAll(async () => {
   const dir = scratchDir("agentvox-e2e-exit-build-");
   await build({
-    entryPoints: { exit: join(SERVER, "e2e/harness/exit-after-report.ts"), router: join(SERVER, "src/core/delegation-router.ts") },
+    entryPoints: { exit: join(SERVER, "e2e/harness/exit-after-report.ts"), router: join(SERVER, "src/core/delegation-router.ts"), delivery: join(SERVER, "test/support/adapter-delivery.ts") },
     outdir: dir, outExtension: { ".js": ".mjs" }, bundle: true, platform: "node", format: "esm", target: "node24", logLevel: "silent",
   });
   moduleUrl = pathToFileURL(join(dir, "exit.mjs")).href;
   routerUrl = pathToFileURL(join(dir, "router.mjs")).href;
+  deliveryUrl = pathToFileURL(join(dir, "delivery.mjs")).href;
 });
 
 /** How a child ended: its exit code (null when the test had to kill it), its stderr and how long it took. */
@@ -78,13 +80,15 @@ function runChild(body: string, limitMs = 20_000): Promise<Ended> {
 function routerLeftMidTurn(then: string): string {
   return `
     import { DelegationRouter } from ${JSON.stringify(routerUrl)};
+    import { adapterDelivery, unboundAgent } from ${JSON.stringify(deliveryUrl)};
     const agent = {
+      ...adapterDelivery(),
       post: () => Promise.resolve(), postMessage: () => Promise.resolve(), withdraw: () => true,
       interrupt: () => Promise.resolve(false), events: { subscribe: () => () => undefined },
       answerPermission: () => false, close: () => undefined,
       describe: () => ({ platform: "claude-code", session: { id: "s1", label: "test", cwd: null, reachable: true, activitySeen: true }, capabilities: { interrupt: false, permissionsByVoice: true } }),
     };
-    const router = new DelegationRouter({
+    const router = new DelegationRouter({ ...unboundAgent,
       agent: () => agent, sendVoice: () => true, hangUp: () => Promise.resolve(), ui: () => undefined,
       deliveryConfirmMs: 200, pickCodeword: () => "maple",
     });
