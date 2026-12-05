@@ -68,7 +68,7 @@ import type { SettlementNotice } from "./bridge/agent-adapter.js";
 import { claudePhrasebook } from "./claude/phrasebook.js";
 import { unboundDelivery } from "./claude/delivery-policy.js";
 import { reportShellNotice, shellDispositionNotice, shellRefusal, type NoticeOutcome } from "./shell/disposition.js";
-import { OWED_SPEECH_RETRY_MS, OwedSpeech, type OwedAttempt } from "./shell/owed-speech.js";
+import { OWED_SPEECH_RETRY_MS, OwedSpeech, SHELL_STOP_WRITABLE_WAIT_MS, type OwedAttempt } from "./shell/owed-speech.js";
 import { containsTriggerPhrase } from "./core/triggers.js";
 import type { ShellEndCallerNotice } from "@agtvox/contracts";
 import { HookArrivals } from "./observability/hook-arrivals.js";
@@ -235,12 +235,6 @@ export class CallSetupCancelledError extends Error {
 
 /** The reason a call start or placement is refused once the bridge has agreed to stop. */
 const BRIDGE_STOPPING_REASON = "The bridge is stopping.";
-
-/**
- * How long a graceful stop waits for a call whose transport refuses appends to take the speech it
- * is owed (held shell replies and the closing notice) before hanging up without it.
- */
-const SHELL_STOP_WRITABLE_WAIT_MS = 12_000;
 
 /**
  * A call start refused because the bridge has agreed to stop: a call that came up now would be cut

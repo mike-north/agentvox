@@ -19,6 +19,12 @@ export type OwedAttempt = "spoken" | "refused" | "gone";
 /** How often owed speech is retried while any is waiting; a refused append costs nothing. */
 export const OWED_SPEECH_RETRY_MS = 250;
 
+/**
+ * How long a graceful stop waits for a call whose transport refuses appends to take the speech it
+ * is owed (held shell replies and the closing notice) before hanging up without it.
+ */
+export const SHELL_STOP_WRITABLE_WAIT_MS = 12_000;
+
 export interface OwedSpeechDeps {
   /** Tries to speak `text`, the reply to `requestId`, to `call`. */
   readonly speak: (call: symbol, requestId: string, text: string) => OwedAttempt;

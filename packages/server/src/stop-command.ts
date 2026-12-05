@@ -29,9 +29,9 @@ import { homedir } from "node:os";
 export const STOP_WAIT_MS = 5_000;
 
 /** How long `vox stop` waits for the bridge's answer; a hang-up closes the live session first. */
-// A shell call's closing notice can be waited for up to thirty seconds before Live's
-// fifteen-second close deadline begins.
-const STOP_REQUEST_TIMEOUT_MS = 60_000;
+// Before Live's fifteen-second close deadline begins, a stop may wait up to twelve seconds for a
+// shell call that is refusing speech to take it, then up to thirty for the closing notice.
+export const STOP_REQUEST_TIMEOUT_MS = 75_000;
 
 /** How often the wait looks at the port. */
 const POLL_MS = 50;
@@ -42,8 +42,9 @@ export const STOP_HELP = `Usage:
 
 Asks the running bridge to exit, then waits up to a few seconds until its socket stops answering.
 With a shell agent's call up, the bridge first tells the caller what happened to their requests
-and may wait up to thirty seconds for that to be spoken; if it could not confirm the caller heard
-it, a note on stderr says so.
+and may wait up to thirty seconds for that to be spoken (up to twelve more if the call's
+connection is briefly refusing speech); if it could not confirm the caller heard it, a note on
+stderr says so.
 This is the supported way to stop the bridge; do not signal it by hand.
 
 If a call is up, starting, ending or placed and waiting for its page, the bridge refuses and
