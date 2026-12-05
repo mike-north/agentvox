@@ -34,6 +34,22 @@ describe("ShellAgentAdapter", () => {
     adapter.close();
   });
 
+  it("settles a held reply's request so the queue moves on, and answers retries with its fate after the session ends", async () => {
+    const adapter = new ShellAgentAdapter("session-a");
+    await adapter.post(request("first"));
+    await adapter.post(request("second"));
+    expect(adapter.settle("first", "held-for-call")).toBe(false);
+    validate(adapter, await adapter.listen("session-a", 10), "first");
+    expect(adapter.reply("first", () => "reply-unavailable")).toBe("reply-unavailable");
+    expect(adapter.settle("first", "held-for-call")).toBe(true);
+    validate(adapter, await adapter.listen("session-a", 10), "second");
+    expect(adapter.reply("first", () => "sent")).toBe("held-for-call");
+    adapter.heldReplySpoken("first");
+    adapter.close();
+    expect(adapter.completion("first")).toBe("sent");
+    expect(adapter.completion("second")).toBeUndefined();
+  });
+
   it("invokes a callback registered twice only once", async () => {
     const adapter = new ShellAgentAdapter("session-a");
     const listener = vi.fn();

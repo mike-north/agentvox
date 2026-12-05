@@ -5,7 +5,10 @@
  * @see ../../contracts/src/bridge-stop.ts
  */
 import { describe, expect, it } from "vitest";
-import { parseStopArgs, stopBridge, StopUsageError } from "../src/stop-command.js";
+import { parseStopArgs, stopBridge, StopUsageError, STOP_REQUEST_TIMEOUT_MS } from "../src/stop-command.js";
+import { SHELL_STOP_WRITABLE_WAIT_MS } from "../src/shell/owed-speech.js";
+import { NOTICE_WAIT_CAP_MS } from "../src/shell/disposition.js";
+import { CLOSE_TIMEOUT_MS } from "../src/openai/live-session.js";
 
 const json = (status: number, body: unknown): typeof fetch => () =>
   Promise.resolve(new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } }));
@@ -23,6 +26,11 @@ describe("parseStopArgs", () => {
 });
 
 describe("stopBridge", () => {
+  it("outwaits every wait a graceful stop may make before it answers", () => {
+    // A graceful stop may wait for the call to take speech, then for the closing notice, then for
+    // Live to close; the client must outwait all three or it reports a failed stop that succeeded.
+    expect(STOP_REQUEST_TIMEOUT_MS).toBeGreaterThan(SHELL_STOP_WRITABLE_WAIT_MS + NOTICE_WAIT_CAP_MS + CLOSE_TIMEOUT_MS);
+  });
   it("fails, naming the wait, when the port still accepts connections after the bridge agreed", async () => {
     const out = await stopBridge(7, false, {
       fetchImpl: json(200, { ok: true, outcome: "stopping" }),

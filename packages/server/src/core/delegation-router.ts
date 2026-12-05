@@ -2218,6 +2218,19 @@ export class DelegationRouter {
     return this.#speak(text) ? "sent" : "no-live-call";
   }
 
+  /**
+   * Speaks a shell reply the bridge held because its call refused it, attributed to `requestId`
+   * even after that request's turn ended and another began. The caller decides that this call is
+   * the one the request came from. False when the voice transport refused it again, or when a
+   * permission question is waiting (a reply beside it could steer the answer): it stays held.
+   */
+  speakHeldShellReply(requestId: string, text: string): boolean {
+    if (this.#isClosed() || this.#pending !== null) return false;
+    this.#lastSessionActivityAt = this.#now();
+    this.#newerReplySent();
+    return this.#speak(text, { requestId });
+  }
+
   /** Records a reply refused unspoken; its words are not logged. */
   #sayRefused(text: string, reason: "contains-trigger-phrase" | "hold-full"): void {
     this.#emit({
@@ -2304,8 +2317,9 @@ export class DelegationRouter {
    * model says only what still applies. Every reply is then followed until it is visibly spoken
    * (`core/reply-tracker.ts`).
    */
-  #speak(text: string): boolean {
-    const target = this.#attributionTarget();
+  #speak(text: string, held?: { readonly requestId: string }): boolean {
+    const current = this.#attributionTarget();
+    const target = held === undefined ? current : { id: held.requestId };
     // Only requests spoken in the call now up: an ended call's words never reach the next one.
     const newer = target === null ? [] : this.#waiting().filter((r) => !this.#outlivedCall.has(r.id));
     const stale = newer.length > 0;
@@ -2329,7 +2343,8 @@ export class DelegationRouter {
     });
     if (target !== null) {
       this.#earlyOutcomeWords.end(target.id);
-      this.#saidInTurn = true;
+      // A held reply speaks for its own request, which may no longer be the turn now open.
+      if (target.id === current?.id) this.#saidInTurn = true;
     }
     const waiting = target === null ? this.#waiting()[0] : undefined;
     const earlierTurn = waiting !== undefined;

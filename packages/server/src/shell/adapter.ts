@@ -1,8 +1,10 @@
 /**
  * Owns a shell agent's request queue and one waiting listener. The oldest request stays in the
- * queue until the agent replies. Only one delivery attempt owns its lease at a time. The adapter
- * owns indefinite listener delivery, call ownership, teardown evidence and the notes describing
- * receipt. The router owns conversation capture and its request ledger.
+ * queue until the agent replies, or until the bridge takes over a reply its call kept refusing.
+ * Only one delivery attempt owns its lease at a time. A completed request keeps its outcome after
+ * the session ends, so a retried reply learns what became of it. The adapter owns indefinite
+ * listener delivery, call ownership, teardown evidence and the notes describing receipt. The
+ * router owns conversation capture and its request ledger.
  *
  * @see ../../../../docs/superpowers/specs/2026-12-02-shell-agent-sessions.md
  */
@@ -22,6 +24,12 @@ const answerLocation = "the host transport";
 
 export type ShellDelivery = "queued" | "uncertain" | "handed-off";
 
+/** How a request completed: what a retry of its reply is answered with. */
+export type ShellCompletion = "sent" | "no-live-call" | "held-for-call";
+
+/** How long one delivery attempt owns the oldest request, and how long a refused reply stays the agent's to retry. */
+export const SHELL_DELIVERY_LEASE_MS = 10_000;
+
 export class ShellAgentAdapter implements AgentAdapter {
   readonly #captures: Map<string, symbol>;
   readonly context = null;
@@ -30,7 +38,7 @@ export class ShellAgentAdapter implements AgentAdapter {
   readonly #listeners = new Set<(event: AgentEvent) => void>();
   #waiting: ((outcome: "timeout" | "cancelled" | "wrong-session" | "available") => void) | null = null;
   #lease: { deliveryId: string; claimId: string; expiresAt: number; publishing: boolean; release: () => void } | null = null;
-  readonly #completed = new Map<string, "sent" | "no-live-call">();
+  readonly #completed = new Map<string, ShellCompletion>();
   #seen = false;
   #closed = false;
 
@@ -254,7 +262,7 @@ export class ShellAgentAdapter implements AgentAdapter {
     this.#emit({ kind: "request.taken-up", requestId: first.request.id });
   }
 
-  reply(requestId: string | undefined, deliver: (call: symbol | undefined) => SayOutcome, signal?: AbortSignal): SayOutcome {
+  reply(requestId: string | undefined, deliver: (call: symbol | undefined, requestId: string) => SayOutcome, signal?: AbortSignal): SayOutcome {
     if (requestId === undefined || this.#closed || signal?.aborted === true) return "wrong-request";
     const completed = this.#completed.get(requestId);
     if (completed !== undefined) return completed;
@@ -262,14 +270,33 @@ export class ShellAgentAdapter implements AgentAdapter {
     if (first?.request.id !== requestId || first.delivery === "queued") return "wrong-request";
     // A matching reply also proves receipt if it raced the transport confirmation.
     this.#recordHandoff();
-    const outcome = deliver(this.#queue.get(requestId)?.call);
-    if (outcome === "sent" || outcome === "no-live-call") {
-      this.#completed.set(requestId, outcome);
-      this.#queue.delete(requestId);
-      this.#lease?.release();
-      this.#emit({ kind: "turn.finished", finalText: "" });
-    }
+    const outcome = deliver(this.#queue.get(requestId)?.call, requestId);
+    if (outcome === "sent" || outcome === "no-live-call") this.#complete(requestId, outcome);
     return outcome;
+  }
+
+  /**
+   * Completes the oldest request on the bridge's side: its reply was refused and the bridge now
+   * holds it (`held-for-call`), or the bridge spoke the held reply itself (`sent`). Only a request
+   * whose reply was attempted, so one the agent received, can be settled this way.
+   */
+  settle(requestId: string, outcome: "sent" | "held-for-call"): boolean {
+    if (this.#closed) return false;
+    const first = this.#queue.values().next().value;
+    if (first?.request.id !== requestId || first.delivery === "queued") return false;
+    this.#recordHandoff();
+    this.#complete(requestId, outcome);
+    return true;
+  }
+
+  /** A reply the bridge held after its request completed has now been handed to its call. */
+  heldReplySpoken(requestId: string): void {
+    if (this.#completed.get(requestId) === "held-for-call") this.#completed.set(requestId, "sent");
+  }
+
+  /** The outcome a completed request's reply was given; it outlives the session for retries. */
+  completion(requestId: string | undefined): ShellCompletion | undefined {
+    return requestId === undefined ? undefined : this.#completed.get(requestId);
   }
 
   close(): void {
@@ -280,8 +307,14 @@ export class ShellAgentAdapter implements AgentAdapter {
     // A cut already in progress still consumes its capture to report a rebind.
     // Delivery settlement consumes captures separately when it reports drop notices.
     this.#seenRequests.clear();
-    this.#completed.clear();
     this.#listeners.clear();
+  }
+
+  #complete(requestId: string, outcome: ShellCompletion): void {
+    this.#completed.set(requestId, outcome);
+    this.#queue.delete(requestId);
+    this.#lease?.release();
+    this.#emit({ kind: "turn.finished", finalText: "" });
   }
 
   #activeLease() {
@@ -296,7 +329,7 @@ export class ShellAgentAdapter implements AgentAdapter {
       signal?.removeEventListener("abort", release);
       if (this.#lease?.deliveryId === deliveryId) this.#lease = null;
     };
-    const expiresAt = Date.now() + 10_000;
+    const expiresAt = Date.now() + SHELL_DELIVERY_LEASE_MS;
     this.#lease = { deliveryId, claimId, expiresAt, publishing: false, release };
     signal?.addEventListener("abort", release, { once: true });
     return { outcome: "request", request, deliveryId, expiresAt };

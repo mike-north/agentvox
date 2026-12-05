@@ -115,7 +115,7 @@ it("posts once when a queued replay follows a cut rejected before speech was con
     expect(h.shell.validateDelivery(offer.deliveryId)).toBe(true);
     const deliver = vi.fn((_owner: symbol | undefined) => "sent" as const);
     expect(h.shell.reply("d_origin", deliver)).toBe("sent");
-    expect(deliver.mock.calls).toEqual([[replayOwner]]);
+    expect(deliver.mock.calls).toEqual([[replayOwner, "d_origin"]]);
     expect(await h.shell.listen("shell", 0)).toEqual({ outcome: "timeout" });
   } finally { h.close(); }
 });
@@ -219,7 +219,7 @@ it("posts once with the completing caller's token when captures share a delegati
       id: "d_origin", exchange: [{ speaker: "user", text: "Check the release" }],
     });
     expect(reply).toBe("sent");
-    expect(deliver.mock.calls).toEqual([[h.call]]);
+    expect(deliver.mock.calls).toEqual([[h.call, "d_origin"]]);
   } finally { h.close(); }
 });
 
@@ -241,7 +241,7 @@ it("keeps the original request and caller when the shell adapter receives a dupl
       id, exchange: [{ speaker: "user", text: "Check the release" }],
     });
     expect(reply).toBe("sent");
-    expect(deliver.mock.calls).toEqual([[originalCall]]);
+    expect(deliver.mock.calls).toEqual([[originalCall, id]]);
     expect(next).toEqual({ outcome: "timeout" });
   } finally { shell.close(); }
 });
@@ -936,7 +936,7 @@ it("posts once to the shell bound after cut preparation with the originating cal
     expect(typeof originatingCall).toBe("symbol");
     const deliver = vi.fn((_owner: symbol | undefined) => "no-live-call" as const);
     expect(receiving.reply(id, deliver)).toBe("no-live-call");
-    expect(deliver.mock.calls).toEqual([[originatingCall]]);
+    expect(deliver.mock.calls).toEqual([[originatingCall, id]]);
     expect(await receiving.listen(replacement, 0)).toEqual({ outcome: "timeout" });
 
     const original = "10000000-0000-4000-8000-000000000001";
@@ -1032,14 +1032,14 @@ it("reports a pending capture once across two shell settlements", async () => {
 
     const requestEvents = () => events.filter(({ ids }) => ids?.request === id);
     const drops = () => requestEvents().filter(({ kind }) => kind === "request.undelivered");
-    expect(await h.server.endShellSession(h.sessionId)).toBe(true);
+    expect(await h.server.endShellSession(h.sessionId)).toBe("handed-to-call");
     expect(drops()).toMatchObject([{
       msg: "the shell request was dropped before speech capture finished",
       data: { reason: "shell-session-ended", sinceHandoverMs: 0 },
     }]);
     h.dropCall("socket lost");
     expect(await h.server.startShellSession(replacement)).toBe(true);
-    expect(await h.server.endShellSession(replacement)).toBe(true);
+    expect(await h.server.endShellSession(replacement)).toBe("none");
     expect(requestEvents().map(({ kind }) => kind)).not.toContain("request.settled");
     await cut.value;
     expect(drops()).toHaveLength(1);
@@ -1072,7 +1072,7 @@ it("drops the original capture without adding its notice to the replacement call
     expect(await h.server.startShellSession(replacement)).toBe(true);
     expect((await h.call()).status).toBe(200);
     h.voiceEvent({ event_id: "ev_replacement_ready", type: "session.started", session: { id: "live_2" } });
-    expect(await h.server.endShellSession(replacement)).toBe(true);
+    expect(await h.server.endShellSession(replacement)).toBe("handed-to-call");
     await expect.poll(() => requestEvents().map(({ kind }) => kind), { timeout: 3000 }).toContain("request.settled");
 
     expect(requestEvents().filter(({ kind }) => kind === "request.undelivered")).toMatchObject([{

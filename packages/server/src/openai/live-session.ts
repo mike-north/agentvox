@@ -357,6 +357,11 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
     }
   }
 
+  /** Whether an append would be handed to the transport now; a refused append can be retried once it is. */
+  get canAppend(): boolean {
+    return this.#canSendAppend();
+  }
+
   /** Re-read lifecycle and transport after send: synchronous callbacks can have closed either. */
   #canSendAppend(): boolean {
     return !this.#finished && this.#closePromise === null && this.#sideband.isOpen;
