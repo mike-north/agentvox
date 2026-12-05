@@ -161,9 +161,11 @@ export class CommandDispatcher {
     // The original writer needs the SDP immediately. A replay can only use it once the
     // original connection has written it, even if the replay arrived during that write.
     const replay = command.name === "call.start" && response !== undefined
-      ? outcome.then(async (answer) => answer.type === "ack" && !await response.written
-        ? rejected(command.id, "not-allowed-now", PAGE_LOST_SETUP_MESSAGE)
-        : answer)
+      ? Promise.race([
+        outcome.then((answer) => answer.type === "rejected" ? answer : response.written.then((written) =>
+          written ? answer : lostSetupAnswer(command.id))),
+        response.written.then((written) => written ? outcome : lostSetupAnswer(command.id)),
+      ])
       : outcome;
     this.#outcomes.set(key, replay);
     while (this.#outcomes.size > this.#limit) {
@@ -258,4 +260,9 @@ export class CommandDispatcher {
 
 function rejected(commandId: string, reason: RejectReason, message: string): RejectedEnvelope {
   return { type: "rejected", commandId, reason, message };
+}
+
+/** The refusal sent to a page whose unwritten SDP answer was abandoned or voided. */
+export function lostSetupAnswer(commandId: string): RejectedEnvelope {
+  return rejected(commandId, "not-allowed-now", PAGE_LOST_SETUP_MESSAGE);
 }

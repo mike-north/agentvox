@@ -6,7 +6,7 @@
  * By default (`answer: "response"`) the command goes to the dispatcher as a `connection`
  * transport, since the answer goes back on this very request, and the answer is the dispatcher's
  * `ack` or `rejected` envelope with `200`: a refused command is a normal answer, not an HTTP
- * error. A call setup depends on that response staying open to deliver its SDP answer.
+ * error. A repost from the same surface with the same start command id can take over a pending SDP answer.
  * That is the mode `vox link` relies on to receive a secret result.
  *
  * A polling caller opts in with `answer: "poll"`: the command runs as a `stored` transport, its
@@ -24,7 +24,9 @@
  */
 import { commandEnvelopeSchema, surfaceIdentitySchema } from "@agtvox/contracts";
 import { z } from "zod";
-import { CommandResponse, type CommandDispatcher } from "../bridge/commands.js";
+import { lostSetupAnswer, type CommandDispatcher } from "../bridge/commands.js";
+import { errorMessage } from "../util/error-message.js";
+import { PendingCallAnswers } from "./pending-call-answers.js";
 import { registerLocalPost } from "./api.js";
 import { sendJson, type Router } from "./router.js";
 import type { SurfacePolling } from "./surface-polling.js";
@@ -41,6 +43,7 @@ const postedCommandSchema = z.strictObject({
 
 export interface CommandRoutesDeps {
   readonly dispatch: CommandDispatcher["dispatch"];
+  readonly callAnswers?: PendingCallAnswers;
   /**
    * Queues a command's answer for a poll (`answer: "poll"`). When absent, the route does not
    * offer polling and refuses `answer: "poll"` with `400`.
@@ -50,6 +53,7 @@ export interface CommandRoutesDeps {
 
 /** Mounts `POST /api/surface/commands` on `router`. */
 export function registerCommandRoutes(router: Router, deps: CommandRoutesDeps): void {
+  const callAnswers = deps.callAnswers ?? new PendingCallAnswers(deps.dispatch);
   registerLocalPost(router, SURFACE_COMMANDS_PATH, async (res, ctx) => {
     let raw: unknown;
     try {
@@ -77,27 +81,40 @@ export function registerCommandRoutes(router: Router, deps: CommandRoutesDeps): 
       sendJson(res, 200, await deps.dispatch(surface, command, "connection"));
       return;
     }
-    const response = new CommandResponse();
-    /** Whether this request's connection closed before its answer was written. */
-    let requestClosed = res.destroyed;
-    if (requestClosed) response.abort();
-    else {
-      res.once("finish", () => { response.finish(); });
+    if (res.destroyed) return;
+    const closed = new AbortController();
+    await new Promise<void>((resolve, reject) => {
       res.once("close", () => {
-        requestClosed = true;
-        response.abort();
+        closed.abort();
+        resolve();
       });
-    }
-    const result = await deps.dispatch(surface, command, "connection", response);
-    // The bridge can also void the answer (its session closed first); the request still gets an
-    // answer, and the page learns the call ended from state.
-    if (requestClosed || res.destroyed) return;
-    try {
-      sendJson(res, 200, result);
-    } catch (error) {
-      // The router can finish a fallback response, which never carried this answer.
-      response.abort();
-      throw error;
-    }
+      callAnswers.hold(surface, command, {
+        closed: closed.signal,
+        write: (result, complete) => {
+          const finish = (): void => { complete(true); };
+          res.once("finish", finish);
+          try {
+            sendJson(res, 200, result);
+            resolve();
+          } catch (error) {
+            // The router's fallback does not carry the SDP answer.
+            res.removeListener("finish", finish);
+            complete(false);
+            reject(error instanceof Error ? error : new Error(errorMessage(error)));
+          }
+        },
+        discard: () => {
+          try {
+            if (!res.destroyed) {
+              if (!res.headersSent) sendJson(res, 200, lostSetupAnswer(command.id));
+              else if (!res.writableFinished) res.destroy();
+            }
+            resolve();
+          } catch (error) {
+            reject(error instanceof Error ? error : new Error(errorMessage(error)));
+          }
+        },
+      });
+    });
   });
 }

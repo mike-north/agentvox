@@ -70,6 +70,7 @@ import type { SayCall } from "./http/api.js";
 import { VoiceUnavailableError, registerApiRoutes } from "./http/api.js";
 import { registerBridgeRoutes } from "./http/bridge-api.js";
 import { registerCommandRoutes } from "./http/commands-api.js";
+import { PendingCallAnswers } from "./http/pending-call-answers.js";
 import { SurfacePolling } from "./http/surface-polling.js";
 import { SayNoticeHandoff } from "./http/say-notice-handoff.js";
 import { SurfaceSocket } from "./http/surface-socket.js";
@@ -171,9 +172,8 @@ export interface AgentVoxServerOptions {
   readonly placementWaitMs?: () => number;
   /**
    * How long a call start whose page connection dropped waits for that page to reconnect and
-   * replay it; the surface socket's `SETUP_RECONNECT_MS` when omitted (tests shorten it or set 0).
-   * A session that opened before the drop is also under {@link PAGE_GONE_GRACE_MS}, which ends it
-   * when that passes, so a window longer than that grace does not keep such a session open.
+   * replay it; `SETUP_RECONNECT_MS` when omitted (tests shorten it or set 0).
+   * The established-call page-loss grace applies only after the answer is written.
    */
   readonly setupReconnectMs?: number;
   /**
@@ -579,11 +579,13 @@ export class AgentVoxServer {
       currentRev: () => this.#stateStore.rev,
       emit: this.#emit,
     });
+    const dispatch = this.#dispatcher.dispatch.bind(this.#dispatcher);
+    const callAnswers = new PendingCallAnswers(dispatch, opts.setupReconnectMs);
     this.#surfaces = new SurfaceSocket({
       store: this.#stateStore,
-      dispatch: (surface, command, transport, response) => this.#dispatcher.dispatch(surface, command, transport, response),
+      dispatch,
       emit: this.#emit,
-      ...(opts.setupReconnectMs === undefined ? {} : { setupReconnectMs: opts.setupReconnectMs }),
+      callAnswers,
       onSurfaceSeen: (id) => {
         this.#emit({ level: "info", src: "surface", kind: "page.socket.opened", msg: "surface socket opened", ids: { surface: id }, data: {} });
         this.#pageBack(id);
@@ -683,7 +685,8 @@ export class AgentVoxServer {
     });
     polling.registerSnapshot(this.#router);
     registerCommandRoutes(this.#router, {
-      dispatch: (surface, command, transport, response) => this.#dispatcher.dispatch(surface, command, transport, response),
+      callAnswers,
+      dispatch,
       polling,
     });
     if (opts.exit !== undefined) {
@@ -1212,10 +1215,10 @@ export class AgentVoxServer {
    * The page owning the call lost its last surface socket. A reload or a brief network blip
    * reconnects within moments, so the call is only hung up after a grace period. A start whose
    * answer is still unwritten is not governed here: its own command response abandons it (see
-   * `abandonResponse`), after the surface socket's reconnect window.
+   * `abandonResponse`), after the connection's reconnect window.
    */
   #pageGone(clientId: string): void {
-    if (clientId.startsWith(MAILBOX_OWNER_PREFIX)) return;
+    if (this.#shutdownStarted || clientId.startsWith(MAILBOX_OWNER_PREFIX)) return;
     if (this.#live === null || this.#awaitingAnswer?.live === this.#live || this.#callOwner !== clientId) return;
     this.#clearOwnerGoneTimer();
     this.#ownerGoneTimer = unrefTimer(() => {
@@ -1244,9 +1247,8 @@ export class AgentVoxServer {
       data: {},
     });
     // Only the departed page owns this setup. Other pages may still be preparing their offers.
-    if (this.#callPhase() === "idle") {
-      this.#emit({ level: "info", src: "bridge", kind: "call.ended", msg: "call setup ended because its page was lost", data: { by: "page-lost" } });
-    }
+    this.#emit({ level: "info", src: "bridge", kind: "call.ended", msg: "call setup ended because its page was lost",
+      ids: { surface: clientId }, data: { by: "page-lost" } });
   }
 
   /** Whether the page holds a surface socket. */
@@ -1379,7 +1381,7 @@ export class AgentVoxServer {
           if (this.#live !== live || this.#closeRequests.has(live)) return;
           // Shared state reflects the close. There is no media holder to notify, and a
           // call-ended event could interrupt another page that is still preparing an offer.
-          this.#recordCallEnding("page-lost");
+          if (call.clientId !== null) this.#recordLostSetup(call.clientId);
           void this.#closeLive(live, "page-lost");
         } else if (setup.cancellation === undefined) {
           release(new CallSetupCancelledError(PAGE_LOST_SETUP_MESSAGE));
@@ -1724,6 +1726,7 @@ export class AgentVoxServer {
   async close(): Promise<void> {
     this.#shutdownStarted = true;
     this.#stopping = true;
+    this.#clearOwnerGoneTimer();
     await this.#settleShellForShutdown();
     clearInterval(this.#reportSweep);
     this.#cancelSetups();

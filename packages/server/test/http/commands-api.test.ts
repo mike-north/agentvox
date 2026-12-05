@@ -14,7 +14,7 @@
  * @see https://developers.openai.com/api/docs/models/gpt-live-1.1 (GPT-Live model identifier)
  * @see https://platform.openai.com/docs/guides/error-codes (401 for a refused key, 403 for access)
  */
-import { ServerResponse } from "node:http";
+import { request, ServerResponse } from "node:http";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -131,7 +131,7 @@ function boundSessionFor(sessionId: string, label = "new-proj"): BoundSession {
   };
 }
 
-beforeEach(async () => {
+async function startBridge(setupReconnectMs: number): Promise<void> {
   sidebands = [];
   creationGate = null;
   createCount = 0;
@@ -173,10 +173,13 @@ beforeEach(async () => {
     socketValidationSupported: () => Promise.resolve(true),
     resolveBoundSession: (sessionId) => resolveBound(sessionId),
     placementWaitMs: () => placementWaitMs,
+    setupReconnectMs,
     presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
   });
   baseUrl = `http://127.0.0.1:${String(await server.listen())}`;
-});
+}
+
+beforeEach(() => startBridge(250));
 
 afterEach(async () => {
   onEvent = null;
@@ -467,30 +470,134 @@ describe("POST /api/surface/commands", () => {
     expect(sidebands[0]?.open).toBe(true);
   });
 
-  it("closes a late session when its HTTP start request disconnects", async () => {
-    const release = holdCreation();
-    const controller = new AbortController();
-    const start = fetch(`${baseUrl}${SURFACE_COMMANDS_PATH}`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        surface: P1,
-        command: { type: "command", id: "abandoned", name: "call.start", args: { sdpOffer: "v=0 offer" } },
-      }),
-      signal: controller.signal,
+  function disconnectingStart(surface: SurfaceIdentity, id: string): () => Promise<void> {
+    const body = JSON.stringify({
+      surface, command: { type: "command", id, name: "call.start", args: { sdpOffer: "v=0 offer" } },
     });
-    const aborted = expect(start).rejects.toMatchObject({ name: "AbortError" });
+    const req = request(`${baseUrl}${SURFACE_COMMANDS_PATH}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body) },
+      agent: false,
+    });
+    // Destroying an unanswered request can emit ECONNRESET.
+    req.on("error", () => undefined);
+    const closed = new Promise<void>((resolve) => { req.once("close", resolve); });
+    req.end(body);
+    return () => {
+      req.destroy();
+      return closed;
+    };
+  }
+
+  const offer = { sdpOffer: "v=0 offer" };
+  const lostConnection = "The connection to Agent Vox dropped while the call was being set up. Start the call again.";
+
+  it("delivers an HTTP answer to a same-page repost inside the reconnect window", async () => {
+    await server.close();
+    await startBridge(5_000);
+    const release = holdCreation();
+    const disconnect = disconnectingStart(P1, "resume");
+    const responseEvents = vi.spyOn(ServerResponse.prototype, "emit");
+    try {
+      await until(() => createCount === 1, "the HTTP set-up to reach OpenAI");
+      await disconnect();
+      await until(() => responseEvents.mock.calls.some(([event]) => event === "close"), "the bridge to see the HTTP response close");
+      const repost = send(P1, "call.start", offer, "resume");
+      release();
+      expect((await repost).body).toMatchObject({ type: "ack", commandId: "resume", result: { sdpAnswer: "v=0 answer" } });
+      expect(state().call.phase).toBe("live");
+      expect(createCount).toBe(1);
+      expect(sidebands[0]?.open).toBe(true);
+    } finally {
+      responseEvents.mockRestore();
+      await disconnect();
+      release();
+    }
+  });
+
+  it.each([250, 0])("expires a disconnected HTTP start with a %i ms reconnect window", async (window) => {
+    if (window === 0) {
+      await server.close();
+      await startBridge(0);
+    }
+    const release = holdCreation();
+    const disconnect = disconnectingStart(P1, "abandoned");
+    const responseEvents = vi.spyOn(ServerResponse.prototype, "emit");
     try {
       await until(() => createCount === 1, "the HTTP set-up to reach OpenAI");
       expect(state().call.phase).toBe("connecting");
-      controller.abort();
-      await aborted;
-      await until(() => state().call.phase === "idle", "the disconnected request to lose its reservation");
+      await disconnect();
+      await until(() => responseEvents.mock.calls.some(([event]) => event === "close"), "the bridge to see the HTTP response close");
+      expect(state().call.phase).toBe(window === 0 ? "idle" : "connecting");
+      await until(() => state().call.phase === "idle", "the disconnected start to expire");
+      expect(sidebands).toHaveLength(0);
+      release();
+      await until(() => sidebands[0]?.open === false, "the abandoned session to close");
+      expect((await send(P1, "call.start", offer, "abandoned")).body).toEqual({
+        type: "rejected", commandId: "abandoned", reason: "not-allowed-now", message: lostConnection,
+      });
+      expect(createCount).toBe(1);
+      expect(state().call.phase).toBe("idle");
+    } finally {
+      responseEvents.mockRestore();
+      await disconnect();
+      release();
+    }
+  });
+
+  it("keeps HTTP starts with matching command IDs separate across pages", async () => {
+    const release = holdCreation();
+    const disconnect = disconnectingStart(P1, "shared");
+    try {
+      await until(() => createCount === 1, "the first HTTP set-up to reach OpenAI");
+      await disconnect();
+      const other = send(P2, "call.start", offer, "shared");
+      await until(() => events.some((event) => event.kind === "surface.command" && event.ids?.surface === P2.id), "the other page to send its start");
+      release();
+      expect((await other).body).toMatchObject({ type: "ack", commandId: "shared", result: { sdpAnswer: "v=0 answer" } });
+      expect(createCount).toBe(2);
+      expect(sidebands.map((sideband) => sideband.open)).toEqual([false, true]);
+      expect((await send(P1, "call.start", offer, "shared")).body).toEqual({
+        type: "rejected", commandId: "shared", reason: "not-allowed-now", message: lostConnection,
+      });
+    } finally {
+      await disconnect();
+      release();
+    }
+  });
+
+  it("settles a still-open HTTP request when a same-page repost takes over", async () => {
+    const release = holdCreation();
+    try {
+      const original = send(P1, "call.start", offer, "takeover");
+      await until(() => createCount === 1, "the first HTTP set-up to reach OpenAI");
+      const repost = send(P1, "call.start", offer, "takeover");
+      expect((await original).body).toEqual({
+        type: "rejected", commandId: "takeover", reason: "not-allowed-now", message: lostConnection,
+      });
+      release();
+      expect((await repost).body).toMatchObject({ type: "ack", result: { sdpAnswer: "v=0 answer" } });
+      expect(createCount).toBe(1);
+    } finally {
+      release();
+    }
+  });
+
+  it("settles a pending HTTP request during shutdown even if provider creation is gated", async () => {
+    const release = holdCreation();
+    try {
+      const pending = send(P1, "call.start", offer, "stopping");
+      await until(() => createCount === 1, "the HTTP set-up to reach OpenAI");
+      const shutdown = server.close();
+      expect((await pending).body).toEqual({
+        type: "rejected", commandId: "stopping", reason: "not-allowed-now", message: lostConnection,
+      });
+      await shutdown;
+      expect(sidebands).toHaveLength(0);
     } finally {
       release();
     }
     await until(() => sidebands[0]?.open === false, "the late session to close");
-    expect(state().call.phase).toBe("idle");
   });
 
   it.each(["abandon", "pagehide", "replace", "deliver"] as const)("handles a promoted HTTP answer held before the write (%s)", async (scenario) => {
@@ -589,7 +696,7 @@ describe("POST /api/surface/commands", () => {
     }
   });
 
-  it("still answers an HTTP start whose session the terminal hung up before the answer was written", async () => {
+  it("refuses the original HTTP start when the terminal hangs up before its SDP write", async () => {
     // The hang-up lands after the session opened and before the request is answered: the bridge
     // voids the answer, and the request must still get one rather than hang open.
     onEvent = (event) => {
@@ -597,9 +704,11 @@ describe("POST /api/surface/commands", () => {
     };
     const res = await send(P1, "call.start", { sdpOffer: "v=0 offer" }, "voided");
     expect(res.status).toBe(200);
-    expect(res.body).toMatchObject({ type: "ack", commandId: "voided" });
-    await until(() => sidebands[0]?.open === false, "the hung-up session to close");
-    expect(state().call.phase).toBe("idle");
+    expect(res.body).toEqual({ type: "rejected", commandId: "voided", reason: "not-allowed-now", message: lostConnection });
+    expect((await send(P2, "call.start", offer, "replacement")).body).toMatchObject({ type: "ack" });
+    expect((await send(P1, "call.start", offer, "voided")).body).toEqual(res.body);
+    expect(state().call.phase).toBe("live");
+    expect(sidebands.map((sideband) => sideband.open)).toEqual([false, true]);
   });
 
   it("does not establish a call when the router finishes a fallback response after an SDP write throws", async () => {

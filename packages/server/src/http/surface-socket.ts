@@ -13,7 +13,7 @@
  *    never reaches another surface. A call start's answer has one holder at a time, the
  *    connection it is written to: the first to send it, then any later connection of the same
  *    surface that replays the same command id, which takes the answer over. A holder that closes
- *    before the answer is written leaves it waiting {@link SETUP_RECONNECT_MS} for such a replay;
+ *    before the answer is written leaves it waiting five seconds for such a replay;
  *    after that the answer is abandoned, which cancels the setup and closes its voice session.
  *    The window is this transport's: an HTTP call start is abandoned as soon as its request closes.
  *    A connection whose answer a replay took over is not answered itself; a page replays only
@@ -45,11 +45,11 @@ import {
 } from "@agtvox/contracts";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
 import { z } from "zod";
-import { CommandResponse, type CommandAnswer, type CommandDispatcher } from "../bridge/commands.js";
+import type { CommandDispatcher } from "../bridge/commands.js";
 import type { BridgeStateStore, StateChange } from "../bridge/state-store.js";
 import type { EventSink } from "../observability/events.js";
 import type { Router } from "./router.js";
-import { unrefTimer, type CancelTimer } from "../util/timers.js";
+import { PendingCallAnswers, type CallAnswerConnection } from "./pending-call-answers.js";
 import { visibleState } from "./surface-visibility.js";
 
 /** Where surfaces open their WebSocket. The other surface routes live under this prefix. */
@@ -63,19 +63,6 @@ export const DEFAULT_HELLO_TIMEOUT_MS = 5_000;
 
 /** The largest frame a surface may send, by default: far above any envelope, including an SDP offer. */
 export const DEFAULT_SURFACE_MAX_PAYLOAD_BYTES = 262_144;
-
-/**
- * How long a call start whose connection closed before its SDP answer was written waits for the
- * same surface to reconnect and replay it. A page that stays open through a network blip
- * reconnects and replays within a second or two, so it still gets its call; a page that is gone
- * leaves a setup (and possibly an opened, billed voice session) that is closed once this passes.
- * Zero abandons the answer as soon as its connection closes.
- *
- * The window starts when the bridge sees the connection close. A drop neither end notices (a
- * half-open socket) is seen only when two pongs are missed, about two heartbeats later, so a page
- * that replays after such a drop can still be refused.
- */
-export const SETUP_RECONNECT_MS = 5_000;
 
 /** How many heartbeats may pass without a pong before the connection is dropped. */
 const MAX_MISSED_PONGS = 2;
@@ -100,28 +87,14 @@ export interface SurfaceSocketDeps {
   readonly onSurfaceSeen?: (id: string) => void;
   /** A surface id lost its last open connection. */
   readonly onSurfaceGone?: (id: string) => void;
-  /** {@link SETUP_RECONNECT_MS} when omitted. */
-  readonly setupReconnectMs?: number;
-}
-
-/** A call start whose SDP answer has not been written to any connection yet. */
-interface PendingStart {
-  /** The dispatcher key: (surface id, command id). */
-  readonly key: string;
-  readonly response: CommandResponse;
-  /** What this start's holder is sent: the dispatcher's answer to the send that created it. */
-  readonly answer: Promise<CommandAnswer>;
-  /** The connection the answer goes to; null while it waits for a reconnect. */
-  holder: Connection | null;
-  /** Abandons the answer if no connection takes it over in time. */
-  reconnectTimer: CancelTimer | null;
+  readonly callAnswers?: PendingCallAnswers;
 }
 
 /** One surface's connection. */
 interface Connection {
   readonly ws: WebSocket;
-  /** Starts whose SDP answers still need to be written to this connection. */
-  readonly starts: Set<PendingStart>;
+  readonly closed: AbortController;
+  readonly callAnswer: CallAnswerConnection;
   /** Whether this client can validate the call-drop state extension. */
   readonly dropSignal: boolean;
   /** Who it is, once it said `hello`; null until then. */
@@ -139,11 +112,11 @@ export class SurfaceSocket {
   readonly #surfaces = new Map<string, number>();
   readonly #heartbeat: ReturnType<typeof setInterval>;
   readonly #unsubscribe: () => void;
-  /** Call starts whose answers are unwritten, by (surface id, command id). */
-  readonly #pendingStarts = new Map<string, PendingStart>();
+  readonly #callAnswers: PendingCallAnswers;
 
   constructor(deps: SurfaceSocketDeps) {
     this.#deps = deps;
+    this.#callAnswers = deps.callAnswers ?? new PendingCallAnswers(deps.dispatch);
     this.#heartbeatMs = deps.heartbeatMs ?? DEFAULT_SURFACE_HEARTBEAT_MS;
     this.#wss = new WebSocketServer({
       noServer: true,
@@ -183,7 +156,7 @@ export class SurfaceSocket {
   close(): void {
     clearInterval(this.#heartbeat);
     this.#unsubscribe();
-    for (const start of [...this.#pendingStarts.values()]) this.#abandon(start);
+    this.#callAnswers.close();
     for (const conn of this.#connections) {
       conn.ws.close(CLOSE_GOING_AWAY, "bridge stopping");
       setTimeout(() => {
@@ -194,7 +167,18 @@ export class SurfaceSocket {
   }
 
   #accept(ws: WebSocket, dropSignal: boolean): void {
-    const conn: Connection = { ws, starts: new Set(), dropSignal, surface: null, helloTimer: null, missedPongs: 0 };
+    const closed = new AbortController();
+    const callAnswer: CallAnswerConnection = {
+      closed: closed.signal,
+      write: (answer, complete) => {
+        if (ws.readyState !== ws.OPEN) {
+          complete(false);
+          return;
+        }
+        ws.send(JSON.stringify(answer), { binary: false }, (error) => { complete(!error); });
+      },
+    };
+    const conn: Connection = { ws, closed, callAnswer, dropSignal, surface: null, helloTimer: null, missedPongs: 0 };
     this.#connections.add(conn);
     conn.helloTimer = setTimeout(() => {
       this.#closeConnection(conn, SOCKET_CLOSE.noHello, "no hello in time");
@@ -253,81 +237,7 @@ export class SurfaceSocket {
       });
       return;
     }
-    // Same key as the dispatcher's, so a replay here is a repeat there.
-    const key = JSON.stringify([surface.id, id]);
-    const pending = this.#pendingStarts.get(key);
-    if (pending !== undefined) {
-      // The page re-sends only on a new connection; the original send's answer covers a repeat here.
-      if (pending.holder !== conn) this.#hold(pending, conn);
-      return;
-    }
-    const response = new CommandResponse();
-    // A repeat of a start whose answer was already written or abandoned gets the dispatcher's
-    // recorded outcome and leaves this response unused.
-    const answer = this.#deps.dispatch(surface, { id, name, args }, "connection", response);
-    const start: PendingStart = { key, response, answer, holder: null, reconnectTimer: null };
-    this.#pendingStarts.set(key, start);
-    // The bridge voids an answer whose session closed first. It leaves the pending starts at
-    // once, so a replay gets the dispatcher's refusal, never the closed session's SDP; a
-    // connection still holding it is still written to, and its page learns the call ended
-    // from the next state.
-    response.signal.addEventListener("abort", () => {
-      if (start.holder === null) this.#settle(start);
-      else if (this.#pendingStarts.get(key) === start) this.#pendingStarts.delete(key);
-    }, { once: true });
-    this.#hold(start, conn);
-  }
-
-  /** Makes `conn` the connection `start`'s answer is written to, and writes it once known. */
-  #hold(start: PendingStart, conn: Connection): void {
-    start.holder?.starts.delete(start);
-    start.reconnectTimer?.();
-    start.reconnectTimer = null;
-    start.holder = conn;
-    conn.starts.add(start);
-    void start.answer.then((answer) => {
-      if (start.holder !== conn || conn.ws.readyState !== conn.ws.OPEN) return;
-      conn.ws.send(JSON.stringify(answer), { binary: false }, (error) => {
-        if (start.holder !== conn) return;
-        if (!error) {
-          this.#settle(start);
-          start.response.finish();
-        } else {
-          this.#release(start);
-        }
-      });
-    });
-  }
-
-  /** `start`'s holder can no longer receive its answer: wait for the surface to replay it. */
-  #release(start: PendingStart): void {
-    start.holder?.starts.delete(start);
-    start.holder = null;
-    // A voided answer names a closed session: a replay gets the dispatcher's refusal instead.
-    if (start.response.signal.aborted) {
-      this.#settle(start);
-      return;
-    }
-    const waitMs = this.#deps.setupReconnectMs ?? SETUP_RECONNECT_MS;
-    if (waitMs <= 0) {
-      this.#abandon(start);
-      return;
-    }
-    start.reconnectTimer = unrefTimer(() => { this.#abandon(start); }, waitMs);
-  }
-
-  #abandon(start: PendingStart): void {
-    this.#settle(start);
-    start.response.abort();
-  }
-
-  /** `start` no longer needs a holder. */
-  #settle(start: PendingStart): void {
-    start.reconnectTimer?.();
-    start.reconnectTimer = null;
-    start.holder?.starts.delete(start);
-    start.holder = null;
-    if (this.#pendingStarts.get(start.key) === start) this.#pendingStarts.delete(start.key);
+    this.#callAnswers.hold(surface, { id, name, args }, conn.callAnswer);
   }
 
   #greet(conn: Connection, surface: SurfaceIdentity): void {
@@ -361,7 +271,7 @@ export class SurfaceSocket {
       ids: { surface: surface.id },
       data: { code },
     });
-    for (const start of [...conn.starts]) this.#release(start);
+    conn.closed.abort();
     const open = (this.#surfaces.get(surface.id) ?? 1) - 1;
     if (open > 0) {
       this.#surfaces.set(surface.id, open);

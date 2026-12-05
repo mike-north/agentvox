@@ -1,0 +1,124 @@
+/**
+ * Keeps an unwritten call answer with one connection across HTTP and WebSocket. Only a matching
+ * surface and command can transfer the answer, and only the current holder can confirm its write.
+ * A lost holder leaves the setup available for a short window before the bridge cancels it.
+ */
+import type { SurfaceIdentity } from "@agtvox/contracts";
+import { CommandResponse, lostSetupAnswer, type CommandAnswer, type CommandDispatcher, type IncomingCommand } from "../bridge/commands.js";
+import { unrefTimer, type CancelTimer } from "../util/timers.js";
+
+/** Starts when the bridge observes the holder's connection loss. Zero abandons it immediately. */
+export const SETUP_RECONNECT_MS = 5_000;
+
+export interface CallAnswerConnection {
+  readonly closed: AbortSignal;
+  readonly write: (answer: CommandAnswer, complete: (written: boolean) => void) => void;
+  /** Settles an HTTP request when its write is superseded or the bridge is stopping. */
+  readonly discard?: () => void;
+}
+
+interface Holder {
+  readonly connection: CallAnswerConnection;
+  readonly detach: () => void;
+}
+
+interface PendingStart {
+  readonly key: string;
+  readonly response: CommandResponse;
+  readonly answer: Promise<CommandAnswer>;
+  holder?: Holder;
+  cancelExpiry?: CancelTimer;
+}
+
+export class PendingCallAnswers {
+  readonly #starts = new Map<string, PendingStart>();
+  #closed = false;
+
+  constructor(
+    private readonly dispatch: CommandDispatcher["dispatch"],
+    private readonly reconnectMs = SETUP_RECONNECT_MS,
+  ) {}
+
+  hold(surface: SurfaceIdentity, command: IncomingCommand, connection: CallAnswerConnection): void {
+    if (connection.closed.aborted) return;
+    if (this.#closed) {
+      connection.write(lostSetupAnswer(command.id), () => undefined);
+      return;
+    }
+    const key = JSON.stringify([surface.id, command.id]);
+    let start = this.#starts.get(key);
+    if (start === undefined) {
+      const response = new CommandResponse();
+      const answer = this.dispatch(surface, command, "connection", response);
+      const pending = { key, response, answer };
+      start = pending;
+      if (!response.signal.aborted) {
+        this.#starts.set(key, pending);
+        response.signal.addEventListener("abort", () => { this.#forget(pending); }, { once: true });
+      }
+    }
+    this.#attach(start, command.id, connection);
+  }
+
+  #attach(start: PendingStart, id: string, connection: CallAnswerConnection): void {
+    if (start.holder?.connection === connection) return;
+    const previous = start.holder;
+    previous?.detach();
+    this.#clearExpiry(start);
+    const lost = (): void => {
+      if (start.holder !== holder) return;
+      holder.detach();
+      delete start.holder;
+      if (start.response.signal.aborted) return;
+      if (this.reconnectMs <= 0) this.#abandon(start);
+      else start.cancelExpiry = unrefTimer(() => { this.#abandon(start); }, this.reconnectMs);
+    };
+    const holder: Holder = {
+      connection,
+      detach: () => { connection.closed.removeEventListener("abort", lost); },
+    };
+    start.holder = holder;
+    connection.closed.addEventListener("abort", lost, { once: true });
+    previous?.connection.discard?.();
+    void start.answer.then((answer) => {
+      if (start.holder !== holder) return;
+      connection.write(answer.type === "ack" && start.response.signal.aborted ? lostSetupAnswer(id) : answer, (written) => {
+        if (start.holder !== holder) return;
+        if (!written) {
+          lost();
+          return;
+        }
+        holder.detach();
+        delete start.holder;
+        this.#forget(start);
+        start.response.finish();
+      });
+    });
+  }
+
+  #clearExpiry(start: PendingStart): void {
+    start.cancelExpiry?.();
+    delete start.cancelExpiry;
+  }
+
+  #forget(start: PendingStart): void {
+    this.#clearExpiry(start);
+    if (this.#starts.get(start.key) === start) this.#starts.delete(start.key);
+  }
+
+  #abandon(start: PendingStart): void {
+    this.#forget(start);
+    start.response.abort();
+  }
+
+  close(): void {
+    this.#closed = true;
+    for (const start of this.#starts.values()) {
+      const holder = start.holder;
+      holder?.detach();
+      delete start.holder;
+      this.#abandon(start);
+      holder?.connection.discard?.();
+    }
+  }
+}

@@ -37,7 +37,8 @@ import type { CommandAnswer } from "../../src/bridge/commands.js";
 import { BridgeStateStore } from "../../src/bridge/state-store.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { Router } from "../../src/http/router.js";
-import { SETUP_RECONNECT_MS, SURFACE_SOCKET_PATH, SurfaceSocket } from "../../src/http/surface-socket.js";
+import { SETUP_RECONNECT_MS } from "../../src/http/pending-call-answers.js";
+import { SURFACE_SOCKET_PATH, SurfaceSocket } from "../../src/http/surface-socket.js";
 import type { LiveSessionDeps, SidebandEvents, SidebandLike } from "../../src/openai/live-session.js";
 import type { EmitInput, EventKind } from "../../src/observability/events.js";
 import { AgentVoxServer } from "../../src/server.js";
@@ -201,6 +202,7 @@ describe("the surface socket on the assembled bridge", () => {
   /** Everything the bridge logged, so a test can see that it noticed a socket close. */
   let events: EmitInput<EventKind>[];
   const clients: TestClient[] = [];
+  let onEvent: ((event: EmitInput<EventKind>) => void) | undefined;
 
   /** When set, sessions opened from now on close only once it settles. */
   let sidebandCloseDelay: Promise<void> | undefined;
@@ -229,6 +231,7 @@ describe("the surface socket on the assembled bridge", () => {
       presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
       emit: (event) => {
         events.push(event);
+        onEvent?.(event);
       },
       ...opts,
     });
@@ -248,6 +251,7 @@ describe("the surface socket on the assembled bridge", () => {
   afterEach(async () => {
     vi.useRealTimers();
     sidebandCloseDelay = undefined;
+    onEvent = undefined;
     for (const client of clients.splice(0)) client.close();
     await server.close();
   });
@@ -423,26 +427,26 @@ describe("the surface socket on the assembled bridge", () => {
     const owner = await connect(P1);
     const offer = { sdpOffer: "v=0 offer" };
     owner.command("start", "call.start", offer);
-    let reconnected: TestClient;
     try {
       await entered.promise;
       owner.close();
       await vi.waitFor(() => {
         expect(server.stateStore.state.call.phase).toBe("idle");
       });
-      reconnected = await connect(P1);
+      const reconnected = await connect(P1);
       reconnected.command("start", "call.start", offer);
+      expect(await reconnected.next("rejected")).toEqual({
+        type: "rejected",
+        commandId: "start",
+        reason: "not-allowed-now",
+        message: "The connection to Agent Vox dropped while the call was being set up. Start the call again.",
+      });
+      expect(createSession).toHaveBeenCalledTimes(1);
+      expect(sidebands).toHaveLength(0);
     } finally {
       create.release();
     }
-    expect(await reconnected.next("rejected")).toEqual({
-      type: "rejected",
-      commandId: "start",
-      reason: "not-allowed-now",
-      message: "The connection to Agent Vox dropped while the call was being set up. Start the call again.",
-    });
-    expect(createSession).toHaveBeenCalledTimes(1);
-    expect(sidebands[0]?.open).toBe(false);
+    await vi.waitFor(() => { expect(sidebands[0]?.open).toBe(false); });
   });
 
   it("refuses replay after an SDP answer write fails without affecting a replacement", async () => {
@@ -710,6 +714,28 @@ describe("the surface socket on the assembled bridge", () => {
     expect(endedLog()).toEqual([]);
   });
 
+  it("refuses the original socket start when its SDP answer is voided before writing", async () => {
+    await startBridge();
+    const owner = await connect(P1);
+    const nextOwner = await connect(P2);
+    onEvent = (event) => {
+      if (event.kind === "surface.ack" && event.ids?.command === "voided") void server.endVoice();
+    };
+    const offer = { sdpOffer: "v=0 offer" };
+    owner.command("voided", "call.start", offer);
+    expect(await owner.next("rejected")).toEqual({
+      type: "rejected", commandId: "voided", reason: "not-allowed-now",
+      message: "The connection to Agent Vox dropped while the call was being set up. Start the call again.",
+    });
+    expect(owner.frames.some((frame) => frame.type === "ack")).toBe(false);
+    nextOwner.command("replacement", "call.start", offer);
+    expect(await nextOwner.next("ack")).toMatchObject({ commandId: "replacement" });
+    owner.command("voided", "call.start", offer);
+    await owner.next("rejected", (frame) => frame.commandId === "voided", owner.frames.length);
+    expect(server.stateStore.state.call.phase).toBe("live");
+    expect(sidebands.map((sideband) => sideband.open)).toEqual([false, true]);
+  });
+
   it("a replay is refused when the session was hung up while a dropped connection still held its answer", async () => {
     // Own id: an earlier test's socket closing late is logged here too.
     const PAGE: SurfaceIdentity = { ...P1, id: "held-voided-page" };
@@ -870,7 +896,8 @@ describe("the surface socket on the assembled bridge", () => {
     });
     expect(sidebands.map((sideband) => sideband.open)).toEqual([false, true]);
     expect(events.filter((e) => e.kind === "voice.started").map((e) => e.ids?.surface)).toEqual(["next-owner"]);
-    expect(endedLog()).toEqual([]);
+    expect(events.filter((e) => e.kind === "call.ended").map((e) => ({ surface: e.ids?.surface, data: e.data })))
+      .toEqual([{ surface: "departing-owner", data: { by: "page-lost" } }]);
     expect(nextOwner.frames.some((frame) => frame.type === "event" && frame.event.kind === "call.ended")).toBe(false);
   });
 
@@ -900,6 +927,48 @@ describe("the surface socket on the assembled bridge", () => {
       expect(server.stateStore.state.call.phase).toBe("idle");
     });
     expect(sidebands[0]?.open).toBe(false);
+  });
+
+  it("disarms the established call's page-loss timer as shutdown begins", async () => {
+    await startBridge();
+    const owner = await connect(P1);
+    owner.command("start", "call.start", { sdpOffer: "v=0 offer" });
+    await owner.next("ack");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    owner.close();
+    await vi.waitFor(() => {
+      expect(events.some((e) => e.kind === "page.socket.closed" && e.ids?.surface === P1.id)).toBe(true);
+    });
+    expect(vi.getTimerCount()).toBe(1);
+    const shutdown = server.close();
+    expect.soft(vi.getTimerCount()).toBe(0);
+    await shutdown;
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("does not rearm the page-loss timer if the owner disconnects during shutdown", async () => {
+    const providerClose = gate();
+    sidebandCloseDelay = providerClose.promise;
+    await startBridge();
+    const owner = await connect(P1);
+    owner.command("start", "call.start", { sdpOffer: "v=0 offer" });
+    await owner.next("ack");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const shutdown = server.close();
+    try {
+      await vi.waitFor(() => {
+        expect(sidebands[0]?.sent.some((event) => event.type === "session.close")).toBe(true);
+      });
+      const timersBeforeDisconnect = vi.getTimerCount();
+      owner.close();
+      await vi.waitFor(() => {
+        expect(events.some((e) => e.kind === "page.socket.closed" && e.ids?.surface === P1.id)).toBe(true);
+      });
+      expect(vi.getTimerCount()).toBe(timersBeforeDisconnect);
+    } finally {
+      providerClose.release();
+      await shutdown;
+    }
   });
 
   it("sends events to greeted surfaces: a call ended from the terminal", async () => {

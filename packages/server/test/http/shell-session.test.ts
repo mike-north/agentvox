@@ -93,6 +93,7 @@ it("bug: an ended shell session pins a laptop call whose start response disconne
   const cancelled = gate();
   cleanup.push(() => { voice.release(); return Promise.resolve(); });
   const h = await fixture({
+    setupReconnectMs: 0,
     createSession: async () => {
       entered.release();
       await voice.promise;
