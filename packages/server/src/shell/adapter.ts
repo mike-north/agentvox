@@ -6,6 +6,7 @@
  */
 import { randomUUID } from "node:crypto";
 import type { AgentAdapter, AgentEventSource } from "../bridge/agent-adapter.js";
+import { SAY_NO_LIVE_CALL_OUTCOME, SAY_SENT_OUTCOME, SAY_WRONG_REQUEST_OUTCOME } from "@agtvox/contracts";
 import type { AgentDescription, AgentEvent, DelegatedRequest, ListenResult, PermissionDecision, SayOutcome } from "@agtvox/contracts";
 
 /** Outcomes the bridge emits before the client's delivery and output checks. */
@@ -20,7 +21,7 @@ export class ShellAgentAdapter implements AgentAdapter {
   readonly #listeners = new Set<(event: AgentEvent) => void>();
   #waiting: ((outcome: "timeout" | "cancelled" | "wrong-session" | "available") => void) | null = null;
   #lease: { deliveryId: string; claimId: string; expiresAt: number; publishing: boolean; release: () => void } | null = null;
-  readonly #completed = new Map<string, "sent" | "no-live-call">();
+  readonly #completed = new Map<string, typeof SAY_SENT_OUTCOME | typeof SAY_NO_LIVE_CALL_OUTCOME>();
   #seen = false;
   #closed = false;
 
@@ -149,15 +150,15 @@ export class ShellAgentAdapter implements AgentAdapter {
   }
 
   reply(requestId: string | undefined, deliver: (call: symbol | undefined) => SayOutcome, signal?: AbortSignal): SayOutcome {
-    if (requestId === undefined || this.#closed || signal?.aborted === true) return "wrong-request";
+    if (requestId === undefined || this.#closed || signal?.aborted === true) return SAY_WRONG_REQUEST_OUTCOME;
     const completed = this.#completed.get(requestId);
     if (completed !== undefined) return completed;
     const first = this.#queue.values().next().value;
-    if (first?.request.id !== requestId || first.delivery === "queued") return "wrong-request";
+    if (first?.request.id !== requestId || first.delivery === "queued") return SAY_WRONG_REQUEST_OUTCOME;
     // A matching reply also proves receipt if it raced the transport confirmation.
     this.#recordHandoff();
     const outcome = deliver(this.#queue.get(requestId)?.call);
-    if (outcome === "sent" || outcome === "no-live-call") {
+    if (outcome === SAY_SENT_OUTCOME || outcome === SAY_NO_LIVE_CALL_OUTCOME) {
       this.#completed.set(requestId, outcome);
       this.#queue.delete(requestId);
       this.#lease?.release();

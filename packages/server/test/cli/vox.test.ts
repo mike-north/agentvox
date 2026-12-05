@@ -1332,6 +1332,40 @@ describe("vox say", () => {
       });
     });
 
+    it("enforces the character cap with only Bash and curl on PATH", async () => {
+      const bin = mkdtempSync(join(tmpdir(), "vox-bash-curl-"));
+      const capture = join(bin, "curl-args");
+      symlinkSync("/bin/bash", join(bin, "bash"));
+      writeFileSync(join(bin, "curl"), `#!/bin/bash
+printf '%s\n' "$@" >> "$VOX_TEST_CAPTURE"
+printf '{"ok":true,"outcome":"sent"}\n200'
+`, { mode: 0o755 });
+      const options = { env: { PATH: bin, VOX_TEST_CAPTURE: capture } };
+
+      expect(await run(["say", "a".repeat(901)], options)).toEqual({
+        code: 2,
+        stdout: "",
+        stderr: "vox: say text is 901 characters; the limit is 900\n",
+      });
+      expect(await run(["say"], { ...options, input: "€".repeat(5000) })).toEqual({
+        code: 2,
+        stdout: "",
+        stderr: "vox: say text is 5000 characters; the limit is 900\n",
+      });
+      expect(existsSync(capture)).toBe(false);
+
+      const ending = " Résumé prêt.";
+      const text = englishOfLength(900 - Array.from(ending).length) + ending;
+      expect(Buffer.byteLength(text)).toBeGreaterThan(900);
+      expect(estimateSayTokens(text)).toBeLessThanOrEqual(SAY_TOKEN_BUDGET);
+      expect(await run(["say", text], options)).toEqual({
+        code: 0,
+        stdout: "Sent to the voice agent.\n",
+        stderr: "",
+      });
+      expect(readFileSync(capture, "utf8").split("\n")).toContain(`text=${text}`);
+    });
+
     /** The length the schema's `.trim().max()` compares against the limit. */
     const schemaLength = (text: string): number => Array.from(text.trim()).length;
 

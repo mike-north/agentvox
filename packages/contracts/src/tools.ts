@@ -129,6 +129,14 @@ export const SAY_TOKEN_REFUSED_OUTCOME = "reply-token-refused";
 /** The `say` outcome for a shell reply the call could not take yet; named once for the same reason. */
 export const SAY_REPLY_UNAVAILABLE_OUTCOME = "reply-unavailable";
 
+export const SAY_SENT_OUTCOME = "sent";
+export const SAY_NOT_BOUND_SESSION_OUTCOME = "not-bound-session";
+export const SAY_WRONG_REQUEST_OUTCOME = "wrong-request";
+export const SAY_NO_LIVE_CALL_OUTCOME = "no-live-call";
+export const SAY_HELD_FOR_PERMISSION_OUTCOME = "held-for-permission";
+export const SAY_HOLD_FULL_OUTCOME = "hold-full";
+export const SAY_CONTAINS_TRIGGER_PHRASE_OUTCOME = "contains-trigger-phrase";
+
 /**
  * What the bridge did with a `say` call it accepted. `sent`: the text went to the voice agent
  * through a currently open transport; this is a handoff, not confirmation of audio playout.
@@ -154,14 +162,14 @@ export const SAY_REPLY_UNAVAILABLE_OUTCOME = "reply-unavailable";
  * a client too old to know them shows the text as a rejection rather than as sent.
  */
 export const SAY_OUTCOMES = [
-  "sent",
-  "not-bound-session",
-  "wrong-request",
-  "no-live-call",
+  SAY_SENT_OUTCOME,
+  SAY_NOT_BOUND_SESSION_OUTCOME,
+  SAY_WRONG_REQUEST_OUTCOME,
+  SAY_NO_LIVE_CALL_OUTCOME,
   SAY_REPLY_UNAVAILABLE_OUTCOME,
-  "held-for-permission",
-  "hold-full",
-  "contains-trigger-phrase",
+  SAY_HELD_FOR_PERMISSION_OUTCOME,
+  SAY_HOLD_FULL_OUTCOME,
+  SAY_CONTAINS_TRIGGER_PHRASE_OUTCOME,
   SAY_TOKEN_REFUSED_OUTCOME,
 ] as const;
 export type SayOutcome = (typeof SAY_OUTCOMES)[number];
@@ -175,17 +183,17 @@ export const sayResultSchema = z.object({ ok: z.literal(true), outcome: z.enum(S
  * and prints these strings from a block generated from this table.
  */
 export const SAY_RESULT_TEXT: Readonly<Record<SayOutcome, string>> = {
-  sent: "Sent to the voice agent.",
-  "no-live-call": "Not spoken: no live call could accept this reply; nobody heard it. Put your reply in the terminal.",
+  [SAY_SENT_OUTCOME]: "Sent to the voice agent.",
+  [SAY_NO_LIVE_CALL_OUTCOME]: "Not spoken: no live call could accept this reply; nobody heard it. Put your reply in the terminal.",
   [SAY_REPLY_UNAVAILABLE_OUTCOME]: "Not spoken yet: the call could not accept this reply. Keep it pending and retry the same request ID and saved reply.",
-  "not-bound-session":
+  [SAY_NOT_BOUND_SESSION_OUTCOME]:
     "Not spoken: Agent Vox is bound to another session; carry on in the terminal.",
-  "wrong-request": "Not spoken: give the request ID from listen for the current shell turn.",
-  "held-for-permission":
+  [SAY_WRONG_REQUEST_OUTCOME]: "Not spoken: give the request ID from listen for the current shell turn.",
+  [SAY_HELD_FOR_PERMISSION_OUTCOME]:
     "Held: a permission question is waiting for the user's spoken answer. This reply plays once it is answered or passes to the terminal, within about a minute. If the call drops first, it may be offered on the user's next call; if the call ends any other way, nobody hears it. Do not send it again.",
-  "hold-full":
+  [SAY_HOLD_FULL_OUTCOME]:
     "Not spoken: four replies are already waiting behind a permission question; nobody heard this one. Put your reply in the terminal.",
-  "contains-trigger-phrase":
+  [SAY_CONTAINS_TRIGGER_PHRASE_OUTCOME]:
     "Not spoken: the text contains a phrase the voice agent acts on (stopping Claude, hanging up, or a permission answer); nobody heard it. Say the same thing in other words.",
   [SAY_TOKEN_REFUSED_OUTCOME]:
     "Not spoken: this reply did not carry the reply token for the current call. Use the token from the latest Agent Vox message in this conversation; subagents never speak, so report to the main agent. Put your reply in the terminal. If every reply is refused, this session's Agent Vox plugin or MCP server is older than the bridge: update Agent Vox, then restart the Claude Code session.",

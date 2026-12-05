@@ -62,6 +62,14 @@ describe("masking", () => {
     expect(maskReplyTokensIn({ output: `curl -d replyToken=vrt%5F${body}` })).toEqual({ output: "curl -d replyToken=vrt_…" });
   });
 
+  it("keeps ordinary paths and URLs visible alongside masked token traces", () => {
+    const body = TOKEN.slice("vrt_".length);
+    const path = "/work/golden/vrt_snapshot.png";
+    const url = "https://ci.example.test/artifacts/vrt%5Fsnapshot/log";
+    expect(maskReplyTokens(`${path} ${TOKEN.slice(0, 12)}… ${url}`)).toBe(`${path} vrt_… ${url}`);
+    expect(maskReplyTokensIn({ path, url, output: `vrt%5F${body}` })).toEqual({ path, url, output: "vrt_…" });
+  });
+
   it("masks every string inside a tool call's input or output, keeping its shape", () => {
     const input = { text: "Done.", replyToken: TOKEN, nested: [{ command: `vox say --reply-token ${TOKEN} hi` }], n: 3 };
     expect(maskReplyTokensIn(input)).toEqual({

@@ -51,6 +51,40 @@ function copyOfMarketplace(): string {
   return root;
 }
 
+/** Add the real bridge and its assembled refusal test to the isolated contracts workspace. */
+function copyBridge(root: string): void {
+  for (const file of [
+    "scripts/test-sandboxed.sh",
+    "packages/contracts/tsconfig.build.json",
+    "packages/server/tsconfig.json",
+    "packages/server/tsconfig.build.json",
+    "packages/server/src",
+    "packages/server/public/index.html",
+    "packages/server/public/style.css",
+    "packages/server/scripts/build-server.mjs",
+    "packages/server/scripts/build-remote.mjs",
+    "packages/server/test/reply-token.test.ts",
+    "packages/server/test/http/helpers.ts",
+    "packages/server/test/support/private-home.ts",
+  ]) {
+    mkdirSync(dirname(join(root, file)), { recursive: true });
+    cpSync(join(REPO, file), join(root, file), { recursive: true });
+  }
+
+  // Replace the dependency link to the original contracts so both the compiler and the bridge
+  // read the declarations and JS built from the copy's renamed outcomes.
+  const scope = join(root, "packages/server/node_modules/@agtvox");
+  rmSync(scope);
+  mkdirSync(scope);
+  symlinkSync(join(root, "packages/contracts"), join(scope, "contracts"), "dir");
+
+  writeFileSync(join(root, "packages/server/refusal.vitest.config.mjs"), `export default ${JSON.stringify({
+    test: {
+      setupFiles: ["test-temp", "bridge-guard"].map((setup) => join(REPO, "scripts", setup, "vitest-setup.ts")),
+    },
+  })};\n`);
+}
+
 /** Remove ambient CI so the local case still proves local behavior when this suite runs in CI. */
 function validationEnvironment(ci: string): NodeJS.ProcessEnv {
   const env = { ...process.env };
@@ -170,12 +204,12 @@ const PORT_NOT_DIGITS_AT_48123 =
 
 // Each shared value is mutated at its single definition only, so a generated shell client or a
 // shared function that kept its own copy (a schema literal, a pasted message, Bash wording) keeps
-// the old value and fails below. The route and the MCP tool are not run here. A copy of an outcome
-// name in either fails the typecheck once the outcome is renamed, but a copied status would not:
-// their own tests pin today's statuses.
+// the old value and fails below. The assembled bridge test exercises the live refusal through the
+// HTTP and MCP entry points with the renamed outcome and changed status.
 it("regenerated shell clients follow changed routes, port, allow rule, refusal outcomes and statuses, and say wording", async () => {
   const root = copyOfMarketplace();
   const env = validationEnvironment("");
+  copyBridge(root);
   const routeFile = join(root, "packages/contracts/src/plugin-routes.ts");
   const configFile = join(root, "packages/server/src/config.ts");
   const sandboxFile = join(root, "packages/server/src/claude/sandbox-settings.ts");
@@ -207,6 +241,26 @@ it("regenerated shell clients follow changed routes, port, allow rule, refusal o
     const regenerated = await generateShell();
     expect(regenerated.status, regenerated.output).toBe(0);
   }
+
+  const build = await run("pnpm", ["build"], root, env);
+  expect(build.status, build.output).toBe(0);
+  const assembled = () => run("pnpm", ["test", "--config", "refusal.vitest.config.mjs",
+    "test/reply-token.test.ts", "-t", "uses the shared token refusal"], join(root, "packages/server"), env);
+  const liveRefusal = await assembled();
+  expect(liveRefusal.status, liveRefusal.output).toBe(0);
+  expect(liveRefusal.output).toContain("1 passed");
+
+  const bridgeFile = join(root, "packages/server/src/server.ts");
+  const bridgeSource = readFileSync(bridgeFile, "utf8");
+  mutateDefinition(bridgeFile, "return SAY_TOKEN_REFUSED_OUTCOME;", 'return "reply-token-refused";');
+  const staleProducer = await assembled();
+  expect(staleProducer.status, staleProducer.output).toBe(1);
+  expect(staleProducer.output).toContain('"outcome": "reply-token-refused"');
+  expect(staleProducer.output).toContain("Sent to the voice agent.");
+  const staleBuild = await run("pnpm", ["build"], root, env);
+  expect(staleBuild.status, staleBuild.output).not.toBe(0);
+  expect(staleBuild.output).toMatch(/src\/server\.ts.*TS[0-9]+.*reply-token-refused.*not assignable/);
+  writeFileSync(bridgeFile, bridgeSource);
 
   const hookFile = join(root, hook);
   const freshHook = readFileSync(hookFile, "utf8");
@@ -305,4 +359,4 @@ it("regenerated shell clients follow changed routes, port, allow rule, refusal o
     oldStatus: null,
     port: PORT_NOT_DIGITS_AT_48123,
   });
-}, 90_000);
+}, 120_000);

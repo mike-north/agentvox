@@ -22,7 +22,7 @@
 // the entry points it spawns once per run, from the current sources, without replacing a `dist/`
 // that a running bridge may still load chunks from.
 //
-// Usage: node scripts/build-server.mjs [--outdir <dir>]   (typechecking stays in `pnpm check`)
+// Usage: node scripts/build-server.mjs [--outdir <dir>]   (the package build typechecks before bundling)
 import { chmodSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";

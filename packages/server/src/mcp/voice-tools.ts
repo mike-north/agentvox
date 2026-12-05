@@ -23,7 +23,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { bridgeNotRunningMessage, isConnectionFailure, parseBridgePort } from "../bridge-port.js";
 import { DEFAULT_PORT } from "../config.js";
 import { readPackageVersion } from "../package-version.js";
-import { doctorInputSchema, listenInputSchema, listenResultSchema, shellSessionIdSchema, SAY_PATH, SAY_RESULT_TEXT, sayInputSchema, sayRefusalOutcomeOf, sayResultSchema, type SayRefusalOutcome } from "@agtvox/contracts";
+import { doctorInputSchema, listenInputSchema, listenResultSchema, shellSessionIdSchema, SAY_PATH, SAY_RESULT_TEXT, SAY_SENT_OUTCOME, sayInputSchema, sayRefusalOutcomeOf, sayResultSchema, type SayRefusalOutcome } from "@agtvox/contracts";
 import { inspectBridge } from "../doctor-command.js";
 import { socketFetch } from "../socket-http.js";
 import { checkDelivery, confirmOutput, listenDeadline, listenRequest, writeListenOutput, type ListenRequest, type ListenResult } from "../shell/listen-client.js";
@@ -108,7 +108,7 @@ export async function callBridge(
 async function sayOutcomeOf(response: Response): Promise<keyof typeof SAY_RESULT_TEXT> {
   const body: unknown = await response.json().catch(() => null);
   const parsed = sayResultSchema.safeParse(body);
-  return parsed.success ? parsed.data.outcome : "sent";
+  return parsed.success ? parsed.data.outcome : SAY_SENT_OUTCOME;
 }
 
 /** Recognizes bridge outcomes returned as rejections for older clients. */

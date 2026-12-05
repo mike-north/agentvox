@@ -154,7 +154,7 @@ import type {
 } from "@agtvox/contracts";
 import type { AgentAdapter } from "../bridge/agent-adapter.js";
 import { RequestLedger, type EndedState, type RequestRecord, type RequestTransition } from "../bridge/request-ledger.js";
-import { maskReplyTokens, type CorrelationIds, type SayOutcome } from "@agtvox/contracts";
+import { SAY_CONTAINS_TRIGGER_PHRASE_OUTCOME, SAY_HELD_FOR_PERMISSION_OUTCOME, SAY_HOLD_FULL_OUTCOME, SAY_NO_LIVE_CALL_OUTCOME, SAY_SENT_OUTCOME, maskReplyTokens, type CorrelationIds, type SayOutcome } from "@agtvox/contracts";
 import type { ShellAgentAdapter } from "../shell/adapter.js";
 import type { EmitInput, EntrySource, EventKind, EventSink, TriggerIgnoredWhy, UndeliveredReason } from "../observability/events.js";
 
@@ -289,7 +289,11 @@ export interface HeldPermission {
  */
 export type SayDisposition = Extract<
   SayOutcome,
-  "sent" | "no-live-call" | "held-for-permission" | "hold-full" | "contains-trigger-phrase"
+  | typeof SAY_SENT_OUTCOME
+  | typeof SAY_NO_LIVE_CALL_OUTCOME
+  | typeof SAY_HELD_FOR_PERMISSION_OUTCOME
+  | typeof SAY_HOLD_FULL_OUTCOME
+  | typeof SAY_CONTAINS_TRIGGER_PHRASE_OUTCOME
 >;
 
 /**
@@ -2280,11 +2284,11 @@ export class DelegationRouter {
    * voice model or dropped); it is not called for a reply that is not held.
    */
   acceptSay(text: string, settled?: (fate: HeldSayFate) => void): SayDisposition {
-    if (this.#isClosed()) return "no-live-call";
+    if (this.#isClosed()) return SAY_NO_LIVE_CALL_OUTCOME;
     this.#lastSessionActivityAt = this.#now();
     if (containsTriggerPhrase(text, this.#pending?.codeword ?? null)) {
       this.#sayRefused(text, "contains-trigger-phrase");
-      return "contains-trigger-phrase";
+      return SAY_CONTAINS_TRIGGER_PHRASE_OUTCOME;
     }
     // Only the latest reply is offered after a drop; this one is newer.
     this.#newerReplySent();
@@ -2297,7 +2301,7 @@ export class DelegationRouter {
       this.#supersedeHeldReoffers(target);
       if (this.#heldSays.length >= MAX_HELD_SAYS) {
         this.#sayRefused(text, "hold-full");
-        return "hold-full";
+        return SAY_HOLD_FULL_OUTCOME;
       }
       this.#heldSays.push({
         text,
@@ -2313,9 +2317,9 @@ export class DelegationRouter {
         ids: { permission: pending.requestId, ...this.#requestIds(pending.delegationId) },
         data: { chars: text.length, held: this.#heldSays.length },
       });
-      return "held-for-permission";
+      return SAY_HELD_FOR_PERMISSION_OUTCOME;
     }
-    return this.#speak(text) ? "sent" : "no-live-call";
+    return this.#speak(text) ? SAY_SENT_OUTCOME : SAY_NO_LIVE_CALL_OUTCOME;
   }
 
   /** Records a reply refused unspoken; its words are not logged. */

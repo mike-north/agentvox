@@ -208,12 +208,19 @@ say_usage_error() {
   exit "${SAY_USAGE_ERROR}"
 }
 
-# Sets TEXT_POINTS to the length of $1 in Unicode code points, the unit the schema's `.max()` and
-# JSON Schema's maxLength count. In UTF-8 every byte outside 80-BF starts a code point, so the
-# count is the bytes left once continuation bytes are deleted. Counts with tr and wc in the C
-# locale, so the user's locale cannot change it and a large stdin stays fast.
+# Sets TEXT_POINTS to the Unicode code point count used by the shared schema.
+# In UTF-8 each byte outside 80-BF starts a code point, independent of locale.
 code_point_length() {
-  TEXT_POINTS=$(($(printf '%s' "$1" | LC_ALL=C tr -d '\200-\277' | wc -c)))
+  local LC_ALL=C
+  local bytes=${#1} offset chunk leading
+  TEXT_POINTS=0
+  # Bound each Bash substitution's work when a long reply is piped on stdin. Byte
+  # boundaries can split a code point because only its first byte contributes.
+  for ((offset = 0; offset < bytes; offset += 4096)); do
+    chunk=${1:offset:4096}
+    leading=${chunk//[$'\x80'-$'\xbf']/}
+    TEXT_POINTS=$((TEXT_POINTS + ${#leading}))
+  done
 }
 
 # Sets TEXT_BYTES to the length of $1 in bytes (the C locale makes ${#} count bytes).
@@ -226,8 +233,8 @@ byte_length() {
 # Sets SAY_PROBLEM to the schema's reason and returns 1 when the text is refused. Trims
 # [[:space:]], which covers the ASCII whitespace String.prototype.trim trims (a UTF-8 locale adds
 # Unicode spaces, as trim does too). Text of at most SAY_MAX_CHARS
-# bytes cannot be too long (every code point takes at least one byte), so the common case runs no
-# subprocess; only longer text is counted exactly.
+# bytes cannot be too long (every code point takes at least one byte), so only longer text is
+# counted exactly.
 SAY_PROBLEM=""
 check_say_text() {
   local text=$1
@@ -246,12 +253,9 @@ check_say_text() {
   fi
 }
 
-# The shared field limit counts Unicode code points. Count UTF-8 lead bytes
-# independently of the caller's locale.
 check_reply_token_length() {
-  local LC_ALL=C
-  local leading=${1//[$'\x80'-$'\xbf']/}
-  [ "${#leading}" -le "${REPLY_TOKEN_FIELD_MAX_CHARS}" ]
+  code_point_length "$1"
+  [ "${TEXT_POINTS}" -le "${REPLY_TOKEN_FIELD_MAX_CHARS}" ]
 }
 
 # Refuses text that holds a reply token, as the schema's refinement does; text already refused

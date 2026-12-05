@@ -1,5 +1,14 @@
-/** The installed plugin reads bridge poll answers and creates control commands. */
-import { commandArgsSchemas, commandEnvelopeSchema, surfaceIdentitySchema } from "@agtvox/contracts";
+/**
+ * The installed plugin reads bridge polls and direct answers with shared schemas for JSON
+ * envelopes. Status-only callers use HTTP status. Comparing in-memory record guards cannot
+ * establish wire compatibility for values like Date objects or null-prototype records.
+ */
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DEFAULT_CONFIG } from "../../../../server/src/config.js";
+import { AgentVoxServer } from "../../../../server/src/server.js";
+import { commandArgsSchemas, commandEnvelopeSchema, SURFACE_COMMANDS_PATH, SURFACE_SNAPSHOT_PATH, surfaceIdentitySchema } from "@agtvox/contracts";
 import { describe, expect, it } from "vitest";
 import {
   answeredCommand, focusPageCommand, hangUpCommand, cancelLinkCommand, parseAnswer,
@@ -96,5 +105,37 @@ describe("the band's surface transport", () => {
       ],
     };
     expect(parseSnapshot(JSON.stringify(snapshot))).toEqual(snapshot);
+  });
+
+  it("reads a direct command ack and the same ack queued for a poll from the real bridge", async () => {
+    const home = mkdtempSync(join(tmpdir(), "vh-"));
+    const server = new AgentVoxServer({
+      home,
+      publicDir: home,
+      config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false },
+      emit: () => undefined,
+    });
+    try {
+      const baseUrl = `http://127.0.0.1:${String(await server.listen())}`;
+      const surface = { host: "claude-code", role: "control", id: "band-ack" } as const;
+      const command = hangUpCommand("ack-compat");
+      const post = (body: unknown) => fetch(`${baseUrl}${SURFACE_COMMANDS_PATH}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const direct = await post(answeredCommand(surface, command));
+      expect(direct.status).toBe(200);
+      const ack = { type: "ack", commandId: command.id, rev: server.stateStore.rev };
+      expect.soft(parseAnswer(await direct.text())).toEqual(ack);
+
+      const queued = await post(postedCommand(surface, command));
+      expect(queued.status).toBe(202);
+      const poll = await fetch(`${baseUrl}${SURFACE_SNAPSHOT_PATH}?host=claude-code&role=control&surfaceId=${surface.id}`);
+      expect(poll.status).toBe(200);
+      expect(parseSnapshot(await poll.text())?.answers).toEqual([{ seq: 1, envelope: ack }]);
+    } finally {
+      await server.close();
+    }
   });
 });

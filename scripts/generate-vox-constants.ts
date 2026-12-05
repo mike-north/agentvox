@@ -11,6 +11,7 @@ import {
   SAY_MAX_CHARS,
   SAY_REFUSAL_HTTP_STATUS,
   SAY_RESULT_TEXT,
+  SAY_SENT_OUTCOME,
   SAY_TOKEN_REFUSAL_PREFIX,
   sayTooLongMessage,
 } from "../packages/contracts/src/index.js";
@@ -112,9 +113,9 @@ generate("../packages/server/bin/vox", { ...portValues, ...replyValues }, [
   "print_say_result() {",
   '  case $1 in',
   ...Object.entries(SAY_RESULT_TEXT)
-    .filter(([outcome]) => outcome !== "sent")
+    .filter(([outcome]) => outcome !== SAY_SENT_OUTCOME)
     .map(([outcome, message]) => "    *" + shell(outcomeMarker(outcome)) + "*) printf '%s\\n' " + shell(message) + " ;;"),
-  "    *) printf '%s\\n' " + shell(SAY_RESULT_TEXT.sent) + " ;;",
+  "    *) printf '%s\\n' " + shell(SAY_RESULT_TEXT[SAY_SENT_OUTCOME]) + " ;;",
   "  esac",
   "}",
 ]);
