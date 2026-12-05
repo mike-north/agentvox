@@ -5,7 +5,7 @@
  *
  * The voice model may read background back, so nothing in it is a phrase the bridge acts on: the
  * user's turns are set in as every frame quotes them (`openai/prompt.ts` `quotedUserWords`, which
- * names a stop or hang-up phrase), and the say line, Claude's text set in as other outside text is
+ * names a stop or hang-up phrase), and the say line, the agent's text set in as other outside text is
  * (`untrustedText`) and accepted whole by the `say` guard, is left out when its cut holds a phrase
  * or the pending codeword (`core/triggers.ts` `containsTriggerPhrase`).
  */
@@ -33,6 +33,7 @@ export interface GapFacts {
 
 /** Current-conversation observations; eligibility and gap consumption belong to the router. */
 export interface RecapSource {
+  readonly agentName: string;
   /** User speech is conversational context, never evidence of an agent result. */
   readonly turns: readonly UserTurn[];
   /** A session turn is observed open; pending delivery alone cannot establish this. */
@@ -64,7 +65,7 @@ function fitted(line: (max: number) => string | null, room: number): string | nu
 }
 
 /**
- * Claude's say text as the recap quotes it, cut to `max` code points; null when that is empty or
+ * The agent's say text as the recap quotes it, cut to `max` code points; null when that is empty or
  * holds a phrase or `codeword`. The text passed the guard whole, but a cut can still leave a
  * phrase behind ("Hanging upstairs" cut to "Hanging up…"), and the codeword may be newer than the say.
  */
@@ -105,7 +106,7 @@ export function buildRecap(source: RecapSource): string | null {
   if (newestLine !== null) parts.push(newestLine);
   const sayLine = fitted((max) => {
     const say = sayQuote(sayText, max, source.codeword);
-    return say === null ? null : `Claude previously supplied to say: "${say}"`;
+    return say === null ? null : `${source.agentName} previously supplied to say: "${say}"`;
   }, room());
   if (sayLine !== null) parts.push(sayLine);
   for (const turn of turns.reverse()) {

@@ -15,10 +15,16 @@
  */
 import type { MailboxFailureCause, PhoneLinkFailureCause } from "@agtvox/contracts";
 import type { CallEndedBy, ContextFallbackReason, CorrelationIds, IceConnectionState, PeerConnectionState, RejectReason, SayOutcome, SurfaceRole, VoiceCommand } from "@agtvox/contracts";
-import type { HookName } from "../claude/hooks-receiver.js";
+import type { HookName } from "./event-types.js";
 import type { EarlyOutcomeTerm } from "./early-outcome-words.js";
 import type { Trigger } from "../core/triggers.js";
 import type { PrivateSocketRefusalReason } from "../private-socket.js";
+
+/** Validated OpenAI identifiers for a rejected session creation. */
+export interface OpenAiStartErrorDetail {
+  readonly type?: string;
+  readonly code?: string;
+}
 
 /**
  * Why a trigger phrase the voice model spoke was not acted on: no user speech was transcribed in
@@ -44,14 +50,14 @@ export type EventLevel = "debug" | "info" | "warn" | "error";
 type NoData = Record<string, never>;
 
 /** Who reported that a spoken request entered the session as a turn. */
-export type EntrySource = "hook" | "plugin";
+export type EntrySource = "hook" | "plugin" | "shell-output";
 
 /**
  * Why a spoken request ended undelivered: the bridge was bound to another session, the session
  * went away, the session stayed idle through the request's confirmation window, no path to the
  * session accepted it, the session's plugin refused it, or Claude was stopped before taking it up.
  */
-export type UndeliveredReason = "re-bound" | "session-gone" | "idle" | "post-failed" | "refused" | "stopped";
+export type UndeliveredReason = "bridge-stopping" | "shell-session-ended" | "re-bound" | "session-gone" | "idle" | "post-failed" | "refused" | "stopped";
 
 /**
  * Text someone spoke, as the transcript policy allows it into the log: the words in full by
@@ -290,7 +296,7 @@ export interface EventCatalogue {
    * or posted to the inbox) and waits behind Claude's current work. `durMs` is the time since the
    * handover.
    */
-  "request.stopped-following": { readonly reason: "re-bound" | "start-timeout"; readonly turn: number | null; readonly sinceHandoverMs: number };
+  "request.stopped-following": { readonly reason: "bridge-stopping" | "shell-session-ended" | "re-bound" | "start-timeout"; readonly turn: number | null; readonly sinceHandoverMs: number };
   /** The session went away while the request's turn was running. */
   "request.session-gone": NoData;
   /** The call ended while the request was in flight; it stays tracked, but nothing more about it is spoken. */
@@ -375,10 +381,10 @@ export interface EventCatalogue {
   /** A call started: how long creating the voice session took, and whether the user is named. */
   "voice.started": { readonly createMs: number; readonly user: "named" | "unnamed"; readonly boundTo: string | null };
   /**
-   * A call could not start at OpenAI. `status` is the HTTP status OpenAI answered with, null when
-   * it was not reached; OpenAI's own error text is never recorded (a 401 echoes a masked key).
+   * A voice start failed. HTTP status and validated provider identifiers describe a failed
+   * OpenAI create when available. Local failures carry a null status.
    */
-  "voice.start-failed": { readonly status: number | null };
+  "voice.start-failed": { readonly status: number | null; readonly detail?: OpenAiStartErrorDetail };
   /** The voice session is accepting appends (`session.started`). */
   "voice.ready": { readonly sinceCreateMs: number };
   /** The voice session ended (`reason`: GPT-Live's close reason, or "disconnected"). */
@@ -431,6 +437,12 @@ export interface EventCatalogue {
   /** The bridge sent the voice model an append. */
   "voice.command.sent": { readonly kind: VoiceCommandKind; readonly chars: number };
   /** No voice session was up to take an append. */
+  /**
+   * A stop's wait for the shell call's closing speech ended with some of it unconfirmed: the
+   * notice itself, and how many late refusals.
+   */
+  "voice.shutdown-notice-unconfirmed": { readonly notice: boolean; readonly refusals: number };
+  "voice.shell-end-notice-unconfirmed": Record<string, never>;
   "voice.command.dropped": { readonly kind: VoiceCommandKind; readonly chars: number };
   /**
    * An append still held a stop or hang-up phrase when it reached the router's exit, so outside

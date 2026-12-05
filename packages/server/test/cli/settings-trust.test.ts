@@ -31,6 +31,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { isRunning } from "../../e2e/harness/process-liveness.js";
 import { own } from "../support/owned-children.js";
 import { waitForOutput } from "../support/wait-for-output.js";
 import { CLI_BUNDLE } from "../support/server-build.js";
@@ -189,13 +190,13 @@ describe("vox start settings", { timeout: 30_000 }, () => {
     chmodSync(events, 0o755);
     writeFileSync(join(state, ".env"), "OPENAI_API_KEY=sk-fake-home\n", { mode: 0o644 });
     chmodSync(join(state, ".env"), 0o644);
-    const old = join(events, "bridge-2026-11-09.jsonl");
+    const old = join(events, "bridge-2099-11-09.jsonl");
     writeFileSync(old, "", { mode: 0o644 });
     chmodSync(old, 0o644);
     await startBridge();
     for (
       let i = 0;
-      i < 50 && !readdirSync(events).some((n) => n !== "bridge-2026-11-09.jsonl");
+      i < 50 && !readdirSync(events).some((n) => n !== "bridge-2099-11-09.jsonl");
       i += 1
     )
       await new Promise((r) => setTimeout(r, 100));
@@ -203,7 +204,7 @@ describe("vox start settings", { timeout: 30_000 }, () => {
     expect(mode(events)).toBe(0o700);
     expect(mode(join(state, ".env"))).toBe(0o600);
     expect(mode(old)).toBe(0o600);
-    const fresh = readdirSync(events).filter((n) => n !== "bridge-2026-11-09.jsonl");
+    const fresh = readdirSync(events).filter((n) => n !== "bridge-2099-11-09.jsonl");
     expect(fresh.length).toBeGreaterThan(0);
     for (const name of fresh) expect(mode(join(events, name))).toBe(0o600);
     expect(output).toMatch(/warn .*narrowed/);
@@ -291,7 +292,7 @@ describe("vox start stopping mid-lookup", { timeout: 30_000 }, () => {
     await exited;
 
     // The bridge waited for its lookup to exit before it did.
-    expect(() => process.kill(lookupPid, 0)).toThrow();
+    expect(isRunning(lookupPid)).toBe(false);
     // An orphaned lookup would be released to write into HOME after the bridge exited.
     writeFileSync(releaseFile, "");
     await new Promise((r) => setTimeout(r, 2_500));
@@ -327,7 +328,7 @@ describe("vox start stopping mid-lookup", { timeout: 30_000 }, () => {
     await exited;
     await new Promise((r) => setTimeout(r, 300));
 
-    expect(() => process.kill(lookupPid, 0)).toThrow();
+    expect(isRunning(lookupPid)).toBe(false);
     await new Promise((r) => setTimeout(r, 2_500));
     expect(existsSync(join(home, ".claude.json"))).toBe(false);
   });

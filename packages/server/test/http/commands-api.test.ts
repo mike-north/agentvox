@@ -11,6 +11,7 @@
  * @see ../../../../docs/superpowers/specs/2026-11-02-architecture-design.md ("Commands", "Decided")
  * @see ../../../../docs/plans/2026-11-02-architecture-plan.md (Task 10)
  * @see https://developers.openai.com/api/docs/guides/voice-webrtc?api=live (SDP exchange shape)
+ * @see https://developers.openai.com/api/docs/models/gpt-live-1.1 (GPT-Live model identifier)
  * @see https://platform.openai.com/docs/guides/error-codes (401 for a refused key, 403 for access)
  */
 import { mkdtempSync, writeFileSync } from "node:fs";
@@ -98,6 +99,8 @@ let sidebands: FakeSideband[];
 let creationGate: Promise<void> | null;
 /** How many sessions OpenAI was asked to create. */
 let createCount: number;
+/** Model identifiers sent to OpenAI for session creation. */
+let requestedModels: (string | undefined)[];
 /** When true, new sidebands throw on a mute. */
 let failMute: boolean;
 let nextCommandId: number;
@@ -127,13 +130,15 @@ beforeEach(async () => {
   sidebands = [];
   creationGate = null;
   createCount = 0;
+  requestedModels = [];
   failMute = false;
   nextCommandId = 0;
   events = [];
   resolveBound = (sessionId) => Promise.reject(new SessionResolutionError(`No session ${sessionId}.`));
   placementWaitMs = 60_000;
   const deps: LiveSessionDeps = {
-    createSession: async () => {
+    createSession: async (params) => {
+      requestedModels.push(params.session.model);
       createCount += 1;
       const id = `live_${String(createCount)}`;
       if (creationGate !== null) await creationGate;
@@ -421,6 +426,12 @@ describe("POST /api/surface/commands", () => {
     expect(old.state.call).toEqual({ phase: "idle", media: null, placement: null });
     const current = await (await fetch(url, { headers: { "x-agentvox-call-drop": "1" } })).json() as { state: BridgeState };
     expect(current.state.call.dropped).toBe("connection-lost");
+  });
+
+  it("requests GPT-Live-1.1 from OpenAI when starting a call with the default config", async () => {
+    const res = await send(P1, "call.start", { sdpOffer: "v=0 offer" });
+    expect(res.body).toMatchObject({ type: "ack" });
+    expect(requestedModels).toEqual(["gpt-live-1.1"]);
   });
 
   it("starts a call: an ack carrying the SDP answer, and the bridge shows the call", async () => {

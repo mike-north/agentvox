@@ -106,6 +106,26 @@ stops tests reaching a live bridge on port 7331. Inside another sandbox it exits
 nest); `VOX_TEST_NO_SANDBOX=1` runs with the environment guards only and skips the sandbox tests.
 Use `pnpm vitest`, not `pnpm exec vitest`, which loads the guards but not the kernel rule.
 
+### Mutation testing
+
+After `pnpm build`, run `pnpm mutate` to see which changes to contracts and server code the existing
+Vitest tests detect. Mutation testing is opt-in and local. The first contracts run took about
+11 minutes on a four-CPU machine, and a full server run can take hours. Subsequent runs can reuse
+incremental results. The latest HTML, JSON and console reports and incremental state live under
+`reports/mutation/` in each package.
+The mutation command uses the same macOS kernel guard as the ordinary tests.
+
+To scope a run, pass a package-relative file or quoted directory glob to that package's script.
+
+```sh
+pnpm --filter @agtvox/contracts mutate --mutate src/tools.ts
+pnpm --filter agentvox mutate --mutate 'src/http/**/*.ts'
+```
+
+The server run includes browser modules exercised by Node tests and excludes the browser entry
+point and DOM helpers that require a page. Subprocess tests still run, but Vitest's mutant
+selection does not reach the processes that run the bundled CLI, bridge or MCP entry points.
+
 ## Changesets
 
 Any user-visible change to a released package needs a changeset: the published `agentvox`

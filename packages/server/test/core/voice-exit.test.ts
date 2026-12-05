@@ -12,6 +12,7 @@
  *
  * @see https://developers.openai.com/api/docs/guides/live-delegation (thinking and commentary appends)
  */
+import { adapterDelivery, unboundAgent } from "../support/adapter-delivery.js";
 import type { AgentEvent, VoiceCommand } from "@agtvox/contracts";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentAdapter } from "../../src/bridge/agent-adapter.js";
@@ -28,6 +29,7 @@ vi.mock(import("../../src/openai/prompt.js"), async (importOriginal) => {
 
 /** An agent that accepts every request and holds nothing. */
 const agent: AgentAdapter = {
+    ...adapterDelivery(),
   post: () => Promise.resolve(),
   postMessage: () => Promise.resolve(),
   withdraw: () => false,
@@ -46,7 +48,7 @@ const agent: AgentAdapter = {
 async function routerWithRequest(): Promise<{ router: DelegationRouter; voice: VoiceCommand[]; events: EmitInput<EventKind>[] }> {
   const voice: VoiceCommand[] = [];
   const events: EmitInput<EventKind>[] = [];
-  const router = new DelegationRouter({
+  const router = new DelegationRouter({ ...unboundAgent,
     agent: () => agent,
     sendVoice: (command) => {
       voice.push(command);

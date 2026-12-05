@@ -1,0 +1,120 @@
+/**
+ * Private socket routes for shell session lifecycle and one waiting request claim. This module
+ * validates transport input and owns no queue or binding state.
+ *
+ * @see ../../../../docs/superpowers/specs/2026-12-02-shell-agent-sessions.md
+ */
+import { errorMessage } from "../util/error-message.js";
+import { z } from "zod";
+import { listenInputSchema, shellSessionIdSchema, userNameSchema, type ShellEndCallerNotice, type shellEndResultSchema } from "@agtvox/contracts";
+import { CommandRefusal } from "../bridge/commands.js";
+import type { Router } from "./router.js";
+import { sendJson } from "./router.js";
+import { disconnectSignal, parseBody, registerLocalPost } from "./api.js";
+import type { ListenResult } from "../shell/adapter.js";
+
+type ShellEndResult = z.infer<typeof shellEndResultSchema>;
+
+const sessionInput = z.strictObject({ sessionId: shellSessionIdSchema });
+const listenInput = sessionInput.extend({ timeout: listenInputSchema.shape.timeout, claimId: listenInputSchema.shape.claimId.unwrap() });
+
+const deliveryInput = sessionInput.extend({ deliveryId: z.uuidv4() });
+const mintInput = sessionInput.extend({ user: userNameSchema.nullable() });
+const startInput = mintInput.extend({ user: mintInput.shape.user.default(null) });
+
+export interface ShellRouteDeps {
+  readonly start: (id: string, user: string | null, signal: AbortSignal) => Promise<{ link: string | null } | null>;
+  readonly startResult: (id: string) => { link: string | null } | null;
+  /** Ends the session and answers what its caller was told; null for a wrong or ended session. */
+  readonly end: (id: string, signal: AbortSignal) => ShellEndCallerNotice | null | Promise<ShellEndCallerNotice | null>;
+  readonly listen: (id: string, timeoutMs: number, signal: AbortSignal, claimId: string) => Promise<ListenResult>;
+  readonly validateDelivery: (id: string, deliveryId: string) => "current" | "wrong-session" | "delivery-expired";
+  readonly beginOutput: (id: string, deliveryId: string) => "current" | "wrong-session" | "delivery-expired";
+  readonly confirmOutput: (deliveryId: string) => void;
+  readonly mint: (id: string, user: string | null, signal: AbortSignal) => Promise<{ link: string } | "unconfigured" | null>;
+  readonly status: () => { readonly id: string; readonly waiting: boolean; readonly queued: number } | null;
+}
+
+export function registerShellRoutes(router: Router, deps: ShellRouteDeps): void {
+  registerLocalPost(router, "/api/shell/start", async (res, ctx) => {
+    const parsed = await parseBody(startInput, res, ctx);
+    if (!parsed.ok) return;
+    const { sessionId, user } = parsed.value;
+    try {
+      const started = await deps.start(sessionId, user, disconnectSignal(res));
+      if (res.destroyed) return;
+      if (started === null) sendJson(res, 409, { error: "A call is active or starting, or this session ID was retired." });
+      else sendJson(res, 200, { sessionId, ...started });
+    } catch (err) {
+      if (!res.destroyed) sendJson(res, err instanceof CommandRefusal && err.reason === "not-allowed-now" ? 409 : 502,
+        { error: errorMessage(err, "Could not mint a session invitation") });
+    }
+  }, { socketOnly: true });
+
+  registerLocalPost(router, "/api/shell/start-result", async (res, ctx) => {
+    const parsed = await parseBody(sessionInput, res, ctx);
+    if (!parsed.ok || res.destroyed) return;
+    const { sessionId } = parsed.value;
+    const result = deps.startResult(sessionId);
+    if (result === null) sendJson(res, 409, { error: "No recoverable start result for this session ID" });
+    else sendJson(res, 200, { sessionId, ...result });
+  }, { socketOnly: true });
+
+  registerLocalPost(router, "/api/shell/end", async (res, ctx) => {
+    const parsed = await parseBody(sessionInput, res, ctx);
+    if (!parsed.ok) return;
+    const callerNotice = await deps.end(parsed.value.sessionId, disconnectSignal(res));
+    if (res.destroyed) return;
+    if (callerNotice === null) {
+      sendJson(res, 409, { error: "Wrong or ended shell session" });
+      return;
+    }
+    sendJson(res, 200, { ok: true, callerNotice } satisfies ShellEndResult);
+  }, { socketOnly: true });
+
+  registerLocalPost(router, "/api/tools/listen", async (res, ctx) => {
+    const parsed = await parseBody(listenInput, res, ctx);
+    if (!parsed.ok) return;
+    const { sessionId, timeout, claimId } = parsed.value;
+    const result = await deps.listen(sessionId, timeout * 1000, disconnectSignal(res), claimId);
+    if (res.writableEnded || res.destroyed) return;
+    if (result.outcome === "wrong-session") res.setHeader("Connection", "close");
+    sendJson(res, result.outcome === "wrong-session" ? 409 : 200, result);
+  }, { socketOnly: true });
+
+  for (const [path, check] of [["validate", deps.validateDelivery], ["output", deps.beginOutput]] as const) {
+    registerLocalPost(router, `/api/tools/listen/${path}`, async (res, ctx) => {
+      const parsed = await parseBody(deliveryInput, res, ctx);
+      if (!parsed.ok || res.destroyed) return;
+      const { sessionId, deliveryId } = parsed.value;
+      const outcome = check(sessionId, deliveryId);
+      sendJson(res, outcome === "current" ? 200 : outcome === "wrong-session" ? 409 : 410, { outcome });
+    }, { socketOnly: true });
+  }
+
+  registerLocalPost(router, "/api/tools/listen/receipt", async (res, ctx) => {
+    const parsed = await parseBody(deliveryInput.pick({ deliveryId: true }), res, ctx);
+    if (!parsed.ok || res.destroyed) return;
+    deps.confirmOutput(parsed.value.deliveryId);
+    sendJson(res, 200, { ok: true });
+  }, { socketOnly: true });
+
+  registerLocalPost(router, "/api/shell/invitation", async (res, ctx) => {
+    const parsed = await parseBody(mintInput, res, ctx);
+    if (!parsed.ok) return;
+    const { sessionId, user } = parsed.value;
+    try {
+      const result = await deps.mint(sessionId, user, disconnectSignal(res));
+      if (res.destroyed) return;
+      if (result === null) sendJson(res, 409, { error: "Wrong or ended shell session" });
+      else sendJson(res, 200, result === "unconfigured" ? { link: null } : result);
+    } catch (err) {
+      if (!res.destroyed) sendJson(res, 409, { error: errorMessage(err, "Could not mint a session invitation") });
+    }
+  }, { socketOnly: true });
+
+  router.on("GET", "/api/shell/status", (_req, res, ctx) => {
+    if (ctx.listener !== "socket") { sendJson(res, 404, { error: "not found" }); return; }
+    sendJson(res, 200, { shell: deps.status() });
+  });
+}

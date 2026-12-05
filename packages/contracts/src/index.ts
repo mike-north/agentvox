@@ -22,6 +22,13 @@
 export { estimateSayTokens, SAY_TOKEN_BUDGET, SAY_TOKEN_LIMIT, SAY_TOKEN_WEIGHTS, sayTooManyTokensMessage } from "./say-tokens.js";
 export {
   doctorInputSchema,
+  DEFAULT_LISTEN_TIMEOUT,
+  shellSessionIdSchema,
+  listenInputSchema,
+  listenResultSchema,
+  SHELL_END_CALLER_NOTICES,
+  shellEndResultSchema,
+  type ShellEndCallerNotice,
   SAY_EMPTY_MESSAGE,
   SAY_MAX_CHARS,
   REPLY_TOKEN_FIELD_MAX_CHARS,
@@ -31,6 +38,7 @@ export {
   sayResultSchema,
   sayShape,
   sayTokenRefusalSchema,
+  sayReplyUnavailableSchema,
   sayTooLongMessage,
   type SayOutcome,
 } from "./tools.js";
@@ -81,9 +89,11 @@ export {
   STOP_BLOCKING_PHASES,
   stopBridgeRequestSchema,
   stopBridgeResponseSchema,
+  stopUnconfirmedSpeechSchema,
   type StopBlockingPhase,
   type StopBridgeRequest,
   type StopBridgeResponse,
+  type StopUnconfirmedSpeech,
 } from "./bridge-stop.js";
 export { voiceCommandSchema, type VoiceCommand } from "./voice.js";
 export {

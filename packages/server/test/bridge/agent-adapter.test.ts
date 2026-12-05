@@ -6,6 +6,7 @@
  *
  * @see ../../../../docs/plans/2026-11-02-architecture-plan.md ("Task 24")
  */
+import { adapterDelivery } from "../support/adapter-delivery.js";
 import type { AgentDescription, AgentEvent, DelegatedRequest, PermissionDecision } from "@agtvox/contracts";
 import { describe, expect, expectTypeOf, it } from "vitest";
 import type { AgentAdapter, AgentEventSource } from "../../src/bridge/agent-adapter.js";
@@ -30,6 +31,7 @@ function fakeAdapter(): AgentAdapter & { readonly emit: (event: AgentEvent) => v
     },
   };
   return {
+    ...adapterDelivery(),
     posted,
     emit: (event) => {
       for (const listener of listeners) listener(event);
@@ -55,7 +57,7 @@ function fakeAdapter(): AgentAdapter & { readonly emit: (event: AgentEvent) => v
 
 describe("the AgentAdapter port", () => {
   it("has the operations the bridge relies on, with these signatures", () => {
-    expectTypeOf<AgentAdapter["post"]>().toEqualTypeOf<(request: DelegatedRequest) => Promise<void>>();
+    expectTypeOf<AgentAdapter["post"]>().toEqualTypeOf<(request: DelegatedRequest, call?: symbol) => Promise<void>>();
     expectTypeOf<AgentAdapter["postMessage"]>().toEqualTypeOf<(text: string) => Promise<void>>();
     expectTypeOf<AgentAdapter["withdraw"]>().toEqualTypeOf<(requestId: string) => boolean>();
     expectTypeOf<AgentAdapter["interrupt"]>().toEqualTypeOf<() => Promise<boolean>>();
