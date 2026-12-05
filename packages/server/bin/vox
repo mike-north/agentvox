@@ -209,16 +209,19 @@ byte_length() {
 }
 
 # Checks $1 as the `say` schema does: trimmed, then non-empty and at most SAY_MAX_CHARS code points.
-# Sets SAY_PROBLEM to the schema's reason and returns 1 when the text is refused. Trims
-# [[:space:]], which covers the ASCII whitespace String.prototype.trim trims (a UTF-8 locale adds
-# Unicode spaces, as trim does too). Text of at most SAY_MAX_CHARS
+# Sets SAY_PROBLEM to the schema's reason and returns 1 when the text is refused. Text of at most SAY_MAX_CHARS
 # bytes cannot be too long (every code point takes at least one byte), so the common case runs no
 # subprocess; only longer text is counted exactly.
 SAY_PROBLEM=""
 check_say_text() {
+  local LC_ALL=C
   local text=$1
-  text=${text#"${text%%[![:space:]]*}"}
-  text=${text%"${text##*[![:space:]]}"}
+  # ECMAScript WhiteSpace and LineTerminator, matched as UTF-8 bytes so every locale trims
+  # exactly what String.prototype.trim does.
+  # @see https://tc39.es/ecma262/#sec-trimstring
+  local whitespace=$'([\t\n\v\f\r ]|\xc2\xa0|\xe1\x9a\x80|\xe2\x80[\x80-\x8a\xa8\xa9\xaf]|\xe2\x81\x9f|\xe3\x80\x80|\xef\xbb\xbf)+'
+  if [[ ${text} =~ ^${whitespace} ]]; then text=${text#"${BASH_REMATCH[0]}"}; fi
+  if [[ ${text} =~ ${whitespace}$ ]]; then text=${text%"${BASH_REMATCH[0]}"}; fi
   if [ -z "${text}" ]; then
     SAY_PROBLEM=${SAY_EMPTY}
     return 1

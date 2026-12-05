@@ -1,7 +1,7 @@
 /**
- * Tests for the hook-arrival reporter: every hook from the bound session is one event, and hooks
- * from any other session are reported at most once a minute per session with a count of the ones
- * skipped since, so "no hooks at all" and "hooks only from the wrong session" read differently.
+ * Tests for the hook-arrival reporter: every hook from the bound session is one event, and each
+ * retained unbound window reports at most once a minute with a count of the hooks skipped since.
+ * Only the most recently active unbound windows are retained.
  *
  * @see ../../../../docs/superpowers/specs/2026-11-02-observability-design.md (§3.4, hooks at hop 6)
  * @see ../../../../docs/plans/2026-11-02-architecture-plan.md (Task 6)
@@ -66,6 +66,29 @@ describe("HookArrivals", () => {
       { hook: "stop", bound: false, suppressed: 0 },
       { hook: "stop", bound: false, suppressed: 1 },
       { hook: "stop", bound: false, suppressed: 1 },
+    ]);
+  });
+
+  it("evicts the least recently active unbound session at capacity and keeps recent suppression counts", () => {
+    const h = harness();
+    for (let index = 0; index < 256; index += 1) {
+      h.arrivals.record("stop", `s-${String(index)}`, false);
+    }
+
+    h.at(1_000);
+    h.arrivals.record("stop", "s-0", false);
+    h.arrivals.record("stop", "s-0", false);
+    h.arrivals.record("stop", "s-overflow", false);
+
+    h.at(2_000);
+    h.arrivals.record("stop", "s-1", false);
+    h.at(UNBOUND_HOOK_REPORT_INTERVAL_MS);
+    h.arrivals.record("stop", "s-0", false);
+
+    expect(h.events.slice(256).map((event) => [event.ids, event.data])).toEqual([
+      [{ session: "s-overflow" }, { hook: "stop", bound: false, suppressed: 0 }],
+      [{ session: "s-1" }, { hook: "stop", bound: false, suppressed: 0 }],
+      [{ session: "s-0" }, { hook: "stop", bound: false, suppressed: 2 }],
     ]);
   });
 

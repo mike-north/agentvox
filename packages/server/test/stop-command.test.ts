@@ -35,6 +35,7 @@ describe("stopBridge", () => {
   it("fails, naming the wait, when the process is still running after the bridge agreed", async () => {
     const out = await stopBridge(7, false, {
       fetchImpl: json(200, { ok: true, outcome: "stopping", pid: process.pid }),
+      isListening: () => Promise.resolve(false),
       isRunning: () => true,
       waitMs: 120,
     });
@@ -46,6 +47,7 @@ describe("stopBridge", () => {
     let checks = 0;
     const out = await stopBridge(7, true, {
       fetchImpl: json(200, { ok: true, outcome: "stopping", pid: process.pid }),
+      isListening: () => Promise.resolve(false),
       isRunning: (pid) => {
         expect(pid).toBe(process.pid);
         return ++checks < 3;
@@ -61,6 +63,7 @@ describe("stopBridge", () => {
       fetchImpl: () => Promise.resolve(new Response(JSON.stringify({ ok: true, outcome: "stopping", pid: process.pid }), {
         headers: { "x-agentvox-process-start": "original" },
       })),
+      isListening: () => Promise.resolve(false),
       isRunning: (pid, identity) => isRunning(pid, identity, () => ({ state: "S", identity: "replacement" })),
       waitMs: 0,
     });
@@ -75,6 +78,7 @@ describe("stopBridge", () => {
   it("bug #269: still reports stopped, with a note, when the caller may have missed the closing speech", async () => {
     const stopped = (unconfirmed: object) => stopBridge(7, true, {
       fetchImpl: json(200, { ok: true, outcome: "stopping", pid: process.pid, unconfirmed }),
+      isListening: () => Promise.resolve(false),
       isRunning: () => false,
     });
     expect(await stopped({ notice: true, refusals: 0 })).toEqual({ code: 0, stdout: "Agent Vox stopped (port 7).\n",
@@ -109,8 +113,42 @@ describe("stopBridge", () => {
     const sandboxed = await stopBridge(7, false, { fetchImpl: refused, env: { SANDBOX_RUNTIME: "1" } });
     expect(sandboxed.code).toBe(1);
     expect(sandboxed.stdout).toBe("");
-    const plain = await stopBridge(7, false, { fetchImpl: refused, env: {} });
-    expect(plain).toEqual({ code: 0, stdout: "No Agent Vox bridge answered on the private socket.\n", stderr: "" });
+  });
+
+  it("does not report success when the private socket is absent or stale", async () => {
+    const refused = (): Promise<Response> => Promise.reject(new TypeError("fetch failed", { cause: { code: "ECONNREFUSED" } }));
+    const out = await stopBridge(7, false, { fetchImpl: refused, env: {} });
+
+    expect(out).toEqual({
+      code: 1,
+      stdout: "",
+      stderr: "vox: no reachable Agent Vox private bridge on port 7; an older TCP-only bridge may still be running.\n",
+    });
+  });
+
+  it("does not report success when permission denies the stop request", async () => {
+    const denied = (): Promise<Response> => Promise.reject(new TypeError("fetch failed", { cause: { code: "EACCES" } }));
+    const out = await stopBridge(7, false, { fetchImpl: denied, env: {} });
+
+    expect(out).toEqual({
+      code: 1,
+      stdout: "",
+      stderr: "vox: Agent Vox's private socket on port 7 could not be reached (EACCES); it may still be running.\n",
+    });
+  });
+
+  it("does not confirm a stop when permission denies the post-acknowledgment probe", async () => {
+    const denied = Object.assign(new Error("permission denied"), { code: "EACCES" });
+    const out = await stopBridge(7, false, {
+      fetchImpl: json(200, { ok: true, outcome: "stopping" }),
+      isListening: () => Promise.reject(denied),
+    });
+
+    expect(out).toEqual({
+      code: 1,
+      stdout: "",
+      stderr: "vox: Agent Vox agreed to stop, but its private socket could not be checked (EACCES); it may still be running.\n",
+    });
   });
 
   it("tells an older bridge's reader to check vox doctor for a call before the guarded kill", async () => {
@@ -118,12 +156,12 @@ describe("stopBridge", () => {
     expect(out.stderr).toContain("only once vox doctor shows no call");
   });
 
-  it("reports an older bridge accepted the stop when its exit cannot be verified", async () => {
-    const out = await stopBridge(7, false, { fetchImpl: json(200, { ok: true, outcome: "stopping" }) });
-    expect(out).toEqual({
-      code: 1, stdout: "",
-      stderr: "vox: Agent Vox agreed to stop, but this older bridge did not provide a process ID to verify its exit\n",
+  it("accepts an older bridge that names no process, once its socket is gone", async () => {
+    const out = await stopBridge(7, false, {
+      fetchImpl: json(200, { ok: true, outcome: "stopping" }),
+      isListening: () => Promise.resolve(false),
     });
+    expect(out).toEqual({ code: 0, stdout: "Agent Vox stopped (port 7).\n", stderr: "" });
   });
 
   it("does not trust an answer that is not the stop contract", async () => {

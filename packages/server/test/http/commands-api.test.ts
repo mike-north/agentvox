@@ -229,6 +229,13 @@ function mutesSent(sideband: FakeSideband | undefined): number {
 }
 
 describe("POST /api/surface/commands", () => {
+  it("rejects unknown command arguments without echoing caller-supplied keys", async () => {
+    const answer = await send(P1, "call.setMuted", { muted: true, source: "toolbar" });
+
+    expect(answer.body).toMatchObject({ type: "rejected", reason: "invalid-args" });
+    expect(answer.body).toHaveProperty("message", "Unexpected command argument keys.");
+  });
+
   it("regression: a silent drop stays visible after the bridge returns to idle", async () => {
     await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     sidebands[0]?.drop("connection_lost");
@@ -389,6 +396,16 @@ describe("POST /api/surface/commands", () => {
       expect(state().call.dropped ?? null).toBe(expected);
     });
   }
+
+  it("ends a call using an unknown reason when the service does not provide a string", async () => {
+    expect((await send(P1, "call.start", { sdpOffer: "v=0 offer" })).body).toMatchObject({ type: "ack" });
+    sidebands[0]?.receive({ type: "session.closed", reason: null });
+    expect(state().call).toMatchObject({ phase: "idle", dropped: "unknown" });
+    expect(events).toContainEqual(expect.objectContaining({
+      kind: "voice.closed",
+      data: { reason: "unknown" },
+    }));
+  });
 
   it("a person's hang-up produces no drop warning even if the sideband disconnects", async () => {
     await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
@@ -907,6 +924,29 @@ describe("POST /api/surface/commands", () => {
     expect(res.body).toMatchObject({ error: expect.any(String) as unknown });
   });
 
+  it("regression: an oversized command name is rejected before dispatch instead of being retained", async () => {
+    const oversizedName = "x".repeat(129);
+    const oversized = await send(BAND, oversizedName, {}, "oversized");
+    expect(oversized.status).toBe(400);
+    expect(oversized.body).toMatchObject({ error: expect.any(String) as unknown });
+    const error = (oversized.body as { error: string }).error;
+    expect(error.length).toBeLessThanOrEqual(512);
+    expect(error).toContain("<=128");
+    expect(error).not.toContain(oversizedName);
+    expect(events.filter((event) => event.kind === "surface.command" || event.kind === "surface.rejected")).toEqual([]);
+
+    const ordinary = await send(BAND, "call.unknown", {}, "ordinary");
+    expect(ordinary).toEqual({
+      status: 200,
+      body: {
+        type: "rejected",
+        commandId: "ordinary",
+        reason: "unknown-command",
+        message: 'There is no command named "call.unknown".',
+      },
+    });
+  });
+
   it("answers 400 to a body that is not JSON", async () => {
     const res = await postJson(`${baseUrl}${SURFACE_COMMANDS_PATH}`, "{not json");
     expect(res.status).toBe(400);
@@ -1259,6 +1299,70 @@ describe("POST /api/surface/commands: call.place (a person presses Call in a ses
     expect(state().call.placement?.status).toBe("waiting");
   });
 
+  it("regression: confirmation cannot hang up a replacement call that starts during session lookup", async () => {
+    expect(placeResult(await send(BAND, "call.place", { sessionId: "s-a" }))).toMatchObject({ outcome: "placing" });
+    expect((await send(P1, "call.start", { sdpOffer: "v=0 first-offer" })).body).toMatchObject({ type: "ack" });
+    const target = { sessionId: "s-b" };
+    const { call: first } = placeResult(await send(BAND, "call.place", target)) as { call: string };
+
+    let releaseLookup: () => void = () => undefined;
+    const lookupGate = new Promise<void>((resolve) => { releaseLookup = resolve; });
+    const lookup = vi.fn(async (id: string) => {
+      await lookupGate;
+      return boundSessionFor(id, `proj-${id}`);
+    });
+    resolveBound = lookup;
+    const confirmation = send(BAND, "call.place", { ...target, replacing: first });
+    try {
+      await until(() => lookup.mock.calls.length > 0, "the confirmed switch to reach session lookup");
+      expect((await send(P2, "call.start", { sdpOffer: "v=0 replacement-offer" })).body).toMatchObject({ type: "ack" });
+      expect(state().call.phase).toBe("live");
+      expect(sidebands[0]?.open).toBe(false);
+    } finally {
+      releaseLookup();
+    }
+
+    const result = placeResult(await confirmation);
+    expect(result).toEqual({
+      outcome: "busy",
+      call: expect.any(String) as string,
+      starting: false,
+      media: "laptop",
+      session: { label: "proj-s-a" },
+    });
+    expect((result as { call: string }).call).not.toBe(first);
+    expect(sidebands[1]?.open).toBe(true);
+    expect(placeResult(await send(BAND, "call.place", target))).toEqual(result);
+  });
+
+  it("leaves a newer call on its original session when it starts during a confirmed hang-up", async () => {
+    await liveCallOn("s-a", "proj-s-a");
+    resolveBound = (id) => Promise.resolve(boundSessionFor(id, "proj-s-b"));
+    const target = { sessionId: "s-b" };
+    const { call: first } = placeResult(await send(BAND, "call.place", target)) as { call: string };
+    const original = sidebands[0];
+    if (original === undefined) throw new Error("the original call must have a sideband");
+    original.holdClose = true;
+    const confirmation = send(BAND, "call.place", { ...target, replacing: first });
+    let starting: ReturnType<typeof send> | undefined;
+    try {
+      await until(() => original.sent.some((event) => event.type === "session.close"), "hang-up to reach the sideband");
+      starting = send(P2, "call.start", { sdpOffer: "v=0 replacement-offer" });
+      await until(() => state().call.phase === "connecting", "the replacement to start");
+    } finally {
+      original.close();
+    }
+
+    const [confirmed, started] = await Promise.all([confirmation, starting]);
+    const result = placeResult(confirmed);
+    expect(result).toMatchObject({ outcome: "busy", session: { label: "proj-s-a" } });
+    expect((result as { call: string }).call).not.toBe(first);
+    expect(started.body).toMatchObject({ type: "ack" });
+    expect(server.boundSession?.sessionId).toBe("s-a");
+    expect(state().call.placement).toBeNull();
+    expect(sidebands[1]?.open).toBe(true);
+  });
+
   it("places at once when the call the yes named has already ended and nothing replaced it", async () => {
     await liveCallOn("s-a", "proj-s-a");
     const { call } = placeResult(await send(BAND, "call.place", { sessionId: "s-b" })) as { call: string };
@@ -1519,11 +1623,11 @@ describe("a start OpenAI refused over the key or project reads .env again on the
   let envFile: string;
   /** The key and project of every session OpenAI was asked to create, in order. */
   let createdWith: { apiKey: string; projectId: string | null }[];
-  /** When true, OpenAI answers the next start 429 (rate limited), whatever the settings. */
+  /** When true, OpenAI answers the next start 503 (unavailable), whatever the settings. */
   let limitNext: boolean;
 
   /** OpenAI's own error for a refused start, as its client throws it; its text holds no key. */
-  function refusal(status: 401 | 403 | 429): APIError {
+  function refusal(status: 401 | 403 | 503): APIError {
     return APIError.generate(status, { error: { message: `refused (${String(status)})` } }, undefined, new Headers());
   }
 
@@ -1541,7 +1645,7 @@ describe("a start OpenAI refused over the key or project reads .env again on the
         createdWith.push({ apiKey: credentials.apiKey, projectId: credentials.projectId });
         if (limitNext) {
           limitNext = false;
-          return Promise.reject(refusal(429));
+          return Promise.reject(refusal(503));
         }
         if (credentials.apiKey !== RIGHT_KEY) return Promise.reject(refusal(401));
         if (credentials.projectId !== RIGHT_PROJECT) return Promise.reject(refusal(403));
@@ -1646,7 +1750,7 @@ describe("a start OpenAI refused over the key or project reads .env again on the
     expect(rereads()).toEqual([]);
   });
 
-  it("a refusal that is not about the settings (429) reads nothing again", async () => {
+  it("a refusal that is not about the settings (503) reads nothing again", async () => {
     await startBridge(`OPENAI_API_KEY=${RIGHT_KEY}\nOPENAI_PROJECT_ID=${RIGHT_PROJECT}\n`);
     limitNext = true;
     expect(await callFrom("s-a")).toMatchObject({ type: "rejected" });

@@ -21,13 +21,11 @@
  * a request takes every unclaimed fragment that starts before its cut, and the rest of the user
  * turn the cut falls inside. A fragment that arrives after its request was cut stays unclaimed,
  * so the next request takes it; one that starts inside what that request was cut from is
- * reported as late ({@link FragmentArrival}). A delegation that claims nothing before its cut,
- * and falls inside or within the turn gap of the most recent user turn, was delegated for that
- * turn: it claims the turn's words no request has claimed (they began at or after its offset),
- * and when every word was already claimed it repeats the turn, naming the requests that claimed
- * it, so a second delegation of words already handed over can be recognised as such. One that
- * falls further from the turn carries no words: a delegation far
- * from any speech cannot be told from one whose words are still being transcribed.
+ * reported as late ({@link FragmentArrival}). A delegation that claims nothing before its cut
+ * uses the most recent user turn within the turn gap of that cut. It claims the turn's remaining
+ * words or, when they were all claimed, names the requests that already received them. A cut
+ * outside the turn gap of all user speech carries no words: the relevant words may still be
+ * in transcription.
  *
  * A re-bind is a boundary too: what was said while the bridge served one session is never carried
  * into a request, or a recap, for the session bound after it.
@@ -95,9 +93,8 @@ export interface RequestCut {
   /**
    * The request's raw conversation, oldest first by absolute start time: the user turns made of
    * the fragments this request claimed, and the voice model's turns since the previous cut. When
-   * the request claimed no user speech and the cut falls inside or within the turn gap of the most
-   * recent user turn (the model re-delegated without new words), it is that turn alone, as the
-   * request it repeats; otherwise it is empty.
+   * the request claimed no user speech before the cut, it contains only the most recent user turn
+   * within the turn gap of the cut, or is empty if no turn is that close.
    */
   readonly turns: ExchangeTurn[];
   /**
@@ -301,18 +298,19 @@ export class TranscriptAssembler {
 
   /**
    * The cut at `cutMs` for request `requestId`, which claimed no user speech before its offset:
-   * nothing when the cut is further than the turn gap from the most recent user turn. Otherwise
-   * that turn is what the request was delegated for. Its words no request has claimed (they began
-   * at or after the offset) are this request's, and it claims them, so no later request is handed
-   * them again; when every word of it was already claimed, the request repeats the requests that
-   * claimed them.
+   * uses the most recent user turn within the turn gap of the cut, if any. It claims any words
+   * no request has claimed yet so they cannot be handed over again. If every word was already
+   * claimed, the cut identifies the requests that claimed them.
    */
   #repeatLatestTurn(cutMs: number, requestId: string): RequestCut {
     const latest = this.#fragmentGroups(this.#input)
       .map((group) => ({ group, turn: this.#turnOf(group) }))
-      .filter(({ turn }) => turn.text !== "")
-      .at(-1);
-    if (latest === undefined || cutMs - latest.turn.endMs > this.#turnGapMs) return { turns: [], fragmentIds: [], intendedFragmentIds: [], userTurnOpen: false, repeats: [] };
+      .findLast(({ turn }) =>
+        turn.text !== "" && turn.startMs - cutMs <= this.#turnGapMs && cutMs - turn.endMs <= this.#turnGapMs,
+      );
+    if (latest === undefined) {
+      return { turns: [], fragmentIds: [], intendedFragmentIds: [], userTurnOpen: false, repeats: [] };
+    }
     const words = latest.group.filter((f) => f.text.trim() !== "");
     const unclaimed = words.filter((f) => f.claimedBy === null);
     if (unclaimed.length === 0) {

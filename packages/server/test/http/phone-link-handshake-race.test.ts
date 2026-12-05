@@ -217,6 +217,8 @@ it("bug: stopping the mailbox releases preparation and discards late signing", a
   await h.server.close();
   expect(h.server.stateStore.state.call.phase).toBe("idle");
   h.signing.release();
+  // Shutdown marks the bridge as stopping, so the late answer is refused as stopping rather
+  // than failing: the phone learns why instead of waiting out its answer timeout.
   await expect(h.exchange).rejects.toThrow(/stopping/i);
   expect(h.voiceCreates()).toBe(0);
   expect(h.phone.call()).toBeNull();
@@ -230,7 +232,7 @@ it("a terminal stop names the connecting session and requires hang-up before rel
     body: { ok: false, outcome: "call-not-idle", phase: "connecting", session: "original-project" },
   });
   expect(await postSocketJson(socket, "/api/bridge/stop", { hangUp: true })).toMatchObject({
-    body: { ok: true, outcome: "stopping", pid: process.pid },
+    body: { ok: true, outcome: "stopping" },
   });
   expect(h.server.stateStore.state.call.phase).toBe("idle");
   h.signing.release();
@@ -243,8 +245,14 @@ it.each(["session.bind", "call.place", "remoteLink.mintForSession"] as const)("b
   const h = await heldOffer({ resolving, choice: name });
   resolving.release();
   const result = await h.laterChoice;
-  expect(result?.type).toBe("rejected");
-  if (result?.type === "rejected") expect(result.message).toContain("original-project");
+  if (name === "call.place") {
+    // A Call whose lookup finds the phone's call now starting is told about that call, so the
+    // person can choose to end it, rather than binding over it.
+    expect(result).toMatchObject({ type: "ack", result: { outcome: "busy", starting: true, session: { label: "original-project" } } });
+  } else {
+    expect(result?.type).toBe("rejected");
+    if (result?.type === "rejected") expect(result.message).toContain("original-project");
+  }
   expect(h.server.boundSession?.sessionId).toBe("original-session");
   h.signing.release();
   expect(await h.exchange).toBe(FAKE_SDP_ANSWER);

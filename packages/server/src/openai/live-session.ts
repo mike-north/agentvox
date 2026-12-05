@@ -5,11 +5,13 @@
  * SDP exchange, so the API key never reaches the page) and then attaches a trusted "sideband"
  * WebSocket to it. The sideband is the control plane: it delivers delegation requests and
  * transcripts to the server and accepts context appends, mute and close commands from it.
+ * API diagnostics stay on that sideband so the bridge can redact them before notifying a page.
  *
  * {@link LiveVoiceSession} translates between the SDK's wire events and a small typed surface the
- * delegation router depends on. The sideband connection is injected as a {@link SidebandLike} so
- * the session logic is testable without a network; {@link connectSideband} is the only code that
- * touches the real SDK socket.
+ * delegation router depends on, validating payloads before exposing them to that trusted
+ * surface. The sideband connection is injected as a {@link SidebandLike} so the session logic is
+ * testable without a network; {@link connectSideband} is the only code that touches the real SDK
+ * socket.
  *
  * @see https://developers.openai.com/api/docs/guides/live-delegation
  * @see https://developers.openai.com/api/docs/guides/voice-server-controls?api=live
@@ -46,14 +48,14 @@ export const DEFAULT_ACKNOWLEDGEMENT_DELAY_MS = 800;
 
 /**
  * Server events a browser data channel may receive: just enough to render captions and know the
- * session started or ended. Delegation, appends and usage stay on the trusted sideband only.
+ * session started or ended. Diagnostics, delegation, appends and usage stay on the trusted
+ * sideband only.
  */
 export const BROWSER_VISIBLE_SERVER_EVENTS: readonly string[] = [
   "session.started",
   "session.closed",
   "session.input_transcript.delta",
   "session.output_transcript.delta",
-  "error",
 ];
 
 /**
@@ -182,10 +184,54 @@ export type LiveSessionError =
       readonly event: ErrorEvent;
     }
   | {
-      /** The sideband socket itself failed. */
+      /** The sideband transport failed or delivered a malformed known event. */
       readonly source: "transport";
       readonly error: Error;
     };
+
+/**
+ * Validates the Live delegation payload. For client delegations, a missing object type uses
+ * the API's default discriminator.
+ * @see https://developers.openai.com/api/reference/resources/live#delegation-created-event
+ */
+function hasDelegationFields(event: unknown): boolean {
+  if (!isRecord(event) || !isRecord(event["delegation"])) return false;
+  const delegation = event["delegation"];
+  return (
+    event["type"] === "session.delegation.created" &&
+    typeof event["event_id"] === "string" &&
+    typeof event["offset_ms"] === "number" &&
+    Number.isFinite(event["offset_ms"]) &&
+    (event["client_event_id"] === undefined || typeof event["client_event_id"] === "string") &&
+    typeof delegation["id"] === "string" &&
+    (delegation["target"] === "client" ||
+      delegation["target"] === "responses" ||
+      delegation["target"] === "decisions") &&
+    (delegation["type"] === "delegation" ||
+      (delegation["target"] === "client" && delegation["type"] === undefined)) &&
+    (delegation["response_id"] === undefined || typeof delegation["response_id"] === "string")
+  );
+}
+
+/** Validates the text and timeline fields consumed by the transcript and consent paths. */
+function hasTranscriptFields(event: unknown): boolean {
+  return isRecord(event) && typeof event["delta"] === "string" &&
+    typeof event["start_ms"] === "number" && Number.isFinite(event["start_ms"]) &&
+    typeof event["end_ms"] === "number" && Number.isFinite(event["end_ms"]);
+}
+
+/** Validates the fields logged and forwarded to surfaces when the service reports an error. */
+function hasServerErrorFields(event: unknown): boolean {
+  if (!isRecord(event)) return false;
+  const error = event["error"];
+  return isRecord(error) && typeof error["code"] === "string" && typeof error["message"] === "string" &&
+    (event["client_event_id"] === undefined || typeof event["client_event_id"] === "string");
+}
+
+/** Whether an untrusted decoded JSON value has named fields that can be validated individually. */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
 /**
  * The most bytes of a WebSocket close reason the log keeps. The protocol already limits a close
@@ -301,6 +347,7 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
       this.#handle(event);
     });
     this.#sideband.on("error", (error) => {
+      if (this.#finished) return;
       this.#transportErrors += 1;
       this.emit("error", { source: "transport", error });
     });
@@ -441,26 +488,46 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
     this.#resolveClose?.();
   }
 
+  /** Keep malformed payload values out of diagnostics, logs and surfaces. */
+  #malformedEvent(type: ConnectServerEvent["type"]): void {
+    this.emit("error", {
+      source: "transport",
+      error: new Error(`Invalid ${type} event from the Live sideband`),
+    });
+  }
+
   #handle(event: ConnectServerEvent): void {
+    // Late close reasons still serve diagnostics. Other events belong to the retired call.
+    if (this.#finished && event.type !== "session.closed") return;
     switch (event.type) {
       case "session.started":
         this.emit("started", event);
         break;
       case "session.delegation.created":
-        this.emit("delegation", event);
+        if (!hasDelegationFields(event)) {
+          this.#malformedEvent("session.delegation.created");
+          break;
+        }
+        this.emit("delegation", {
+          ...event,
+          delegation: { ...event.delegation, type: "delegation" },
+        });
         break;
       case "session.input_transcript.delta":
-        this.emit("inputTranscript", event);
+        if (hasTranscriptFields(event)) this.emit("inputTranscript", event);
+        else this.#malformedEvent(event.type);
         break;
       case "session.output_transcript.delta":
-        this.emit("outputTranscript", event);
+        if (hasTranscriptFields(event)) this.emit("outputTranscript", event);
+        else this.#malformedEvent(event.type);
         break;
       case "session.closed":
         this.emit("closed", event);
         this.#finish();
         break;
       case "error":
-        this.emit("error", { source: "server", event });
+        if (hasServerErrorFields(event)) this.emit("error", { source: "server", event });
+        else this.#malformedEvent(event.type);
         break;
       default:
         break;

@@ -719,8 +719,9 @@ export class MailboxService {
    * once that write settles, so the phone ends up with the latest. After the call ended only an
    * `owed` write runs: the last state of the call, or the ack of a desired state applied as it
    * ended. Its first owed publication captures the ending before waiting on an in-flight write;
-   * every later pass uses that snapshot. Failures are logged once per call and never thrown:
-   * the next change or heartbeat tries again.
+   * every later pass uses that snapshot. Failures are logged once per call and never thrown. A
+   * final publication queued behind a failed live write is still drained once; other failures
+   * wait for the next change or heartbeat.
    */
   async #writeState(remote: RemoteCall, owed = false): Promise<void> {
     if (remote.silenced || (remote.ended && !owed)) return;
@@ -755,7 +756,7 @@ export class MailboxService {
               data: { error, cause },
             });
           }
-          return;
+          if (!remote.ended || !isDirty(remote) || isSilenced(remote)) return;
         }
       } while (isDirty(remote) && !isSilenced(remote));
     } finally {

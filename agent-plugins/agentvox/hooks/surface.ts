@@ -467,6 +467,7 @@ export function matches(shape: Shape, value: unknown): boolean {
   }
   for (const key of Object.keys(value)) {
     if (Object.hasOwn(shape.object, key)) continue;
+    if (!Object.hasOwn(optional, key)) return false;
     const field = optional[key];
     if (field === undefined || !matches(field, value[key])) return false;
   }
@@ -479,9 +480,8 @@ function isAnswerEnvelope(value: unknown): value is AckEnvelope | RejectedEnvelo
 }
 
 /**
- * The snapshot in a poll's response body, or null when the body is not JSON or anything in it
- * fails its shape: the band then treats the bridge as unreachable rather than draw from a
- * partly valid answer.
+ * Reads a poll response, returning null when its framing, state, or command answers are invalid.
+ * Display notices are validated individually so malformed items cannot affect the poll's health.
  */
 export function parseSnapshot(text: string): PollingSnapshot | null {
   let value: unknown;

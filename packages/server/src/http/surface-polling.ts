@@ -24,16 +24,18 @@
  * is queued as a `not-allowed` rejection and its result never reaches the queue. Events are not
  * polled: state alone is enough to render.
  *
- * A `control` surface that names its own session in the `x-agentvox-session-id` header also
- * receives, once, any say notices the bridge is holding for that session (`notices`, see
- * `say-notice-handoff.ts`). They are a transient display hand-off, not state and not an answer:
- * they carry no sequence, are never redelivered, and go to no other role or session. A caller
- * that sends no such header (an older plugin) sees the answer exactly as before.
+ * A `control` surface polling through the private listener that names its own session in the
+ * `x-agentvox-session-id` header also receives, once, any say notices the bridge is holding for
+ * that session (`notices`, see `say-notice-handoff.ts`). They are a transient display hand-off,
+ * not state and not an answer: they carry no sequence, are never redelivered, and go to no other
+ * role or session. The session id selects attributed notices but does not authorize a TCP caller
+ * to read or consume them. A caller that sends no such header (an older plugin) sees the answer
+ * exactly as before.
  *
- * A poll that names a session is therefore not idempotent: answering it removes what it hands over.
- * Anything added around the snapshot route later (response caching, conditional responses,
- * coalescing concurrent polls, retry wrappers) must vary on that header and must never replay or
- * share such an answer.
+ * A private-listener poll that names a session is therefore not idempotent: answering it removes
+ * what it hands over. Anything added around the snapshot route later (response caching,
+ * conditional responses, coalescing concurrent polls, retry wrappers) must vary on that header
+ * and must never replay or share such an answer.
  *
  * It does not decide who may send what (the dispatcher's allow list) or what a role may see
  * (`surface-visibility.ts`).
@@ -91,7 +93,7 @@ export interface SurfacePollingDeps {
   readonly notices?: { take(sessionId: string): readonly SayNotice[] };
 }
 
-/** The header naming the caller's own session, which a plugin sends to collect its notices. */
+/** The header naming the caller's own session, which a plugin sends over the private listener. */
 export const SESSION_ID_HEADER = "x-agentvox-session-id";
 
 /** The poll header (`1`) by which a client asks for the call's last unexpected end in state. */
@@ -153,7 +155,9 @@ export class SurfacePolling {
         tokenGeneration: req.headers[TOKEN_GENERATION_HEADER] === "1",
       });
       const session = req.headers[SESSION_ID_HEADER];
-      const notices = role === "control" && typeof session === "string" ? (this.#notices?.take(session) ?? []) : [];
+      const notices = ctx.listener === "socket" && role === "control" && typeof session === "string"
+        ? (this.#notices?.take(session) ?? [])
+        : [];
       sendJson(res, 200, notices.length === 0 ? snapshot : { ...snapshot, notices });
     });
   }
