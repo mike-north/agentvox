@@ -7,7 +7,7 @@
  * @see https://github.com/mike-north/agentvox/issues/269
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ShellDisposition } from "../../src/core/delegation-router.js";
+import type { SettlementNotice } from "../../src/bridge/agent-adapter.js";
 import type { LiveVoiceSession } from "../../src/openai/live-session.js";
 import {
   expectedSpeechMs,
@@ -69,7 +69,7 @@ function speechOf(content: string): string {
   return content.split("\n").slice(1).join(" ");
 }
 
-const SIX: ShellDisposition[] = [
+const SIX: SettlementNotice[] = [
   { kind: "handed-off", text: "The request about “Check the release” was handed to the host transport, but no further reply will be spoken." },
   ...["Inspect the build", "Review the docs", "Run the linter", "Summarize the logs", "Tidy the branch"].map((topic) =>
     ({ kind: "dropped" as const, text: `The request about “${topic}” was dropped from the queue.` })),
