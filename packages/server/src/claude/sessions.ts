@@ -6,6 +6,7 @@
  * The hooks module reports its own session independently, without requiring a listing. This module
  * resolves CLI choices into a {@link BoundSession} with messages the CLI can print verbatim.
  */
+import { isRecord } from "../util/record.js";
 import { stat } from "node:fs/promises";
 import { basename, join, relative, isAbsolute } from "node:path";
 import { CLAUDE_SOCKET_DIR } from "../config.js";
@@ -45,10 +46,6 @@ export const MIN_SESSION_ID_PREFIX = 6;
 /** Raised when a selector cannot be resolved to exactly one usable interactive session. */
 export class SessionResolutionError extends Error {
   override readonly name = "SessionResolutionError";
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function stringField(entry: Record<string, unknown>, key: string): string | null {

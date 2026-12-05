@@ -594,6 +594,46 @@ describe("the surface socket on the assembled bridge", () => {
     expect(createSession).toHaveBeenCalledTimes(1);
   });
 
+  it("a superseded write callback cannot establish a call while the replacement answer is unwritten", async () => {
+    await startBridge();
+    const stale = await connect(P1);
+    const fresh = await connect(P1);
+    const staleWrite = gate();
+    const freshWrite = gate();
+    let finishStale: (() => void) | undefined;
+    let finishFresh: (() => void) | undefined;
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- forward with the original socket as receiver
+    const originalSend = ServerWebSocket.prototype.send;
+    const write = vi.spyOn(ServerWebSocket.prototype, "send").mockImplementation(function (this: ServerWebSocket, data, options, callback) {
+      if (typeof data === "string" && data.includes('"type":"ack"') && data.includes('"commandId":"superseded"') && callback !== undefined) {
+        if (finishStale === undefined) {
+          finishStale = () => { callback(); };
+          staleWrite.release();
+        } else {
+          finishFresh = () => { originalSend.call(this, data, options, callback); };
+          freshWrite.release();
+        }
+        return;
+      }
+      originalSend.call(this, data, options, callback);
+    });
+    try {
+      const offer = { sdpOffer: "v=0 offer" };
+      stale.command("superseded", "call.start", offer);
+      await staleWrite.promise;
+      fresh.command("superseded", "call.start", offer);
+      await freshWrite.promise;
+      finishStale?.();
+      await Promise.resolve();
+      expect(server.stateStore.state.call.phase).toBe("connecting");
+      finishFresh?.();
+      expect(await fresh.next("ack")).toMatchObject({ commandId: "superseded" });
+      await vi.waitFor(() => { expect(server.stateStore.state.call.phase).toBe("live"); });
+    } finally {
+      write.mockRestore();
+    }
+  });
+
   it("a replay inside the window is refused when the terminal hung up the unanswered session meanwhile", async () => {
     // Own id: an earlier test's socket closing late is logged here too.
     const PAGE: SurfaceIdentity = { ...P1, id: "hung-up-page" };
@@ -632,10 +672,10 @@ describe("the surface socket on the assembled bridge", () => {
     expect(createSession).toHaveBeenCalledTimes(1);
   });
 
-  it("a page whose socket drops after its session opened, with the answer unwritten, reconnects and gets the call", async () => {
+  it("an unwritten answer can be replayed after the established-call grace period but inside its setup window", async () => {
     // Own id: an earlier test's socket closing late is logged here too.
     const PAGE: SurfaceIdentity = { ...P1, id: "opened-page" };
-    await startBridge();
+    await startBridge(undefined, { setupReconnectMs: 10_000 });
     const owner = await connect(PAGE);
     const watcher = await connect({ ...P2, id: "opened-watcher" });
     const write = holdAnswerWrite("opened");
@@ -643,7 +683,7 @@ describe("the surface socket on the assembled bridge", () => {
     try {
       owner.command("opened", "call.start", offer);
       await write.held;
-      // Fake from before the drop, so the owner-gone and reconnect timers it arms are the fakes.
+      // Fake from before the drop so both grace periods can be distinguished.
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       owner.close();
       await vi.waitFor(() => {
@@ -655,12 +695,14 @@ describe("the surface socket on the assembled bridge", () => {
     } finally {
       write.restore();
     }
+    vi.advanceTimersByTime(5_001);
     expect(server.stateStore.state.call.phase).toBe("connecting");
+    expect(sidebands[0]?.open).toBe(true);
     const reconnected = await connect(PAGE);
     reconnected.command("opened", "call.start", offer);
     expect(await reconnected.next("ack")).toMatchObject({ commandId: "opened", result: { sdpAnswer: "v=0 answer" } });
     await watcher.next("state", (frame) => frame.state.call.phase === "live", 1);
-    // The owner-gone timer the drop armed was cleared by the reconnect: the call outlives it.
+    // Taking over the answer cancels the setup reconnect timer.
     vi.advanceTimersByTime(10_000);
     vi.useRealTimers();
     expect(server.stateStore.state.call.phase).toBe("live");
@@ -729,7 +771,7 @@ describe("the surface socket on the assembled bridge", () => {
   it("a page whose socket drops after its session opened and never returns leaves one page-lost ending", async () => {
     // Own id: an earlier test's socket closing late is logged here too.
     const PAGE: SurfaceIdentity = { ...P1, id: "vanished-page" };
-    // The provider answers the close after both timers have fired, so the session is still `#live`.
+    // Keep the provider session open after the reconnect window closes.
     const providerClose = gate();
     sidebandCloseDelay = providerClose.promise;
     await startBridge();
@@ -738,7 +780,7 @@ describe("the surface socket on the assembled bridge", () => {
     try {
       owner.command("vanished", "call.start", { sdpOffer: "v=0 offer" });
       await write.held;
-      // Both the reconnect window and the owner-gone grace start at this close.
+      // The reconnect window starts at this close.
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       owner.close();
       await vi.waitFor(() => {

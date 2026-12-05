@@ -49,6 +49,7 @@ import { CommandResponse, type CommandAnswer, type CommandDispatcher } from "../
 import type { BridgeStateStore, StateChange } from "../bridge/state-store.js";
 import type { EventSink } from "../observability/events.js";
 import type { Router } from "./router.js";
+import { unrefTimer, type CancelTimer } from "../util/timers.js";
 import { visibleState } from "./surface-visibility.js";
 
 /** Where surfaces open their WebSocket. The other surface routes live under this prefix. */
@@ -113,7 +114,7 @@ interface PendingStart {
   /** The connection the answer goes to; null while it waits for a reconnect. */
   holder: Connection | null;
   /** Abandons the answer if no connection takes it over in time. */
-  reconnectTimer: ReturnType<typeof setTimeout> | null;
+  reconnectTimer: CancelTimer | null;
 }
 
 /** One surface's connection. */
@@ -280,17 +281,18 @@ export class SurfaceSocket {
   /** Makes `conn` the connection `start`'s answer is written to, and writes it once known. */
   #hold(start: PendingStart, conn: Connection): void {
     start.holder?.starts.delete(start);
-    if (start.reconnectTimer !== null) clearTimeout(start.reconnectTimer);
+    start.reconnectTimer?.();
     start.reconnectTimer = null;
     start.holder = conn;
     conn.starts.add(start);
     void start.answer.then((answer) => {
       if (start.holder !== conn || conn.ws.readyState !== conn.ws.OPEN) return;
       conn.ws.send(JSON.stringify(answer), { binary: false }, (error) => {
+        if (start.holder !== conn) return;
         if (!error) {
           this.#settle(start);
           start.response.finish();
-        } else if (start.holder === conn) {
+        } else {
           this.#release(start);
         }
       });
@@ -311,8 +313,7 @@ export class SurfaceSocket {
       this.#abandon(start);
       return;
     }
-    start.reconnectTimer = setTimeout(() => { this.#abandon(start); }, waitMs);
-    start.reconnectTimer.unref();
+    start.reconnectTimer = unrefTimer(() => { this.#abandon(start); }, waitMs);
   }
 
   #abandon(start: PendingStart): void {
@@ -322,7 +323,7 @@ export class SurfaceSocket {
 
   /** `start` no longer needs a holder. */
   #settle(start: PendingStart): void {
-    if (start.reconnectTimer !== null) clearTimeout(start.reconnectTimer);
+    start.reconnectTimer?.();
     start.reconnectTimer = null;
     start.holder?.starts.delete(start);
     start.holder = null;

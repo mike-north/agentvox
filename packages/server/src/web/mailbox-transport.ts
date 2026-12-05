@@ -21,6 +21,7 @@
  * instead retires the whole mailbox, before claimant/attempt selection. Answer reads bypass caches
  * so an already-polling phone can observe this terminal disposition promptly.
  */
+import { optional } from "../util/optional.js";
 import { newKey, open, seal, toBase64Url } from "../mailbox/crypto.js";
 import {
   ANSWER_SCHEMA,
@@ -352,7 +353,7 @@ function callConnection(call: Promise<CallRoutes | null>, follower: BridgeFollow
     };
   });
   const connection = Promise.race([call, abandoned]).then((channel) =>
-    channel === null ? null : new MailboxConnection({ call: channel, ...follower, ...(fetchFn === undefined ? {} : { fetchFn }) }),
+    channel === null ? null : new MailboxConnection({ call: channel, ...follower, ...optional({ fetchFn }) }),
   );
   return {
     start: () => {

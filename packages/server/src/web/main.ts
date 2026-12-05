@@ -34,6 +34,7 @@
  * up when the page is left) are made by {@link PageSession}; this module feeds it what happens
  * and carries out the effects it returns.
  */
+import { optional } from "../util/optional.js";
 import type { CallDropReason } from "@agtvox/contracts";
 import { CALLER_META_NAME, ROUTES_META_NAME } from "../mailbox/link.js";
 import { userNameFromSearch } from "../core/user-name.js";
@@ -196,7 +197,7 @@ const remoteLinkControl = new RemoteLinkControl({
   // The link's call addresses the same person this page does.
   mint: async () => {
     if (bridge === null) return { ok: false, message: "No connection to your laptop." };
-    return bridge.send("remoteLink.mint", transport.userName === null ? {} : { user: transport.userName });
+    return bridge.send("remoteLink.mint", optional({ user: transport.userName }, true));
   },
   canMint: () => bridge !== null && view.remoteLink.canMint,
   onChange: () => {

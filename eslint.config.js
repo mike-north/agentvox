@@ -31,6 +31,8 @@ export default tseslint.config(
   {
     ignores: [
       "**/dist/**",
+      "**/.stryker-tmp/**",
+      "**/reports/mutation/**",
       "**/node_modules/**",
       "scratch/**",
       // Nx's local task cache and workspace data (nx.json).

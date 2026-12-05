@@ -45,6 +45,7 @@
  * the key that travels in the link fragment, the offer's reply key, or the call key), so the bucket
  * never sees plaintext.
  */
+import { unrefTimer, type CancelTimer } from "../util/timers.js";
 import { describeMailboxFailure } from "./link-failure.js";
 import { visibleState } from "../http/surface-visibility.js";
 import type { CommandTransport } from "../bridge/allow-list.js";
@@ -290,7 +291,7 @@ interface PendingMailbox {
   readonly key: Uint8Array;
   readonly expiresAt: string;
   poll: ReturnType<typeof setInterval> | undefined;
-  expiry: ReturnType<typeof setTimeout> | undefined;
+  expiry: CancelTimer | undefined;
   /** True while a tick is reading or answering, so slow storage never overlaps ticks. */
   inFlight: boolean;
   /** Set once the mailbox stops waiting; late tick results are then discarded. */
@@ -500,11 +501,10 @@ export class MailboxService {
       pending.poll.unref();
       // One poll past the URLs' expiry: an offer PUT in their last second lands after the final
       // in-TTL tick, and the phone would otherwise wait a minute for an answer that never comes.
-      pending.expiry = setTimeout(() => {
+      pending.expiry = unrefTimer(() => {
         this.#emit({ level: "info", kind: "mailbox.expired", msg: "expired without an offer", ids: { mailbox: id }, data: {} });
         this.#close(pending);
       }, ttlMs + this.#timings.offerPollMs);
-      pending.expiry.unref();
       this.#pending = pending;
       if (bind !== undefined) this.retireInvalidInvitation();
       this.#changed();
@@ -989,10 +989,9 @@ export class MailboxService {
       // Call/bind guard protect it while storage yields, without opening a billed voice session.
       reservation = this.#opts.reserveCall(call, p.id);
       const { release, cancellation } = reservation;
-      const expiry = setTimeout(release, Math.max(0, Date.parse(p.expiresAt) + this.#timings.offerPollMs - this.#now()));
-      expiry.unref();
+      const cancelExpiry = unrefTimer(release, Math.max(0, Date.parse(p.expiresAt) + this.#timings.offerPollMs - this.#now()));
       const disarm = (): void => {
-        clearTimeout(expiry);
+        cancelExpiry();
         cancellation.removeEventListener("abort", disarm);
       };
       clearExpiry = disarm;
@@ -1157,7 +1156,7 @@ export class MailboxService {
     if (!p) return;
     p.closed = true;
     clearInterval(p.poll);
-    clearTimeout(p.expiry);
+    p.expiry?.();
     if (this.#pending === p) {
       this.#pending = null;
       if (notify) this.#changed();

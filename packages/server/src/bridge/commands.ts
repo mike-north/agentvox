@@ -32,6 +32,7 @@
  *
  * @see ../../../../docs/superpowers/specs/2026-11-02-architecture-design.md ("Commands")
  */
+import { errorMessage } from "../util/error-message.js";
 import {
   commandArgsSchemas,
   isCommandName,
@@ -248,7 +249,7 @@ export class CommandDispatcher {
         if (error.causeCode !== undefined) refusalCauses.set(answer, error.causeCode);
         return answer;
       }
-      return rejected(commandId, "failed", error instanceof Error ? error.message : String(error));
+      return rejected(commandId, "failed", errorMessage(error));
     }
     const rev = this.#currentRev();
     return result === undefined ? { type: "ack", commandId, rev } : { type: "ack", commandId, rev, result };

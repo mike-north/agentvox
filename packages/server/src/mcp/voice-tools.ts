@@ -12,6 +12,8 @@
  * @see https://code.claude.com/docs/en/env-vars (CLAUDE_CODE_SESSION_ID)
  * @see https://modelcontextprotocol.io/docs/concepts/tools
  */
+import { optional } from "../util/optional.js";
+import { errorMessage } from "../util/error-message.js";
 import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
@@ -50,7 +52,7 @@ export function bridgeTargetFromEnv(env: NodeJS.ProcessEnv): BridgeTarget {
   return {
     port: port.ok ? port.port : DEFAULT_PORT,
     sessionId: sessionId !== undefined && sessionId !== "" ? sessionId : null,
-    ...(shellSessionId ? { shellSessionId } : {}),
+    ...optional({ shellSessionId: shellSessionId === "" ? undefined : shellSessionId }),
     ...(port.ok ? {} : { portRefusal: port.message }),
   };
 }
@@ -80,7 +82,7 @@ export async function callBridge(
     response = await fetchImpl(url, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ ...args, sessionId: target.sessionId, ...(session === undefined ? {} : { session }) }),
+      body: JSON.stringify({ ...args, sessionId: target.sessionId, ...optional({ session }) }),
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
   } catch (err) {
@@ -88,7 +90,7 @@ export async function callBridge(
       return textResult("Agent Vox did not respond in time", true);
     }
     if (isConnectionFailure(err)) return textResult(bridgeNotRunningMessage(target.port, session !== undefined));
-    return textResult(`Agent Vox request failed: ${err instanceof Error ? err.message : String(err)}`, true);
+    return textResult(`Agent Vox request failed: ${errorMessage(err)}`, true);
   }
   if (!response.ok) {
     const detail = await response.text().catch(() => "");
@@ -157,7 +159,7 @@ export function createVoiceToolsServer(
       inputSchema: sayInputSchema,
     },
     ({ text, replyToken, session, requestId }) =>
-      callBridge("say", { text, ...(requestId === undefined ? {} : { requestId }), ...(session === undefined ? {} : { session }), ...(replyToken === undefined ? {} : { replyToken }) }, target, fetchImpl),
+      callBridge("say", { text, ...optional({ requestId, session, replyToken }) }, target, fetchImpl),
   );
 
   server.registerTool(
@@ -200,7 +202,7 @@ export function createVoiceToolsServer(
       } catch (err) {
         if (signal.aborted) return listenToolResult({ outcome: "cancelled" }, "cancelled", true);
         if (isConnectionFailure(err) || deadline.aborted) return listenToolResult({ outcome: "bridge-unavailable" }, bridgeNotRunningMessage(target.port), true);
-        return textResult(`Listen failed: ${err instanceof Error ? err.message : String(err)}`, true);
+        return textResult(`Listen failed: ${errorMessage(err)}`, true);
       }
     },
   );

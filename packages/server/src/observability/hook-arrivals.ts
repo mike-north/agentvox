@@ -10,6 +10,7 @@
  *
  * @see ../../../../docs/superpowers/specs/2026-11-02-observability-design.md (§3.4, hooks at hop 6)
  */
+import { optional } from "../util/optional.js";
 import type { HookName } from "../claude/hooks-receiver.js";
 import type { EventSink } from "./events.js";
 
@@ -67,7 +68,7 @@ export class HookArrivals {
       src: "hooks",
       kind: "hooks.received",
       msg: `${hook} hook from ${from}${suppressed === 0 ? "" : ` (${String(suppressed)} more since the last report)`}`,
-      ...(sessionId === null ? {} : { ids: { session: sessionId } }),
+      ...optional({ ids: sessionId === null ? undefined : { session: sessionId } }),
       data: { hook, bound, suppressed },
     });
   }

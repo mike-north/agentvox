@@ -22,6 +22,7 @@
  * Run it with Node's native type stripping: `node scripts/check-zero-major.ts [rootDir]`.
  * Lifting the policy for a real 1.0 means changing or removing this guard on purpose.
  */
+import { errorMessage } from "../packages/server/src/util/error-message.ts";
 import { readdir, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { defaultConfig, readConfig } from "@changesets/config";
@@ -184,7 +185,7 @@ export async function loadWorkspace(rootDir: string): Promise<LoadedWorkspace> {
     config = result.config;
   } catch (err) {
     if (!isMissingFile(err)) {
-      return { packages: [], configError: err instanceof Error ? err.message : String(err) };
+      return { packages: [], configError: errorMessage(err) };
     }
   }
   const packages = workspace.packages.map((pkg) => ({
@@ -220,7 +221,7 @@ export async function loadPendingChangesets(rootDir: string): Promise<PendingCha
       try {
         return { file, releases: parseChangesetFile(contents).releases };
       } catch (err) {
-        return { file, parseError: err instanceof Error ? err.message : String(err) };
+        return { file, parseError: errorMessage(err) };
       }
     }),
   );
