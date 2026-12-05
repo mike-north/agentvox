@@ -57,8 +57,11 @@ describe("call state on the visualiser", () => {
   it("dims Claude's reel in standby only while it is still, never while Claude works", () => {
     const standbySelectors = allRules().map(([sel]) => sel).filter((sel) => sel.includes('data-inference="standby"'));
     const reelSelectors = standbySelectors.filter((sel) => /\.wheel|\.reel/.test(sel));
-    expect(reelSelectors).toEqual(['.viz[data-inference="standby"] .wheel[data-reel="still"]']);
-    expect(bodiesFor(reelSelectors[0] ?? "").join(";")).toMatch(/opacity\s*:\s*0\.\d+/);
+    expect(reelSelectors).toEqual([
+      '.viz[data-inference="standby"] .wheel[data-reel="still"] .ring-mid,\n.viz[data-inference="standby"] .wheel[data-reel="still"] .reel-mark',
+    ]);
+    expect(bodiesFor('.viz[data-inference="standby"] .wheel[data-reel="still"] .ring-mid').join(";")).toMatch(/opacity\s*:\s*0\.\d+/);
+    expect(bodiesFor('.viz[data-inference="standby"] .wheel[data-reel="still"] .reel-mark').join(";")).toMatch(/opacity\s*:\s*0\.\d+/);
   });
 
   it("colours the core ring for a permission question and keeps the rings visible for it", () => {

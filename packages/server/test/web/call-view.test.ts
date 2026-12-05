@@ -792,6 +792,17 @@ describe("deriveCallView call state", () => {
     expect(view.status).toEqual({ text: "Listening", tone: "hearing" });
   });
 
+  it("does not show the phone's call state on a laptop page whose media has not yet closed after a move (review: standby not tied to this page's call)", () => {
+    const moved = liveWith({ media: "phone", inference: "standby" }, { permission: PERMISSION });
+    const view = deriveCallView(moved);
+    expect(view.inference).toBeNull();
+    expect(view.activity).toBe("listening");
+    expect(view.status).toEqual({ text: "Listening", tone: "hearing" });
+    // Nor a laptop call's state on the phone copy.
+    const phone = deriveCallView(liveWith({ media: "laptop", inference: "standby" }, {}, { mode: "remote" }));
+    expect(phone.inference).toBeNull();
+  });
+
   it("shows standby and Claude working together: the voice model sleeps while Claude works", () => {
     const view = deriveCallView(liveWith({ inference: "standby" }, { agent: { requests: [{ id: "r-1", delivery: "taken-up" }], lastEnded: null } }));
     expect(view.inference).toBe("standby");

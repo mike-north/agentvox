@@ -258,7 +258,8 @@ describe("the surface socket on the assembled bridge", () => {
     sidebands[0]?.receive({ type: "session.paused", event_id: "p2" });
     await page.next("state", (frame) => frame.state.call.inference === "standby", page.frames.length - 1);
     page.command("c2", "call.hangUp");
-    // Bug guard: a call that ended in standby must not leave the page showing standby.
+    // A call that ended in standby must not leave the page showing standby, whichever of the
+    // bridge's guards (state derivation, the reset on call end) stops it.
     const ended = (await page.next("state", (frame) => frame.state.call.phase === "idle", from)).state.call;
     expect(ended.inference).toBeUndefined();
     expect(server.stateStore.state.call.inference).toBeUndefined();

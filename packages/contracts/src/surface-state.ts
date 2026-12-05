@@ -166,7 +166,8 @@ export interface BridgeState {
     readonly tokenGeneration?: number;
     /**
      * Whether the live call's voice model is running or in standby ({@link CallInference}); absent
-     * when no call is live. Sent only to a client that asks for it, since older clients validate a
+     * when no call is live. A live call reads `active` until its voice session reports a pause, so
+     * `active` is the default, not a confirmation from the session. Sent only to a client that asks for it, since older clients validate a
      * strict state; absent from older bridges.
      */
     readonly inference?: CallInference;

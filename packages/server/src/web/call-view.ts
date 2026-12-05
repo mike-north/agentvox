@@ -283,17 +283,29 @@ function currentState(f: CallFacts): BridgeState | null {
   return f.bridge?.stream === "open" ? f.bridge.state : null;
 }
 
-function inferenceFor(f: CallFacts): CallInference | null {
+/**
+ * The bridge's current state when its call is the one this page carries: this page's media is
+ * live and the bridge's call is on this page's device (the laptop for the local page, the phone
+ * for a remote one). Right after a move to the phone the laptop's media can still read live while
+ * the bridge's call is the phone's, and the laptop must not show that call's standby or question.
+ */
+function ownCallState(f: CallFacts): BridgeState | null {
   if (f.voice !== "live") return null;
-  return currentState(f)?.call.inference ?? null;
+  const state = currentState(f);
+  const media = f.mode === "local" ? "laptop" : "phone";
+  return state?.call.media === media ? state : null;
+}
+
+function inferenceFor(f: CallFacts): CallInference | null {
+  return ownCallState(f)?.call.inference ?? null;
 }
 
 function activityFor(f: CallFacts): CallActivity | null {
   if (f.voice !== "live") return null;
-  const state = currentState(f);
+  const state = ownCallState(f);
   if (state === null) return "listening";
   // Only the laptop page carrying the outgoing call has a move to show; a phone never does.
-  if (f.mode === "local" && state.call.phoneHandover === "pending" && state.call.media === "laptop") return "moving";
+  if (f.mode === "local" && state.call.phoneHandover === "pending") return "moving";
   if (state.permission !== null) return "permission";
   if (state.agent.requests.length > 0) return "working";
   return "listening";

@@ -356,8 +356,9 @@ body.sheet-open .bars {
 }
 
 /* An idle reel sleeps with the model; a turning one stays bright, because Claude is working. */
-.viz[data-inference="standby"] .wheel[data-reel="still"] {
-  opacity: 0.3;
+.viz[data-inference="standby"] .wheel[data-reel="still"] .ring-mid,
+.viz[data-inference="standby"] .wheel[data-reel="still"] .reel-mark {
+  opacity: 0.12;
 }
 
 /* Claude holds a permission question: the core ring takes the page's one attention colour. */
