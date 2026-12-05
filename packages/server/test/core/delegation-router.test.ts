@@ -39,6 +39,7 @@ import type { AgentEvent, DelegatedRequest, PermissionDecision, SurfaceEventBody
 import type { AgentAdapter } from "../../src/bridge/agent-adapter.js";
 import { ShellAgentAdapter } from "../../src/shell/adapter.js";
 import { attributeUtteranceDelays, attributeUtteranceLog } from "../../src/observability/utterance-attribution.js";
+import type { ScheduleTimer } from "../../src/util/timers.js";
 
 /** A handed-over request reduced to its id and the user's words, as most cases check it. */
 interface RequestWords {
@@ -162,7 +163,7 @@ function inFlightIds(h: Harness): string[] {
 }
 
 function harness(
-  opts: { onStatusChanged?: () => void; now?: (current: number) => number; useFakeClock?: boolean; logTranscript?: boolean; sink?: EventSink; pickCodeword?: (avoid: ReadonlySet<string>) => string } = {},
+  opts: { onStatusChanged?: () => void; now?: (current: number) => number; useFakeClock?: boolean; logTranscript?: boolean; sink?: EventSink; pickCodeword?: (avoid: ReadonlySet<string>) => string; onSendVoice?: (h: Harness) => void; setTimer?: ScheduleTimer } = {},
 ): Harness {
   heldDecisions.clear();
   const h: Harness = {
@@ -227,6 +228,7 @@ function harness(
     sendVoice: (command) => {
       if (!h.voiceUp) return false;
       h.voice.push(command);
+      opts.onSendVoice?.(h);
       return true;
     },
     hangUp: () => {
@@ -249,7 +251,7 @@ function harness(
       opts.sink?.(event);
     },
     now: () => opts.useFakeClock === true ? Date.now() : (opts.now?.(h.nowMs) ?? h.nowMs),
-    setTimer: (fn, ms) => {
+    setTimer: opts.setTimer ?? ((fn, ms) => {
       if (opts.useFakeClock === true) {
         const timer = setTimeout(fn, ms);
         return () => { clearTimeout(timer); };
@@ -259,7 +261,7 @@ function harness(
       return () => {
         entry.cancelled = true;
       };
-    },
+    }),
     pickCodeword: opts.pickCodeword ?? (() => "maple"),
     // Requests are handed over at once here; waiting for the user's turn to end has its own
     // tests (test/core/request-cut.test.ts).
@@ -337,6 +339,77 @@ function toolUsed(summary: string): AgentEvent {
 async function flushMicrotasks(): Promise<void> {
   await new Promise((r) => setTimeout(r, 0));
 }
+
+describe("router timer registration", () => {
+  const deps = {
+    ...unboundAgent,
+    agent: () => null,
+    sendVoice: () => false,
+    hangUp: () => Promise.resolve(),
+    ui: () => undefined,
+    now: () => 1_000_000,
+  };
+
+  it("reads the quiet delay and scheduler when the transcript arms the timer", () => {
+    const previous = vi.fn<ScheduleTimer>(() => () => undefined);
+    const current = vi.fn<ScheduleTimer>(() => () => undefined);
+    const options = { ...deps, quietFlushMs: 123, setTimer: previous };
+    const router = new DelegationRouter(options);
+    router.onVoiceStarted(1_000_000, null);
+    options.quietFlushMs = 321;
+    options.setTimer = current;
+
+    router.onOutputTranscript(outputDelta("Some words", 10, 20));
+
+    expect(previous).not.toHaveBeenCalled();
+    expect(current.mock.calls.map(([, ms]) => ms)).toContain(321);
+    expect(current.mock.calls.map(([, ms]) => ms)).not.toContain(123);
+    router.close();
+  });
+
+  it("registers a timer after its scheduler returns, even if the scheduler closes the router", () => {
+    const cancel = vi.fn();
+    const hangUp = vi.fn(deps.hangUp);
+    let fire: (() => void) | undefined;
+    const router = new DelegationRouter({
+      ...deps,
+      hangUp,
+      quietFlushMs: 123,
+      setTimer: (fn, ms) => {
+        if (ms !== 123) return () => undefined;
+        fire = fn;
+        router.close();
+        return cancel;
+      },
+    });
+    router.onVoiceStarted(1_000_000, null);
+
+    router.onOutputTranscript(outputDelta("Hanging up", 10, 20));
+
+    expect(fire).toBeDefined();
+    expect(cancel).not.toHaveBeenCalled();
+    fire?.();
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(hangUp).not.toHaveBeenCalled();
+  });
+
+  // Pins a known defect: the router reads its cancellation handle before the
+  // scheduler has returned it. Tracked in #279; fixing that changes this expectation on purpose.
+  it("currently throws ReferenceError when a scheduler fires before returning its cancellation handle (known defect, #279)", () => {
+    const router = new DelegationRouter({
+      ...deps,
+      quietFlushMs: 123,
+      setTimer: (fn, ms) => {
+        if (ms === 123) fn();
+        return () => undefined;
+      },
+    });
+    router.onVoiceStarted(1_000_000, null);
+
+    expect(() => { router.onOutputTranscript(outputDelta("Some words", 10, 20)); }).toThrow(ReferenceError);
+    router.close();
+  });
+});
 
 describe("DelegationRouter", () => {
   it("attributes a slow context-only utterance to bridge delay without waiting for a request", async () => {
@@ -2542,6 +2615,33 @@ describe("DelegationRouter", () => {
       expect(decisions).toEqual([]);
     });
 
+    it("arms, fires and cancels permission holds with an unbound injected scheduler", () => {
+      vi.useFakeTimers();
+      try {
+        const h = harness({
+          setTimer: function (this: undefined, fn, ms) {
+            expect(this).toBeUndefined();
+            const handle = setTimeout(fn, ms);
+            return () => { clearTimeout(handle); };
+          },
+        });
+
+        h.router.onAgentEvent(permissionEvent("first", []));
+        expect(h.router.pendingPermission()?.requestId).toBe("first");
+        expect(vi.getTimerCount()).toBe(1);
+        vi.advanceTimersByTime(20_000);
+        expect(h.router.pendingPermission()).toBeNull();
+
+        h.router.onAgentEvent(permissionEvent("second", []));
+        expect(h.router.pendingPermission()?.requestId).toBe("second");
+        expect(vi.getTimerCount()).toBe(1);
+        h.router.close();
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("skips the duplicate permission_prompt notification while a request is pending", () => {
       const h = harness();
       h.router.onAgentEvent(permissionEvent("abcde", []));
@@ -3776,6 +3876,21 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
       h.nowMs += 3_000; // the reply comes after the request's own words
       h.voice.length = 0;
     }
+
+    it("does not re-offer a reply when sending it closes the router", async () => {
+      let closeOnSend = false;
+      const h = harness({ onSendVoice: ({ router }) => { if (closeOnSend) router.close(); } });
+      await aTakenUp(h);
+      closeOnSend = true;
+
+      expect(h.router.acceptSay(REPLY)).toBe("sent");
+      h.nowMs += REPLY_WINDOW_MS + 1;
+      for (const timer of h.timers.filter((timer) => timer.ms === REPLY_WINDOW_MS && !timer.cancelled)) {
+        timer.fn();
+      }
+
+      expect(h.voice.map(({ content }) => content)).toEqual([REPLY]);
+    });
 
     it("sends a reply written while a newer request waits framed with the user's newer words, and records it stale (bug: a stale reply spoken as current)", async () => {
       const h = harness();

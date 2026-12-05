@@ -2,7 +2,7 @@
  * The bridge's live port to the agent it serves: what the bridge asks of an agent session and how
  * it hears back, for any agent platform. One `AgentAdapter` represents one bound session.
  *
- * Responsible for the shape of that seam only. The data that crosses it (`AgentEvent`,
+ * Defines that seam and the shared registry for adapter events. The data that crosses it (`AgentEvent`,
  * `AgentDescription`, `DelegatedRequest`, `PermissionDecision`) is in `@agtvox/contracts`, and
  * delivery policy and session wording, along with mechanisms such as hook names and inbox paths, belong to the
  * adapter that implements it. This is a port, not a contract: it has methods and a subscription,
@@ -143,6 +143,36 @@ export interface AgentPhrasebook {
   readonly handover: (facts: HandoverFacts) => HandoverNote;
   readonly repeated: (requests: readonly HandoverFacts[], behind: boolean) => string;
   readonly idleTimeout: (user: string) => string;
+}
+
+/** A listener registry that calls each listener in turn and contains a throwing one. */
+export class Listeners<T> {
+  readonly #listeners = new Set<(event: T) => void>();
+
+  subscribe(listener: (event: T) => void): () => void {
+    // Wrapped so subscribing the same function twice yields two independent subscriptions.
+    const entry = (event: T): void => {
+      listener(event);
+    };
+    this.#listeners.add(entry);
+    return () => {
+      this.#listeners.delete(entry);
+    };
+  }
+
+  emit(event: T): void {
+    for (const listener of [...this.#listeners]) {
+      try {
+        listener(event);
+      } catch {
+        // A listener owns its own error reporting; the others and the adapter carry on.
+      }
+    }
+  }
+
+  clear(): void {
+    this.#listeners.clear();
+  }
 }
 
 /** The bridge's live handle on one bound agent session. */

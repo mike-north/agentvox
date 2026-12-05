@@ -14,6 +14,7 @@
  * @see https://developers.openai.com/api/docs/guides/live-delegation
  * @see https://developers.openai.com/api/docs/guides/voice-server-controls?api=live
  */
+import { optional } from "../util/optional.js";
 import OpenAI from "openai";
 import type {
   DelegationCreatedEvent,
@@ -459,7 +460,7 @@ export function createOpenAiClient(apiKey: string, projectId: string | null): Op
     baseURL: OPENAI_BASE_URL,
     // SDK debug output can include request bodies and headers outside the event log.
     logLevel: "off",
-    ...(projectId !== null ? { project: projectId } : {}),
+    ...optional({ project: projectId }, true),
   });
 }
 

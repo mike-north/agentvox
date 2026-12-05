@@ -105,6 +105,10 @@
  *    (`core/microphone-notes.ts`): never again while it stays lost, again only after the call's
  *    microphone holder reports one back, and afresh in each call. Mute changes none of this.
  */
+import { SerialQueue } from "../util/serial-queue.js";
+import { truncate } from "../util/text.js";
+import { optional } from "../util/optional.js";
+import { errorMessage } from "../util/error-message.js";
 import type {
   DelegationCreatedEvent,
   InputTranscriptDeltaEvent,
@@ -617,7 +621,7 @@ export class DelegationRouter {
   /** Ends each pending speech-settle wait when the router closes. */
   readonly #settleClosures = new Set<() => void>();
   /** Cuts in delegation order: a delegation waits for the one before it to be cut first. */
-  #cutChain: Promise<void> = Promise.resolve();
+  readonly #cutChain = new SerialQueue();
   /** Settle waits listening for the user's next transcript fragment. */
   readonly #speechListeners = new Set<() => void>();
   /**
@@ -991,7 +995,7 @@ export class DelegationRouter {
     const binding = this.#bindings;
     const conversation = this.#conversation;
     const capture = beginCapture?.();
-    const cutting = this.#cutChain.then(async () => {
+    const cutting = this.#cutChain.run(async () => {
       const cut = await this.#cutRequest(id, event.offset_ms, delegatedAt, binding);
       if (cut === null) return null;
       this.#flushContext();
@@ -1010,10 +1014,6 @@ export class DelegationRouter {
       });
       return { cut, contextRows, intendedRows, completeContext, stored };
     });
-    this.#cutChain = cutting.then(
-      () => undefined,
-      () => undefined,
-    );
     const prepared = await cutting;
     if (capture !== undefined && !capture.ready()) return;
     if (this.#isClosed()) return;
@@ -1105,7 +1105,7 @@ export class DelegationRouter {
     const agent = this.#deps.agent();
     try {
       if (agent === null) throw new Error(`no ${this.#deps.unboundPhrases.sessionName} session is bound`);
-      await agent.post({ id, exchange, ...(context === undefined ? {} : { context }) });
+      await agent.post({ id, exchange, ...optional({ context }) });
       if (this.#isClosed()) return;
       const handoverMs = this.#now() - startedAt;
       // Quotes the user's words only, and only while the transcript is logged; the voice lines
@@ -1133,7 +1133,7 @@ export class DelegationRouter {
       if (this.#voiceAbout(id, "thinking", note.text) && note.queued) this.#toldQueued.add(id);
     } catch (err) {
       if (this.#isClosed()) return;
-      const message = err instanceof Error ? err.message : String(err);
+      const message = errorMessage(err);
       this.#emit({
         level: "error",
         kind: "request.post-failed",
@@ -1481,7 +1481,7 @@ export class DelegationRouter {
       level: "debug",
       kind: "request.reply-kept",
       msg: "the call dropped before the reply was spoken; kept to offer on the next call",
-      ids: latest.requestId === null ? {} : { request: latest.requestId },
+      ids: optional({ request: latest.requestId }, true),
       data: {},
     });
   }
@@ -1540,7 +1540,7 @@ export class DelegationRouter {
       level: "debug",
       kind: "request.reply-released",
       msg: `the reply kept from the dropped call will not be offered: ${reasons[why]}`,
-      ids: reply.requestId === null ? {} : { request: reply.requestId },
+      ids: optional({ request: reply.requestId }, true),
       data: { why },
     });
   }
@@ -2380,7 +2380,7 @@ export class DelegationRouter {
         level: "debug",
         kind: "request.reply-voiced",
         msg: `the voice model spoke the reply ${String(verdict.afterMs)} ms after it was ${reply.reoffer ? "offered again" : "sent"}`,
-        ids: reply.requestId === null ? {} : { request: reply.requestId },
+        ids: optional({ request: reply.requestId }, true),
         data: { afterMs: verdict.afterMs, reoffer: reply.reoffer },
       });
       return;
@@ -2394,7 +2394,7 @@ export class DelegationRouter {
         level: "debug",
         kind: "request.reply-cut-by-user",
         msg: "the user spoke over the reply before its end; it is not offered again",
-        ids: reply.requestId === null ? {} : { request: reply.requestId },
+        ids: optional({ request: reply.requestId }, true),
         data: { reoffer: reply.reoffer },
       });
       return;
@@ -2429,7 +2429,7 @@ export class DelegationRouter {
   #reoffer(reply: TrackedReply, reason: ReofferReason): void {
     const cut = reason === "cut";
     const afterDrop = reason === "dropped";
-    const ids = reply.requestId === null ? {} : { request: reply.requestId };
+    const ids = optional({ request: reply.requestId }, true);
     const sinceTurns = this.#assembler
       .turns()
       .filter((t) => t.startMs >= reply.offeredAt)
@@ -2468,7 +2468,7 @@ export class DelegationRouter {
       level: "debug",
       kind: "request.reply-unheard",
       msg: why === "call-ended" ? "the call ended before the reply was spoken" : `the reply was ${why === "cut" ? "cut off before its end" : "never spoken"}${reply.reoffer ? ", even when offered again" : ""}`,
-      ids: reply.requestId === null ? {} : { request: reply.requestId },
+      ids: optional({ request: reply.requestId }, true),
       data: { why, reoffered: reply.reoffer },
     });
   }
@@ -2478,7 +2478,7 @@ export class DelegationRouter {
       level: "debug",
       kind: "request.reply-superseded",
       msg: "a newer reply for the request was sent before this one was spoken; it is not offered again",
-      ids: reply.requestId === null ? {} : { request: reply.requestId },
+      ids: optional({ request: reply.requestId }, true),
       data: { reoffer: reply.reoffer },
     });
   }
@@ -3002,7 +3002,7 @@ export class DelegationRouter {
     });
     this.#cancelHangUp = this.#setTimer(() => {
       this.#deps.hangUp().catch((err: unknown) => {
-        const error = err instanceof Error ? err.message : String(err);
+        const error = errorMessage(err);
         this.#emit({ level: "warn", kind: "hangup.failed", msg: `hang-up failed: ${error}`, data: { error } });
       });
     }, delayMs);
@@ -3049,7 +3049,7 @@ export class DelegationRouter {
       if (this.#isClosed()) return;
     } catch (err) {
       if (this.#isClosed()) return;
-      const error = err instanceof Error ? err.message : String(err);
+      const error = errorMessage(err);
       this.#emit({ level: "warn", kind: "interrupt.failed", msg: `interrupt failed: ${error}`, ids: this.#requestIds(inScope), data: { error } });
     }
     this.#emit({
@@ -3093,7 +3093,7 @@ export class DelegationRouter {
       this.#voice({
         kind: "commentary",
         delegationId,
-        content: `Stopping ${this.#phrases.terminology.name} failed: ${reportedText(err instanceof Error ? err.message : String(err), MAX_STOP_ERROR_CHARS)}.`,
+        content: `Stopping ${this.#phrases.terminology.name} failed: ${reportedText(errorMessage(err), MAX_STOP_ERROR_CHARS)}.`,
       });
     }
   }
@@ -3205,7 +3205,7 @@ export class DelegationRouter {
 
   /** The `request` id for `requestId` (the legacy request in scope by default), or none. */
   #requestIds(requestId: string | null = this.#activeProjection()): CorrelationIds {
-    return requestId === null ? {} : { request: requestId };
+    return optional({ request: requestId }, true);
   }
 
   #statusChanged(): void {
@@ -3296,8 +3296,4 @@ function maskWords(text: string, words: string, mask: string): string {
     masked = masked.replace(new RegExp(`\\b${escaped}\\b`, "giu"), mask);
   }
   return masked;
-}
-
-function truncate(text: string, max: number): string {
-  return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
 }

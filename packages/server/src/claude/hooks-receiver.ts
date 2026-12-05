@@ -31,6 +31,8 @@
  *
  * @see https://code.claude.com/docs/en/hooks
  */
+import { isRecord } from "../util/record.js";
+import { oneLine, truncate } from "../util/text.js";
 import { randomInt } from "node:crypto";
 import type { ServerResponse } from "node:http";
 import { basename, dirname } from "node:path";
@@ -77,10 +79,6 @@ export interface HookRouteDeps {
 
 type JsonObject = Record<string, unknown>;
 
-function isJsonObject(value: unknown): value is JsonObject {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function str(obj: JsonObject, key: string): string | null {
   const value = obj[key];
   return typeof value === "string" ? value : null;
@@ -109,24 +107,20 @@ function shortPath(raw: string): string {
  */
 const TOOL_NAME_MAX_CHARS = 64;
 
-/** Control, format and line or paragraph separator characters, which never belong in one line. */
-const NON_TEXT_CHARS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
-
 /**
  * `text` as one line of at most `max` characters, without control or format characters, and with
  * any reply token masked to `vrt_…`. The mask comes first: a cut that lands inside a token would
  * leave its start in the line, where a mask applied later no longer finds it.
  */
-function oneLine(text: string, max = SUMMARY_MAX_CHARS): string {
-  const collapsed = maskReplyTokens(text).replace(NON_TEXT_CHARS, " ").replace(/\s+/g, " ").trim();
-  return collapsed.length > max ? `${collapsed.slice(0, max - 1)}…` : collapsed;
+function summaryLine(text: string, max = SUMMARY_MAX_CHARS): string {
+  return truncate(oneLine(maskReplyTokens(text), true), max);
 }
 
 function urlHost(value: string): string {
   try {
     return new URL(value).host;
   } catch {
-    return oneLine(value);
+    return summaryLine(value);
   }
 }
 
@@ -144,7 +138,7 @@ const VERBS = {
 } as const;
 
 function describe(toolName: string, toolInput: unknown, tense: Tense): string {
-  const input = isJsonObject(toolInput) ? toolInput : {};
+  const input = isRecord(toolInput) ? toolInput : {};
   const verb = (key: keyof typeof VERBS): string => VERBS[key][tense];
   switch (toolName) {
     case "Edit":
@@ -160,12 +154,12 @@ function describe(toolName: string, toolInput: unknown, tense: Tense): string {
     }
     case "Bash": {
       const command = str(input, "command");
-      return command === null ? `${verb("run")} a command` : `${verb("run")} \`${oneLine(command)}\``;
+      return command === null ? `${verb("run")} a command` : `${verb("run")} \`${summaryLine(command)}\``;
     }
     case "Grep":
     case "Glob": {
       const pattern = str(input, "pattern");
-      return pattern === null ? verb("search") : `${verb("search")} ${oneLine(pattern)}`;
+      return pattern === null ? verb("search") : `${verb("search")} ${summaryLine(pattern)}`;
     }
     case "WebFetch": {
       const url = str(input, "url");
@@ -173,7 +167,7 @@ function describe(toolName: string, toolInput: unknown, tense: Tense): string {
     }
     case "WebSearch": {
       const query = str(input, "query");
-      return query === null ? `${verb("lookup")} the web` : `${verb("lookup")} ${oneLine(query)}`;
+      return query === null ? `${verb("lookup")} the web` : `${verb("lookup")} ${summaryLine(query)}`;
     }
     case "Agent":
     case "Task":
@@ -181,9 +175,9 @@ function describe(toolName: string, toolInput: unknown, tense: Tense): string {
     default: {
       if (toolName.startsWith("mcp__")) {
         const [, server, ...tool] = toolName.split("__");
-        if (server !== undefined && tool.length > 0) return `${verb("use")} ${oneLine(`${server} ${tool.join("__")}`, TOOL_NAME_MAX_CHARS)}`;
+        if (server !== undefined && tool.length > 0) return `${verb("use")} ${summaryLine(`${server} ${tool.join("__")}`, TOOL_NAME_MAX_CHARS)}`;
       }
-      return `${verb("use")} ${oneLine(toolName, TOOL_NAME_MAX_CHARS)}`;
+      return `${verb("use")} ${summaryLine(toolName, TOOL_NAME_MAX_CHARS)}`;
     }
   }
 }
@@ -213,7 +207,7 @@ export function toolCallKey(toolName: string, toolInput: unknown): string {
 /** `value` with every object's keys in sorted order, so equal inputs serialize equally. */
 function canonical(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonical);
-  if (!isJsonObject(value)) return value;
+  if (!isRecord(value)) return value;
   return Object.fromEntries(
     Object.keys(value)
       .sort()
@@ -256,8 +250,8 @@ async function readBoundPayload(
   } catch {
     body = undefined;
   }
-  const sessionId = isJsonObject(body) ? str(body, "session_id") : null;
-  if (!isJsonObject(body) || sessionId === null || !deps.isBoundSession(sessionId, str(body, "cwd"))) {
+  const sessionId = isRecord(body) ? str(body, "session_id") : null;
+  if (!isRecord(body) || sessionId === null || !deps.isBoundSession(sessionId, str(body, "cwd"))) {
     sendJson(res, 200, {});
     reportArrival(deps, hook, sessionId, false);
     return null;

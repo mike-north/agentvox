@@ -23,6 +23,7 @@
  *
  * It never signals by name or port, and never touches a process it cannot tie to the manifest.
  */
+import { errorMessage } from "../../src/util/error-message.js";
 import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { removeBridgeHome } from "./bridge-home.js";
@@ -161,7 +162,7 @@ export async function cleanUpDeadRun(manifest: RunManifest, deps: CleanupDeps): 
       const line = await step();
       if (line !== null) did.push(line);
     } catch (err) {
-      did.push(`${what}: failed: ${err instanceof Error ? err.message : String(err)}`);
+      did.push(`${what}: failed: ${errorMessage(err)}`);
     }
   };
   const terminal = manifest.terminal;
