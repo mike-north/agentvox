@@ -45,6 +45,7 @@
  * the key that travels in the link fragment, the offer's reply key, or the call key), so the bucket
  * never sees plaintext.
  */
+import { unrefTimer, type CancelTimer } from "../util/timers.js";
 import { describeMailboxFailure } from "./link-failure.js";
 import { visibleState } from "../http/surface-visibility.js";
 import type { CommandTransport } from "../bridge/allow-list.js";
@@ -250,6 +251,8 @@ export interface ReservedPhoneCall {
    * A handover keeps the laptop in charge until that acknowledgement.
    */
   readonly answerOffer: (commit: (moving: boolean) => void, publishStagedAnswer: (sdp: string, signal: AbortSignal) => Promise<void>) => Promise<string>;
+  /** Establishes this call once the phone owns it and its sealed SDP answer has been written. */
+  readonly answerWritten: () => void;
   /** Aborts when a hang-up or release invalidates this offer's still-pending work. */
   readonly cancellation: AbortSignal;
   /** Cancels unfinished setup without waiting for storage; a successful start makes it a no-op. */
@@ -321,7 +324,7 @@ interface PendingMailbox {
   readonly key: Uint8Array;
   readonly expiresAt: string;
   poll: ReturnType<typeof setInterval> | undefined;
-  expiry: ReturnType<typeof setTimeout> | undefined;
+  expiry: CancelTimer | undefined;
   /** True while a tick is reading or answering, so slow storage never overlaps ticks. */
   inFlight: boolean;
   /** Set once the mailbox stops waiting; late tick results are then discarded. */
@@ -536,11 +539,10 @@ export class MailboxService {
       pending.poll.unref();
       // One poll past the URLs' expiry: an offer PUT in their last second lands after the final
       // in-TTL tick, and the phone would otherwise wait a minute for an answer that never comes.
-      pending.expiry = setTimeout(() => {
+      pending.expiry = unrefTimer(() => {
         this.#emit({ level: "info", kind: "mailbox.expired", msg: "expired without an offer", ids: { mailbox: id }, data: {} });
         this.#close(pending);
       }, ttlMs + this.#timings.offerPollMs);
-      pending.expiry.unref();
       this.#pending = pending;
       if (bind !== undefined) this.retireInvalidInvitation();
       this.#changed();
@@ -761,8 +763,9 @@ export class MailboxService {
    * once that write settles, so the phone ends up with the latest. After the call ended only an
    * `owed` write runs: the last state of the call, or the ack of a desired state applied as it
    * ended. Its first owed publication captures the ending before waiting on an in-flight write;
-   * every later pass uses that snapshot. Failures are logged once per call and never thrown:
-   * the next change or heartbeat tries again.
+   * every later pass uses that snapshot. Failures are logged once per call and never thrown. A
+   * final publication queued behind a failed live write is still drained once; other failures
+   * wait for the next change or heartbeat.
    */
   async #writeState(remote: RemoteCall, owed = false): Promise<void> {
     if (remote.silenced || (remote.ended && !owed)) return;
@@ -797,7 +800,7 @@ export class MailboxService {
               data: { error, cause },
             });
           }
-          return;
+          if (!remote.ended || !isDirty(remote) || isSilenced(remote)) return;
         }
       } while (isDirty(remote) && !isSilenced(remote));
     } finally {
@@ -1124,10 +1127,9 @@ export class MailboxService {
       }
       reservation = acceptedOffer;
       const { release, cancellation } = acceptedOffer;
-      const expiry = setTimeout(release, Math.max(0, Date.parse(p.expiresAt) + this.#timings.offerPollMs - this.#now()));
-      expiry.unref();
+      const cancelExpiry = unrefTimer(release, Math.max(0, Date.parse(p.expiresAt) + this.#timings.offerPollMs - this.#now()));
       const disarm = (): void => {
-        clearTimeout(expiry);
+        cancelExpiry();
         cancellation.removeEventListener("abort", disarm);
       };
       clearExpiry = disarm;
@@ -1200,6 +1202,7 @@ export class MailboxService {
         return;
       }
       this.#answeredMailboxId = p.id;
+      reservation.answerWritten();
       this.#emit({
         level: "info",
         kind: "mailbox.answered",
@@ -1319,7 +1322,7 @@ export class MailboxService {
     if (!p) return;
     p.closed = true;
     clearInterval(p.poll);
-    clearTimeout(p.expiry);
+    p.expiry?.();
     if (this.#pending === p) {
       this.#pending = null;
       if (notify) this.#changed();

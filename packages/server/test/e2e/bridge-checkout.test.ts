@@ -29,7 +29,10 @@ export function connectSideband(client: { marker: string }, id: string) { return
   expect(live.connectSideband(client, "fixture-session")).toMatchObject({ marker: "fixture-sideband", id: "fixture-session" });
 });
 
-it("uses the selected checkout's functions in the launcher seam", async () => {
+it.each([
+  { voiceInstructions: "addition", expected: "original\naddition" },
+  { recordVoiceTimeline: true, expected: "original" },
+])("uses the selected checkout's functions in the launcher seam with $expected instructions", async ({ expected, ...options }) => {
   const checkout = scratchDir("checkout-live-launch-");
   const src = join(checkout, "packages/server/src");
   for (const dir of ["openai", "observability", "claude"]) mkdirSync(join(src, dir), { recursive: true });
@@ -57,9 +60,22 @@ export function createOpenAiClient() {
   return { live: { create: (params: { session: { instructions: string } }) =>
     Promise.resolve({ session: { id: params.session.instructions }, transport: { type: "webrtc", sdp: "fixture" } }) } };
 }
-export function connectSideband(_client: unknown, id: string) { return { marker: "fixture-sideband", id }; }
+export function connectSideband(_client: unknown, id: string) {
+  const listeners: Array<(event: unknown) => void> = [];
+  return {
+    marker: "fixture-sideband", id, isOpen: true,
+    on(name: string, listener: (event: unknown) => void) { if (name === "event") listeners.push(listener); },
+    send(command: { event_id: string }) {
+      for (const listener of listeners) {
+        listener({ type: "session.commentary.appended", client_event_id: command.event_id, start_ms: 200, end_ms: 200 });
+        listener({ type: "session.output_transcript.delta", delta: "two, three", start_ms: 180, end_ms: 240 });
+      }
+    },
+    close() { this.isOpen = false; },
+  };
+}
 `);
-  const bridge = await startBridge({ checkout, port: 47996, eventsDir: checkout, home: checkout, liveSessionDeps: null, voiceInstructions: "addition" });
+  const bridge = await startBridge({ checkout, port: 47996, eventsDir: checkout, home: checkout, liveSessionDeps: null, ...options });
   try {
     // The synthetic server exposes its constructor input to this test only.
     const server = bridge.server as unknown as { options: { liveSessionDeps: LiveSessionDeps } };
@@ -67,8 +83,25 @@ export function connectSideband(_client: unknown, id: string) { return { marker:
     // The fixture reads only instructions; the rest of the wire request is outside this check.
     const params = { session: { instructions: "original" } } as unknown as LiveCreateParams;
     const created = await deps.createSession(params, { apiKey: "fixture", projectId: "fixture" });
-    expect(created.session.id).toBe("original\naddition");
-    expect(deps.connect("session")).toMatchObject({ marker: "fixture-sideband", id: "session" });
+    expect(created.session.id).toBe(expected);
+    const sideband = deps.connect("session");
+    if (options.recordVoiceTimeline) {
+      const listener = vi.fn();
+      sideband.on("event", listener);
+      const command = { type: "session.commentary.append", event_id: "commentary", delegation_id: null, content: "example" } as const;
+      sideband.send(command);
+      expect(bridge.voiceTimeline).toEqual([
+        { type: "session.commentary.appended", client_event_id: "commentary", start_ms: 200, end_ms: 200 },
+        { type: "session.output_transcript.delta", delta: "two, three", start_ms: 180, end_ms: 240 },
+        command,
+      ]);
+      expect(listener).toHaveBeenCalledTimes(2);
+      sideband.close();
+      expect(sideband.isOpen).toBe(false);
+    } else {
+      expect(sideband).toMatchObject({ marker: "fixture-sideband", id: "session" });
+      expect(bridge.voiceTimeline).toEqual([]);
+    }
   } finally {
     await bridge.close();
   }

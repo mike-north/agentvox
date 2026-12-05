@@ -40,6 +40,7 @@ export interface BridgeExtras {
   readonly createSession?: LiveSessionDeps["createSession"];
   /** Leaves the specified sideband connecting until the test opens or disconnects it. */
   readonly connectingSideband?: number;
+  readonly setupReconnectMs?: number;
 }
 
 /** A sideband that accepts everything and drops once the session asks to close. */
@@ -163,6 +164,7 @@ export async function startBridge(port: number, extras: BridgeExtras = {}): Prom
     ...(extras.socketValidationSupported === undefined ? {} : { socketValidationSupported: extras.socketValidationSupported }),
     ...(extras.validateSessionSocket === undefined ? {} : { validateSessionSocket: extras.validateSessionSocket }),
     ...(extras.commands === undefined ? {} : { commands: extras.commands }),
+    ...(extras.setupReconnectMs === undefined ? {} : { setupReconnectMs: extras.setupReconnectMs }),
     ...(extras.listingSocketDir === undefined ? {} : { listingSocketDir: extras.listingSocketDir }),
     ...(extras.resolveListedSession === undefined ? {} : { resolveListedSession: extras.resolveListedSession }),
   });

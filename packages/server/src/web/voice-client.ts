@@ -13,7 +13,9 @@
  *
  * While a call is up the microphone follows the system's default input (see
  * `default-microphone.ts`): a new default is swapped into the connection's sender with
- * `replaceTrack`, which needs no renegotiation, and the mute state carries over.
+ * `replaceTrack`, which needs no renegotiation, and the mute state carries over. The client owns
+ * a replacement capture while that swap is pending, so ending the call releases every capture
+ * immediately even when the browser has not settled the sender operation.
  *
  * The model's audio plays through an element left on the empty sink, which the spec defines as
  * the user agent's default output. Moving such an element when the system default changes is
@@ -32,6 +34,7 @@
  * @see https://github.com/w3c/mediacapture-output/issues/49 (an empty sink behaves as if the spec
  *   did not exist)
  */
+import { errorMessage } from "../util/error-message.js";
 import {
   callDropReason,
   type CallDropReason,
@@ -97,10 +100,6 @@ const START_TIMEOUT_MS = 20_000;
 /** Longest we wait for `session.closed` after sending `session.close`. */
 const CLOSE_TIMEOUT_MS = 15_000;
 
-function describeError(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
-
 /** Resolves once ICE gathering is complete, or rejects after {@link ICE_GATHER_TIMEOUT_MS}. */
 function waitForIceGathering(connection: RTCPeerConnection): Promise<void> {
   if (connection.iceGatheringState === "complete") return Promise.resolve();
@@ -129,6 +128,8 @@ export class VoiceClient {
   #peer: RTCPeerConnection | null = null;
   #channel: RTCDataChannel | null = null;
   #microphone: MediaStream | null = null;
+  /** A replacement capture owned by this call while its sender swap is unsettled. */
+  #pendingMicrophone: MediaStream | null = null;
   /** The sender carrying the microphone, whose track a device change replaces. */
   #sender: RTCRtpSender | null = null;
   /** The model's audio, kept so a microphone change can report both streams again. */
@@ -205,7 +206,7 @@ export class VoiceClient {
           this.#setState("live");
         }, (err: unknown) => {
           if (attempt !== this.#attempt) return;
-          this.#events.onError(describeError(err));
+          this.#events.onError(errorMessage(err));
           this.#cleanup();
         });
       };
@@ -269,6 +270,7 @@ export class VoiceClient {
       this.#events.onMicrophone("on");
       this.#events.onStreams(microphone, null);
       for (const track of microphone.getAudioTracks()) {
+        track.enabled = !this.#muted;
         const sender = connection.addTrack(track, microphone);
         if (this.#sender !== null) continue;
         this.#sender = sender;
@@ -306,7 +308,7 @@ export class VoiceClient {
       // An attempt that was ended or replaced has already been cleaned up; its failure (often
       // just the abort) is not news, and cleaning up again would tear down the newer call.
       if (attempt !== this.#attempt) return;
-      this.#events.onError(describeError(err));
+      this.#events.onError(errorMessage(err));
       this.#cleanup();
     }
   }
@@ -328,15 +330,14 @@ export class VoiceClient {
   }
 
   /**
-   * Mutes or unmutes the microphone. The track is silenced here, so muting holds even if the
-   * server ignores the request, and the server is asked to stop consuming input as well. The UI
-   * is told at once: GPT-Live documents no acknowledgement for these commands, so waiting for
-   * one left the button unchanged.
+   * Applies mute to the microphone, including a capture being opened or moved into the sender.
+   * Once live, the device also tells the service and updates the UI without waiting for an ack.
    */
   setMuted(muted: boolean): void {
-    if (this.#state !== "live") return;
+    if (this.#state !== "connecting" && this.#state !== "live") return;
     this.#muted = muted;
     this.#applyMicrophoneEnabled();
+    if (this.#state !== "live") return;
     this.#send({ type: muted ? "session.input_audio.mute" : "session.input_audio.unmute" });
     this.#events.onMuteChanged(muted);
   }
@@ -355,7 +356,9 @@ export class VoiceClient {
     this.#follower = null;
     this.#sender = null;
     this.#microphone?.getTracks().forEach((track) => { track.stop(); });
+    this.#pendingMicrophone?.getTracks().forEach((track) => { track.stop(); });
     this.#microphone = null;
+    this.#pendingMicrophone = null;
   }
 
   /** Gracefully ends the conversation, or abandons a connection attempt that is still in flight. */
@@ -403,12 +406,22 @@ export class VoiceClient {
     const [track] = stream.getAudioTracks();
     if (connection !== this.#peer || sender === null || track === undefined) throw new Error("No call to move.");
     track.enabled = this.#microphoneEnabled();
-    await sender.replaceTrack(track);
+    this.#pendingMicrophone = stream;
+    try {
+      await sender.replaceTrack(track);
+    } catch (err) {
+      // The follower releases a rejected stream; relinquish it only while this call still owns it.
+      if (this.#pendingMicrophone === stream) this.#pendingMicrophone = null;
+      throw err;
+    }
     // Ended while the sender switched: cleanup already released the call, and the follower
     // releases this capture.
-    if (connection !== this.#peer || sender !== this.#sender) throw new Error("The call ended while moving.");
+    if (connection !== this.#peer || sender !== this.#sender || this.#pendingMicrophone !== stream) {
+      throw new Error("The call ended while moving.");
+    }
     const previous = this.#microphone;
     this.#microphone = stream;
+    this.#pendingMicrophone = null;
     // A mute pressed while the sender switched acted on the old track; this one must match it.
     track.enabled = this.#microphoneEnabled();
     previous?.getTracks().forEach((old) => {
@@ -424,9 +437,11 @@ export class VoiceClient {
 
   #applyMicrophoneEnabled(): void {
     const enabled = this.#microphoneEnabled();
-    this.#microphone?.getAudioTracks().forEach((track) => {
-      track.enabled = enabled;
-    });
+    for (const stream of [this.#microphone, this.#pendingMicrophone]) {
+      stream?.getAudioTracks().forEach((track) => {
+        track.enabled = enabled;
+      });
+    }
   }
 
   #listen(channel: RTCDataChannel, onStarted: () => void): void {
@@ -508,6 +523,7 @@ export class VoiceClient {
     this.#channel = null;
     this.#peer = null;
     this.#microphone = null;
+    this.#pendingMicrophone = null;
     this.#sender = null;
     this.#output = null;
     this.#muted = false;

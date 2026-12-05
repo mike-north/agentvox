@@ -307,11 +307,28 @@ describe("takeRequest: the user's words", () => {
     expect(second.repeats).toEqual([]);
   });
 
-  it("names no repeat when the turn it falls back to was never claimed", () => {
+  it("leaves an unrelated future turn for its own delegation (bug: a word-less cut claimed future words)", () => {
     const a = new TranscriptAssembler();
     feedUser(a, [["later words", 5000, 5600]]);
-    const cut = a.takeRequest(1000, "d_a");
-    expect(cut.repeats).toEqual([]);
+    const early = a.takeRequest(1000, "d_a");
+    expect(early.turns).toEqual([]);
+    expect(early.fragmentIds).toEqual([]);
+    const later = a.takeRequest(5600, "d_b");
+    expect(lines(later.turns)).toEqual([["user", "later words"]]);
+    expect(later.fragmentIds).toHaveLength(1);
+    expect(later.repeats).toEqual([]);
+  });
+
+  it("recognizes a repeated delegation even when a distant future turn has already arrived", () => {
+    const a = new TranscriptAssembler();
+    feedUser(a, [["fix the parser", 1000, 1800]]);
+    expect(take(a, 1700, "d_a")).toBe("fix the parser");
+    feedUser(a, [["later words", 3500, 3650]]);
+
+    const repeat = a.takeRequest(2200, "d_b");
+    expect(userWords(repeat.turns)).toBe("fix the parser");
+    expect(repeat.repeats).toEqual(["d_a"]);
+    expect(take(a, 3700, "d_c")).toBe("later words");
   });
 
   it("never claims a fragment twice", () => {

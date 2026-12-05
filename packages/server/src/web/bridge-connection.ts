@@ -94,6 +94,7 @@ interface PendingCommand {
   readonly args: unknown;
   /** The bridge run it was issued under (the last one known); null if none was known yet. */
   run: string | null;
+  sent?: true;
   readonly acked: (rev: number, result: unknown) => void;
   readonly failed: (reason: RejectReason | "bridge-restarted", message: string) => void;
 }
@@ -278,8 +279,12 @@ export class BridgeConnection {
     const socket = this.#socket;
     if (command === undefined || socket?.readyState !== OPEN) return;
     command.run = this.#run;
-    const envelope: SurfaceEnvelope = { type: "command", id, name: command.name, args: command.args };
+    const envelope: SurfaceEnvelope = {
+      type: "command", id, name: command.name, args: command.args,
+      ...(command.name === "call.start" && command.sent === true ? { resume: true } : {}),
+    };
     socket.send(JSON.stringify(envelope));
+    command.sent = true;
   }
 
   #take(commandId: string): PendingCommand | undefined {

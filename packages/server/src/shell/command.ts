@@ -7,9 +7,11 @@
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { parseArgs } from "node:util";
+import { optional } from "../util/optional.js";
+import { errorMessage } from "../util/error-message.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
-import { DEFAULT_LISTEN_TIMEOUT, listenInputSchema, shellSessionIdSchema, userNameSchema } from "@agtvox/contracts";
+import { DEFAULT_LISTEN_TIMEOUT, listenInputSchema, shellEndResultSchema, shellSessionIdSchema, userNameSchema } from "@agtvox/contracts";
 import { parseBridgePort } from "../bridge-port.js";
 import { companionPageUrl } from "../page-url.js";
 import { agentToolEnvironment, PHONE_LINK_REFUSAL } from "../link-command.js";
@@ -33,6 +35,12 @@ function problem(message: string, code: ExitCode = EXIT.usage): ExitCode {
   process.stderr.write(`vox: ${message}\n`);
   return code;
 }
+
+/**
+ * What `session end` prints when the caller has not been told yet: the session did end, so the
+ * exit status stays success, and the line says what is unresolved.
+ */
+export const SHELL_END_HELD = "Shell session ended, but the caller has not been told yet: the call could not accept the notice. Agent Vox holds it and speaks it to that call once it can.";
 
 const EXIT_HELP = {
   start: [
@@ -139,7 +147,7 @@ async function runListen(port: number, sessionId: string, timeout: number, json:
 }
 
 async function lifecyclePost(port: number, action: "start" | "start-result" | "end", sessionId: string, signal: AbortSignal, user?: string | null): Promise<Response> {
-  const send = (): Promise<Response> => shellPost(port, `/api/shell/${action}`, { sessionId, ...(user === undefined ? {} : { user }) }, signal);
+  const send = (): Promise<Response> => shellPost(port, `/api/shell/${action}`, { sessionId, ...optional({ user }) }, signal);
   try {
     return await send();
   } catch (err) {
@@ -236,7 +244,7 @@ async function startShell(port: number, user: string | null, voice: string | und
     return EXIT.success;
   } catch (err) {
     recovery();
-    return isStopping() ? EXIT.busyOrCancelled : problem(err instanceof Error ? err.message : String(err), EXIT.failed);
+    return isStopping() ? EXIT.busyOrCancelled : problem(errorMessage(err), EXIT.failed);
   } finally {
     if (!committed && child?.connected === true) child.disconnect();
     child?.unref();
@@ -261,7 +269,7 @@ export async function runShellCommand(argv: readonly string[]): Promise<ExitCode
         ...(action === "listen" ? { follow: { type: "boolean" as const }, claim: { type: "string" as const } } : {}),
       },
     });
-  } catch (err) { return problem(err instanceof Error ? err.message : String(err)); }
+  } catch (err) { return problem(errorMessage(err)); }
   const options = parsed.values;
   if (options.help === true) {
     const usage = action === "listen" ? LISTEN_HELP
@@ -287,7 +295,8 @@ export async function runShellCommand(argv: readonly string[]): Promise<ExitCode
       if (!(await bridgeReady(port.port))) return problem("bridge is not running", EXIT.noBridge);
       const response = await lifecyclePost(port.port, "end", sessionId, AbortSignal.timeout(5000));
       if (!response.ok) return problem("wrong or ended shell session", EXIT.wrongSession);
-      process.stdout.write("Shell session ended.\n");
+      const ended = shellEndResultSchema.safeParse(await response.json().catch(() => null));
+      process.stdout.write(ended.success && ended.data.callerNotice === "held-for-call" ? `${SHELL_END_HELD}\n` : "Shell session ended.\n");
       return EXIT.success;
     }
     const timeout = options.timeout === undefined ? DEFAULT_LISTEN_TIMEOUT : Number(options.timeout);
@@ -296,6 +305,6 @@ export async function runShellCommand(argv: readonly string[]): Promise<ExitCode
     if (!claim.success || (claim.data !== undefined && options.follow === true)) return problem("--claim needs a UUID v4 and a one-shot listen");
     return await runListen(port.port, sessionId, timeout, options.json === true, options.follow === true, claim.data);
   } catch (err) {
-    return problem(err instanceof Error ? err.message : String(err), EXIT.failed);
+    return problem(errorMessage(err), EXIT.failed);
   }
 }

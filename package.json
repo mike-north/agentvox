@@ -27,6 +27,7 @@
     "fix": "pnpm -r fix && pnpm fix:workspace",
     "fix:workspace": "prettier --write \"**/*.{md,json,yaml,yml}\" && eslint --ignore-pattern \"packages/**\" --ignore-pattern \"agent-plugins/**\" --fix .",
     "test": "pnpm test:packages && pnpm test:scripts && pnpm test:sandbox",
+    "mutate": "pnpm --filter @agtvox/contracts mutate && pnpm --filter agentvox mutate",
     "test:packages": "pnpm -r --parallel --aggregate-output test",
     "test:scripts": "bash scripts/test-sandboxed.sh vitest run --config scripts/vitest.config.ts",
     "test:sandbox": "vitest run --config scripts/vitest.config.ts bridge-guard.test.ts -t \"on macOS\"",
@@ -35,7 +36,7 @@
     "e2e:temp-leaks": "pnpm --filter agentvox e2e:temp-leaks",
     "clean": "pnpm -r --if-present run clean && rm -rf node_modules",
     "changeset": "changeset",
-    "version-packages": "changeset version && node scripts/sync-plugin-versions.ts",
+    "version-packages": "pnpm check:zero-major && changeset version && node scripts/sync-plugin-versions.ts",
     "release": "pnpm build && changeset publish"
   },
   "devDependencies": {
@@ -49,6 +50,8 @@
     "@eslint-community/eslint-plugin-eslint-comments": "^4.8.1",
     "@eslint/js": "^9.39.0",
     "@manypkg/get-packages": "^3.1.0",
+    "@stryker-mutator/core": "10.1.1",
+    "@stryker-mutator/vitest-runner": "10.1.1",
     "@types/node": "^24.10.0",
     "concurrently": "^9.2.1",
     "eslint": "^9.39.0",

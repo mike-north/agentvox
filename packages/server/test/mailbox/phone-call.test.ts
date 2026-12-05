@@ -12,6 +12,7 @@
  */
 import type { BridgeState, SurfaceIdentity } from "@agtvox/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SurfaceSocket } from "../../src/http/surface-socket.js";
 import { MICROPHONE_NOTE_PHRASES } from "../../src/core/microphone-notes.js";
 import { fromBase64Url, open, toBase64Url } from "../../src/mailbox/crypto.js";
 import { OFFER_SCHEMA, offerAad } from "../../src/mailbox/link.js";
@@ -443,6 +444,7 @@ it("reports an undeliverable phone answer as a setup failure without announcing 
   const put = vi.spyOn(fake.store, "putObject").mockImplementation((key, body, contentType) =>
     key.endsWith("/answer") ? Promise.reject(new Error("bucket unavailable")) : realPut(key, body, contentType),
   );
+  const broadcast = vi.spyOn(SurfaceSocket.prototype, "broadcastEvent");
   const exchange = phone.exchange(PHONE_SDP, "phone-client-1").catch(() => undefined);
   await vi.waitFor(() => {
     expect(events).toContainEqual(expect.objectContaining({ kind: "mailbox.answer-failed" }));
@@ -451,6 +453,8 @@ it("reports an undeliverable phone answer as a setup failure without announcing 
   await exchange;
   expect(server.stateStore.state.call.phase).toBe("idle");
   expect(events.filter((e) => e.kind === "call.ended")).toEqual([]);
+  expect(broadcast).not.toHaveBeenCalledWith(expect.objectContaining({ kind: "call.ended" }));
+  broadcast.mockRestore();
   put.mockRestore();
 });
 

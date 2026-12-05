@@ -50,6 +50,7 @@ function abortReason(signal: AbortSignal): Error {
  * holds the API key and calls OpenAI itself). A refusal rejects with the bridge's message.
  * Aborting abandons the exchange: it rejects at once, ignores the bridge's late answer, and hangs
  * up, which cancels the bridge's set-up so no call is left up that this page will never use.
+ * A superseded exchange rejects locally. Once settled, its cleanup cannot hang up the new holder.
  */
 function bridgeExchange(bridge: BridgeLink, userName: string | null): SdpExchange {
   return (sdp, _clientId, signal) => {

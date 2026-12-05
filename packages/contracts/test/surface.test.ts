@@ -430,7 +430,7 @@ describe("bridgeEnvelopeSchema", () => {
     expectTypeOf<z.output<typeof bridgeEnvelopeSchema>>().toExtend<BridgeEnvelope>();
     expectTypeOf<BridgeEnvelope>().toExtend<z.output<typeof bridgeEnvelopeSchema>>();
     expectTypeOf<RejectReason>().toEqualTypeOf<
-      "unknown-command" | "invalid-args" | "not-allowed" | "not-allowed-now" | "unavailable" | "failed"
+      "unknown-command" | "invalid-args" | "not-allowed" | "not-allowed-now" | "unavailable" | "superseded" | "failed"
     >();
   });
 

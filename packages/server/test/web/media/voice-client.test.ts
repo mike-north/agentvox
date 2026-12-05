@@ -247,9 +247,11 @@ it.each(["intentional", "expired", "unavailable"] as const)("regression: media c
     expect(warnings).toEqual([]);
     expect(completions).toHaveLength(1);
     if (unavailable) {
-      const deadline = [...timers].find((timer) => timer.ms === STATUS_STALE_MS);
-      if (deadline === undefined) throw new Error("final reconciliation must have a hard deadline");
-      deadline.fn();
+      const due = [...timers].filter((timer) => timer.ms === STATUS_STALE_MS);
+      expect(due.length).toBeGreaterThan(0);
+      for (const timer of due) {
+        if (timers.delete(timer)) timer.fn();
+      }
     }
     await completions[0];
     expect(ordinaryEnd).toBe(outcome === "intentional");

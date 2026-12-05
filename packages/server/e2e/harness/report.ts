@@ -1,7 +1,7 @@
 /**
  * The call loop's report: per scenario, its outcome (pass, fail, or unproven: confounded or not
  * exercised), each assertion with its evidence, duration, log excerpts, and in Tier B the call
- * minutes used. Rendered as Markdown (for a PR body) and JSON.
+ * minutes used and scenarios skipped for budget. Rendered as Markdown (for a PR body) and JSON.
  *
  * No reply token reaches a report. The scratch terminal shows the request envelope and the call's
  * start row with their reply tokens, and that text can reach any field: the screen tail, a note,
@@ -108,10 +108,11 @@ function excerpt(events: readonly LoggedEvent[]): string[] {
 }
 
 /**
- * Renders the run's results. In Tier B, `budgetMinutes` is the run's call-minute budget and
+ * Renders the run's results. In Tier B, `budgetMinutes` is the run's call-minute budget,
+ * `budgetSkips` names scenarios whose capped call could exceed the remaining budget, and
  * `ratePerMinute`, when known, prices the call time.
  */
-export function renderReport(run: { tier: Tier; checkout: string; results: readonly ScenarioResult[]; budgetMinutes?: number; ratePerMinute?: number }): {
+export function renderReport(run: { tier: Tier; checkout: string; results: readonly ScenarioResult[]; budgetMinutes?: number; budgetSkips?: readonly string[]; ratePerMinute?: number }): {
   markdown: string;
   json: string;
 } {
@@ -134,6 +135,9 @@ export function renderReport(run: { tier: Tier; checkout: string; results: reado
     if (run.tier === "B") lines.push(`- call time: ${minutes.toFixed(2)} min`);
     lines.push("", "<details><summary>Notes and log excerpts</summary>", "", "```", ...r.notes, "", ...excerpt(r.events), "```", "", "Scratch terminal (tail):", "", "```", r.screenTail, "```", "", "</details>", "");
   }
+  if (run.budgetSkips !== undefined && run.budgetSkips.length > 0) {
+    lines.push("## Skipped for budget", "", ...run.budgetSkips.map((name) => `- ${name}`), "");
+  }
   if (run.tier === "B") {
     const minutes = totalCallMs / 60_000;
     lines.push(
@@ -150,6 +154,7 @@ export function renderReport(run: { tier: Tier; checkout: string; results: reado
       tier: run.tier,
       checkout: run.checkout,
       budgetMinutes: run.budgetMinutes ?? null,
+      budgetSkips: run.budgetSkips,
       callMinutes: totalCallMs / 60_000,
       results: run.results.map((r) => ({ ...r, events: undefined, excerpt: excerpt(r.events) })),
     },

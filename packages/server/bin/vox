@@ -78,6 +78,7 @@ SENT="Sent to the voice agent."
 NO_LIVE_CALL="Not spoken: no live call could accept this reply; nobody heard it. Put your reply in the terminal."
 NOT_BOUND="Not spoken: Agent Vox is bound to another session; carry on in the terminal."
 HELD="Held: a permission question is waiting for the user's spoken answer. This reply plays once it is answered or passes to the terminal, within about a minute. If the call drops first, it may be offered on the user's next call; if the call ends any other way, nobody hears it. Do not send it again."
+HELD_FOR_CALL="Held: the call kept refusing this reply, so Agent Vox will speak it to that same call once it can, and never to another caller. The request is complete: do not send it again; listen for the next request."
 HOLD_FULL="Not spoken: four replies are already waiting behind a permission question; nobody heard this one. Put your reply in the terminal."
 HAS_TRIGGER="Not spoken: the text contains a phrase the voice agent acts on (stopping Claude, hanging up, or a permission answer); nobody heard it. Say the same thing in other words."
 TOKEN_REFUSED="Not spoken: this reply did not carry the reply token for the current call. Use the token from the latest Agent Vox message in this conversation; subagents never speak, so report to the main agent. Put your reply in the terminal. If every reply is refused, this session's Agent Vox plugin or MCP server is older than the bridge: update Agent Vox, then restart the Claude Code session."
@@ -208,16 +209,19 @@ byte_length() {
 }
 
 # Checks $1 as the `say` schema does: trimmed, then non-empty and at most SAY_MAX_CHARS code points.
-# Sets SAY_PROBLEM to the schema's reason and returns 1 when the text is refused. Trims
-# [[:space:]], which covers the ASCII whitespace String.prototype.trim trims (a UTF-8 locale adds
-# Unicode spaces, as trim does too). Text of at most SAY_MAX_CHARS
+# Sets SAY_PROBLEM to the schema's reason and returns 1 when the text is refused. Text of at most SAY_MAX_CHARS
 # bytes cannot be too long (every code point takes at least one byte), so the common case runs no
 # subprocess; only longer text is counted exactly.
 SAY_PROBLEM=""
 check_say_text() {
+  local LC_ALL=C
   local text=$1
-  text=${text#"${text%%[![:space:]]*}"}
-  text=${text%"${text##*[![:space:]]}"}
+  # ECMAScript WhiteSpace and LineTerminator, matched as UTF-8 bytes so every locale trims
+  # exactly what String.prototype.trim does.
+  # @see https://tc39.es/ecma262/#sec-trimstring
+  local whitespace=$'([\t\n\v\f\r ]|\xc2\xa0|\xe1\x9a\x80|\xe2\x80[\x80-\x8a\xa8\xa9\xaf]|\xe2\x81\x9f|\xe3\x80\x80|\xef\xbb\xbf)+'
+  if [[ ${text} =~ ^${whitespace} ]]; then text=${text#"${BASH_REMATCH[0]}"}; fi
+  if [[ ${text} =~ ${whitespace}$ ]]; then text=${text%"${BASH_REMATCH[0]}"}; fi
   if [ -z "${text}" ]; then
     SAY_PROBLEM=${SAY_EMPTY}
     return 1
@@ -388,6 +392,7 @@ cmd_say() {
     *'"outcome":"reply-unavailable"'*) echo "Not spoken yet: the call could not accept this reply. Keep it pending and retry the same request ID and saved reply." ;;
     *'"outcome":"not-bound-session"'*) echo "${NOT_BOUND}" ;;
     *'"outcome":"wrong-request"'*) echo "Not spoken: give the request ID from listen for the current shell turn." ;;
+    *'"outcome":"held-for-call"'*) echo "${HELD_FOR_CALL}" ;;
     *'"outcome":"held-for-permission"'*) echo "${HELD}" ;;
     *'"outcome":"hold-full"'*) echo "${HOLD_FULL}" ;;
     *'"outcome":"contains-trigger-phrase"'*) echo "${HAS_TRIGGER}" ;;

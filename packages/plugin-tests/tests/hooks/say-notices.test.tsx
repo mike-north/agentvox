@@ -96,6 +96,21 @@ for (const surface of ["terminal", "desktop"] as const) {
     expect(engine.bridge.polls().length).toBeGreaterThanOrEqual(4);
   });
 
+  test(`a notice with an object-valued constructor field leaves valid notices and claims working (${surface})`, async ($, on) => {
+    const clock = mock.clock(on, { now: 1_700_000_000_000 });
+    const engine = standIn(on, HERE, liveState(HERE));
+    const lines: string[] = [];
+    on("ui.log", (_, e) => { lines.push(e.text); return { value: undefined }; });
+    engine.bridge.nextNotices = [
+      { ...note("sent", "Malformed."), constructor: {} },
+      note("sent", "Good."),
+    ];
+    await $.session.start({ cwd: "/repo", surface, isInteractive: true });
+    await clock.advance(1000);
+    expect(lines).toEqual(["📨 Good."]);
+    expect(engine.bridge.otherPaths()).toContain("/api/requests/claim");
+  });
+
   // The state check duplicates the bridge's own: a later change may hide the session id from roles
   // that do not need it, and this control role must keep seeing it for the check to hold.
   test(`a notice is dropped when the held state no longer names this session (${surface})`, async ($, on) => {

@@ -26,6 +26,9 @@ export {
   shellSessionIdSchema,
   listenInputSchema,
   listenResultSchema,
+  SHELL_END_CALLER_NOTICES,
+  shellEndResultSchema,
+  type ShellEndCallerNotice,
   SAY_EMPTY_MESSAGE,
   SAY_MAX_CHARS,
   REPLY_TOKEN_FIELD_MAX_CHARS,
@@ -86,9 +89,11 @@ export {
   STOP_BLOCKING_PHASES,
   stopBridgeRequestSchema,
   stopBridgeResponseSchema,
+  stopUnconfirmedSpeechSchema,
   type StopBlockingPhase,
   type StopBridgeRequest,
   type StopBridgeResponse,
+  type StopUnconfirmedSpeech,
 } from "./bridge-stop.js";
 export { voiceCommandSchema, type VoiceCommand } from "./voice.js";
 export {

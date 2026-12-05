@@ -29,6 +29,9 @@ import {
 import { describe, expect, it } from "vitest";
 import type { z } from "zod";
 
+// Vitest loads this spec from .stage/agentvox/hooks.
+import { isRecord } from "../../../../server/src/util/record.js";
+
 import {
   ACK_SHAPE,
   BAND_COMMAND_NAMES,
@@ -55,6 +58,17 @@ import {
 } from "./surface";
 
 import { PHONE_LINK_RESULT_SHAPE, parsePhoneLinkResult, phoneLinkCommand } from "./phone-link-command";
+
+it("agrees with the server on which values are records", () => {
+  const nullProto = { field: "value" };
+  Object.setPrototypeOf(nullProto, null);
+  const values = [null, undefined, true, 1, "", Symbol("field"), () => ({}), [], [1], {}, { field: 1 }, nullProto, new Date(0)];
+  const expected = [false, false, false, false, false, false, false, false, false, true, true, true, true];
+  // Every named field in the corpus is allowed, so only the object guard decides the verdict.
+  const shape: Shape = { object: {}, optional: { field: "unknown" } };
+  expect(values.map((value) => matches(shape, value))).toEqual(expected);
+  expect(values.map(isRecord)).toEqual(expected);
+});
 
 /** A zod schema's definition, as zod 4 exposes it on `.def`. */
 interface Def {
@@ -308,5 +322,30 @@ describe("the band's surface mirror", () => {
       ],
     };
     expect(parseSnapshot(JSON.stringify(snapshot))).toEqual(snapshot);
+  });
+
+  // Revisions must distinguish consecutive state changes, starting at zero.
+  describe.each([
+    { rev: 0, accepted: true },
+    { rev: -1, accepted: false },
+    { rev: 0.5, accepted: false },
+    { rev: Number.MAX_SAFE_INTEGER + 1, accepted: false },
+  ])("revision $rev", ({ rev, accepted }) => {
+    const ack = { type: "ack", commandId: "c-1", rev };
+    const snapshot = { run: "run-1", rev: 4, answers: [] };
+
+    it("requires a non-negative safe integer in a direct acknowledgement", () => {
+      expect(parseAnswer(JSON.stringify(ack))).toEqual(accepted ? ack : null);
+    });
+
+    it("requires a non-negative safe integer at the snapshot root", () => {
+      const sample = { ...snapshot, rev };
+      expect(parseSnapshot(JSON.stringify(sample))).toEqual(accepted ? sample : null);
+    });
+
+    it("requires a non-negative safe integer in an acknowledgement inside a snapshot", () => {
+      const sample = { ...snapshot, answers: [{ seq: 1, envelope: ack }] };
+      expect(parseSnapshot(JSON.stringify(sample))).toEqual(accepted ? sample : null);
+    });
   });
 });

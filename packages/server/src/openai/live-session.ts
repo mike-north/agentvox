@@ -5,15 +5,18 @@
  * SDP exchange, so the API key never reaches the page) and then attaches a trusted "sideband"
  * WebSocket to it. The sideband is the control plane: it delivers delegation requests and
  * transcripts to the server and accepts context appends, mute and close commands from it.
+ * API diagnostics stay on that sideband so the bridge can redact them before notifying a page.
  *
  * {@link LiveVoiceSession} translates between the SDK's wire events and a small typed surface the
- * delegation router depends on. The sideband connection is injected as a {@link SidebandLike} so
- * the session logic is testable without a network; {@link connectSideband} is the only code that
- * touches the real SDK socket.
+ * delegation router depends on, validating payloads before exposing them to that trusted
+ * surface. The sideband connection is injected as a {@link SidebandLike} so the session logic is
+ * testable without a network; {@link connectSideband} is the only code that touches the real SDK
+ * socket.
  *
  * @see https://developers.openai.com/api/docs/guides/live-delegation
  * @see https://developers.openai.com/api/docs/guides/voice-server-controls?api=live
  */
+import { optional } from "../util/optional.js";
 import OpenAI from "openai";
 import type {
   DelegationCreatedEvent,
@@ -32,7 +35,7 @@ import type {
 } from "openai/resources/live/sideband/sideband";
 import { SidebandWS } from "openai/resources/live/sideband/ws";
 import type { VoiceCommand } from "@agtvox/contracts";
-import { OpenAiCreateError } from "./start-failure.js";
+import { OpenAiCreateError, startFailureStatus } from "./start-failure.js";
 
 /** How long {@link LiveVoiceSession.close} waits for `session.closed` before giving up. */
 export const CLOSE_TIMEOUT_MS = 15_000;
@@ -62,14 +65,14 @@ export const DEFAULT_ACKNOWLEDGEMENT_DELAY_MS = 800;
 
 /**
  * Server events a browser data channel may receive: just enough to render captions and know the
- * session started or ended. Delegation, appends and usage stay on the trusted sideband only.
+ * session started or ended. Diagnostics, delegation, appends and usage stay on the trusted
+ * sideband only.
  */
 export const BROWSER_VISIBLE_SERVER_EVENTS: readonly string[] = [
   "session.started",
   "session.closed",
   "session.input_transcript.delta",
   "session.output_transcript.delta",
-  "error",
 ];
 
 /**
@@ -107,6 +110,24 @@ export interface CreateLiveSessionOptions {
   readonly sdpOffer: string;
   /** See {@link DEFAULT_ACKNOWLEDGEMENT_DELAY_MS}. */
   readonly acknowledgementDelayMs?: number;
+  /**
+   * Told each time a create the provider rate-limited is about to be tried again, so the person
+   * can see why the call is taking longer. Only rate limits are retried: the provider refused
+   * the request before opening a session, so a retry cannot open a second billed one.
+   */
+  readonly onCreateRetry?: (retry: CreateRetry) => void;
+}
+
+/** Waits before each retry of a rate-limited create; its length bounds the retries. */
+export const CREATE_RETRY_DELAYS_MS: readonly number[] = [1_000, 3_000];
+
+/** One retry of a rate-limited create. */
+export interface CreateRetry {
+  /** 1 for the first retry. */
+  readonly attempt: number;
+  /** How many retries are allowed in all. */
+  readonly of: number;
+  readonly delayMs: number;
 }
 
 /**
@@ -181,10 +202,54 @@ export type LiveSessionError =
       readonly event: ErrorEvent;
     }
   | {
-      /** The sideband socket itself failed. */
+      /** The sideband transport failed or delivered a malformed known event. */
       readonly source: "transport";
       readonly error: Error;
     };
+
+/**
+ * Validates the Live delegation payload. For client delegations, a missing object type uses
+ * the API's default discriminator.
+ * @see https://developers.openai.com/api/reference/resources/live#delegation-created-event
+ */
+function hasDelegationFields(event: unknown): boolean {
+  if (!isRecord(event) || !isRecord(event["delegation"])) return false;
+  const delegation = event["delegation"];
+  return (
+    event["type"] === "session.delegation.created" &&
+    typeof event["event_id"] === "string" &&
+    typeof event["offset_ms"] === "number" &&
+    Number.isFinite(event["offset_ms"]) &&
+    (event["client_event_id"] === undefined || typeof event["client_event_id"] === "string") &&
+    typeof delegation["id"] === "string" &&
+    (delegation["target"] === "client" ||
+      delegation["target"] === "responses" ||
+      delegation["target"] === "decisions") &&
+    (delegation["type"] === "delegation" ||
+      (delegation["target"] === "client" && delegation["type"] === undefined)) &&
+    (delegation["response_id"] === undefined || typeof delegation["response_id"] === "string")
+  );
+}
+
+/** Validates the text and timeline fields consumed by the transcript and consent paths. */
+function hasTranscriptFields(event: unknown): boolean {
+  return isRecord(event) && typeof event["delta"] === "string" &&
+    typeof event["start_ms"] === "number" && Number.isFinite(event["start_ms"]) &&
+    typeof event["end_ms"] === "number" && Number.isFinite(event["end_ms"]);
+}
+
+/** Validates the fields logged and forwarded to surfaces when the service reports an error. */
+function hasServerErrorFields(event: unknown): boolean {
+  if (!isRecord(event)) return false;
+  const error = event["error"];
+  return isRecord(error) && typeof error["code"] === "string" && typeof error["message"] === "string" &&
+    (event["client_event_id"] === undefined || typeof event["client_event_id"] === "string");
+}
+
+/** Whether an untrusted decoded JSON value has named fields that can be validated individually. */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
 /**
  * The most bytes of a WebSocket close reason the log keeps. The protocol already limits a close
@@ -365,6 +430,7 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
       this.#handle(event);
     });
     this.#sideband.on("error", (error) => {
+      if (this.#finished) return;
       this.#transportErrors += 1;
       this.emit("error", { source: "transport", error });
     });
@@ -438,10 +504,19 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
       transport: { type: "webrtc", sdp: opts.sdpOffer },
     };
     let created: LiveCreateResponse;
-    try {
-      created = await resolved.createSession(params, credentials, signal);
-    } catch (err) {
-      throw new OpenAiCreateError(err);
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        created = await resolved.createSession(params, credentials, signal);
+        break;
+      } catch (err) {
+        const delayMs = CREATE_RETRY_DELAYS_MS[attempt];
+        if (delayMs === undefined || startFailureStatus(err) !== 429 || new OpenAiCreateError(err).detail?.code === "insufficient_quota" || signal?.aborted === true) {
+          throw new OpenAiCreateError(err);
+        }
+        opts.onCreateRetry?.({ attempt: attempt + 1, of: CREATE_RETRY_DELAYS_MS.length, delayMs });
+        await abortableDelay(delayMs, signal);
+        if (isAborted(signal)) throw new OpenAiCreateError(err);
+      }
     }
     return new LiveVoiceSession({
       sessionId: created.session.id,
@@ -486,6 +561,11 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
       // A transport that failed during handoff must not turn a dropped reply into success.
       return null;
     }
+  }
+
+  /** Whether an append would be handed to the transport now; a refused append can be retried once it is. */
+  get canAppend(): boolean {
+    return this.#canSendAppend();
   }
 
   /** Re-read lifecycle and transport after send: synchronous callbacks can have closed either. */
@@ -541,19 +621,43 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
     this.#resolveClose?.();
   }
 
+  /** Keep malformed payload values out of diagnostics, logs and surfaces. */
+  #malformedEvent(type: ConnectServerEvent["type"]): void {
+    this.emit("error", {
+      source: "transport",
+      error: new Error(`Invalid ${type} event from the Live sideband`),
+    });
+  }
+
   #handle(event: ConnectServerEvent): void {
+    // Late close reasons still serve diagnostics. Other events belong to the retired call.
+    if (this.#finished && event.type !== "session.closed") return;
     switch (event.type) {
       case "session.started":
         this.#providerStarted = true;
         this.emit("started", event);
         break;
       case "session.delegation.created":
-        this.#conversation("delegation", () => { this.emit("delegation", event); });
+        if (!hasDelegationFields(event)) {
+          this.#malformedEvent("session.delegation.created");
+          break;
+        }
+        this.#conversation("delegation", () => {
+          this.emit("delegation", { ...event, delegation: { ...event.delegation, type: "delegation" } });
+        });
         break;
       case "session.input_transcript.delta":
+        if (!hasTranscriptFields(event)) {
+          this.#malformedEvent(event.type);
+          break;
+        }
         this.#conversation("transcript", () => { this.emit("inputTranscript", event); });
         break;
       case "session.output_transcript.delta":
+        if (!hasTranscriptFields(event)) {
+          this.#malformedEvent(event.type);
+          break;
+        }
         this.#conversation("transcript", () => { this.emit("outputTranscript", event); });
         break;
       case "session.closed":
@@ -561,7 +665,8 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
         this.#finish();
         break;
       case "error":
-        this.emit("error", { source: "server", event });
+        if (hasServerErrorFields(event)) this.emit("error", { source: "server", event });
+        else this.#malformedEvent(event.type);
         break;
       default:
         break;
@@ -593,7 +698,21 @@ export function createOpenAiClient(apiKey: string, projectId: string | null): Op
     baseURL: OPENAI_BASE_URL,
     // SDK debug output can include request bodies and headers outside the event log.
     logLevel: "off",
-    ...(projectId !== null ? { project: projectId } : {}),
+    ...optional({ project: projectId }, true),
+  });
+}
+
+/** Whether `signal` has aborted; a function so a check after an await is not narrowed away. */
+function isAborted(signal?: AbortSignal): boolean {
+  return signal?.aborted === true;
+}
+
+/** Resolves after `ms`, or as soon as `signal` aborts (the caller then sees the abort). */
+function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const done = (): void => { clearTimeout(timer); signal?.removeEventListener("abort", done); resolve(); };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener("abort", done, { once: true });
   });
 }
 
@@ -601,7 +720,9 @@ export function createOpenAiClient(apiKey: string, projectId: string | null): Op
 function openAiDeps(apiKey: string, projectId: string | null): LiveSessionDeps {
   const client = createOpenAiClient(apiKey, projectId);
   return {
-    createSession: (params, _credentials, signal) => client.live.create(params, signal === undefined ? undefined : { signal }),
+    // The SDK's own retries are off: it would also retry 5xx and dropped connections, which can follow
+    // a session the provider already opened. Rate limits are retried by `create`, visibly.
+    createSession: (params, _credentials, signal) => client.live.create(params, { maxRetries: 0, signal }),
     connect: (sessionId) => connectSideband(client, sessionId),
   };
 }

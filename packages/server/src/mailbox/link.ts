@@ -20,7 +20,8 @@
  * stays as short as the QR code needs.
  *
  * The call set-up slots are sealed in two layers. The phone's offer and the bridge's answer are
- * sealed under the link key, which every holder of the link has; the answer's secret part is
+ * sealed under the link key, which every holder of the link has. The bridge accepts only nonblank
+ * SDP offers and preserves their bytes, including the final CRLF. The answer's secret part is
  * sealed again under a reply key that only the offer carried (AAD role `claimant-answer`, bound to
  * the mailbox and the attempt), so only the phone that asked can read it. That part holds the SDP,
  * later a reconnect claim, and the call's own channel ({@link CallRoutes}): the presigned URLs of
@@ -318,7 +319,7 @@ export const OFFER_SCHEMA = z.object({
   /** Opts into drop state; older bridges ignore this additive offer field. */
   callDrop: z.literal(true).optional(),
   attempt: z.number().int().positive(),
-  sdp: z.string().min(1),
+  sdp: z.string().refine((value) => value.trim().length > 0, "sdp must not be blank"),
   clientId: clientIdSchema,
   user: userNameSchema.optional(),
   replyKey: keyTextSchema,

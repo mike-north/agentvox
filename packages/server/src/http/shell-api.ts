@@ -4,13 +4,16 @@
  *
  * @see ../../../../docs/superpowers/specs/2026-12-02-shell-agent-sessions.md
  */
+import { errorMessage } from "../util/error-message.js";
 import { z } from "zod";
-import { listenInputSchema, shellSessionIdSchema, userNameSchema } from "@agtvox/contracts";
+import { listenInputSchema, shellSessionIdSchema, userNameSchema, type ShellEndCallerNotice, type shellEndResultSchema } from "@agtvox/contracts";
 import { CommandRefusal } from "../bridge/commands.js";
 import type { Router } from "./router.js";
 import { sendJson } from "./router.js";
 import { disconnectSignal, parseBody, registerLocalPost } from "./api.js";
 import type { ListenResult } from "../shell/adapter.js";
+
+type ShellEndResult = z.infer<typeof shellEndResultSchema>;
 
 const sessionInput = z.strictObject({ sessionId: shellSessionIdSchema });
 const listenInput = sessionInput.extend({ timeout: listenInputSchema.shape.timeout, claimId: listenInputSchema.shape.claimId.unwrap() });
@@ -22,7 +25,8 @@ const startInput = mintInput.extend({ user: mintInput.shape.user.default(null) }
 export interface ShellRouteDeps {
   readonly start: (id: string, user: string | null, signal: AbortSignal) => Promise<{ link: string | null } | null>;
   readonly startResult: (id: string) => { link: string | null } | null;
-  readonly end: (id: string, signal: AbortSignal) => boolean | Promise<boolean>;
+  /** Ends the session and answers what its caller was told; null for a wrong or ended session. */
+  readonly end: (id: string, signal: AbortSignal) => ShellEndCallerNotice | null | Promise<ShellEndCallerNotice | null>;
   readonly listen: (id: string, timeoutMs: number, signal: AbortSignal, claimId: string) => Promise<ListenResult>;
   readonly validateDelivery: (id: string, deliveryId: string) => "current" | "wrong-session" | "delivery-expired";
   readonly beginOutput: (id: string, deliveryId: string) => "current" | "wrong-session" | "delivery-expired";
@@ -43,7 +47,7 @@ export function registerShellRoutes(router: Router, deps: ShellRouteDeps): void 
       else sendJson(res, 200, { sessionId, ...started });
     } catch (err) {
       if (!res.destroyed) sendJson(res, err instanceof CommandRefusal && err.reason === "not-allowed-now" ? 409 : 502,
-        { error: err instanceof Error ? err.message : "Could not mint a session invitation" });
+        { error: errorMessage(err, "Could not mint a session invitation") });
     }
   }, { socketOnly: true });
 
@@ -59,13 +63,13 @@ export function registerShellRoutes(router: Router, deps: ShellRouteDeps): void 
   registerLocalPost(router, "/api/shell/end", async (res, ctx) => {
     const parsed = await parseBody(sessionInput, res, ctx);
     if (!parsed.ok) return;
-    const ended = await deps.end(parsed.value.sessionId, disconnectSignal(res));
+    const callerNotice = await deps.end(parsed.value.sessionId, disconnectSignal(res));
     if (res.destroyed) return;
-    if (!ended) {
+    if (callerNotice === null) {
       sendJson(res, 409, { error: "Wrong or ended shell session" });
       return;
     }
-    sendJson(res, 200, { ok: true });
+    sendJson(res, 200, { ok: true, callerNotice } satisfies ShellEndResult);
   }, { socketOnly: true });
 
   registerLocalPost(router, "/api/tools/listen", async (res, ctx) => {
@@ -105,7 +109,7 @@ export function registerShellRoutes(router: Router, deps: ShellRouteDeps): void 
       if (result === null) sendJson(res, 409, { error: "Wrong or ended shell session" });
       else sendJson(res, 200, result === "unconfigured" ? { link: null } : result);
     } catch (err) {
-      if (!res.destroyed) sendJson(res, 409, { error: err instanceof Error ? err.message : "Could not mint a session invitation" });
+      if (!res.destroyed) sendJson(res, 409, { error: errorMessage(err, "Could not mint a session invitation") });
     }
   }, { socketOnly: true });
 

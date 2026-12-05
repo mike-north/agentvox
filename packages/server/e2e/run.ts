@@ -1,6 +1,7 @@
 /**
  * `pnpm e2e:call`: runs call-loop scenarios end to end with nobody at the keyboard and reports
- * pass or fail for each.
+ * scenario outcomes and budget skips. A run with only budget skips writes a report and exits 3
+ * (no verdict).
  *
  *   pnpm e2e:call                              every Tier A scenario, against this checkout
  *   pnpm e2e:call what-branch                  one scenario file (all its variants)
@@ -27,6 +28,7 @@
  *
  * @see ../../../docs/superpowers/specs/2026-11-10-call-test-loop.md
  */
+import { errorMessage } from "../src/util/error-message.js";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -153,7 +155,7 @@ async function bounded(notes: string[], what: string, step: () => Promise<unknow
       }),
     ]);
   } catch (err) {
-    notes.push(`teardown: ${what}: ${err instanceof Error ? err.message : String(err)}`);
+    notes.push(`teardown: ${what}: ${errorMessage(err)}`);
   } finally {
     clearTimeout(timer);
   }
@@ -232,7 +234,7 @@ function finish(owned: Owned): Promise<Finished> {
           }),
         ]);
       } catch (err) {
-        gone = err instanceof Error ? err.message : String(err);
+        gone = errorMessage(err);
       }
       checks.push({
         name: "the run's LocalStack bucket was deleted",
@@ -359,22 +361,23 @@ async function bindWhenListed(bridge: RunningBridge, session: ScratchSession): P
     try {
       return await bridge.bind(session.sessionId);
     } catch (err) {
-      if (Date.now() > deadline) throw new Error(`could not bind the scratch session: ${err instanceof Error ? err.message : String(err)}`);
+      if (Date.now() > deadline) throw new Error(`could not bind the scratch session: ${errorMessage(err)}`);
       await new Promise((r) => setTimeout(r, 1000));
     }
   }
 }
 
 /**
- * Makes the scratch session's working directory: a git repository of the run's own on the
- * checkout's branch, with one empty commit. It sits outside every project of the user's, so the
- * session's project entry and transcripts are the run's alone and purge removes them whole.
+ * Makes the scratch session's working directory: a git repository of the run's own with one empty
+ * commit. Its fixed `call-loop` branch gives every checkout the same short, speakable answer and
+ * distinguishes it from an answer read from `main`. The directory sits outside every project of
+ * the user's, so the session's project entry and transcripts are the run's alone and purge removes
+ * them whole.
  */
-async function makeSessionCwd(runDir: string, checkout: string): Promise<string> {
+async function makeSessionCwd(runDir: string): Promise<string> {
   const cwd = join(runDir, "session");
   mkdirSync(cwd);
-  const branch = (await exec("git", ["branch", "--show-current"], { cwd: checkout })).trim() || "detached-checkout";
-  await exec("git", ["init", "--quiet", "-b", branch], { cwd });
+  await exec("git", ["init", "--quiet", "-b", "call-loop"], { cwd });
   const env = { ...process.env, GIT_AUTHOR_NAME: "call loop", GIT_AUTHOR_EMAIL: "call-loop@invalid", GIT_COMMITTER_NAME: "call loop", GIT_COMMITTER_EMAIL: "call-loop@invalid" };
   await exec("git", scratchCommitArgs(process.env["VOX_E2E_COMMIT_AUTHOR"] ?? "call loop <call-loop@invalid>"), { cwd, env });
   return cwd;
@@ -451,7 +454,7 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, opt
   const bridgeHome = makeBridgeHome(runsDir);
   const manifest = new ManifestWriter({ runnerPid: process.pid, scenario: scenario.name, runDir, sessionCwd, bridgeHome });
   try {
-    await makeSessionCwd(runDir, checkout);
+    await makeSessionCwd(runDir);
   } catch (err) {
     removeBridgeHome(bridgeHome, runsDir);
     throw err;
@@ -521,6 +524,7 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, opt
         liveSessionDeps: owned.standIn?.deps ?? null,
         ...(scenario.voiceInstructions === undefined ? {} : { voiceInstructions: scenario.voiceInstructions }),
         ...(scenario.logTranscript === undefined ? {} : { logTranscript: scenario.logTranscript }),
+        ...(scenario.recordVoiceTimeline === true ? { recordVoiceTimeline: true } : {}),
         ...(mailbox === null ? {} : { mailbox: { config: mailbox.config, store: mailbox.store } }),
       }),
     );
@@ -691,7 +695,7 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, opt
       clearTimeout(hardStop);
     }
   } catch (err) {
-    error = err instanceof Error ? err.message : String(err);
+    error = errorMessage(err);
   }
   const scenarioEnded = Date.now();
   controller.abort(new Error("the scenario is over"));
@@ -722,7 +726,7 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, opt
     try {
       checks.push({ name, ok: true, evidence: (await owned.session.proveAfterRun()).join("; ") });
     } catch (err) {
-      checks.push({ name, ok: false, evidence: err instanceof Error ? err.message : String(err) });
+      checks.push({ name, ok: false, evidence: errorMessage(err) });
     }
   }
   if (owned.standIn !== null) {
@@ -889,10 +893,12 @@ async function main(): Promise<void> {
   const outDir = join(THIS_CHECKOUT, "scratch", "call-loop-reports", `${stamp}-tier-${tier}`);
   mkdirSync(outDir, { recursive: true, mode: 0o700 });
   const results: ScenarioResult[] = [];
+  const budgetSkips: string[] = [];
   let usedMinutes = 0;
   const capMinutes = TIER_B_CALL_CAP_MS / 60_000;
   for (const scenario of scenarios) {
     if (tier === "B" && !callFitsBudget(usedMinutes, capMinutes, budgetMinutes)) {
+      budgetSkips.push(scenario.name);
       process.stdout.write(`${budgetSkipLine(scenario.name, usedMinutes, capMinutes, budgetMinutes)}\n`);
       continue;
     }
@@ -905,12 +911,12 @@ async function main(): Promise<void> {
     process.stdout.write(`${scenarioLine(scenario.name, result.outcome, result.durationMs)}\n`);
     results.push(result);
   }
-  if (results.length === 0) throw new Error("no scenario ran");
   const rate = Number(process.env["VOX_E2E_USD_PER_MINUTE"] ?? "");
   const { markdown, json } = renderReport({
     tier,
     checkout,
     results,
+    ...(budgetSkips.length > 0 ? { budgetSkips } : {}),
     ...(tier === "B" ? { budgetMinutes } : {}),
     ...(Number.isFinite(rate) && rate > 0 ? { ratePerMinute: rate } : {}),
   });
@@ -919,7 +925,7 @@ async function main(): Promise<void> {
   process.stdout.write(`\n${markdown}\nreport: ${join(outDir, "report.md")}\n`);
   process.exitCode = runExitCode(
     results.map((r) => r.outcome),
-    scenarios.length - results.length,
+    budgetSkips.length,
   );
 }
 
@@ -928,7 +934,7 @@ main().then(
     exitAfterReport(typeof process.exitCode === "number" ? process.exitCode : 0);
   },
   (err: unknown) => {
-    process.stderr.write(`e2e:call: ${err instanceof Error ? err.message : String(err)}\n`);
+    process.stderr.write(`e2e:call: ${errorMessage(err)}\n`);
     process.exitCode = 2;
     // A run past its deadline has had its bounded teardown, its commands killed (none can start
     // again) and its lock released; nothing is left for the grace to wait for, so it exits now.
