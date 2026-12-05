@@ -1417,12 +1417,7 @@ export class AgentVoxServer {
         void this.#delegation.onDelegation(event);
         return;
       }
-      let capture: ReturnType<ShellAgentAdapter["capture"]> | undefined;
-      const beginCapture = () => {
-        capture = shell.capture(event.delegation.id, shellCall);
-        return capture;
-      };
-      void this.#delegation.onDelegation(event, beginCapture).finally(() => capture?.release());
+      void this.#delegation.onDelegation(event, () => shell.capture(event.delegation.id, shellCall));
     });
     // When the user or the voice model last spoke in this call, for reading how long a dropped
     // call had been quiet (an idle teardown) versus mid-conversation (a lost connection).

@@ -57,7 +57,7 @@ function fakeAdapter(): AgentAdapter & { readonly emit: (event: AgentEvent) => v
 
 describe("the AgentAdapter port", () => {
   it("has the operations the bridge relies on, with these signatures", () => {
-    expectTypeOf<AgentAdapter["post"]>().toEqualTypeOf<(request: DelegatedRequest) => Promise<void>>();
+    expectTypeOf<AgentAdapter["post"]>().toEqualTypeOf<(request: DelegatedRequest, call?: symbol) => Promise<void>>();
     expectTypeOf<AgentAdapter["postMessage"]>().toEqualTypeOf<(text: string) => Promise<void>>();
     expectTypeOf<AgentAdapter["withdraw"]>().toEqualTypeOf<(requestId: string) => boolean>();
     expectTypeOf<AgentAdapter["interrupt"]>().toEqualTypeOf<() => Promise<boolean>>();

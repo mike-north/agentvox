@@ -7,7 +7,7 @@
  *    appends.
  *  - The agent (work): receives spoken requests through the bound session's
  *    {@link AgentAdapter}, which owns how they reach the session and the envelope they travel in
- *    (the router hands over only the request's id and words); reports back as data-only
+ *    (the router supplies the request and its originating call identity); reports back as data-only
  *    {@link AgentEvent}s (turns, tools, permission holds, idleness, notices, `say`, requests taken
  *    up or dropped, and changes to its description such as the session going away). The server
  *    tells the router when it binds a session anew. The adapter supplies delivery decisions and
@@ -978,7 +978,7 @@ export class DelegationRouter {
    * that falls inside the user's turn first waits for that turn's last fragments
    * ({@link SpeechSettleTimings}), so the request ends where the user stopped.
    */
-  async onDelegation(event: DelegationCreatedEvent, beginCapture?: () => { ready: () => boolean }): Promise<void> {
+  async onDelegation(event: DelegationCreatedEvent, beginCapture?: () => { consume: () => symbol | undefined }): Promise<void> {
     if (this.#isClosed()) return;
     if (event.delegation.target !== "client") return;
     const id = event.delegation.id;
@@ -1015,7 +1015,8 @@ export class DelegationRouter {
       return { cut, contextRows, intendedRows, completeContext, stored };
     });
     const prepared = await cutting;
-    if (capture !== undefined && !capture.ready()) return;
+    const call = capture?.consume();
+    if (capture !== undefined && call === undefined) return;
     if (this.#isClosed()) return;
     if (prepared === null) {
       if (conversation !== this.#conversation) return;
@@ -1105,7 +1106,7 @@ export class DelegationRouter {
     const agent = this.#deps.agent();
     try {
       if (agent === null) throw new Error(`no ${this.#deps.unboundPhrases.sessionName} session is bound`);
-      await agent.post({ id, exchange, ...optional({ context }) });
+      await agent.post({ id, exchange, ...optional({ context }) }, call);
       if (this.#isClosed()) return;
       const handoverMs = this.#now() - startedAt;
       // Quotes the user's words only, and only while the transcript is logged; the voice lines

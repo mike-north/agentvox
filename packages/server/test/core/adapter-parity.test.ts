@@ -58,11 +58,7 @@ function fixture({ agent: initialAgent, nativeTimers = false, ...options }: Fixt
       delegation: { id, target: "client", type: "delegation" },
     };
     if (agent !== shell) return router.onDelegation(event);
-    let capture: ReturnType<ShellAgentAdapter["capture"]> | undefined;
-    return router.onDelegation(event, () => {
-      capture = shell.capture(id, owner);
-      return capture;
-    }).finally(() => capture?.release());
+    return router.onDelegation(event, () => shell.capture(id, owner));
   };
   const words = (text = "Check the release", start = 1000, end = 1500): void => {
     router.onInputTranscript({ type: "session.input_transcript.delta", event_id: `speech-${String(start)}`,
@@ -536,6 +532,48 @@ it("uses the unbound default on a failed handover", async () => {
   } finally { h.close(); }
 });
 
+/** A promise whose settlement the test controls. */
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => { resolve = r; });
+  return { promise, resolve };
+}
+
+it("skips handover when the session changes while context storage is pending", async () => {
+  const storageStarted = deferred<undefined>();
+  const stored = deferred<boolean>();
+  const postContext = vi.fn((_sequence: number, _exchange: DelegatedRequest["exchange"]) => {
+    storageStarted.resolve(undefined);
+    return stored.promise;
+  });
+  const previous = claudeFixture({ context: postContext });
+  const next = claudeFixture();
+  const h = fixture({ agent: previous.adapter });
+  try {
+    h.words();
+    const pending = h.delegate("first");
+    await storageStarted.promise;
+    h.bind(next.adapter);
+    h.router.onSessionBound({ sameSession: false, previous: { label: "previous", adapter: previous.adapter } });
+    stored.resolve(true);
+    await pending;
+
+    expect(postContext.mock.calls).toEqual([[1, [{ speaker: "user", text: "Check the release" }]]]);
+    expect(previous.posted).toEqual([]);
+    expect(next.posted).toEqual([]);
+    expect(activeTimers(h)).toEqual([]);
+    expect(h.events.filter(({ kind }) => kind === "request.rebound-before-handover")).toEqual([{
+      level: "debug", src: "router", kind: "request.rebound-before-handover",
+      msg: "the bridge was re-bound while the request waited for the user's turn to end; it was not handed over",
+      ids: { request: "d_origin" }, data: {},
+    }]);
+    expect(h.voice).toEqual([{
+      kind: "commentary", delegationId: "d_origin",
+      content: "Agent Vox was re-attached to a Claude Code session, so it no longer follows the request in progress; it may not have run. Tell the user and offer to send it again.",
+    }]);
+  } finally { stored.resolve(false); h.close(); }
+});
+
 it.each([true, false])("keeps the host-owned request after interrupt depending on withdrawal evidence (%s)", async (withdrawn) => {
   const withdraw = vi.fn((_id: string) => withdrawn);
   const claude = claudeFixture({ withdraw });
@@ -809,11 +847,62 @@ it("logs the original handover time at timeout and exact late hook and plugin re
   } finally { h.close(); }
 });
 
-it("settles an unfinished capture when the replacement shell session ends", async () => {
+it("posts once to the shell bound after cut preparation with the originating call token", async () => {
+  const id = "d_origin";
+  const replacement = "10000000-0000-4000-8000-000000000002";
+  let binding: Promise<boolean> | undefined;
+  const events: EmitInput<EventKind>[] = [];
+  const h = await shellBridge({ emit: (event) => {
+    events.push(event);
+    if (event.kind !== "request.settled" || event.ids?.request !== id) return;
+    // The session choice queues behind the cut's continuation and runs before handover.
+    queueMicrotask(() => { binding = h.server.startShellSession(replacement); });
+  } });
+  const capture = vi.spyOn(ShellAgentAdapter.prototype, "capture");
+  const post = vi.spyOn(ShellAgentAdapter.prototype, "post");
+  try {
+    expect((await h.bind()).status).toBe(200);
+    expect((await h.call()).status).toBe(200);
+    h.voiceEvent({ event_id: "ev_ready", type: "session.started", session: { id: "live_1" } });
+    h.voiceEvent({ event_id: "ev_pending", type: "session.delegation.created", offset_ms: 1600,
+      delegation: { id, target: "client", type: "delegation" } });
+    h.voiceEvent({ event_id: "ev_input", type: "session.input_transcript.delta",
+      delta: "Check the release", start_ms: 1000, end_ms: 1500 });
+    h.dropCall("socket lost");
+
+    await expect.poll(() => binding).toBe(true);
+    await expect.poll(() => h.server.shellStatus()?.queued).toBe(1);
+    expect(post.mock.calls.map(([request]) => request)).toEqual([{
+      id, exchange: [{ speaker: "user", text: "Check the release" }],
+    }]);
+    expect(events.filter(({ kind }) => kind === "request.rebound-before-handover")).toEqual([]);
+    const receiving = post.mock.contexts[0];
+    if (!(receiving instanceof ShellAgentAdapter)) throw new Error("expected a receiving shell");
+    expect(receiving.id).toBe(replacement);
+    const offer = await receiving.listen(replacement, 0);
+    if (offer.outcome !== "request") throw new Error("expected a shell offer");
+    expect(receiving.validateDelivery(offer.deliveryId)).toBe(true);
+    expect(receiving.beginOutput(offer.deliveryId)).toBe(true);
+    receiving.confirmOutput(offer.deliveryId);
+    const originatingCall = capture.mock.calls[0]?.[1];
+    expect(typeof originatingCall).toBe("symbol");
+    const deliver = vi.fn((_owner: symbol | undefined) => "no-live-call" as const);
+    expect(receiving.reply(id, deliver)).toBe("no-live-call");
+    expect(deliver.mock.calls).toEqual([[originatingCall]]);
+    expect(await receiving.listen(replacement, 0)).toEqual({ outcome: "timeout" });
+  } finally {
+    capture.mockRestore();
+    post.mockRestore();
+    await h.server.close();
+  }
+});
+
+it("drops the original capture without adding its notice to the replacement caller’s session-end append", async () => {
   const events: EmitInput<EventKind>[] = [];
   const h = await shellBridge({ emit: (event) => { events.push(event); } });
   const id = "d_pending_previous";
   const replacement = "10000000-0000-4000-8000-000000000002";
+  const post = vi.spyOn(ShellAgentAdapter.prototype, "post");
   try {
     expect((await h.bind()).status).toBe(200);
     await h.call();
@@ -823,8 +912,11 @@ it("settles an unfinished capture when the replacement shell session ends", asyn
     const requestEvents = () => events.filter(({ ids }) => ids?.request === id);
     expect(requestEvents().map(({ kind }) => kind)).toContain("request.delegation-timing");
 
+    const originalSends = h.voiceSends();
     h.dropCall("socket lost");
     expect(await h.server.startShellSession(replacement)).toBe(true);
+    expect((await h.call()).status).toBe(200);
+    h.voiceEvent({ event_id: "ev_replacement_ready", type: "session.started", session: { id: "live_2" } });
     expect(await h.server.endShellSession(replacement)).toBe(true);
     await expect.poll(() => requestEvents().map(({ kind }) => kind), { timeout: 3000 }).toContain("request.settled");
 
@@ -834,5 +926,18 @@ it("settles an unfinished capture when the replacement shell session ends", asyn
     }]);
     expect(requestEvents().map(({ kind }) => kind)).not.toContain("request.rebound-before-handover");
     expect(requestEvents().map(({ kind }) => kind)).not.toContain("voice.command.sent");
-  } finally { await h.server.close(); }
+    expect(post).not.toHaveBeenCalled();
+    const requestAppends = [...originalSends, ...h.voiceSends()]
+      .filter((event) => "delegation_id" in event && event.delegation_id === id);
+    expect(requestAppends).toEqual([]);
+    expect(h.voiceSends().filter((event) => event.type === "session.commentary.append")
+      .map(({ content }) => content)).toEqual([[
+      "Do not delegate or promise more agent work. Speak this whole notice aloud exactly as written.",
+      "The shell session ended. This call remains open, but I can’t take any more requests.",
+    ].join("\n")]);
+  } finally {
+    post.mockRestore();
+    h.dropCall("test finished");
+    await h.server.close();
+  }
 });

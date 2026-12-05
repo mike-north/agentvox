@@ -24,7 +24,6 @@ export type ShellDelivery = "queued" | "uncertain" | "handed-off";
 
 export class ShellAgentAdapter implements AgentAdapter {
   readonly #captures: Map<string, symbol>;
-  readonly #posting = new Map<string, { readonly call: symbol }>();
   readonly context = null;
   readonly #queue = new Map<string, { request: DelegatedRequest; call: symbol | undefined; delivery: ShellDelivery }>();
   readonly #seenRequests = new Set<string>();
@@ -55,28 +54,16 @@ export class ShellAgentAdapter implements AgentAdapter {
   matches(id: string | null): boolean { return !this.#closed && id === this.id; }
 
   /** The first completed cut consumes the capture. A rejection leaves it available to a replay. */
-  capture(id: string, call: symbol): { ready: () => boolean; release: () => void } {
+  capture(id: string, call: symbol): { consume: () => symbol | undefined } {
     // Teardown reports unfinished capture to the latest caller. A post belongs to the cut's caller.
     this.#captures.set(id, call);
-    const posting = { call };
-    return {
-      ready: () => {
-        if (!this.#captures.delete(id)) return false;
-        this.#posting.set(id, posting);
-        return true;
-      },
-      release: () => {
-        if (this.#posting.get(id) === posting) this.#posting.delete(id);
-      },
-    };
+    return { consume: () => this.#captures.delete(id) ? call : undefined };
   }
 
-  post(request: DelegatedRequest): Promise<void> {
+  post(request: DelegatedRequest, call?: symbol): Promise<void> {
     if (this.#closed) return Promise.reject(new Error("Shell session ended"));
     if (this.#seenRequests.has(request.id)) return Promise.resolve();
     this.#seenRequests.add(request.id);
-    const call = this.#posting.get(request.id)?.call;
-    this.#posting.delete(request.id);
     this.#queue.set(request.id, { request, call, delivery: "queued" });
     if (this.#waiting !== null) {
       this.#waiting("available");
@@ -292,7 +279,6 @@ export class ShellAgentAdapter implements AgentAdapter {
     this.#queue.clear();
     // A cut already in progress still consumes its capture to report a rebind.
     // Delivery settlement consumes captures separately when it reports drop notices.
-    this.#posting.clear();
     this.#seenRequests.clear();
     this.#completed.clear();
     this.#listeners.clear();

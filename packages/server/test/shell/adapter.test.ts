@@ -189,11 +189,9 @@ describe("ShellAgentAdapter", () => {
     const oldCall = Symbol("old call");
     const currentCall = Symbol("current call");
     const issued = adapter.capture("first", oldCall);
-    expect(issued.ready()).toBe(true);
-    await adapter.post(request("first"));
+    await adapter.post(request("first"), issued.consume());
     const waiting = adapter.capture("next", currentCall);
-    expect(waiting.ready()).toBe(true);
-    await adapter.post(request("next"));
+    await adapter.post(request("next"), waiting.consume());
     const capturing = adapter.capture("unfinished", currentCall);
     const listen = await adapter.listen("session-a", 0);
     if (listen.outcome !== "request") throw new Error("missing reservation");
@@ -215,7 +213,7 @@ describe("ShellAgentAdapter", () => {
     expect(settlement.delivery("next", "next")).toMatchObject({
       call: currentCall, notice: { kind: "dropped", text: "The request about “next” was dropped from the queue." },
     });
-    expect(capturing.ready()).toBe(false);
+    expect(capturing.consume()).toBeUndefined();
     adapter.close();
   });
 

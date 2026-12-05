@@ -189,8 +189,9 @@ export interface AgentAdapter {
   /**
    * Offers the user's words and the voice model lines that give them context. Resolution reports
    * acceptance by a delivery path. Agent events report evidence of receipt or take-up.
+   * The originating call identity follows the request for reply routing.
    */
-  post(request: DelegatedRequest): Promise<void>;
+  post(request: DelegatedRequest, originatingCall?: symbol): Promise<void>;
   /**
    * Sends an unattributed plain user message, such as the queued stop request used when the agent
    * cannot be interrupted directly. It never carries a spoken-request envelope, so no request id
