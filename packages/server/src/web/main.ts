@@ -44,6 +44,7 @@ import { RemoteLinkControl } from "./remote-link-control.js";
 import { nextSeek } from "./seek.js";
 import { WAVE_VERTICES, waveRingPath } from "./wave-ring.js";
 import { deriveCallView, whoIsSpeaking, type CallFacts, type CallView, type NodeId } from "./call-view.js";
+import { callDetails, nextInferenceClock, type InferenceClock } from "./call-details.js";
 import { createElement, requireElement } from "./dom.js";
 import { LaptopBusyError, LaptopStoppingError, LinkSpentError, LinkTakenError, spentLinkTransport } from "./mailbox-transport.js";
 import { qrModules, qrPath } from "./qr.js";
@@ -93,6 +94,8 @@ const noticeTitle = requireElement("notice-title", HTMLElement);
 const noticeDetail = requireElement("notice-detail", HTMLElement);
 const goToTabButton = requireElement("go-to-tab", HTMLButtonElement);
 const remoteAudio = requireElement("remote-audio", HTMLAudioElement);
+const detailsEl = requireElement("call-details", HTMLDetailsElement);
+const detailsList = requireElement("call-details-list", HTMLElement);
 /** Private hardware identity belongs only to this page and its current call media. */
 const audioDevices = new CallAudioDevices(requireElement("audio-devices", HTMLElement), remoteAudio, navigator.mediaDevices);
 
@@ -126,7 +129,7 @@ const resolvedTransport = resolveTransport(
   userNameFromSearch(location.search),
   (surface) =>
     new BridgeConnection({
-      url: `${surfaceSocketUrl(location)}?callDrop=1`,
+      url: `${surfaceSocketUrl(location)}?callDrop=1&inference=1&phoneHandover=1`,
       surface,
       createSocket: (url) => new WebSocket(url),
       onState: (state, rev, run) => {
@@ -180,10 +183,13 @@ const facts: MutableFacts = {
 };
 
 let view: CallView = deriveCallView(facts);
+/** How long the call's voice model has been in its current inference state, for the details. */
+let inferenceClock: InferenceClock | null = null;
 
 function update(patch: Partial<CallFacts>): void {
   Object.assign(facts, patch);
   view = deriveCallView(facts);
+  inferenceClock = nextInferenceClock(inferenceClock, view.inference, Date.now());
   render();
 }
 
@@ -239,6 +245,8 @@ function render(): void {
   statusEl.hidden = starting && screen.hint !== null;
 
   viz.dataset["mode"] = view.visual;
+  viz.dataset["inference"] = view.inference ?? "none";
+  viz.dataset["activity"] = view.activity ?? "none";
   statusEl.dataset["tone"] = view.status.tone;
   statusText.textContent = view.status.text;
   requestStatus.hidden = view.requestDelivery === null;
@@ -275,7 +283,48 @@ function render(): void {
   remoteBusy.hidden = view.remoteLink.hint === null;
   remoteBusy.textContent = view.remoteLink.hint ?? "";
   if (view.visual === "quiet") restBars();
+  renderDetails();
 }
+
+// ---------- Details ----------
+
+/** Where the details toggle's open or closed state is kept between visits. */
+const DETAILS_KEY = "agentvox.callDetails";
+/** While open, the details refresh this often so the inference timer counts. */
+const DETAILS_TICK_MS = 1000;
+let detailsTimer: ReturnType<typeof setInterval> | null = null;
+
+/** Rewrites the details list, only while it is open: nobody reads a closed one. */
+function renderDetails(): void {
+  if (!detailsEl.open) return;
+  const rows = callDetails(facts, inferenceClock, Date.now());
+  detailsList.replaceChildren(...rows.flatMap((row) => [createElement("dt", undefined, row.label), createElement("dd", undefined, row.value)]));
+}
+
+function followDetails(): void {
+  if (detailsEl.open && detailsTimer === null) {
+    detailsTimer = setInterval(renderDetails, DETAILS_TICK_MS);
+  } else if (!detailsEl.open && detailsTimer !== null) {
+    clearInterval(detailsTimer);
+    detailsTimer = null;
+  }
+  renderDetails();
+}
+
+// Storage may be unavailable (a private window, a blocked origin); the toggle then just starts closed.
+try {
+  detailsEl.open = localStorage.getItem(DETAILS_KEY) === "open";
+} catch {
+  detailsEl.open = false;
+}
+detailsEl.addEventListener("toggle", () => {
+  try {
+    localStorage.setItem(DETAILS_KEY, detailsEl.open ? "open" : "closed");
+  } catch {
+    // Not remembered; the toggle still works for this visit.
+  }
+  followDetails();
+});
 
 /** Draws the resting row of dots. */
 function restBars(): void {

@@ -339,6 +339,53 @@ body.sheet-open .bars {
   opacity: 0.3;
 }
 
+/* Standby: the voice model is paused until the user speaks. The frame, the rings and the
+   microphone's dots recede, so the whole visual reads as asleep. Claude's reel recedes only while
+   it is still: while Claude works it stays bright. Nothing here moves. */
+.viz[data-inference="standby"] .rings,
+.viz[data-inference="standby"] .bars {
+  opacity: 0.12;
+}
+
+.viz[data-inference="standby"]::before {
+  opacity: 0.4;
+}
+
+.viz[data-inference="standby"]::after {
+  opacity: 0.2;
+}
+
+/* An idle reel sleeps with the model; a turning one stays bright, because Claude is working. */
+.viz[data-inference="standby"] .wheel[data-reel="still"] {
+  opacity: 0.3;
+}
+
+/* Claude holds a permission question: the core ring takes the page's one attention colour. */
+.viz[data-activity="permission"] .rings {
+  opacity: 1;
+}
+
+.viz[data-activity="permission"] .ring-wave,
+.viz[data-activity="permission"] .ring-inner {
+  opacity: 0.3;
+}
+
+.viz[data-activity="permission"] .ring-core {
+  stroke: var(--danger);
+  stroke-width: 2px;
+}
+
+/* Moving to the phone: the brackets breathe in and out until the phone has the call. */
+.viz[data-activity="moving"]::before {
+  animation: handover 1.4s ease-in-out infinite alternate;
+}
+
+@keyframes handover {
+  to {
+    inset: 10px;
+  }
+}
+
 /* Start / tap-to-start: one large button where the visualiser would be. */
 .start {
   width: 200px;
@@ -433,6 +480,17 @@ body.sheet-open .start {
 
 .status[data-tone="problem"] {
   color: var(--danger);
+  border-bottom-color: var(--danger);
+}
+
+/* Standby reads as asleep: lighter ink over a dashed rule. */
+.status[data-tone="standby"] {
+  color: var(--ink-2);
+  border-bottom-style: dashed;
+}
+
+/* Claude waits on the user: ink text over the attention-coloured rule. */
+.status[data-tone="attention"] {
   border-bottom-color: var(--danger);
 }
 
@@ -929,9 +987,49 @@ body.sheet-open .request-status {
 
   .start,
   .status[data-tone="replying"]::after,
+  .viz[data-activity="moving"]::before,
   #mute[data-syncing="true"] {
     animation: none;
   }
+}
+
+/* Debug details: a small lower-case toggle at the foot of the call, a two-column list when open. */
+.call-details {
+  align-self: center;
+  max-width: 100%;
+  width: var(--pipeline-width);
+  font: 400 11px/16px var(--font-mono);
+  color: var(--ink-3);
+}
+
+.call-details > summary {
+  cursor: pointer;
+  width: max-content;
+  margin: 0 auto;
+  text-transform: lowercase;
+  letter-spacing: var(--track);
+}
+
+.call-details > summary:focus-visible {
+  outline: var(--rule) solid var(--ink);
+  outline-offset: 2px;
+}
+
+.call-details-list {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 2px 12px;
+  margin: 8px 0 0;
+  color: var(--ink-2);
+}
+
+.call-details-list dt {
+  color: var(--ink-3);
+}
+
+.call-details-list dd {
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 
 /* Browser device labels may be long; keep the private call detail small and phone-safe. */

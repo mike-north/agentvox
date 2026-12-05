@@ -4,6 +4,11 @@
  * network diagnostic (microphone, voice model, the laptop, Claude session), a visualiser that
  * makes "you are being heard" and "the model is speaking" visible, and one status line.
  *
+ * During a live call the visualiser and status line also say what the call is doing, so a person
+ * can see why it behaves as it does: in standby (the voice model paused until they speak), waiting
+ * on Claude, waiting for a permission answer, or moving to a phone ({@link CallView.inference},
+ * {@link CallView.activity}).
+ *
  * This module is DOM-free so the derivation rules can be unit tested; `main.ts` renders the
  * result. It owns no state: every call to {@link deriveCallView} starts from a full
  * {@link CallFacts} snapshot.
@@ -14,7 +19,7 @@
  * nodes as the laptop page's own connection does; outside a call those nodes read as "unknown"
  * there, never "down".
  */
-import { callDropDetail, type CallDropReason } from "@agtvox/contracts";
+import { callDropDetail, type CallDropReason, type CallInference } from "@agtvox/contracts";
 import type { MicrophoneSwitchProblem } from "./microphone-problem.js";
 import type { VoiceState } from "./voice-state.js";
 import type { BridgeState } from "@agtvox/contracts";
@@ -41,8 +46,21 @@ export interface PipelineNode {
 /** The main surface: bars while the user is heard, rings while the model speaks, dots otherwise. */
 export type VisualMode = "hearing" | "replying" | "quiet";
 
-/** Tone of the status line's dot. */
-export type StatusTone = "hearing" | "replying" | "muted" | "pending" | "problem";
+/**
+ * Tone of the status line: `standby` while the voice model is paused until the user speaks,
+ * `attention` while Claude waits on the user (a permission question).
+ */
+export type StatusTone = "hearing" | "replying" | "muted" | "pending" | "problem" | "standby" | "attention";
+
+/**
+ * What the live call on this page is doing beyond who is audible, as the visualiser draws it:
+ *  - `listening`: awake with nothing pending;
+ *  - `working`: Claude has at least one spoken request in flight;
+ *  - `permission`: Claude holds a permission question for a spoken answer;
+ *  - `moving`: a phone is taking this laptop's call over and the laptop still carries it.
+ * Each wins over the ones above it.
+ */
+export type CallActivity = "listening" | "working" | "permission" | "moving";
 
 /**
  * Tone of the delivery line: `pending` while a request is on its way to Claude, `working` once
@@ -152,6 +170,17 @@ export interface CallView {
   readonly remoteLink: { readonly canMint: boolean; readonly hint: string | null };
   /** Whether the mute button shows its syncing cue; see {@link CallFacts.muteSyncing}. */
   readonly muteSyncing: boolean;
+  /**
+   * Whether the voice model of the call this page carries is running or in standby, as the bridge
+   * last said; null when this page carries no live call, when the bridge cannot be heard from
+   * (a stale standby must not read as current) or when an older bridge does not report it.
+   */
+  readonly inference: CallInference | null;
+  /**
+   * What the call this page carries is doing ({@link CallActivity}); null when it carries no live
+   * call. Read from the bridge only while it can be heard from; otherwise `listening`.
+   */
+  readonly activity: CallActivity | null;
 }
 
 const UNKNOWN_FROM_PHONE = "unknown from this phone";
@@ -249,6 +278,34 @@ export function linkBetween(left: NodeState, right: NodeState): LinkState {
   return "idle";
 }
 
+/** The bridge's state when it is current: its stream is open and it has sent one. */
+function currentState(f: CallFacts): BridgeState | null {
+  return f.bridge?.stream === "open" ? f.bridge.state : null;
+}
+
+function inferenceFor(f: CallFacts): CallInference | null {
+  if (f.voice !== "live") return null;
+  return currentState(f)?.call.inference ?? null;
+}
+
+function activityFor(f: CallFacts): CallActivity | null {
+  if (f.voice !== "live") return null;
+  const state = currentState(f);
+  if (state === null) return "listening";
+  // Only the laptop page carrying the outgoing call has a move to show; a phone never does.
+  if (f.mode === "local" && state.call.phoneHandover === "pending" && state.call.media === "laptop") return "moving";
+  if (state.permission !== null) return "permission";
+  if (state.agent.requests.length > 0) return "working";
+  return "listening";
+}
+
+/** The status line's words for a live call with nobody speaking, nothing wrong and the mic open. */
+const ACTIVITY_STATUS: Readonly<Record<Exclude<CallActivity, "listening" | "working">, CallView["status"]>> = {
+  moving: { text: "Moving to your phone…", tone: "pending" },
+  permission: { text: "Claude is asking permission", tone: "attention" },
+};
+const STANDBY_STATUS: CallView["status"] = { text: "Standby · speak to wake", tone: "standby" };
+
 function visualAndStatus(f: CallFacts, nodes: readonly PipelineNode[]): Pick<CallView, "visual" | "status"> {
   if (f.voice === "connecting") return { visual: "quiet", status: { text: "Connecting", tone: "pending" } };
   if (f.voice === "closing") return { visual: "quiet", status: { text: "Ending the call", tone: "pending" } };
@@ -261,7 +318,12 @@ function visualAndStatus(f: CallFacts, nodes: readonly PipelineNode[]): Pick<Cal
   if (f.muted) return { visual: "quiet", status: { text: "Muted", tone: "muted" } };
   const broken = nodes.find((n) => n.state === "warning");
   if (broken !== undefined) return { visual: "hearing", status: { text: broken.description, tone: "problem" } };
-  return { visual: "hearing", status: { text: f.speaking === "user" ? "Hearing you" : "Listening", tone: "hearing" } };
+  const activity = activityFor(f);
+  if (activity === "moving" || activity === "permission") return { visual: "hearing", status: ACTIVITY_STATUS[activity] };
+  // Speech wakes a paused model, so "Hearing you" says it is waking; until then it is asleep.
+  if (f.speaking === "user") return { visual: "hearing", status: { text: "Hearing you", tone: "hearing" } };
+  if (inferenceFor(f) === "standby") return { visual: "hearing", status: STANDBY_STATUS };
+  return { visual: "hearing", status: { text: "Listening", tone: "hearing" } };
 }
 
 function screenFor(f: CallFacts): Screen {
@@ -328,6 +390,8 @@ export function deriveCallView(f: CallFacts): CallView {
     canEnd: f.voice === "live" || f.voice === "connecting",
     remoteLink: remoteLinkFor(f),
     muteSyncing: f.muteSyncing,
+    inference: inferenceFor(f),
+    activity: activityFor(f),
   };
 }
 
