@@ -44,6 +44,19 @@ describe("stopBridge", () => {
     expect(checks).toBe(3);
   });
 
+  it("bug #269: still reports stopped, with a note, when the caller may have missed the closing speech", async () => {
+    const stopped = (unconfirmed: object) => stopBridge(7, true, {
+      fetchImpl: json(200, { ok: true, outcome: "stopping", unconfirmed }),
+      isListening: () => Promise.resolve(false),
+    });
+    expect(await stopped({ notice: true, refusals: 0 })).toEqual({ code: 0, stdout: "Agent Vox stopped (port 7).\n",
+      stderr: "vox: the caller may not have heard the notice saying what happened to the call's requests before the call was hung up.\n" });
+    expect((await stopped({ notice: false, refusals: 1 })).stderr)
+      .toBe("vox: the caller may not have heard 1 spoken request's refusal before the call was hung up.\n");
+    expect((await stopped({ notice: true, refusals: 2 })).stderr)
+      .toBe("vox: the caller may not have heard the notice saying what happened to the call's requests or 2 spoken requests' refusals before the call was hung up.\n");
+  });
+
   it.each([
     ["connecting", "starting"],
     ["ending", "ending"],

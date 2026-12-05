@@ -25,7 +25,7 @@ export interface HandoverNotePhrases {
 }
 
 /** Path of the notes module within a checkout. */
-export const HANDOVER_NOTES_SOURCE = "packages/server/src/core/handover-notes.ts";
+export const HANDOVER_NOTES_SOURCE = "packages/server/src/claude/handover-notes.ts";
 
 function isPhrases(value: unknown): value is HandoverNotePhrases {
   if (typeof value !== "object" || value === null) return false;
@@ -35,7 +35,8 @@ function isPhrases(value: unknown): value is HandoverNotePhrases {
 
 /** The checkout's hand-over note phrases, or null when it has none. */
 export async function loadHandoverPhrases(checkout: string): Promise<HandoverNotePhrases | null> {
-  const file = join(checkout, HANDOVER_NOTES_SOURCE);
+  const current = join(checkout, HANDOVER_NOTES_SOURCE);
+  const file = existsSync(current) ? current : join(checkout, "packages/server/src/core/handover-notes.ts");
   if (!existsSync(file)) return null;
   const loaded = (await import(pathToFileURL(file).href)) as { HANDOVER_NOTE_PHRASES?: unknown };
   return isPhrases(loaded.HANDOVER_NOTE_PHRASES) ? loaded.HANDOVER_NOTE_PHRASES : null;

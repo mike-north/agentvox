@@ -68,9 +68,18 @@ confirms handoff to its transport. A matching reply also confirms receipt. A flu
 prove the host started an agent turn. Ending or gracefully stopping the session settles all
 outstanding work. On a live call the issuing caller is told which requests were dropped, which
 had uncertain receipt, and which were handed to the host transport but can no longer get a
-spoken reply. Session end and graceful bridge stop summarize long lists by disposition. Both
-refuse new delegations aloud. The bridge waits up to twelve seconds for attributed speech of
-the notices themselves, with an allowance for estimated playout. Stop then closes the call.
+spoken reply. Session end and graceful bridge stop list requests only while the notice fits the
+append's token limit and about twenty seconds of expected speech (at about 150 words a minute);
+longer lists are summarized by the count of each disposition that occurred. Both refuse new
+delegations aloud. The bridge waits for attributed speech of the notices themselves: speech must
+begin within twelve seconds of an append, and once it is flowing the wait follows it, allowing for
+the words still to be said, pauses between transcript deltas and estimated playout. The whole wait
+never exceeds thirty seconds from the notice's append. During a stop, a delegation that arrives in
+that window gets a spoken refusal with its own twelve-second start allowance, within the same
+thirty-second cap. Stop then closes the call. If the closing notice or any late refusal was not
+confirmed when the wait ends, the stop result names that in `unconfirmed` (whether the notice was
+unconfirmed, and how many refusals) and `vox stop` prints a note on stderr; the stop itself still
+succeeds.
 Session end leaves the call open, observes its notice in the background, and retains
 unconfirmed dispositions for a committed handover. Replies the bridge holds are spoken before
 either notice and are not reported as lost. If the call cannot take the session-end notice, the

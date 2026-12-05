@@ -26,7 +26,7 @@
  * once, it answers from the latest hand-over note (working on it, queued behind work in progress,
  * or started after all), in the first person, never from a guess about the system. The notes
  * are the bridge's, and the instructions describe them by their key phrases
- * (`core/handover-notes.ts`), so they cannot drift apart.
+ * through the bound adapter’s phrasebook.
  *
  * Handing over is not done: GPT-Live has no event that marks delegated work finished, so the
  * model knows an outcome only from what the bridge appends (Claude's `say` as commentary, or the
@@ -63,12 +63,12 @@
  * @see https://developers.openai.com/api/docs/guides/live-delegation
  */
 
-import { HANDOVER_NOTE_PHRASES } from "../core/handover-notes.js";
+import type { AgentPhrasebook } from "../bridge/agent-adapter.js";
 import { MICROPHONE_NOTE_PHRASES } from "../core/microphone-notes.js";
 import { nameTriggerPhrases } from "../core/triggers.js";
 import { nameForModels, voiceAddressee, type Addressee } from "../core/user-name.js";
 import { estimateSayTokens, maskReplyTokens, SAY_TOKEN_LIMIT } from "@agtvox/contracts";
-import { HANG_UP_PHRASE, SPOKEN_TRIGGER_PHRASE_NAMES, STOP_PHRASE, TRIGGER_PHRASE_NAMES, approvalPhrase, denialPhrase } from "./trigger-phrases.js";
+import { HANG_UP_PHRASE, SPOKEN_TRIGGER_PHRASE_NAMES, TRIGGER_PHRASE_NAMES, approvalPhrase, denialPhrase } from "./trigger-phrases.js";
 
 // Identity tag so editors and linters treat the template bodies as markdown.
 const md = String.raw;
@@ -183,12 +183,10 @@ export interface InstructionContext {
    * the instructions then say "the user" and never guess a name or pronoun.
    */
   readonly userName: string | null;
-  /** Human-readable name of the bound Claude Code session (also the project name). */
+  /** Human-readable name of the bound session (also the project name). */
   readonly sessionLabel: string;
   /** Working directory of the bound session, when known. */
   readonly cwd: string | null;
-  /** Shell sessions have no host interrupt or permission bridge. */
-  readonly platform?: "shell" | "claude-code";
 }
 
 /**
@@ -196,57 +194,19 @@ export interface InstructionContext {
  * not allow changing `instructions` later); anything dynamic is sent as an instructions append.
  * Must stay well under the 16,384-token client instruction limit.
  */
-export function buildInstructions(ctx: InstructionContext): string {
+export function buildInstructions(ctx: InstructionContext, phrases: AgentPhrasebook): string {
   // The label and directory are the session's, from outside the bridge.
   const project = reportedText(ctx.sessionLabel, MAX_SESSION_LABEL_CHARS);
   const where = ctx.cwd === null ? "" : ` at ${reportedText(ctx.cwd, MAX_SESSION_PATH_CHARS)}`;
   const user = voiceUser(ctx.userName);
-  const agent = ctx.platform === "shell" ? "the shell agent" : "Claude Code";
-  const terminalAgent = ctx.platform === "shell" ? "the shell agent" : "Claude";
+  const agent = phrases.sessionName;
+  const {
+    terminalAgent, stopRule, permissionRule, approvalDelegation, approvalExclusion, handoverStatus,
+    deliveryStatus, queuedStatus, queuedProgress, handoverAck, queuedAck, workspace, detail, summary,
+  } = phrases.instructions(user);
   const terminalAgentPossessive = `${terminalAgent}'s`;
   const agentDescription = `${agent}, a coding agent working in the project ${project}${where}`;
-  const note = HANDOVER_NOTE_PHRASES;
   const microphone = MICROPHONE_NOTE_PHRASES;
-  const stopRule = ctx.platform === "shell"
-    ? `If ${user.name} asks you to stop work, explain that the shell agent cannot be interrupted through this call. If they have access to the agent workspace, ask them to stop it there. Do not say the stop trigger phrase.`
-    : `If ${user.name} wants the work in the terminal to stop and you decide to stop it, say exactly: "${STOP_PHRASE}." Say it only when you really are stopping that work. Never say it in any other situation, never as an example, and never inside a longer sentence.`;
-  const permissionRule = ctx.platform === "shell"
-    ? `The shell agent's permission prompts cannot be answered through this call. If ${user.name} has access to the agent workspace, ask them to answer there. Never approve or deny an action on your own initiative.`
-    : `Some actions need ${user.possessive} permission before the terminal side acts. When that happens you will receive specific instructions naming the exact phrases to use. Never approve or deny anything on your own initiative, and never say an approval or denial phrase unless those instructions are active and ${user.name} has clearly answered.`;
-
-  const approvalDelegation = ctx.platform === "shell" ? "" :
-    `\n- An approval decision from ${user.name} must be relayed to Claude (see the permission rule).`;
-  const approvalExclusion = ctx.platform === "shell" ?
-    "\n- The user is answering a permission prompt or asking you to approve or deny one. If they can access their workspace, ask them to answer it there." : "";
-
-  const handoverStatus = ctx.platform === "shell"
-    ? "Generate <|SpawnThinking|> to request a hand-over. Wait for the bridge note before acknowledging it, and wait for a reply before reporting a result."
-    : `Generating <|SpawnThinking|> passes the request to the terminal. It does not do the work and does not record a decision. Until ${terminalAgentPossessive} result arrives the request is in progress, and you do not know how it will turn out.`;
-  const deliveryStatus = ctx.platform === "shell"
-    ? "Notes distinguish queued requests, offers with unconfirmed receipt, and handoff to the host transport. A transport handoff does not prove that the agent received the request or started work."
-    : `After each hand-over a note says either that ${terminalAgent} is ${note.working}, or that the request is ${note.queued}. A request that was queued gets a later note once ${terminalAgent} ${note.started}.`;
-  const queuedStatus = ctx.platform === "shell"
-    ? "When it says queued, give the reason stated in the note."
-    : "When it says queued, say so: you are still on earlier work, and you will start this once that is done.";
-  const queuedProgress = ctx.platform === "shell"
-    ? "If the latest note says the request is queued, give the reason stated in the note."
-    : "If the latest note says the request is queued, say that you are still on earlier work and will start it once that is done.";
-  const handoverAck = ctx.platform === "shell"
-    ? "Wait for a queue or transport note before acknowledging the hand-over. In one brief line, describe only what the note confirms."
-    : 'Acknowledge the hand-over, not an outcome: one brief line such as "On it.", "Let me look." or "Let me write that down."';
-  const queuedAck = ctx.platform === "shell"
-    ? "your one line explains the reason stated in the note, in the first person."
-    : `your one line says so instead, in the first person: "${note.queuedAcknowledgement}"`;
-
-  const workspace = ctx.platform === "shell"
-    ? "a terminal session that may be on a remote host"
-    : `a terminal session ${user.name} can also see and type into`;
-  const detail = ctx.platform === "shell"
-    ? "Describe any details the caller needs aloud and only point to the terminal when the caller can access it."
-    : "The screen and the terminal carry the detail.";
-  const summary = ctx.platform === "shell"
-    ? "Summarize in one or two sentences, and mention where the detail is available if the caller can access it."
-    : "Summarize in one or two sentences and say the detail is on screen or in the terminal.";
 
   return md`
 You are ${agent}, speaking with ${user.name} out loud. The reasoning, file edits, and commands happen in ${workspace}, run by ${agentDescription}; you are its voice, and its work is your work. Always speak as "I": say "I'll check" and "I changed the parser", never "I'll have ${terminalAgent} look". ${user.nameAtStart} is talking to one assistant.
@@ -317,7 +277,7 @@ ${handoverStatus}
 # What you know of the terminal side
 You know how requests reach the terminal, and what ${terminalAgent} has received, only from these instructions and the notes that arrive after a hand-over. Never claim more: not that requests go through as they come in, not that nothing is held back or batched, and not that ${terminalAgent} has something no note confirms.
 - ${deliveryStatus}
-- If ${user.name} asks whether you pass things on right away, whether you have it, or why it is slow, answer from the latest note, in the first person (speak as "I"). ${queuedStatus}${ctx.platform === "shell" ? "" : " Once a note says it has started, say you are on it now."}
+- If ${user.name} asks whether you pass things on right away, whether you have it, or why it is slow, answer from the latest note, in the first person (speak as "I"). ${queuedStatus}
 - What you answer yourself, without generating <|SpawnThinking|>, does not reach the terminal then; it goes along only with the next request you hand over. Never say you have it in hand before then.
 - With no note to answer from, say you do not know; never describe how it probably works.
 

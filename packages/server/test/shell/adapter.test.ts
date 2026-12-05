@@ -50,20 +50,56 @@ describe("ShellAgentAdapter", () => {
     expect(adapter.completion("second")).toBeUndefined();
   });
 
+  it("invokes a callback registered twice only once", async () => {
+    const adapter = new ShellAgentAdapter("session-a");
+    const listener = vi.fn();
+    adapter.events.subscribe(listener);
+    adapter.events.subscribe(listener);
+
+    await adapter.listen("session-a", 0);
+    expect(listener).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: "agent.changed" }));
+    adapter.close();
+  });
+
+  it("removes a callback registered twice with a single unsubscribe", async () => {
+    const adapter = new ShellAgentAdapter("session-a");
+    const listener = vi.fn();
+    const unsubscribe = adapter.events.subscribe(listener);
+    adapter.events.subscribe(listener);
+    unsubscribe();
+
+    await adapter.listen("session-a", 0);
+    expect(listener).not.toHaveBeenCalled();
+    adapter.close();
+  });
+
+  it("skips a later subscriber removed during dispatch", async () => {
+    const adapter = new ShellAgentAdapter("session-a");
+    const later = vi.fn();
+    const first = vi.fn(() => { unsubscribe(); });
+    adapter.events.subscribe(first);
+    const unsubscribe = adapter.events.subscribe(later);
+
+    await adapter.listen("session-a", 0);
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(later).not.toHaveBeenCalled();
+    adapter.close();
+  });
+
   it("waits without consuming a request on timeout or a wrong session", async () => {
     const adapter = new ShellAgentAdapter("session-a");
-    expect(adapter.readyForRequest).toBe(false);
+    expect(adapter.deliveryPolicy.canReceiveNow()).toBe(false);
     expect(await adapter.listen("session-b", 10)).toEqual({ outcome: "wrong-session" });
     const waiting = adapter.listen("session-a", 100);
     expect(adapter.waiting).toBe(true);
-    expect(adapter.readyForRequest).toBe(true);
+    expect(adapter.deliveryPolicy.canReceiveNow()).toBe(true);
     await adapter.post(request("first"));
     validate(adapter, await waiting, "first");
-    expect(adapter.readyForRequest).toBe(false);
+    expect(adapter.deliveryPolicy.canReceiveNow()).toBe(false);
     adapter.reply("first", () => "sent");
     expect(await adapter.listen("session-a", 1)).toEqual({ outcome: "timeout" });
     expect(adapter.waiting).toBe(false);
-    expect(adapter.readyForRequest).toBe(false);
+    expect(adapter.deliveryPolicy.canReceiveNow()).toBe(false);
     adapter.close();
   });
 
@@ -164,4 +200,56 @@ describe("ShellAgentAdapter", () => {
     validate(adapter, await adapter.listen("session-a", 10), "second");
     adapter.close();
   });
+  it.each(["uncertain", "handed-off"] as const)("settles %s receipt, queued work and unfinished capture for their issuing calls", async (kind) => {
+    const adapter = new ShellAgentAdapter("session-a");
+    const oldCall = Symbol("old call");
+    const currentCall = Symbol("current call");
+    const issued = adapter.capture("first", oldCall);
+    await adapter.post(request("first"), issued.consume());
+    const waiting = adapter.capture("next", currentCall);
+    await adapter.post(request("next"), waiting.consume());
+    const capturing = adapter.capture("unfinished", currentCall);
+    const listen = await adapter.listen("session-a", 0);
+    if (listen.outcome !== "request") throw new Error("missing reservation");
+    expect(adapter.validateDelivery(listen.deliveryId)).toBe(true);
+    if (kind === "handed-off") {
+      expect(adapter.beginOutput(listen.deliveryId)).toBe(true);
+      adapter.confirmOutput(listen.deliveryId);
+    }
+    const settlement = adapter.deliveryPolicy.settle("session-ended");
+    expect(settlement.reason).toBe("shell-session-ended");
+    expect([...settlement.captures]).toMatchObject([
+      { id: "unfinished", call: currentCall, notice: { kind: "dropped", text: "A spoken request that was still being captured was dropped." } },
+    ]);
+    expect(settlement.delivery("first", "first")).toMatchObject({
+      call: oldCall, notice: { kind, text: kind === "uncertain"
+        ? "The request about “first” may have reached the shell agent, but receipt was unconfirmed and no further reply will be spoken."
+        : "The request about “first” was handed to the host transport, but no further reply will be spoken." },
+    });
+    expect(settlement.delivery("next", "next")).toMatchObject({
+      call: currentCall, notice: { kind: "dropped", text: "The request about “next” was dropped from the queue." },
+    });
+    expect(capturing.consume()).toBeUndefined();
+    adapter.close();
+  });
+
+  it("describes waiting, offering, handoff and completion without promising take-up", async () => {
+    const adapter = new ShellAgentAdapter("session-a");
+    const { phrases } = adapter;
+    const facts = { id: "first", received: false, first: true, behind: false, readyAtPost: false };
+    expect(phrases.name).toBe("the shell agent");
+    expect(phrases.handover(facts)).toEqual({ queued: true, text: "The request is queued until the shell agent listens. Tell the user it is still waiting." });
+    expect(phrases.handover({ ...facts, first: false }).text).toBe("The request is queued behind an earlier request awaiting its shell reply.");
+    expect(phrases.handover({ ...facts, readyAtPost: true }).text).toBe("A shell listener was waiting. Receipt is unconfirmed.");
+    await adapter.post(request("first"));
+    const listen = await adapter.listen("session-a", 0);
+    if (listen.outcome !== "request") throw new Error("missing reservation");
+    expect(adapter.validateDelivery(listen.deliveryId)).toBe(true);
+    expect(phrases.handover(facts).text).toBe("The request is being offered to the shell agent. Receipt is unconfirmed.");
+    expect(phrases.handover({ ...facts, received: true })).toEqual({ queued: false, text: "The request was handed to the host transport. A reply is pending." });
+    expect(phrases.started).toBe("Background only, nothing to say now. The request was handed to the host transport. A reply is pending. Mention this only if asked.");
+    expect(phrases.finished(false, "Sam", null)).toBe("The shell agent replied and its turn ended. No further result is pending for this request.");
+    adapter.close();
+  });
+
 });

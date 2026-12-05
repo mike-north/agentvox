@@ -4,6 +4,7 @@
  *
  * @see ../../../../docs/superpowers/specs/2026-12-02-shell-agent-sessions.md
  */
+import { errorMessage } from "../util/error-message.js";
 import { z } from "zod";
 import { listenInputSchema, shellSessionIdSchema, userNameSchema, type ShellEndCallerNotice, type shellEndResultSchema } from "@agtvox/contracts";
 import { CommandRefusal } from "../bridge/commands.js";
@@ -46,7 +47,7 @@ export function registerShellRoutes(router: Router, deps: ShellRouteDeps): void 
       else sendJson(res, 200, { sessionId, ...started });
     } catch (err) {
       if (!res.destroyed) sendJson(res, err instanceof CommandRefusal && err.reason === "not-allowed-now" ? 409 : 502,
-        { error: err instanceof Error ? err.message : "Could not mint a session invitation" });
+        { error: errorMessage(err, "Could not mint a session invitation") });
     }
   }, { socketOnly: true });
 
@@ -108,7 +109,7 @@ export function registerShellRoutes(router: Router, deps: ShellRouteDeps): void 
       if (result === null) sendJson(res, 409, { error: "Wrong or ended shell session" });
       else sendJson(res, 200, result === "unconfigured" ? { link: null } : result);
     } catch (err) {
-      if (!res.destroyed) sendJson(res, 409, { error: err instanceof Error ? err.message : "Could not mint a session invitation" });
+      if (!res.destroyed) sendJson(res, 409, { error: errorMessage(err, "Could not mint a session invitation") });
     }
   }, { socketOnly: true });
 

@@ -29,6 +29,9 @@ import {
 import { describe, expect, it } from "vitest";
 import type { z } from "zod";
 
+// Vitest loads this spec from .stage/agentvox/hooks.
+import { isRecord } from "../../../../server/src/util/record.js";
+
 import {
   ACK_SHAPE,
   BAND_COMMAND_NAMES,
@@ -55,6 +58,17 @@ import {
 } from "./surface";
 
 import { PHONE_LINK_RESULT_SHAPE, parsePhoneLinkResult, phoneLinkCommand } from "./phone-link-command";
+
+it("agrees with the server on which values are records", () => {
+  const nullProto = { field: "value" };
+  Object.setPrototypeOf(nullProto, null);
+  const values = [null, undefined, true, 1, "", Symbol("field"), () => ({}), [], [1], {}, { field: 1 }, nullProto, new Date(0)];
+  const expected = [false, false, false, false, false, false, false, false, false, true, true, true, true];
+  // Every named field in the corpus is allowed, so only the object guard decides the verdict.
+  const shape: Shape = { object: {}, optional: { field: "unknown" } };
+  expect(values.map((value) => matches(shape, value))).toEqual(expected);
+  expect(values.map(isRecord)).toEqual(expected);
+});
 
 /** A zod schema's definition, as zod 4 exposes it on `.def`. */
 interface Def {

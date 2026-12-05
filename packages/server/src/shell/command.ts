@@ -7,6 +7,8 @@
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { parseArgs } from "node:util";
+import { optional } from "../util/optional.js";
+import { errorMessage } from "../util/error-message.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { DEFAULT_LISTEN_TIMEOUT, listenInputSchema, shellEndResultSchema, shellSessionIdSchema, userNameSchema } from "@agtvox/contracts";
@@ -145,7 +147,7 @@ async function runListen(port: number, sessionId: string, timeout: number, json:
 }
 
 async function lifecyclePost(port: number, action: "start" | "start-result" | "end", sessionId: string, signal: AbortSignal, user?: string | null): Promise<Response> {
-  const send = (): Promise<Response> => shellPost(port, `/api/shell/${action}`, { sessionId, ...(user === undefined ? {} : { user }) }, signal);
+  const send = (): Promise<Response> => shellPost(port, `/api/shell/${action}`, { sessionId, ...optional({ user }) }, signal);
   try {
     return await send();
   } catch (err) {
@@ -242,7 +244,7 @@ async function startShell(port: number, user: string | null, voice: string | und
     return EXIT.success;
   } catch (err) {
     recovery();
-    return isStopping() ? EXIT.busyOrCancelled : problem(err instanceof Error ? err.message : String(err), EXIT.failed);
+    return isStopping() ? EXIT.busyOrCancelled : problem(errorMessage(err), EXIT.failed);
   } finally {
     if (!committed && child?.connected === true) child.disconnect();
     child?.unref();
@@ -267,7 +269,7 @@ export async function runShellCommand(argv: readonly string[]): Promise<ExitCode
         ...(action === "listen" ? { follow: { type: "boolean" as const }, claim: { type: "string" as const } } : {}),
       },
     });
-  } catch (err) { return problem(err instanceof Error ? err.message : String(err)); }
+  } catch (err) { return problem(errorMessage(err)); }
   const options = parsed.values;
   if (options.help === true) {
     const usage = action === "listen" ? LISTEN_HELP
@@ -303,6 +305,6 @@ export async function runShellCommand(argv: readonly string[]): Promise<ExitCode
     if (!claim.success || (claim.data !== undefined && options.follow === true)) return problem("--claim needs a UUID v4 and a one-shot listen");
     return await runListen(port.port, sessionId, timeout, options.json === true, options.follow === true, claim.data);
   } catch (err) {
-    return problem(err instanceof Error ? err.message : String(err), EXIT.failed);
+    return problem(errorMessage(err), EXIT.failed);
   }
 }

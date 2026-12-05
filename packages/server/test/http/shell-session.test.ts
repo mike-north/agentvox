@@ -256,6 +256,137 @@ async function queueRequest(h: Awaited<ReturnType<typeof fixture>>, id = "d_orig
   await expect.poll(() => h.server.shellStatus()?.queued).toBe(queued);
 }
 
+it("bug: a duplicate shell delegation drops the request while final speech is arriving", async () => {
+  const h = await fixture();
+  await h.bind();
+  await h.call();
+  h.voiceEvent({ event_id: "ev_ready", type: "session.started", session: { id: "live_1" } });
+  const delegation = { id: "d_duplicate", target: "client", type: "delegation" };
+  h.voiceEvent({ event_id: "ev_original", type: "session.delegation.created", offset_ms: 1600, delegation });
+  h.voiceEvent({ event_id: "ev_duplicate", type: "session.delegation.created", offset_ms: 1600, delegation });
+  h.voiceEvent({ event_id: "ev_final", type: "session.input_transcript.delta",
+    delta: "Check the release", start_ms: 1000, end_ms: 1500 });
+
+  await expect.poll(() => h.server.shellStatus()?.queued, { timeout: 3000 }).toBe(1);
+  const result = listenResultSchema.parse((await h.listen()).body);
+  if (result.outcome !== "request") throw new Error("expected shell delivery");
+  expect(result.request.id).toBe("d_duplicate");
+  expect(result.request.exchange.filter((line) => line.speaker === "user").map((line) => line.text))
+    .toEqual(["Check the release"]);
+  const attempt = { sessionId: SHELL, deliveryId: result.deliveryId };
+  expect((await h.post("/api/tools/listen/validate", attempt)).status).toBe(200);
+  expect((await h.post("/api/tools/say", { session: SHELL, requestId: result.request.id, text: "The release is ready." })).body)
+    .toMatchObject({ outcome: "sent" });
+  expect((await h.listen()).body).toEqual({ outcome: "timeout" });
+});
+
+it("bug: an in-flight duplicate leaves its second utterance available to a new request", async () => {
+  const emit = vi.fn<NonNullable<BridgeExtras["emit"]>>();
+  const h = await fixture({ emit });
+  await h.bind();
+  await h.call();
+  h.voiceEvent({ event_id: "ev_ready", type: "session.started", session: { id: "live_1" } });
+  const delegation = { id: "d_origin", target: "client", type: "delegation" };
+  h.voiceEvent({ event_id: "ev_first", type: "session.delegation.created", offset_ms: 1600, delegation });
+  h.voiceEvent({ event_id: "ev_final", type: "session.input_transcript.delta",
+    delta: "Check the release", start_ms: 1000, end_ms: 1500 });
+  h.voiceEvent({ event_id: "ev_build", type: "session.input_transcript.delta",
+    delta: "Inspect the build", start_ms: 3000, end_ms: 3500 });
+  h.voiceEvent({ event_id: "ev_duplicate", type: "session.delegation.created", offset_ms: 3600, delegation });
+  h.voiceEvent({ event_id: "ev_new_id", type: "session.delegation.created", offset_ms: 3600,
+    delegation: { ...delegation, id: "d_new" } });
+
+  await expect.poll(() => emit.mock.calls.some(([event]) =>
+    (event.kind === "request.repeated" || event.kind === "request.handed-over") && event.ids?.request === "d_new",
+  ), { timeout: 3000 }).toBe(true);
+  expect(h.server.shellStatus()?.queued).toBe(1);
+  expect(h.voiceSends()).toContainEqual(expect.objectContaining({
+    type: "session.thinking.append",
+    delegation_id: "d_new",
+    content: "The request is queued until the shell agent listens. Tell the user it is still waiting.",
+  }));
+  expect(emit.mock.calls.flatMap(([event]) =>
+    event.kind === "request.delegation-timing" && event.ids?.request === "d_origin" ? [event.data] : [],
+  )).toMatchObject([{ offsetMs: 1600 }, { offsetMs: 3600 }]);
+});
+
+it("bug: a replay by the replacement caller loses that caller's capture-drop notice", async () => {
+  const h = await fixture();
+  await h.bind();
+  await h.call("earlier-caller");
+  const delegation = { id: "d_capture_replay", target: "client", type: "delegation" };
+  h.voiceEvent({ event_id: "ev_earlier_capture", type: "session.delegation.created", offset_ms: 1000, delegation });
+  h.dropCall("connection lost");
+  await h.call("replacement-caller");
+  h.voiceEvent({ event_id: "ev_replayed_capture", type: "session.delegation.created", offset_ms: 1000, delegation });
+  await h.end();
+
+  expect(h.voiceSends()).toContainEqual(expect.objectContaining({
+    type: "session.commentary.append",
+    content: expect.stringContaining("A spoken request that was still being captured was dropped.") as unknown,
+  }));
+});
+
+it("bug: shutdown during the timing callback treats the delegation as already capturing", async () => {
+  let close: () => Promise<void> = () => Promise.resolve();
+  let shutdown: Promise<void> | undefined;
+  const emit = vi.fn<NonNullable<BridgeExtras["emit"]>>((event) => {
+    if (event.kind === "request.delegation-timing") shutdown = close();
+  });
+  const h = await fixture({ emit });
+  await h.bind();
+  await h.call();
+  close = () => {
+    h.dropCall("connection lost");
+    return h.server.close();
+  };
+
+  h.voiceEvent({ event_id: "ev_close_at_timing", type: "session.delegation.created", offset_ms: 1000,
+    delegation: { id: "d_timing", target: "client", type: "delegation" } });
+  expect(shutdown).toBeDefined();
+  await shutdown;
+  expect(emit.mock.calls.some(([event]) =>
+    event.kind === "request.undelivered" && event.ids?.request === "d_timing",
+  )).toBe(false);
+});
+
+it("bug: a capture-drop callback that validates an offer leaves the earlier request reported dropped", async () => {
+  let validate: () => boolean = () => false;
+  let validated = false;
+  const emit = vi.fn<NonNullable<BridgeExtras["emit"]>>((event) => {
+    if (event.kind === "request.undelivered" && event.ids?.request === "d_capture") validated = validate();
+  });
+  const h = await fixture({ emit });
+  await h.bind();
+  await h.call();
+  await queueRequest(h);
+  const spy = vi.spyOn(ShellAgentAdapter.prototype, "listen").mockImplementationOnce(async function (this: ShellAgentAdapter, ...args) {
+    spy.mockRestore();
+    const result = await this.listen(...args);
+    if (result.outcome === "request") validate = () => this.validateDelivery(result.deliveryId);
+    return result;
+  });
+  try {
+    expect((await h.listen()).body).toMatchObject({ outcome: "request", request: { id: "d_origin" } });
+  } finally {
+    spy.mockRestore();
+  }
+  h.voiceEvent({ event_id: "ev_capture", type: "session.delegation.created", offset_ms: 4000,
+    delegation: { id: "d_capture", target: "client", type: "delegation" } });
+
+  await h.end();
+  expect(validated).toBe(true);
+  expect(h.voiceSends()).toContainEqual(expect.objectContaining({
+    type: "session.commentary.append",
+    content: expect.stringContaining("The request about “Check the release” may have reached the shell agent, but receipt was unconfirmed and no further reply will be spoken.") as unknown,
+  }));
+  expect(emit.mock.calls).toContainEqual([expect.objectContaining({
+    kind: "request.stopped-following",
+    ids: expect.objectContaining({ request: "d_origin" }) as unknown,
+    data: expect.objectContaining({ reason: "shell-session-ended" }) as unknown,
+  })]);
+});
+
 it.each(["queued", "completed"])("bug: re-delegating captured words gives a %s shell request another actionable ID", async (state) => {
   const h = await fixture();
   await h.bind();
@@ -761,7 +892,9 @@ it("bug: a closing phrase or a missing late refusal lets graceful stop cut off d
   await openThroughPlayout();
   h.voiceEvent({ event_id: "ev_refusal_spoken", type: "session.output_transcript.delta", client_event_id: refusal.event_id,
     delta: "I can't take that request because the bridge is stopping.", start_ms: 5000, end_ms: 5001 });
-  expect((await stopping).status).toBe(200);
+  const stopped = await stopping;
+  expect(stopped.status).toBe(200);
+  expect(stopped.body).toEqual({ ok: true, outcome: "stopping" });
   expect(h.voiceSends().some((event) => event.type === "session.close")).toBe(true);
   expect(emit).not.toHaveBeenCalledWith(expect.objectContaining({ kind: "voice.shutdown-notice-unconfirmed" }));
 });
@@ -775,8 +908,12 @@ it("bug: graceful stop hangs indefinitely when no output can confirm the closing
   const clock = vi.spyOn(globalThis, "setTimeout").mockImplementation((callback, ms, ...args) =>
     schedule(callback, ms === 12_000 ? 10 : ms, ...args));
   try {
-    expect((await h.post("/api/bridge/stop", { hangUp: true })).status).toBe(200);
-    expect(emit).toHaveBeenCalledWith(expect.objectContaining({ kind: "voice.shutdown-notice-unconfirmed" }));
+    const stopped = await h.post("/api/bridge/stop", { hangUp: true });
+    expect(stopped.status).toBe(200);
+    // bug #269: the stop result says the caller may not have heard the closing notice.
+    expect(stopped.body).toEqual({ ok: true, outcome: "stopping", unconfirmed: { notice: true, refusals: 0 } });
+    expect(emit).toHaveBeenCalledWith(expect.objectContaining({ kind: "voice.shutdown-notice-unconfirmed",
+      data: { notice: true, refusals: 0 } }));
     expect(h.voiceSends().filter((event) => event.type === "session.commentary.append")).toHaveLength(1);
     expect(h.voiceSends().some((event) => event.type === "session.close")).toBe(true);
   } finally {
@@ -805,12 +942,13 @@ it.each(["bridge stop", "session end"])("bug: %s appends an over-limit list of d
   if (notice?.type !== "session.commentary.append" || typeof notice.event_id !== "string") throw new Error("expected disposition notice");
   expect(getEncoding("o200k_base").encode(notice.content).length).toBeLessThan(SAY_TOKEN_LIMIT);
   expect(notice.content).toContain("Requests dropped: 32.");
-  expect(notice.content).toContain("Requests with unconfirmed receipt: 0.");
-  expect(notice.content).toContain("Requests handed to the host transport: 0.");
+  // bug #269: a disposition that did not occur is not spoken, so the summary stays short to say.
+  expect(notice.content).not.toContain("Requests with unconfirmed receipt");
+  expect(notice.content).not.toContain("Requests handed to the host transport");
   const opening = path === "session end" ? "The shell session ended. This call remains open, but I can't take any more requests." : "I can't take any more requests.";
   const closingLine = path === "bridge stop" ? " The bridge is stopping." : "";
   h.voiceEvent({ event_id: "ev_final", type: "session.output_transcript.delta", client_event_id: notice.event_id,
-    delta: `${opening} Requests dropped: 32. Requests with unconfirmed receipt: 0. Requests handed to the host transport: 0. No further replies will be spoken for those requests.${closingLine}`,
+    delta: `${opening} Requests dropped: 32. No further replies will be spoken for those requests.${closingLine}`,
     start_ms: 70_000, end_ms: 70_001 });
   expect((await settled).status).toBe(200);
   expect(h.server.stateStore.state.call.phase).toBe(path === "session end" ? "live" : "idle");
@@ -837,8 +975,9 @@ it("bug: session end treats a local append or a closing-only transcript as dispo
   await h.call();
   await queueRequest(h);
   const schedule = globalThis.setTimeout;
+  // Shortens the notice's waits: its start allowance, and the time a partial transcript earns.
   const clock = vi.spyOn(globalThis, "setTimeout").mockImplementation((callback, ms, ...args) =>
-    schedule(callback, ms === 12_000 ? 30 : ms, ...args));
+    schedule(callback, ms !== undefined && ms >= 2_000 ? 30 : ms, ...args));
   try {
     expect((await h.end()).status).toBe(200);
     const notice = h.voiceSends().find((event) => event.type === "session.commentary.append");

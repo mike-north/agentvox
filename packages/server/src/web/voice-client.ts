@@ -32,6 +32,7 @@
  * @see https://github.com/w3c/mediacapture-output/issues/49 (an empty sink behaves as if the spec
  *   did not exist)
  */
+import { errorMessage } from "../util/error-message.js";
 import {
   callDropReason,
   type CallDropReason,
@@ -92,10 +93,6 @@ const ICE_GATHER_TIMEOUT_MS = 10_000;
 const START_TIMEOUT_MS = 20_000;
 /** Longest we wait for `session.closed` after sending `session.close`. */
 const CLOSE_TIMEOUT_MS = 15_000;
-
-function describeError(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
 
 /** Resolves once ICE gathering is complete, or rejects after {@link ICE_GATHER_TIMEOUT_MS}. */
 function waitForIceGathering(connection: RTCPeerConnection): Promise<void> {
@@ -249,7 +246,7 @@ export class VoiceClient {
       // An attempt that was ended or replaced has already been cleaned up; its failure (often
       // just the abort) is not news, and cleaning up again would tear down the newer call.
       if (attempt !== this.#attempt) return;
-      this.#events.onError(describeError(err));
+      this.#events.onError(errorMessage(err));
       this.#cleanup();
     }
   }
