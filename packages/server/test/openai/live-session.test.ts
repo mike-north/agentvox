@@ -612,6 +612,13 @@ describe("LiveVoiceSession.create retries", () => {
     expect(createSession).toHaveBeenCalledTimes(1);
   });
 
+  it("does not retry a 429 that says the quota is spent", async () => {
+    const quota = APIError.generate(429, { error: { code: "insufficient_quota", message: "x" } }, undefined, new Headers());
+    const createSession = vi.fn().mockRejectedValue(quota);
+    await expect(LiveVoiceSession.create(opts, { createSession, connect: () => new FakeSideband() })).rejects.toThrow();
+    expect(createSession).toHaveBeenCalledTimes(1);
+  });
+
   it("stops waiting between retries when the call is cancelled", async () => {
     const createSession = vi.fn().mockRejectedValue(provider(429));
     const abort = new AbortController();
@@ -621,7 +628,7 @@ describe("LiveVoiceSession.create retries", () => {
     abort.abort();
     await vi.advanceTimersByTimeAsync(0);
     await outcome;
-    expect(createSession).toHaveBeenCalledTimes(2);
+    expect(createSession).toHaveBeenCalledTimes(1);
   });
 });
 

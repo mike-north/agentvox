@@ -1864,7 +1864,6 @@ export class AgentVoxServer {
 
   /**
    * Stops the bridge: its adapter, the commands it started, mailbox, live call, router, surfaces and
-   * Stops the bridge: its adapter, the commands it started, mailbox, live call, router, surfaces and
    * listeners. Resolves once both listeners have closed, every command it started has exited, and the
    * mailbox's erasures have landed or its short wait has run out, so a caller that exits the
    * process right after leaves no phone call's state in the bucket and no child running. Cancelled

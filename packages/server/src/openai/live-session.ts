@@ -379,11 +379,12 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
         break;
       } catch (err) {
         const delayMs = CREATE_RETRY_DELAYS_MS[attempt];
-        if (delayMs === undefined || startFailureStatus(err) !== 429 || signal?.aborted === true) {
+        if (delayMs === undefined || startFailureStatus(err) !== 429 || new OpenAiCreateError(err).detail?.code === "insufficient_quota" || signal?.aborted === true) {
           throw new OpenAiCreateError(err);
         }
         opts.onCreateRetry?.({ attempt: attempt + 1, of: CREATE_RETRY_DELAYS_MS.length, delayMs });
         await abortableDelay(delayMs, signal);
+        if (isAborted(signal)) throw new OpenAiCreateError(err);
       }
     }
     return new LiveVoiceSession({
@@ -561,6 +562,11 @@ export function createOpenAiClient(apiKey: string, projectId: string | null): Op
     logLevel: "off",
     ...optional({ project: projectId }, true),
   });
+}
+
+/** Whether `signal` has aborted; a function so a check after an await is not narrowed away. */
+function isAborted(signal?: AbortSignal): boolean {
+  return signal?.aborted === true;
 }
 
 /** Resolves after `ms`, or as soon as `signal` aborts (the caller then sees the abort). */

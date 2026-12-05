@@ -124,7 +124,8 @@ export class PendingCallAnswers {
         holder.detach();
         delete start.holder;
         this.#forget(start);
-        if (!start.response.signal.aborted) this.#remember(start.key, result);
+        // A refusal for lack of capacity says nothing about the command, so a retry must run again.
+        if (!start.response.signal.aborted && !(result.type === "rejected" && result.reason === "unavailable")) this.#remember(start.key, result);
         start.response.finish();
       });
     });
