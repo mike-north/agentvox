@@ -35,7 +35,7 @@ in the same environment so the commands can reach its private socket.
    wrong or you need a decision. The main agent sends the spoken reply for work it delegates.
    Save `request_id`, the spoken reply as `reply`, and its disposition as `pending` together before
    attempting to send. Use one or two speakable sentences when possible,
-   with at most six and at most 900 characters. Keep code, paths, lists, and long output in the
+   with at most six sentences and at most 900 characters. Keep code, paths, lists, and long output in the <!-- vox-contract: say-limits -->
    terminal. Explain any question or choice aloud so the user can answer without a screen.
    With several questions, say how many, name them, and ask one at a time unless the user asks for
    all of them. Shorten the text if the bridge reports that it exceeds the token budget.

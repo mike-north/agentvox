@@ -12,7 +12,7 @@
  * @see https://modelcontextprotocol.io/docs/concepts/tools
  */
 import { execFile } from "node:child_process";
-import { mkdirSync, mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -172,6 +172,29 @@ describe("doctor on both agent surfaces", () => {
       expect(cli.stdout).toBe(`${mcp}\n`);
       expect(mcp.split("\n")).toContain(SANDBOX_LINE);
       expect(mcp).not.toContain("allowLocalBinding");
+    });
+
+    it.each([
+      { excludedCommands: ["vox doctor"], missing: "vox say *" },
+      { excludedCommands: ["vox say *"], missing: "vox doctor" },
+      { excludedCommands: ["vox say *", "vox doctor"], missing: null },
+    ])("uses the same field-level sandbox advice on both surfaces (missing: $missing)", async ({ excludedCommands, missing }) => {
+      const settingsDir = join(home, ".claude");
+      mkdirSync(settingsDir);
+      writeFileSync(join(settingsDir, "settings.json"), JSON.stringify({
+        sandbox: { enabled: true, excludedCommands },
+        permissions: { allow: ["Bash(vox say:*)"] },
+      }));
+
+      const [cli, mcp] = await Promise.all([cliReport(), mcpReport()]);
+      expect(cli.stdout).toBe(`${mcp}\n`);
+      if (missing === null) {
+        expect(mcp).not.toContain("sandbox may be blocking vox");
+      } else {
+        expect(mcp.split("\n")).toContain(
+          `Claude Code's sandbox may be blocking vox. In ~/.claude/settings.json, add "excludedCommands": ["vox say *", "vox doctor"] under "sandbox" and allow Bash(vox say:*), then run vox say as a command on its own. If a managed policy forbids exclusions, use the MCP say tool.`,
+        );
+      }
     });
 
     it("says nothing about the sandbox outside it", async () => {

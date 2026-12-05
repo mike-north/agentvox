@@ -40,7 +40,18 @@ import { errorMessage } from "./util/error-message.js";
 import type { PhoneLinkFailureCause } from "@agtvox/contracts";
 import { describeLinkFailure } from "./mailbox/link-failure.js";
 import { sendJson } from "./http/router.js";
-import { bridgeSocketPath, callDropReason, type CallDropReason, type CallEndedBy } from "@agtvox/contracts";
+import {
+  HEALTH_PATH,
+  SAY_NOT_BOUND_SESSION_OUTCOME,
+  SAY_NO_LIVE_CALL_OUTCOME,
+  SAY_REPLY_UNAVAILABLE_OUTCOME,
+  SAY_SENT_OUTCOME,
+  SAY_TOKEN_REFUSED_OUTCOME,
+  bridgeSocketPath,
+  callDropReason,
+  type CallDropReason,
+  type CallEndedBy,
+} from "@agtvox/contracts";
 import { readFile } from "node:fs/promises";
 import { deriveBridgeState } from "./bridge/derive-state.js";
 import { CommandDispatcher, CommandRefusal, type CommandHandlers } from "./bridge/commands.js";
@@ -49,7 +60,7 @@ import { BridgeStateStore } from "./bridge/state-store.js";
 import type { Server as HttpServer } from "node:http";
 import { basename, join } from "node:path";
 import { CLAUDE_CODE_PLATFORM, ClaudeCodeAdapter, sayReceivedEvent } from "./claude/adapter.js";
-import { ShellAgentAdapter, type ListenResult } from "./shell/adapter.js";
+import { ShellAgentAdapter, type ShellListenResult } from "./shell/adapter.js";
 import { renderCallStartRow } from "./claude/envelope.js";
 import { SessionReports, socketValidationSupported, validateSessionSocket } from "./claude/session-report.js";
 import { postToSession } from "./claude/inbox.js";
@@ -95,6 +106,7 @@ import type {
   CallMedia,
   CallPhase,
   ReplyTokenAnswer,
+  SayNoticeOutcome,
   SayOutcome,
   StopBridgeResponse,
   SurfaceEventBody,
@@ -1008,7 +1020,7 @@ export class AgentVoxServer {
     return true;
   }
 
-  listenShell(id: string, timeoutMs: number, signal: AbortSignal, claimId?: string): Promise<ListenResult> {
+  listenShell(id: string, timeoutMs: number, signal: AbortSignal, claimId?: string): Promise<ShellListenResult> {
     return (!this.#stopping ? this.#shell?.listen(id, timeoutMs, signal, claimId) : undefined) ?? Promise.resolve({ outcome: "wrong-session" });
   }
 
@@ -1670,10 +1682,10 @@ export class AgentVoxServer {
   #say(call: SayCall, listener: "socket" | "tcp", signal: AbortSignal): SayOutcome | Promise<SayOutcome> {
     if (this.#shell !== null) {
       const shell = this.#shell;
-      if (this.#stopping || listener !== "socket" || !shell.matches(call.shellSessionId ?? null)) return "not-bound-session";
+      if (this.#stopping || listener !== "socket" || !shell.matches(call.shellSessionId ?? null)) return SAY_NOT_BOUND_SESSION_OUTCOME;
       return shell.reply(call.requestId, (origin) => this.#deliverShellReply(origin, call.text), signal);
     }
-    if (call.shellSessionId !== undefined) return "not-bound-session";
+    if (call.shellSessionId !== undefined) return SAY_NOT_BOUND_SESSION_OUTCOME;
     // After the session filter: no call means nothing to speak into, which is what Claude needs to
     // know (a token retired by a hang-up reads as no-live-call); with a call live, only a say
     // carrying its token reaches the router.
@@ -1682,9 +1694,9 @@ export class AgentVoxServer {
       if (this.#live === null) {
         // Spoken nowhere and kept for no call, but newer than a reply a dropped call left.
         this.#delegation.onSayWithoutCall();
-        return "no-live-call";
+        return SAY_NO_LIVE_CALL_OUTCOME;
       }
-      if (!this.#replyTokens.accepts(call.replyToken)) return "reply-token-refused";
+      if (!this.#replyTokens.accepts(call.replyToken)) return SAY_TOKEN_REFUSED_OUTCOME;
       return this.#delegation.acceptSay(call.text, (fate) => {
         // A reply kept for the next call is announced by the router's `replyKept`, once.
         if (fate.kind === "kept") return;
@@ -1694,38 +1706,46 @@ export class AgentVoxServer {
     const adapter = this.#adapter;
     if (adapter !== null) {
       const outcome = adapter.acceptSay(call, deliver);
-      if (outcome === "sent" || outcome === "no-live-call" || outcome === "reply-token-refused") {
-        this.#publishSayNotice(call, outcome, requestId);
+      switch (outcome) {
+        case SAY_SENT_OUTCOME:
+          this.#publishSayNotice(call, "sent", requestId);
+          break;
+        case SAY_NO_LIVE_CALL_OUTCOME:
+          this.#publishSayNotice(call, "no-live-call", requestId);
+          break;
+        case SAY_TOKEN_REFUSED_OUTCOME:
+          this.#publishSayNotice(call, "reply-token-refused", requestId);
+          break;
       }
       return outcome;
     }
-    const outcome: SayOutcome = call.sessionId === null ? deliver() : "not-bound-session";
-    this.#emit(sayReceivedEvent(call, outcome, outcome === "sent" ? this.#delegation.requestInScope() : null));
+    const outcome: SayOutcome = call.sessionId === null ? deliver() : SAY_NOT_BOUND_SESSION_OUTCOME;
+    this.#emit(sayReceivedEvent(call, outcome, outcome === SAY_SENT_OUTCOME ? this.#delegation.requestInScope() : null));
     return outcome;
   }
 
   /** A sideband can refuse while the originating call still owns the request. */
   #deliverShellReply(origin: symbol | undefined, text: string): SayOutcome {
-    if (origin === undefined) return "no-live-call";
+    if (origin === undefined) return SAY_NO_LIVE_CALL_OUTCOME;
     const live = this.#live;
     if (live !== null && origin === this.#shellCall) {
       const closing = this.#closeRequests.get(live);
       if (closing === undefined) {
         const outcome = this.#delegation.acceptSay(text);
-        return outcome === "no-live-call" ? "reply-unavailable" : outcome;
+        return outcome === SAY_NO_LIVE_CALL_OUTCOME ? SAY_REPLY_UNAVAILABLE_OUTCOME : outcome;
       }
-      if (this.#callOwner !== null && endingLeavesReply(closing)) return "reply-unavailable";
+      if (this.#callOwner !== null && endingLeavesReply(closing)) return SAY_REPLY_UNAVAILABLE_OUTCOME;
     }
     // A dropped call can reconnect on its original surface, and a committed handover keeps
     // ownership while its replacement sideband connects.
     if (this.#shellDrop?.call === origin || this.#setups.some((setup) => setup.handover === origin && !setup.cancelled)) {
-      return "reply-unavailable";
+      return SAY_REPLY_UNAVAILABLE_OUTCOME;
     }
-    return "no-live-call";
+    return SAY_NO_LIVE_CALL_OUTCOME;
   }
 
   /** Records only notices actually issued, with the request attribution captured at the say. */
-  #publishSayNotice(call: { readonly sessionId: string | null; readonly text: string }, outcome: "sent" | "no-live-call" | "reply-token-refused" | "kept-for-next-call", requestId: string | null): void {
+  #publishSayNotice(call: { readonly sessionId: string | null; readonly text: string }, outcome: SayNoticeOutcome, requestId: string | null): void {
     if (!this.#sayNotices.publish(call, outcome) || outcome === "sent") return;
     this.#emit({ level: "debug", src: "bridge", kind: "request.notice-issued", msg: "unspoken reply notice issued", ids: optional({ request: requestId }, true), data: { reason: outcome } });
   }
@@ -2282,7 +2302,7 @@ export class AgentVoxServer {
 /** Identifies the health response of a bridge predating the private socket, without changing it. */
 async function olderBridgeAnswers(port: number): Promise<boolean> {
   try {
-    const response = await fetch(`http://127.0.0.1:${String(port)}/api/health`, { signal: AbortSignal.timeout(500), redirect: "error" });
+    const response = await fetch(`http://127.0.0.1:${String(port)}${HEALTH_PATH}`, { signal: AbortSignal.timeout(500), redirect: "error" });
     if (!response.ok) return false;
     const body: unknown = await response.json();
     return isRecord(body) && body["ok"] === true && typeof body["version"] === "string" && typeof body["run"] === "string";

@@ -25,6 +25,7 @@ import { z } from "zod";
 import { parseBody, registerLocalPost } from "./api.js";
 import { sendJson, type Router } from "./router.js";
 import {
+  REQUEST_CLAIM_PATH, REQUEST_DELIVERED_PATH, REQUEST_DROPPED_PATH,
   REQUEST_DROPPED_REASON_MAX_CHARS,
   requestClaimSchema,
   requestDeliveredSchema,
@@ -36,9 +37,9 @@ import {
   type SpokenRequest,
 } from "@agtvox/contracts";
 
-export const REQUEST_CLAIM_PATH = "/api/requests/claim";
-export const REQUEST_DELIVERED_PATH = "/api/requests/delivered";
-export const REQUEST_DROPPED_PATH = "/api/requests/dropped";
+export { REQUEST_CLAIM_PATH } from "@agtvox/contracts";
+export { REQUEST_DELIVERED_PATH } from "@agtvox/contracts";
+export { REQUEST_DROPPED_PATH } from "@agtvox/contracts";
 
 const sessionIdField = z.string().trim().min(1).max(128);
 const requestIdField = z.string().trim().min(1).max(128);

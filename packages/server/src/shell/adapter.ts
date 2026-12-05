@@ -6,11 +6,11 @@
  */
 import { randomUUID } from "node:crypto";
 import type { AgentAdapter, AgentEventSource } from "../bridge/agent-adapter.js";
-import type { AgentDescription, AgentEvent, DelegatedRequest, PermissionDecision, SayOutcome } from "@agtvox/contracts";
+import { SAY_NO_LIVE_CALL_OUTCOME, SAY_SENT_OUTCOME, SAY_WRONG_REQUEST_OUTCOME } from "@agtvox/contracts";
+import type { AgentDescription, AgentEvent, DelegatedRequest, ListenResult, PermissionDecision, SayOutcome } from "@agtvox/contracts";
 
-export type ListenResult =
-  | { readonly outcome: "request"; readonly deliveryId: string; readonly expiresAt: number; readonly request: DelegatedRequest }
-  | { readonly outcome: "timeout" | "wrong-session" | "already-listening" | "cancelled" };
+/** Outcomes the bridge emits before the client's delivery and output checks. */
+export type ShellListenResult = Exclude<ListenResult, { outcome: "delivery-expired" | "bridge-unavailable" }>;
 
 export type ShellDelivery = "queued" | "uncertain" | "handed-off";
 
@@ -21,7 +21,7 @@ export class ShellAgentAdapter implements AgentAdapter {
   readonly #listeners = new Set<(event: AgentEvent) => void>();
   #waiting: ((outcome: "timeout" | "cancelled" | "wrong-session" | "available") => void) | null = null;
   #lease: { deliveryId: string; claimId: string; expiresAt: number; publishing: boolean; release: () => void } | null = null;
-  readonly #completed = new Map<string, "sent" | "no-live-call">();
+  readonly #completed = new Map<string, typeof SAY_SENT_OUTCOME | typeof SAY_NO_LIVE_CALL_OUTCOME>();
   #seen = false;
   #closed = false;
 
@@ -71,7 +71,7 @@ export class ShellAgentAdapter implements AgentAdapter {
     };
   }
 
-  async listen(id: string, timeoutMs: number, signal?: AbortSignal, claimId: string = randomUUID()): Promise<ListenResult> {
+  async listen(id: string, timeoutMs: number, signal?: AbortSignal, claimId: string = randomUUID()): Promise<ShellListenResult> {
     const cancelled = (): boolean => signal?.aborted === true;
     if (!this.matches(id)) return { outcome: "wrong-session" };
     if (cancelled()) return { outcome: "cancelled" };
@@ -150,15 +150,15 @@ export class ShellAgentAdapter implements AgentAdapter {
   }
 
   reply(requestId: string | undefined, deliver: (call: symbol | undefined) => SayOutcome, signal?: AbortSignal): SayOutcome {
-    if (requestId === undefined || this.#closed || signal?.aborted === true) return "wrong-request";
+    if (requestId === undefined || this.#closed || signal?.aborted === true) return SAY_WRONG_REQUEST_OUTCOME;
     const completed = this.#completed.get(requestId);
     if (completed !== undefined) return completed;
     const first = this.#queue.values().next().value;
-    if (first?.request.id !== requestId || first.delivery === "queued") return "wrong-request";
+    if (first?.request.id !== requestId || first.delivery === "queued") return SAY_WRONG_REQUEST_OUTCOME;
     // A matching reply also proves receipt if it raced the transport confirmation.
     this.#recordHandoff();
     const outcome = deliver(this.#queue.get(requestId)?.call);
-    if (outcome === "sent" || outcome === "no-live-call") {
+    if (outcome === SAY_SENT_OUTCOME || outcome === SAY_NO_LIVE_CALL_OUTCOME) {
       this.#completed.set(requestId, outcome);
       this.#queue.delete(requestId);
       this.#lease?.release();
@@ -182,7 +182,7 @@ export class ShellAgentAdapter implements AgentAdapter {
     return this.#lease;
   }
 
-  #reserve(request: DelegatedRequest, claimId: string, signal?: AbortSignal): ListenResult {
+  #reserve(request: DelegatedRequest, claimId: string, signal?: AbortSignal): ShellListenResult {
     if (signal?.aborted === true) return { outcome: "cancelled" };
     const deliveryId = randomUUID();
     const release = (): void => {

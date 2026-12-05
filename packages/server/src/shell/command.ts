@@ -11,7 +11,7 @@ import { optional } from "../util/optional.js";
 import { errorMessage } from "../util/error-message.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
-import { DEFAULT_LISTEN_TIMEOUT, listenInputSchema, shellSessionIdSchema, userNameSchema } from "@agtvox/contracts";
+import { SHELL_INVITATION_PATH, SHELL_LIFECYCLE_PATHS, DEFAULT_LISTEN_TIMEOUT, listenInputSchema, shellSessionIdSchema, userNameSchema } from "@agtvox/contracts";
 import { parseBridgePort } from "../bridge-port.js";
 import { companionPageUrl } from "../page-url.js";
 import { agentToolEnvironment, PHONE_LINK_REFUSAL } from "../link-command.js";
@@ -141,7 +141,7 @@ async function runListen(port: number, sessionId: string, timeout: number, json:
 }
 
 async function lifecyclePost(port: number, action: "start" | "start-result" | "end", sessionId: string, signal: AbortSignal, user?: string | null): Promise<Response> {
-  const send = (): Promise<Response> => shellPost(port, `/api/shell/${action}`, { sessionId, ...optional({ user }) }, signal);
+  const send = (): Promise<Response> => shellPost(port, SHELL_LIFECYCLE_PATHS[action], { sessionId, ...optional({ user }) }, signal);
   try {
     return await send();
   } catch (err) {
@@ -213,7 +213,7 @@ async function startShell(port: number, user: string | null, voice: string | und
         if (agentToolEnvironment(process.env) && await bridgeReady(port)) return problem(PHONE_LINK_REFUSAL, EXIT.failed);
         return problem("owned bridge did not start with the requested shell session", EXIT.noBridge);
       }
-      response = await shellPost(port, "/api/shell/invitation", { sessionId: id, user }, AbortSignal.any([stopping.signal, AbortSignal.timeout(20_000)]));
+      response = await shellPost(port, SHELL_INVITATION_PATH, { sessionId: id, user }, AbortSignal.any([stopping.signal, AbortSignal.timeout(20_000)]));
     }
     if (!response.ok) return problem(`cannot make shell join link: ${await response.text()}`, EXIT.failed);
     const link = invitation.parse(await response.json()).link ?? companionPageUrl(port, user);

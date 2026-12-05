@@ -27,7 +27,6 @@ import {
   HANG_UP_MAX_SPEECH_WAIT_MS,
   HANG_UP_PLAYOUT_TAIL_MS,
   type HeldSayFate,
-  MAX_HELD_SAYS,
   queuedStopMessage,
   UNHEARD_TRIGGER_GRACE_MS,
 } from "../../src/core/delegation-router.js";
@@ -6028,11 +6027,15 @@ describe("spoken consent the bridge enforces itself", () => {
       expect(said.slice(-4)).toEqual(["Reply 1.", "Reply 2.", "Reply 3.", "Reply 4."]);
     });
 
-    it("names the hold's real size in the refusal Claude and the shell read for a full hold", () => {
-      // The refusal spells the limit as a word, in the shared result text that `vox say` copies;
-      // this ties that word to the limit the router enforces.
-      const words = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight"];
-      expect(SAY_RESULT_TEXT["hold-full"]).toContain(`Not spoken: ${String(words[MAX_HELD_SAYS])} replies are already waiting`);
+    it("enforces the advertised hold capacity", () => {
+      const words = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
+      const advertised = /^Not spoken: (\w+) repl/.exec(SAY_RESULT_TEXT["hold-full"]);
+      const count = words.indexOf(advertised?.[1] ?? "");
+      expect(count).toBeGreaterThan(0);
+      const h = harness();
+      h.router.onAgentEvent(permissionEvent("abcde", []));
+      for (let i = 0; i < count; i++) expect(h.router.acceptSay(`Reply ${String(i)}.`)).toBe("held-for-permission");
+      expect(h.router.acceptSay("One more reply.")).toBe("hold-full");
     });
 
     it("drops held replies when the call ends, never speaking them in a later call", () => {

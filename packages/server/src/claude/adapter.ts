@@ -47,6 +47,7 @@ import { truncate } from "../util/text.js";
 import { optional } from "../util/optional.js";
 import { randomUUID } from "node:crypto";
 import { resolve as resolvePath } from "node:path";
+import { SAY_NOT_BOUND_SESSION_OUTCOME } from "@agtvox/contracts";
 import type {
   AgentDescription,
   AgentEvent,
@@ -689,7 +690,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   acceptSay(call: SayCall, deliver: () => SayOutcome): SayOutcome {
     const boundId = this.#session.sessionId;
     const speaksForBound = !this.#closed && this.#confirmed && (call.sessionId === null || boundId === null || boundId === call.sessionId);
-    const outcome: SayOutcome = speaksForBound ? deliver() : "not-bound-session";
+    const outcome: SayOutcome = speaksForBound ? deliver() : SAY_NOT_BOUND_SESSION_OUTCOME;
     this.#emit(sayReceivedEvent(call, outcome, speaksForBound ? (this.#deps.requestInScope?.() ?? null) : null));
     return outcome;
   }
@@ -891,7 +892,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
  * composition root, which records the same entry for a `say` that arrives while nothing is bound.
  */
 export function sayReceivedEvent(call: SayCall, outcome: SayOutcome, request: string | null): EmitInput<"tool.say.received"> {
-  if (outcome === "not-bound-session") {
+  if (outcome === SAY_NOT_BOUND_SESSION_OUTCOME) {
     return {
       level: "info",
       src: "tool",

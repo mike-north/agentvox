@@ -5,23 +5,18 @@
  * late the user's final words reached the bridge. Each takes evidence the run already holds and
  * decides nothing else.
  */
+import { MASKED_REPLY_TOKEN, REPLY_TOKEN_FRAGMENT_IN_TEXT } from "@agtvox/contracts";
 import type { LoggedEvent } from "../../src/observability/events.js";
 import type { GuardRecord } from "./port-guard.js";
 import type { Caller, Check } from "./scenario.js";
 import type { SayPath } from "./scratch-session.js";
 
 /**
- * A reply token as the bridge mints them: `vrt_` and token characters. The token lets `say`
- * answer one request; the voice model must never see it, since it could then speak for Claude.
- */
-const REPLY_TOKEN = /vrt_[A-Za-z0-9_-]+/g;
-
-/**
  * Where a reply token appears in `received` (everything the voice model got), by index and length
  * only: the token itself is never repeated into a report.
  */
 export function replyTokensIn(received: readonly string[]): string[] {
-  return received.flatMap((text, index) => [...text.matchAll(REPLY_TOKEN)].map((m) => `message ${String(index)}: vrt_… (${String(m[0].length)} chars)`));
+  return received.flatMap((text, index) => [...text.matchAll(REPLY_TOKEN_FRAGMENT_IN_TEXT)].map((m) => `message ${String(index)}: ${MASKED_REPLY_TOKEN} (${String(m[0].length)} chars)`));
 }
 
 /**

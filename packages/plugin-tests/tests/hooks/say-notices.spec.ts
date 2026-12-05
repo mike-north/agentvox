@@ -1,42 +1,12 @@
 /**
- * Pins the sandbox notice reader to the shared wire contract and the display specification.
- * This is not a snapshot: expected text, rejection cases and Unicode limits are written by intent.
+ * Exercises the plugin notice reader and display limits.
  * @see ../../../docs/superpowers/specs/2026-11-09-spoken-reply-notices.md
  */
-import {
-  SAY_NOTICE_OUTCOMES as CANONICAL_OUTCOMES,
-  sayNoticeSchema,
-  sayNoticesSchema,
-} from "@agtvox/contracts";
 import { describe, expect, it } from "vitest";
-import {
-  SAY_NOTICE_KEYS,
-  SAY_NOTICE_OUTCOMES,
-  formatSayNotice,
-} from "./say-notices";
-import { SAY_NOTICE_SHAPE, matches, parseSnapshot } from "./surface";
+import { formatSayNotice } from "./say-notices";
+import { parseSnapshot } from "./surface";
 
 const NOTICE = { sessionId: "caller", text: "Done.", outcome: "sent" } as const;
-
-describe("the mirror is pinned to the shared contract", () => {
-  it("lists exactly the canonical outcomes and record keys", () => {
-    expect([...SAY_NOTICE_OUTCOMES]).toEqual([...CANONICAL_OUTCOMES]);
-    expect([...SAY_NOTICE_KEYS].sort()).toEqual(Object.keys(sayNoticeSchema.shape).sort());
-  });
-  it("reads each canonical outcome and refuses what the schema refuses", () => {
-    for (const outcome of CANONICAL_OUTCOMES) {
-      expect(sayNoticeSchema.safeParse({ ...NOTICE, outcome }).success).toBe(true);
-      expect(matches(SAY_NOTICE_SHAPE, { ...NOTICE, outcome })).toBe(true);
-    }
-    for (const raw of [
-      { ...NOTICE, outcome: "invalid-input" }, { ...NOTICE, outcome: "played" }, { ...NOTICE, extra: true },
-      { ...NOTICE, sessionId: undefined }, { ...NOTICE, text: 42 }, { sessionId: "caller", outcome: "sent" },
-    ]) {
-      expect(sayNoticesSchema.safeParse([raw]).success, JSON.stringify(raw)).toBe(false);
-      expect(matches(SAY_NOTICE_SHAPE, raw), JSON.stringify(raw)).toBe(false);
-    }
-  });
-});
 
 describe("the poll answer's notices part", () => {
   const POLL = { run: "r", rev: 1, answers: [] };
@@ -45,8 +15,11 @@ describe("the poll answer's notices part", () => {
   });
   it("carries the canonical list, of which the reader keeps the items it can vouch for", () => {
     const withNotices = { ...POLL, notices: [NOTICE, { ...NOTICE, outcome: "no-live-call" }] };
-    expect(sayNoticesSchema.safeParse(withNotices.notices).success).toBe(true);
     expect(parseSnapshot(JSON.stringify(withNotices))?.notices).toEqual(withNotices.notices);
+  });
+  it("discards a notice with no recipient without dropping the poll", () => {
+    const response = { ...POLL, notices: [{ ...NOTICE, sessionId: "" }, NOTICE] };
+    expect(parseSnapshot(JSON.stringify(response))).toEqual({ ...POLL, notices: [NOTICE] });
   });
   it("drops an item it does not know and ignores a part that is not a list, never the answer", () => {
     const mixed = { ...POLL, notices: [{ ...NOTICE, outcome: "played" }, NOTICE, { ...NOTICE, extra: 1 }] };

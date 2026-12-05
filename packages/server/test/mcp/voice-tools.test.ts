@@ -590,11 +590,14 @@ describe("vox MCP server", () => {
     },
   );
 
-  it("accepts say text exactly at the character cap when it is ordinary English", async () => {
+  it.each([
+    ["ordinary English", ENGLISH_AT_CAP],
+    ["English after a Unicode byte-order mark", `\uFEFF${ENGLISH_AT_CAP}`],
+  ])("sends text at the character cap to the bridge: %s", async (_label, text) => {
     const bridge = await withBridge();
     const client = await connectHost({ VOX_PORT: String(bridge.port) });
 
-    const result = await client.callTool({ name: "say", arguments: { text: ENGLISH_AT_CAP } });
+    const result = await client.callTool({ name: "say", arguments: { text } });
 
     expect(result.isError).toBe(false);
     expect(bridge.requests).toHaveLength(1);

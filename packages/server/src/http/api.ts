@@ -24,7 +24,7 @@
  */
 import type { ServerResponse } from "node:http";
 import { z } from "zod";
-import { SAY_RESULT_TEXT, sayShape, type ReplyTokenAnswer, type SayOutcome } from "@agtvox/contracts";
+import { HEALTH_PATH, isSayRefusalOutcome, REPLY_TOKEN_PATH, SAY_PATH, SAY_REFUSAL_HTTP_STATUS, SAY_RESULT_TEXT, sayShape, type ReplyTokenAnswer, type SayOutcome } from "@agtvox/contracts";
 import { readPackageIdentity } from "../package-version.js";
 import { isBridgeOrigin, sendJson, sendText, type RequestContext, type Router } from "./router.js";
 
@@ -150,11 +150,11 @@ export function disconnectSignal(res: ServerResponse): AbortSignal {
 
 /** Mounts the terminal side's `/api/*` routes (health and `say`); the surface routes mount themselves. */
 export function registerApiRoutes(router: Router, deps: ApiDeps): void {
-  router.on("GET", "/api/health", (_req, res) => {
+  router.on("GET", HEALTH_PATH, (_req, res) => {
     sendJson(res, 200, { ok: true, ...readPackageIdentity(), run: deps.run });
   });
 
-  registerLocalPost(router, "/api/tools/say", async (res, ctx) => {
+  registerLocalPost(router, SAY_PATH, async (res, ctx) => {
     const parsed = await parseBody(sayRequestSchema, res, ctx, readToolCall);
     if (!parsed.ok) return;
     const { sessionId, session, text, replyToken, requestId } = parsed.value;
@@ -167,14 +167,14 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
     }, ctx.listener, disconnectSignal(res));
     if (res.destroyed) return;
     // Older clients read an unknown 200 outcome as sent, but show a rejection's body.
-    if (outcome === "reply-token-refused" || outcome === "reply-unavailable") {
-      sendJson(res, outcome === "reply-token-refused" ? 403 : 503, { ok: false, outcome, error: SAY_RESULT_TEXT[outcome] });
+    if (isSayRefusalOutcome(outcome)) {
+      sendJson(res, SAY_REFUSAL_HTTP_STATUS[outcome], { ok: false, outcome, error: SAY_RESULT_TEXT[outcome] });
       return;
     }
     sendJson(res, 200, { ok: true, outcome });
   });
 
-  registerLocalPost(router, "/api/reply-token", async (res, ctx) => {
+  registerLocalPost(router, REPLY_TOKEN_PATH, async (res, ctx) => {
     const parsed = await parseBody(replyTokenRequestSchema, res, ctx);
     if (!parsed.ok) return;
     sendJson(res, 200, deps.replyToken(parsed.value.sessionId));

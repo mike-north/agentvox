@@ -49,13 +49,13 @@ import { LaptopBusyError, LaptopStoppingError, LinkSpentError, LinkTakenError, s
 import { qrModules, qrPath } from "./qr.js";
 import { TranscriptLog, type TranscriptChange, type TranscriptRole } from "./transcript.js";
 import { peerTransitionReporter } from "./peer-report.js";
-import { SURFACE_COMMANDS_PATH, pageSurface, resolveTransport, surfaceSocketUrl, type BridgeLink, type CallBridgeLink, type Transport } from "./transport.js";
+import { postPageHangUp, resolveTransport, surfaceSocketUrl, type BridgeLink, type CallBridgeLink, type Transport } from "./transport.js";
 import { BridgeConnection, type LinkState } from "./bridge-connection.js";
 import { MicrophoneLossReport } from "./microphone-report.js";
 import { MuteControl, muteSyncFailureKind } from "./mute-control.js";
 import { VoiceClient, type VoiceState } from "./voice-client.js";
 import { PageSession, type LocalCallPhase, type PageSessionEffect, type PageSessionInput } from "./page-session.js";
-import type { BridgeState, CommandEnvelope, ReceivedCallEndedBy, ReceivedSurfaceEventBody } from "@agtvox/contracts";
+import type { BridgeState, ReceivedCallEndedBy, ReceivedSurfaceEventBody } from "@agtvox/contracts";
 
 // ---------- Elements ----------
 
@@ -805,13 +805,7 @@ function leaveDuplicate(): void {
  */
 function sendHangUp(): void {
   if (bridge === null) return;
-  const command: CommandEnvelope = { type: "command", id: crypto.randomUUID(), name: "call.hangUp", args: {} };
-  void fetch(SURFACE_COMMANDS_PATH, {
-    method: "POST",
-    keepalive: true,
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ surface: pageSurface(transport.clientId), command }),
-  }).catch(() => undefined);
+  void postPageHangUp(transport.clientId).catch(() => undefined);
 }
 
 // ---------- Session decisions ----------

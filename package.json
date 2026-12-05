@@ -10,11 +10,11 @@
   "packageManager": "pnpm@11.28.10",
   "scripts": {
     "build": "pnpm -r build",
-    "build:plugins": "aipm build",
+    "build:plugins": "aipm build && pnpm generate:contracts",
     "check": "concurrently --success all --names packages,plugins,workspace,scripts,zero-major,pinned-actions,port-kill,plugin-versions,chrome-launch,contributor-skills,public-names --prefix \"[{name}]\" \"pnpm check:packages\" \"pnpm check:plugins\" \"pnpm check:workspace\" \"pnpm check:scripts\" \"pnpm check:zero-major\" \"pnpm check:pinned-actions\" \"pnpm check:port-kill-guard\" \"pnpm check:plugin-versions\" \"pnpm check:chrome-launch-guard\" \"pnpm check:contributor-skills\" \"pnpm check:public-names\"",
     "check:packages": "pnpm -r --parallel --aggregate-output check",
     "check:ts": "nx run-many --targets=check:typecheck,check:typecheck-web,check:lint-ts --projects=agentvox,@agtvox/contracts",
-    "check:plugins": "tsc -p tsconfig.json && CI=true aipm validate",
+    "check:plugins": "tsc -p tsconfig.json && CI=true aipm validate && pnpm check:generated-contracts",
     "check:workspace": "prettier --check \"**/*.{md,json,yaml,yml}\" && eslint --ignore-pattern \"packages/**\" --ignore-pattern \"agent-plugins/**\" .",
     "check:scripts": "tsc -p scripts/tsconfig.json",
     "check:zero-major": "node scripts/check-zero-major.ts",
@@ -37,7 +37,9 @@
     "clean": "pnpm -r --if-present run clean && rm -rf node_modules",
     "changeset": "changeset",
     "version-packages": "changeset version && node scripts/sync-plugin-versions.ts",
-    "release": "pnpm build && changeset publish"
+    "release": "pnpm build && changeset publish",
+    "generate:contracts": "pnpm --filter agentvox exec tsx ../../scripts/generate-vox-constants.ts && pnpm --filter agentvox exec node scripts/generate-plugin-contracts.mjs",
+    "check:generated-contracts": "pnpm --filter agentvox exec tsx ../../scripts/generate-vox-constants.ts --check && pnpm --filter agentvox exec node scripts/generate-plugin-contracts.mjs --check"
   },
   "devDependencies": {
     "@ai-plugin-marketplace/cli": "0.8.0",

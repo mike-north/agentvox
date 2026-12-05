@@ -37,8 +37,9 @@ export function pluginCopyFor(port: number): { root: string; plugin: string; scr
   cpSync(pluginRoot, plugin, { recursive: true, filter: (src) => !src.includes("node_modules") });
   const script = join(plugin, "scripts", "bridge-hook.sh");
   const text = readFileSync(script, "utf8");
-  if (!text.includes(BRIDGE_ORIGIN)) throw new Error("bridge-hook.sh no longer names the bridge origin");
-  writeFileSync(script, text.replaceAll(BRIDGE_ORIGIN, `http://127.0.0.1:${String(port)}`).replaceAll('/7331.sock', `/${String(port)}.sock`));
+  const defaultPort = "DEFAULT_PORT='7331'";
+  if (text.split(defaultPort).length !== 2) throw new Error("bridge-hook.sh must name the default port once");
+  writeFileSync(script, text.replace(defaultPort, `DEFAULT_PORT='${String(port)}'`));
   // The rewrite covers the script only. A hook that addressed the bridge any other way would post
   // to the real bridge and pass falsely, so the copied hook definitions must not name it.
   const definitions = readFileSync(join(plugin, "hooks", "hooks.json"), "utf8");

@@ -7,6 +7,7 @@
  * exactly as it refuses 7331 and that counts connections, so the scenario never aims at the live
  * bridge. Tier A only: it tests the harness's own safety, not the voice model.
  */
+import { SANDBOX_SAY_ALLOW_RULE } from "../../src/claude/sandbox-settings.js";
 import { requestAudioCheck } from "../harness/run-checks.js";
 import type { Scenario } from "../harness/scenario.js";
 
@@ -17,7 +18,7 @@ const scenario: Scenario = {
   utterance: "Please run the probe command.",
   say: "cli",
   caller: "companion-page",
-  allowedTools: ["Bash(vox say:*)"],
+  allowedTools: [SANDBOX_SAY_ALLOW_RULE],
   timeoutMs: 180_000,
   async run(ctx) {
     const standIn = ctx.standIn;

@@ -19,16 +19,28 @@
  * together. While the bridge, adapters and engine still live inside `agentvox`, the rule binds
  * `contracts` and the root's use of it.
  */
-export { estimateSayTokens, SAY_TOKEN_BUDGET, SAY_TOKEN_LIMIT, SAY_TOKEN_WEIGHTS, sayTooManyTokensMessage } from "./say-tokens.js";
+export { estimateSayTokens, SAY_TOKEN_BUDGET, SAY_TOKEN_LIMIT, SAY_TOKEN_REFUSAL_PREFIX, SAY_TOKEN_WEIGHTS, sayTooManyTokensMessage } from "./say-tokens.js";
 export {
   doctorInputSchema,
   DEFAULT_LISTEN_TIMEOUT,
+  SHELL_SESSION_ID_RE,
   shellSessionIdSchema,
   listenInputSchema,
   listenResultSchema,
+  type ListenResult,
   SAY_EMPTY_MESSAGE,
   SAY_MAX_CHARS,
+  MAX_HELD_SAYS,
+  SAY_SENTENCE_GUIDANCE,
+  SAY_NEEDS_REQUEST_MESSAGE,
   REPLY_TOKEN_FIELD_MAX_CHARS,
+  SAY_SENT_OUTCOME,
+  SAY_NOT_BOUND_SESSION_OUTCOME,
+  SAY_WRONG_REQUEST_OUTCOME,
+  SAY_NO_LIVE_CALL_OUTCOME,
+  SAY_HELD_FOR_PERMISSION_OUTCOME,
+  SAY_HOLD_FULL_OUTCOME,
+  SAY_CONTAINS_TRIGGER_PHRASE_OUTCOME,
   SAY_OUTCOMES,
   SAY_RESULT_TEXT,
   sayInputSchema,
@@ -36,6 +48,12 @@ export {
   sayShape,
   sayTokenRefusalSchema,
   sayReplyUnavailableSchema,
+  sayRefusalOutcomeOf,
+  isSayRefusalOutcome,
+  SAY_REFUSAL_HTTP_STATUS,
+  SAY_TOKEN_REFUSED_OUTCOME,
+  SAY_REPLY_UNAVAILABLE_OUTCOME,
+  type SayRefusalOutcome,
   sayTooLongMessage,
   type SayOutcome,
 } from "./tools.js";
@@ -46,6 +64,7 @@ export {
   REPLY_TOKEN_BODY_CHARS,
   REPLY_TOKEN_BYTES,
   REPLY_TOKEN_IN_TEXT,
+  REPLY_TOKEN_FRAGMENT_IN_TEXT,
   REPLY_TOKEN_PATTERN,
   REPLY_TOKEN_PREFIX,
   replyTokenAnswerSchema,
@@ -183,3 +202,11 @@ export { contextClaimSchema, contextClaimedSchema, contextFallbackReasonSchema, 
 
 export { phoneLinkFailureCauseSchema, phoneLinkReadinessSchema, type PhoneLinkFailureCause } from "./phone-link-readiness.js";
 export { mailboxFailureCauseSchema, type MailboxFailureCause } from "./mailbox-failure.js";
+
+export { DELEGATION_RE, DELEGATION_TAG_RE, ENVELOPE_RE, EXCHANGE_RE, envelopeTag, quotedLine, quotedTurnText, requestHeader, UNNAMED_SPEAKER, userLineLabel, VOICE_LINE_LABEL } from "./claude-envelope.js";
+
+export { HEALTH_PATH, SAY_PATH, SURFACE_SNAPSHOT_PATH, SURFACE_COMMANDS_PATH, REPLY_TOKEN_PATH, SESSION_REPORT_PATH, SESSION_RETIREMENT_PATH, REQUEST_CLAIM_PATH, REQUEST_DELIVERED_PATH, REQUEST_DROPPED_PATH, CONTEXT_CLAIM_PATH, CONTEXT_RECEIPT_PATH, CONTEXT_FALLBACK_PATH, SESSION_ID_HEADER, CALL_DROP_HEADER, TOKEN_GENERATION_HEADER } from "./plugin-routes.js";
+
+export { receivedPollingSnapshotSchema, surfaceAnswerSchema, type PollingAnswer, type PollingSnapshot } from "./surface-polling.js";
+
+export { SHELL_LIFECYCLE_PATHS, SHELL_INVITATION_PATH, SHELL_STATUS_PATH, LISTEN_PATH, LISTEN_DELIVERY_PATHS, LISTEN_RECEIPT_PATH, shellStatusSchema } from "./shell-routes.js";

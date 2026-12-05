@@ -27,6 +27,8 @@
  *
  * The terminal is ended by the id `hc run` returned for it, never by a pattern.
  */
+import { MASKED_REPLY_TOKEN, REPLY_TOKEN_FRAGMENT_IN_TEXT } from "@agtvox/contracts";
+import { EMPTY_MESSAGE, NOT_DIGITS_MESSAGE, OUT_OF_RANGE_MESSAGE } from "../../src/bridge-port.js";
 import { randomUUID } from "node:crypto";
 import { copyFileSync, cpSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
@@ -73,11 +75,10 @@ interface PortPatch {
   readonly to: (port: number) => string;
 }
 
-/** Where the plugin names the bridge's port: the hooks' origin and the band's port constant. */
+/** Where the hook and the band select the bridge's port. */
 const PORT_PATCHES: readonly PortPatch[] = [
-  { file: "scripts/bridge-hook.sh", from: `ORIGIN="http://127.0.0.1:${String(LIVE_BRIDGE_PORT)}"`, to: (p) => `ORIGIN="http://127.0.0.1:${String(p)}"` },
-  { file: "scripts/bridge-hook.sh", from: `SOCKET="\${SOCKET_DIR}/${String(LIVE_BRIDGE_PORT)}.sock"`, to: (p) => `SOCKET="\${SOCKET_DIR}/${String(p)}.sock"` },
-  { file: "hooks/surface.ts", from: `export const BRIDGE_PORT = ${String(LIVE_BRIDGE_PORT)};`, to: (p) => `export const BRIDGE_PORT = ${String(p)};` },
+  { file: "scripts/bridge-hook.sh", from: `DEFAULT_PORT='${String(LIVE_BRIDGE_PORT)}'`, to: (p) => `DEFAULT_PORT='${String(p)}'` },
+  { file: "hooks/contracts.generated.js", from: `export const BRIDGE_PORT = ${String(LIVE_BRIDGE_PORT)};`, to: (p) => `export const BRIDGE_PORT = ${String(p)};` },
 ];
 
 /** Paths in the copied plugin that must refer to the run's bridge home, never the user's. */
@@ -100,10 +101,10 @@ function isInert(rel: string): boolean {
  * with the reason. A change to one of these lines fails the copy until it is looked at again.
  */
 export const KNOWN_DEFAULTS: readonly { readonly file: string; readonly line: string; readonly why: string }[] = [
-  { file: "scripts/start-bridge.sh", line: 'PORT=$(bridge_port "${VOX_PORT-7331}") || exit 2', why: "the default when VOX_PORT is unset; the session's VOX_PORT is the run's port" },
-  ...["is empty.", "has characters other than digits.", "is outside 1 to 65535."].map((what) => ({
+  { file: "scripts/start-bridge.sh", line: `DEFAULT_PORT='${String(LIVE_BRIDGE_PORT)}'`, why: "the default when VOX_PORT is unset; the session's VOX_PORT is the run's port" },
+  ...Object.entries({ PORT_EMPTY: EMPTY_MESSAGE, PORT_NOT_DIGITS: NOT_DIGITS_MESSAGE, PORT_OUT_OF_RANGE: OUT_OF_RANGE_MESSAGE }).map(([name, message]) => ({
     file: "scripts/start-bridge.sh",
-    line: `echo "vox: VOX_PORT ${what} Use a whole number from 1 to 65535, or unset it to use 7331." >&2`,
+    line: `${name}='${message}'`,
     why: "an error message naming the default, which refuses rather than connects",
   })),
 ];
@@ -134,7 +135,7 @@ const QUOTED_LINE_CHARS = 200;
  */
 export function describeLiveMentions(mentions: readonly { readonly file: string; readonly mention: PortMention }[]): string {
   const lines = mentions.map(({ file, mention }) => {
-    const text = mention.text.replace(/vrt_[A-Za-z0-9_-]+/g, "vrt_…");
+    const text = mention.text.replace(REPLY_TOKEN_FRAGMENT_IN_TEXT, () => MASKED_REPLY_TOKEN);
     return `${file}:${String(mention.line)}: ${text.length > QUOTED_LINE_CHARS ? `${text.slice(0, QUOTED_LINE_CHARS)}…` : text}`;
   });
   return (

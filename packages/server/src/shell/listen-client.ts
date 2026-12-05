@@ -3,11 +3,11 @@
  * the request to an agent and bound the stdout flush by that same lease. The queue retains the
  * request until say completes the turn.
  */
-import { listenResultSchema } from "@agtvox/contracts";
-import type { z } from "zod";
+import { HEALTH_PATH, LISTEN_DELIVERY_PATHS, LISTEN_PATH, LISTEN_RECEIPT_PATH, listenResultSchema } from "@agtvox/contracts";
+import type { ListenResult } from "@agtvox/contracts";
 import { socketFetch } from "../socket-http.js";
 
-export type ListenResult = z.infer<typeof listenResultSchema>;
+export type { ListenResult } from "@agtvox/contracts";
 export type ListenRequest = Extract<ListenResult, { outcome: "request" }>;
 
 export function shellPost(port: number, path: string, body: object, signal: AbortSignal, fetchImpl = socketFetch(port)): Promise<Response> {
@@ -21,7 +21,7 @@ export function shellPost(port: number, path: string, body: object, signal: Abor
 
 export async function bridgeReady(port: number, fetchImpl = socketFetch(port)): Promise<boolean> {
   try {
-    return (await fetchImpl(`http://127.0.0.1:${String(port)}/api/health`, { signal: AbortSignal.timeout(500) })).ok;
+    return (await fetchImpl(`http://127.0.0.1:${String(port)}${HEALTH_PATH}`, { signal: AbortSignal.timeout(500) })).ok;
   } catch { return false; }
 }
 
@@ -44,7 +44,7 @@ export async function listenRequest(
   port: number, sessionId: string, timeout: number, claimId: string, signal: AbortSignal, fetchImpl = socketFetch(port),
 ): Promise<ListenResult> {
   try {
-    const response = await shellPost(port, "/api/tools/listen", { sessionId, timeout, claimId }, signal, fetchImpl);
+    const response = await shellPost(port, LISTEN_PATH, { sessionId, timeout, claimId }, signal, fetchImpl);
     if (!response.ok && response.status !== 409) throw new Error("listen failed (HTTP " + String(response.status) + ")");
     const result = listenResultSchema.parse(await response.json());
     if (signal.aborted) return transportFailure(signal);
@@ -66,7 +66,7 @@ export async function checkDelivery(
   try {
     signal.throwIfAborted();
     if (remaining <= 0) return { outcome: "delivery-expired" };
-    const check = await shellPost(port, `/api/tools/listen/${phase}`, { sessionId, deliveryId: result.deliveryId },
+    const check = await shellPost(port, LISTEN_DELIVERY_PATHS[phase], { sessionId, deliveryId: result.deliveryId },
       AbortSignal.any([signal, lease, AbortSignal.timeout(2000)]), fetchImpl);
     signal.throwIfAborted();
     if (check.status === 409) return { outcome: "wrong-session" };
@@ -118,5 +118,5 @@ export function writeOutput(text: string, budget: { ms: number; onTimeout: () =>
 
 /** A lost confirmation leaves delivery uncertain until the agent replies. */
 export async function confirmOutput(port: number, deliveryId: string): Promise<void> {
-  await shellPost(port, "/api/tools/listen/receipt", { deliveryId }, AbortSignal.timeout(500)).catch(() => undefined);
+  await shellPost(port, LISTEN_RECEIPT_PATH, { deliveryId }, AbortSignal.timeout(500)).catch(() => undefined);
 }

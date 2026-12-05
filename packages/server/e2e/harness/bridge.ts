@@ -24,7 +24,7 @@ import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { connectSideband as ConnectSideband, createOpenAiClient as CreateOpenAiClient } from "../../src/openai/live-session.js";
 import type { AgentVoxServer, AgentVoxServerOptions } from "../../src/server.js";
-import type { DEFAULT_CONFIG as DefaultConfig } from "../../src/config.js";
+import { DEFAULT_PORT, type DEFAULT_CONFIG as DefaultConfig } from "../../src/config.js";
 import type { EventLog as EventLogClass } from "../../src/observability/event-log.js";
 import type { resolveSession as ResolveSession } from "../../src/claude/sessions.js";
 import type { readUserEnvFile as ReadUserEnvFile, resolveSettings as ResolveSettings, rereadVoiceSettings as RereadVoiceSettings, voiceSettingsFrom as VoiceSettingsFrom } from "../../src/env-file.js";
@@ -33,7 +33,7 @@ import type { LoggedEvent } from "../../src/observability/events.js";
 import type { MailboxStore } from "./localstack.js";
 
 /** The port every user's bridge listens on, and the one the loop must never use. */
-export const LIVE_BRIDGE_PORT = 7331;
+export const LIVE_BRIDGE_PORT = DEFAULT_PORT;
 
 /** A bridge the loop started, and how to stop it. */
 export interface RunningBridge {

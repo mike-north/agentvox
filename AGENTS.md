@@ -63,6 +63,8 @@ Run from the repository root (Node 24, pnpm via `packageManager`).
 | `pnpm changeset` | Record a user-visible change to a released package (see RELEASING.md).                         |
 | `pnpm e2e:call`  | Run whole calls end to end with nobody at the keyboard (local: macOS, Chrome, `hc`, `claude`). |
 
+The server source typecheck runs in `pnpm check` and before release packing.
+
 ### Fast typecheck and lint while iterating
 
 While editing the server package or the contracts package, run `pnpm check:ts` instead of
