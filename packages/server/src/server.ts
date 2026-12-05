@@ -40,7 +40,7 @@ import { errorMessage } from "./util/error-message.js";
 import type { PhoneLinkFailureCause } from "@agtvox/contracts";
 import { describeLinkFailure } from "./mailbox/link-failure.js";
 import { sendJson } from "./http/router.js";
-import { bridgeSocketPath, callDropReason, type CallDropReason, type CallEndedBy } from "@agtvox/contracts";
+import { bridgeSocketPath, callDropReason, type CallDropReason, type CallEndedBy, type CallInference, type PhoneHandover } from "@agtvox/contracts";
 import { readFile } from "node:fs/promises";
 import { deriveBridgeState } from "./bridge/derive-state.js";
 import { CommandDispatcher, CommandRefusal, type CommandHandlers } from "./bridge/commands.js";
@@ -439,6 +439,19 @@ export class AgentVoxServer {
   #shellShutdown: Promise<void> | undefined;
   /** Last unexpected end; person-driven call actions clear it alongside placements. */
   #dropped: CallDropReason | null = null;
+  /**
+   * The live voice session's last reported inference state (`paused` is standby, `resumed`
+   * active); null until the current call's session reports one. Cleared whenever a call starts or
+   * ends, so a standby never outlives its call.
+   */
+  #inference: CallInference | null = null;
+  /**
+   * A move of the laptop's call to a phone that has started and not finished: set from the
+   * phone's reservation of the call until the phone confirms its voice session is ready or the
+   * set-up deadline passes, while the laptop's call stays live. The phone takeover owns it; null
+   * otherwise.
+   */
+  #phoneHandover: PhoneHandover | null = null;
   /** Marks a waiting placement lapsed once it has waited too long. */
   #placementTimer: CancelTimer | null = null;
   /**
@@ -528,7 +541,7 @@ export class AgentVoxServer {
             state: () => ({
               run: this.#stateStore.run,
               rev: this.#stateStore.rev,
-              state: visibleState(this.#stateStore.state, "remote-media", { callDrop: true }),
+              state: visibleState(this.#stateStore.state, "remote-media", { callDrop: true, inference: true }),
             }),
             dispatch: (surface, command, transport) => this.#dispatcher.dispatch(surface, command, transport),
             stopping: () => this.#stopping,
@@ -1370,6 +1383,7 @@ export class AgentVoxServer {
       throw new CallSetupCancelledError();
     }
     this.#live = live;
+    this.#inference = null;
     this.#startupUsed = true;
     this.#startupAbandoned = null;
     const continuation = setup.handover ?? (this.#shellDrop?.owner === clientId ? this.#shellDrop.call : undefined);
@@ -1408,7 +1422,10 @@ export class AgentVoxServer {
           ids: { call: live.sessionId },
           data: { eventId: event.event_id, clientEventId: event.client_event_id ?? null },
         });
-        if (this.#live === live) this.#delegation.onVoiceStandby(transition === "paused");
+        if (this.#live !== live) return;
+        this.#delegation.onVoiceStandby(transition === "paused");
+        this.#inference = transition === "paused" ? "standby" : "active";
+        this.#publishState();
       });
     }
     live.on("delegation", (event) => {
@@ -1467,6 +1484,7 @@ export class AgentVoxServer {
     const ended = (why: string, sideband?: SidebandClose) => {
       if (this.#live !== live) return;
       this.#live = null;
+      this.#inference = null;
       this.#replyTokens.retire();
       const request = this.#closeRequests.get(live) ?? null;
       this.#closeRequests.delete(live);
@@ -1801,6 +1819,8 @@ export class AgentVoxServer {
       placement: this.#placement,
       ...(this.#dropped === null ? {} : { dropped: this.#dropped }),
       tokenGeneration: this.#replyTokens.generation,
+      inference: this.#inference,
+      phoneHandover: this.#phoneHandover,
       muted: this.#muted,
       requests: this.#delegation.requestsInFlight(),
       lastEndedRequest: this.#delegation.lastEndedRequest(),

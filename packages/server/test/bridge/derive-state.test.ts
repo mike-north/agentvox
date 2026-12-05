@@ -22,6 +22,8 @@ const QUIET: BridgeStateInput = {
   callMedia: null,
   placement: null,
   tokenGeneration: 0,
+  inference: null,
+  phoneHandover: null,
   muted: false,
   requests: [],
   lastEndedRequest: null,
@@ -60,7 +62,8 @@ describe("deriveBridgeState", () => {
 
   it("maps a phone-owned live call", () => {
     const state = deriveBridgeState({ ...QUIET, callPhase: "live", callMedia: "phone" });
-    expect(state.call).toEqual({ phase: "live", media: "phone", placement: null, tokenGeneration: 0 });
+    // A live call is awake until its session reports a pause.
+    expect(state.call).toEqual({ phase: "live", media: "phone", placement: null, tokenGeneration: 0, inference: "active" });
   });
 
   it("maps a bound session with its platform, reachability and activity", () => {
@@ -96,6 +99,27 @@ describe("deriveBridgeState", () => {
   it("passes requests in flight through unchanged, and no ended request as null", () => {
     const state = deriveBridgeState({ ...QUIET, requests: [{ id: "r1", delivery: "delivered" }] });
     expect(state.agent).toEqual({ requests: [{ id: "r1", delivery: "delivered" }], lastEnded: null, movedFrom: null });
+  });
+
+  it("reports inference only for a live call, awake until the session reports a pause", () => {
+    const live = { ...QUIET, callPhase: "live", callMedia: "laptop" } as const;
+    expect(deriveBridgeState(live).call.inference).toBe("active");
+    expect(deriveBridgeState({ ...live, inference: "standby" }).call.inference).toBe("standby");
+    expect(deriveBridgeState({ ...live, inference: "active" }).call.inference).toBe("active");
+    // Bug guard: a standby left from a call that is ending, starting or gone is not shown.
+    for (const callPhase of ["idle", "connecting", "ending"] as const) {
+      expect(deriveBridgeState({ ...QUIET, callPhase, inference: "standby" }).call).not.toHaveProperty("inference");
+    }
+    expect(bridgeStateSchema.safeParse(deriveBridgeState({ ...live, inference: "standby" })).success).toBe(true);
+  });
+
+  it("reports a pending phone handover only while the laptop holds a live call", () => {
+    const live = { ...QUIET, callPhase: "live", callMedia: "laptop", phoneHandover: "pending" } as const;
+    expect(deriveBridgeState(live).call.phoneHandover).toBe("pending");
+    expect(deriveBridgeState({ ...live, phoneHandover: null }).call).not.toHaveProperty("phoneHandover");
+    expect(deriveBridgeState({ ...live, callMedia: "phone" }).call).not.toHaveProperty("phoneHandover");
+    expect(deriveBridgeState({ ...live, callPhase: "ending" }).call).not.toHaveProperty("phoneHandover");
+    expect(bridgeStateSchema.safeParse(deriveBridgeState(live)).success).toBe(true);
   });
 
   it("passes the last ended request through", () => {

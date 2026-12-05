@@ -339,6 +339,27 @@ describe("bridgeStateSchema", () => {
     expect(bridgeStateSchema.safeParse({ ...LIVE_STATE, call: withoutPlacement }).success).toBe(false);
   });
 
+  it("carries the live call's inference state as active or standby, and accepts its absence from older bridges", () => {
+    const at = (call: Record<string, unknown>) => ({ ...LIVE_STATE, call: { ...LIVE_STATE.call, ...call } });
+    expect(bridgeStateSchema.parse(at({ inference: "standby" })).call.inference).toBe("standby");
+    expect(bridgeStateSchema.parse(at({ inference: "active" })).call.inference).toBe("active");
+    expect(bridgeStateSchema.parse(LIVE_STATE).call.inference).toBeUndefined();
+    // GPT-Live's own words for the transition are not states the page knows.
+    expect(bridgeStateSchema.safeParse(at({ inference: "paused" })).success).toBe(false);
+    // Optional means absent, never an explicit undefined or null.
+    expect(bridgeStateSchema.safeParse(at({ inference: undefined })).success).toBe(false);
+    expect(bridgeStateSchema.safeParse(at({ inference: null })).success).toBe(false);
+  });
+
+  it("carries a pending phone handover only as `pending`", () => {
+    const at = (call: Record<string, unknown>) => ({ ...LIVE_STATE, call: { ...LIVE_STATE.call, ...call } });
+    expect(bridgeStateSchema.parse(at({ phoneHandover: "pending" })).call.phoneHandover).toBe("pending");
+    expect(bridgeStateSchema.parse(LIVE_STATE).call.phoneHandover).toBeUndefined();
+    expect(bridgeStateSchema.safeParse(at({ phoneHandover: "done" })).success).toBe(false);
+    expect(bridgeStateSchema.safeParse(at({ phoneHandover: true })).success).toBe(false);
+    expect(bridgeStateSchema.safeParse(at({ phoneHandover: null })).success).toBe(false);
+  });
+
   it("refuses a session that says hooksSeen instead of activitySeen", () => {
     const { activitySeen: _activitySeen, ...rest } = LIVE_STATE.session ?? { activitySeen: false };
     const state = { ...LIVE_STATE, session: { ...rest, hooksSeen: true } };

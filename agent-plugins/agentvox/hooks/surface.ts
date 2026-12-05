@@ -106,6 +106,16 @@ export interface BridgeState {
      * that do not send it.
      */
     readonly tokenGeneration?: number;
+    /**
+     * Whether the live call's voice model is running or in standby; sent only to clients that ask,
+     * so the band never receives it today.
+     */
+    readonly inference?: "active" | "standby";
+    /**
+     * Set while the laptop's call is being moved to a phone; sent only to clients that ask, so the
+     * band never receives it today.
+     */
+    readonly phoneHandover?: "pending";
     readonly media: CallMedia | null;
     /** A call placed from the bound session that no page has started; null when none. */
     readonly placement: { readonly id: string; readonly status: PlacementStatus } | null;
@@ -375,7 +385,12 @@ export const BRIDGE_STATE_SHAPE: Shape = {
         media: { nullable: { enum: CALL_MEDIA } },
         placement: { nullable: { object: { id: "string", status: { enum: PLACEMENT_STATUSES } } } },
       },
-      optional: { dropped: { enum: ["connection-lost", "expired", "unknown"] }, tokenGeneration: "count" },
+      optional: {
+        dropped: { enum: ["connection-lost", "expired", "unknown"] },
+        tokenGeneration: "count",
+        inference: { enum: ["active", "standby"] },
+        phoneHandover: { enum: ["pending"] },
+      },
     },
     muted: "boolean",
     session: {

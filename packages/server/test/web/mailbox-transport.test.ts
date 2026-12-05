@@ -219,15 +219,15 @@ describe("mailboxExchange", () => {
     expect(new Headers(put?.init?.headers).get("content-type")).toBe("application/octet-stream");
     const sealed = new Uint8Array(await new Response(put?.init?.body).arrayBuffer());
     const plaintext = OFFER_SCHEMA.parse(JSON.parse(await open(LINK.key, offerAad(LINK.id), sealed)));
-    expect(plaintext).toEqual({ callDrop: true, attempt: 1, sdp: "offer-sdp", clientId: "phone-1", replyKey: expect.any(String) as string });
+    expect(plaintext).toEqual({ callDrop: true, inference: true, attempt: 1, sdp: "offer-sdp", clientId: "phone-1", replyKey: expect.any(String) as string });
     expect(fromBase64Url(plaintext.replyKey)).toHaveLength(32);
     // The offer must not open under the answer role (AAD binds the role).
     await expect(open(LINK.key, answerAad(LINK.id), sealed)).rejects.toThrow();
   });
 
-  it("lets an older bridge read a new offer by ignoring its capability field", () => {
-    const olderOffer = OFFER_SCHEMA.omit({ callDrop: true });
-    const parsed = olderOffer.parse({ callDrop: true, attempt: 1, sdp: "offer-sdp", clientId: "phone-1", replyKey: toBase64Url(LINK.key) });
+  it("lets an older bridge read a new offer by ignoring its capability fields", () => {
+    const olderOffer = OFFER_SCHEMA.omit({ callDrop: true, inference: true });
+    const parsed = olderOffer.parse({ callDrop: true, inference: true, attempt: 1, sdp: "offer-sdp", clientId: "phone-1", replyKey: toBase64Url(LINK.key) });
     expect(parsed).toEqual({ attempt: 1, sdp: "offer-sdp", clientId: "phone-1", replyKey: toBase64Url(LINK.key) });
   });
 
@@ -237,6 +237,7 @@ describe("mailboxExchange", () => {
     const sealed = new Uint8Array(await new Response(calls[0]?.init?.body).arrayBuffer());
     expect(JSON.parse(await open(LINK.key, offerAad(LINK.id), sealed))).toEqual({
       callDrop: true,
+      inference: true,
       attempt: 1,
       sdp: "offer-sdp",
       clientId: "phone-1",
@@ -526,7 +527,7 @@ describe("mailboxTransport", () => {
     await expect(t.exchange("offer-sdp", "phone-1", live())).rejects.toBeInstanceOf(LinkExpiredError);
     const sealed = new Uint8Array(await new Response(calls[0]?.init?.body).arrayBuffer());
     // The attempt and its fresh reply key are covered by the exchange's own tests.
-    const { callDrop: _callDrop, attempt: _attempt, replyKey: _replyKey, ...rest } = OFFER_SCHEMA.parse(JSON.parse(await open(LINK.key, offerAad(LINK.id), sealed)));
+    const { callDrop: _callDrop, inference: _inference, attempt: _attempt, replyKey: _replyKey, ...rest } = OFFER_SCHEMA.parse(JSON.parse(await open(LINK.key, offerAad(LINK.id), sealed)));
     return rest;
   }
 

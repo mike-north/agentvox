@@ -5,8 +5,8 @@
  *
  * `remote-media` (the phone) never sees `remoteLink`: a link's fragment is its key, and the phone
  * is not where a person asks for a new link. The state extensions (`call.dropped`, the call's
- * `tokenGeneration`) are sent only to clients that opt in to each: older clients validate strict
- * state schemas and would reject an unfamiliar field.
+ * `tokenGeneration`, `inference` and `phoneHandover`) are sent only to clients that opt in to
+ * each: older clients validate strict state schemas and would reject an unfamiliar field.
  *
  * It decides role visibility and compatible state projection only; it does not read, store or send state.
  *
@@ -20,15 +20,21 @@ export interface StateExtensions {
   readonly callDrop?: boolean;
   /** The public number of the call's reply token (`call.tokenGeneration`). */
   readonly tokenGeneration?: boolean;
+  /** Whether the live call's voice model is running or in standby (`call.inference`). */
+  readonly inference?: boolean;
+  /** A move of the laptop's call to a phone that has not finished (`call.phoneHandover`). */
+  readonly phoneHandover?: boolean;
 }
 
 /** The state a role may see, with only the extensions the client opted in to, so strict older clients keep their shape. */
 export function visibleState(state: BridgeState, role: SurfaceRole, extensions: StateExtensions = {}): BridgeState {
-  const { dropped, tokenGeneration, ...base } = state.call;
+  const { dropped, tokenGeneration, inference, phoneHandover, ...base } = state.call;
   const call = {
     ...base,
     ...(extensions.callDrop === true && dropped !== undefined ? { dropped } : {}),
     ...(extensions.tokenGeneration === true && tokenGeneration !== undefined ? { tokenGeneration } : {}),
+    ...(extensions.inference === true && inference !== undefined ? { inference } : {}),
+    ...(extensions.phoneHandover === true && phoneHandover !== undefined ? { phoneHandover } : {}),
   };
   state = { ...state, call };
   if (role === "control" || role === "launcher") return state;

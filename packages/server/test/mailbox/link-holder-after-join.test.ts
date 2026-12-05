@@ -70,7 +70,7 @@ async function userPhoneJoins(link: string): Promise<void> {
   connections.push(conn);
   conn.start();
   await vi.waitFor(() => {
-    expect(states.at(-1)?.call).toEqual({ phase: "live", media: "phone", placement: null });
+    expect(states.at(-1)?.call).toEqual({ phase: "live", media: "phone", placement: null, inference: "active" });
   });
 }
 

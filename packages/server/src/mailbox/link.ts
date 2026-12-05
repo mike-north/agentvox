@@ -288,6 +288,8 @@ const sealedTextSchema = z.string().regex(BASE64URL);
 export const OFFER_SCHEMA = z.object({
   /** Opts into drop state; older bridges ignore this additive offer field. */
   callDrop: z.literal(true).optional(),
+  /** Opts into the call's inference state (`call.inference`); older bridges ignore it too. */
+  inference: z.literal(true).optional(),
   attempt: z.number().int().positive(),
   sdp: z.string().min(1),
   clientId: clientIdSchema,

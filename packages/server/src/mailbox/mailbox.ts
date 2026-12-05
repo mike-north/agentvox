@@ -47,7 +47,7 @@
  */
 import { unrefTimer, type CancelTimer } from "../util/timers.js";
 import { describeMailboxFailure } from "./link-failure.js";
-import { visibleState } from "../http/surface-visibility.js";
+import { visibleState, type StateExtensions } from "../http/surface-visibility.js";
 import type { CommandTransport } from "../bridge/allow-list.js";
 import type { CommandAnswer, IncomingCommand } from "../bridge/commands.js";
 import type { StateChange } from "../bridge/state-store.js";
@@ -305,8 +305,8 @@ interface PendingMailbox {
  * what the bridge last applied of the phone's desired state.
  */
 interface RemoteCall {
-  /** Whether the phone opted into the drop-state extension in its offer. */
-  readonly callDrop: boolean;
+  /** The state extensions the phone opted into in its offer. */
+  readonly extensions: StateExtensions;
   readonly id: string;
   /** The call key this call's objects are sealed under; only the accepted phone has it. */
   readonly callKey: Uint8Array;
@@ -612,11 +612,11 @@ export class MailboxService {
    * under the call key sent to its phone. Skipped when the call already ended or the service
    * stopped while the answer was being delivered.
    */
-  #startRemote(p: PendingMailbox, callDrop: boolean, callKey: Uint8Array): void {
+  #startRemote(p: PendingMailbox, extensions: StateExtensions, callKey: Uint8Array): void {
     if (this.#stopped || this.#answeredMailboxId !== p.id) return;
     this.#endRemote();
     const remote: RemoteCall = {
-      callDrop,
+      extensions,
       id: p.id,
       callKey,
       surface: { host: "phone", role: "remote-media", id: p.id },
@@ -736,7 +736,7 @@ export class MailboxService {
         // publication owns the ending; a live dirty pass must not capture one early.
         if (change === null) return;
         const body = await sealMailboxState(remote.callKey, remote.id, {
-          ...change, state: visibleState(change.state, "remote-media", { callDrop: remote.callDrop }), acks: remote.acks,
+          ...change, state: visibleState(change.state, "remote-media", remote.extensions), acks: remote.acks,
         });
         if (isSilenced(remote)) return;
         try {
@@ -1058,7 +1058,7 @@ export class MailboxService {
         ids: { mailbox: p.id, surface: call.clientId },
         data: {},
       });
-      this.#startRemote(p, offer.callDrop === true, routes.callKey);
+      this.#startRemote(p, { callDrop: offer.callDrop === true, inference: offer.inference === true }, routes.callKey);
     } catch (err) {
       // A stop agreed while this offer was being answered rejects the session: tell the phone why
       // rather than leaving it to wait out its answer timeout.

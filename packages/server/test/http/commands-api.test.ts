@@ -395,7 +395,7 @@ describe("POST /api/surface/commands", () => {
       expect((await send(P1, "call.start", { sdpOffer: "v=0 first-offer" })).body).toMatchObject({ type: "ack" });
       // The fake service answers session.close by disconnecting, without session.closed.
       expect((await send(P2, "call.start", { sdpOffer: "v=0 second-offer" })).body).toMatchObject({ type: "ack" });
-      expect(state().call).toEqual({ phase: "live", media: "laptop", placement: null, tokenGeneration: 2 });
+      expect(state().call).toEqual({ phase: "live", media: "laptop", placement: null, tokenGeneration: 2, inference: "active" });
       expect(drops).toEqual([]);
       expect(events.filter((event) => event.kind === "call.replaced")).toHaveLength(1);
     } finally {
@@ -441,7 +441,7 @@ describe("POST /api/surface/commands", () => {
     const res = await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ type: "ack", commandId: "c1", rev: server.stateStore.rev, result: { sdpAnswer: "v=0 answer" } });
-    expect(state().call).toEqual({ phase: "live", media: "laptop", placement: null, tokenGeneration: 1 });
+    expect(state().call).toEqual({ phase: "live", media: "laptop", placement: null, tokenGeneration: 1, inference: "active" });
   });
 
   it("mutes the live call once, even when the same command is posted twice", async () => {
@@ -839,7 +839,7 @@ describe("POST /api/surface/commands: call.place (a person presses Call in a ses
   it("ends the placement when a page starts the call, keeping its call id", async () => {
     const { call } = placeResult(await send(BAND, "call.place", { sessionId: "s-a" })) as { call: string };
     await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
-    expect(state().call).toEqual({ phase: "live", media: "laptop", placement: null, tokenGeneration: 1 });
+    expect(state().call).toEqual({ phase: "live", media: "laptop", placement: null, tokenGeneration: 1, inference: "active" });
     // Pressed again from another session, the busy answer names the same call.
     const busy = placeResult(await send(BAND, "call.place", { sessionId: "s-b" }));
     expect(busy).toEqual({ outcome: "busy", call, starting: false, media: "laptop", session: { label: "proj-s-a" } });
@@ -958,7 +958,7 @@ describe("POST /api/surface/commands: call.place (a person presses Call in a ses
     placeResult(await send(BAND, "call.place", { sessionId: "s-a" }));
     await until(() => state().call.placement?.status === "lapsed", "the placement to lapse");
     await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
-    expect(state().call).toEqual({ phase: "live", media: "laptop", placement: null, tokenGeneration: 1 });
+    expect(state().call).toEqual({ phase: "live", media: "laptop", placement: null, tokenGeneration: 1, inference: "active" });
   });
 
   // Drives the placement timer by hand, so the result can't depend on scheduling: Hang up must

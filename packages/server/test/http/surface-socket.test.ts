@@ -217,6 +217,74 @@ describe("the surface socket on the assembled bridge", () => {
     expect((await current.next("state", (frame) => frame.rev === server.stateStore.rev)).state.call.dropped).toBe("expired");
   });
 
+  it("sends inference and a phone handover only to a page that asked for each", async () => {
+    await startBridge();
+    const old = await connect(P1);
+    const current = await TestClient.open(`${wsUrl}?callDrop=1&inference=1&phoneHandover=1`);
+    clients.push(current);
+    current.hello(P2);
+    await current.next("state");
+    const onlyInference = await TestClient.open(`${wsUrl}?inference=1`);
+    clients.push(onlyInference);
+    onlyInference.hello({ ...P2, id: "page-3" });
+    await onlyInference.next("state");
+    const live = { phase: "live", media: "laptop", placement: null } as const;
+    server.stateStore.set({ ...server.stateStore.state, call: { ...live, inference: "standby", phoneHandover: "pending" } });
+    const rev = server.stateStore.rev;
+    // A strict older page would reject either field, so it gets neither.
+    expect((await old.next("state", (frame) => frame.rev === rev)).state.call).toEqual(live);
+    expect((await current.next("state", (frame) => frame.rev === rev)).state.call).toEqual({ ...live, inference: "standby", phoneHandover: "pending" });
+    expect((await onlyInference.next("state", (frame) => frame.rev === rev)).state.call).toEqual({ ...live, inference: "standby" });
+  });
+
+  it("tells an opted-in page when GPT-Live pauses and resumes the call, and forgets standby when the call ends", async () => {
+    await startBridge();
+    const page = await TestClient.open(`${wsUrl}?inference=1`);
+    clients.push(page);
+    page.hello(P1);
+    await page.next("state");
+    page.command("c1", "call.start", { sdpOffer: "v=0 offer\r\n" });
+    await page.next("ack", (a) => a.commandId === "c1");
+    /** The call as the page last received it once it reads `match`. */
+    const callWhen = async (match: (call: BridgeState["call"]) => boolean) =>
+      (await page.next("state", (frame) => match(frame.state.call))).state.call;
+    // A live call is awake until GPT-Live says otherwise.
+    expect(await callWhen((call) => call.phase === "live")).toMatchObject({ phase: "live", inference: "active" });
+    const from = page.frames.length;
+    sidebands[0]?.receive({ type: "session.paused", event_id: "p1" });
+    expect((await page.next("state", (frame) => frame.state.call.inference === "standby", from)).state.call.phase).toBe("live");
+    sidebands[0]?.receive({ type: "session.resumed", event_id: "r1" });
+    expect((await page.next("state", (frame) => frame.state.call.inference === "active", from)).state.call.phase).toBe("live");
+    sidebands[0]?.receive({ type: "session.paused", event_id: "p2" });
+    await page.next("state", (frame) => frame.state.call.inference === "standby", page.frames.length - 1);
+    page.command("c2", "call.hangUp");
+    // Bug guard: a call that ended in standby must not leave the page showing standby.
+    const ended = (await page.next("state", (frame) => frame.state.call.phase === "idle", from)).state.call;
+    expect(ended.inference).toBeUndefined();
+    expect(server.stateStore.state.call.inference).toBeUndefined();
+  });
+
+  it("starts a replacement call awake even when the call it replaced was in standby", async () => {
+    await startBridge();
+    const page = await TestClient.open(`${wsUrl}?inference=1`);
+    clients.push(page);
+    page.hello(P1);
+    await page.next("state");
+    page.command("c1", "call.start", { sdpOffer: "v=0 offer\r\n" });
+    await page.next("ack", (a) => a.commandId === "c1");
+    sidebands[0]?.receive({ type: "session.paused", event_id: "p1" });
+    await page.next("state", (frame) => frame.state.call.inference === "standby");
+    page.command("c2", "call.start", { sdpOffer: "v=0 offer\r\n" });
+    await page.next("ack", (a) => a.commandId === "c2");
+    await vi.waitFor(() => {
+      expect(sidebands).toHaveLength(2);
+    });
+    expect(server.stateStore.state.call).toMatchObject({ phase: "live", inference: "active" });
+    // The replaced session's late pause belongs to no live call and changes nothing.
+    sidebands[0]?.receive({ type: "session.paused", event_id: "late" });
+    expect(server.stateStore.state.call.inference).toBe("active");
+  });
+
   it("answers hello with the store's run, rev and an idle state", async () => {
     await startBridge();
     const client = await TestClient.open(wsUrl);
