@@ -143,11 +143,11 @@ export class SurfaceSocket {
     });
   }
 
-  /** Sends a redacted `event` to every greeted connection. */
-  broadcastEvent(event: SurfaceEventBody): void {
+  /** Sends a redacted `event` to a named surface or to every greeted connection. */
+  broadcastEvent(event: SurfaceEventBody, recipient?: string): void {
     const redactedEvent = redact(event) as SurfaceEventBody;
     for (const conn of this.#connections) {
-      if (conn.surface !== null) this.#send(conn, { type: "event", event: redactedEvent });
+      if (conn.surface !== null && (recipient === undefined || conn.surface.id === recipient)) this.#send(conn, { type: "event", event: redactedEvent });
     }
   }
 

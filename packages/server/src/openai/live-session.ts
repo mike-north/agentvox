@@ -41,6 +41,23 @@ import { OpenAiCreateError, startFailureStatus } from "./start-failure.js";
 export const CLOSE_TIMEOUT_MS = 15_000;
 
 /**
+ * Most transcript deltas a staged session keeps before the bridge owns it. The bound keeps memory
+ * finite if the provider floods the sideband during setup; delegations are outside it, because a
+ * dropped delegation is a request the voice model believes it handed off and the agent never gets.
+ */
+export const STAGED_TRANSCRIPT_LIMIT = 1024;
+
+/**
+ * Conversation events a staged session did not deliver: transcript deltas beyond
+ * {@link STAGED_TRANSCRIPT_LIMIT}, and, when the session ended before the bridge owned it, every
+ * staged event it threw away.
+ */
+export interface StagedConversationDrop {
+  readonly transcriptDeltas: number;
+  readonly delegations: number;
+}
+
+/**
  * Delay before the model speaks an automatic acknowledgement of a delegation. Gives the router a
  * moment to append its own context (which cancels the automatic one) when it has something better.
  */
@@ -143,6 +160,7 @@ export function buildSessionConfig(
 
 /** Events a sideband connection produces, in the shape {@link LiveVoiceSession} consumes. */
 export interface SidebandEvents {
+  readonly open: [];
   /** Every decoded server event, including `error` events from the API. */
   readonly event: [ConnectServerEvent];
   /** Transport-level failure (socket error, undecodable frame); not an API `error` event. */
@@ -252,6 +270,7 @@ export function boundCloseReason(reason: string): string {
 
 /** Events emitted by {@link LiveVoiceSession}. */
 export interface LiveSessionEvents {
+  readonly sidebandOpen: [];
   readonly started: [SessionStartedEvent];
   /** The voice model asked for backend work; the event carries no request text. */
   readonly delegation: [DelegationCreatedEvent];
@@ -259,12 +278,23 @@ export interface LiveSessionEvents {
   readonly inputTranscript: [InputTranscriptDeltaEvent];
   /** A fragment of the model's speech. */
   readonly outputTranscript: [OutputTranscriptDeltaEvent];
+  /**
+   * Staged conversation events were not delivered. Reported once per staging, when it ends
+   * (promotion or the session finishing), and only when something was dropped.
+   */
+  readonly stagedConversationDropped: [StagedConversationDrop];
   /** Emitted only when a listener is attached; otherwise the failure is dropped, never thrown. */
   readonly error: [LiveSessionError];
   /** The session finished finalizing (any reason, including our own close request). */
   readonly closed: [SessionClosedEvent];
   /** The sideband socket went away. The Live session may still be running without control. */
   readonly disconnected: [SidebandClose];
+}
+
+/** One conversation event held while a session is staged. */
+interface StagedEvent {
+  readonly kind: "delegation" | "transcript";
+  readonly deliver: () => void;
 }
 
 type Listener<Args extends readonly unknown[]> = (...args: Args) => void;
@@ -334,6 +364,58 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
   #closePromise: Promise<void> | null = null;
   #resolveClose: (() => void) | null = null;
   #finished = false;
+  #providerStarted = false;
+  #stagedConversation: StagedEvent[] | null = null;
+  #stagedTranscripts = 0;
+  #droppedTranscripts = 0;
+
+  /** Keeps early conversation input until bridge ownership and routing are ready. */
+  stageConversation(): void {
+    this.#stagedConversation = [];
+    this.#stagedTranscripts = 0;
+    this.#droppedTranscripts = 0;
+  }
+
+  /** Replays conversation events in their arrival order once the bridge owns the session. */
+  promoteConversation(): void {
+    const pending = this.#stagedConversation;
+    if (pending === null) return;
+    this.#stagedConversation = null;
+    this.#reportStagedDrop(0);
+    pending.forEach(({ deliver }) => { deliver(); });
+  }
+
+  #conversation(kind: StagedEvent["kind"], deliver: () => void): void {
+    const staged = this.#stagedConversation;
+    if (staged === null) {
+      deliver();
+      return;
+    }
+    if (kind === "transcript") {
+      if (this.#stagedTranscripts >= STAGED_TRANSCRIPT_LIMIT) {
+        this.#droppedTranscripts += 1;
+        return;
+      }
+      this.#stagedTranscripts += 1;
+    }
+    staged.push({ kind, deliver });
+  }
+
+  /** Ends staging without delivering anything, reporting every staged event as dropped. */
+  #discardStagedConversation(): void {
+    const staged = this.#stagedConversation;
+    if (staged === null) return;
+    this.#stagedConversation = null;
+    const delegations = staged.filter((event) => event.kind === "delegation").length;
+    this.#droppedTranscripts += staged.length - delegations;
+    this.#reportStagedDrop(delegations);
+  }
+
+  #reportStagedDrop(delegations: number): void {
+    const transcriptDeltas = this.#droppedTranscripts;
+    this.#droppedTranscripts = 0;
+    if (transcriptDeltas > 0 || delegations > 0) this.emit("stagedConversationDropped", { transcriptDeltas, delegations });
+  }
   /** Transport errors emitted synchronously by SDK send must count as refused handoffs. */
   #transportErrors = 0;
 
@@ -343,6 +425,7 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
     this.sdpAnswer = init.sdpAnswer;
     this.#sideband = init.sideband;
     this.#closeTimeoutMs = init.closeTimeoutMs ?? CLOSE_TIMEOUT_MS;
+    this.#sideband.on("open", () => { this.emit("sidebandOpen"); });
     this.#sideband.on("event", (event) => {
       this.#handle(event);
     });
@@ -354,6 +437,54 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
     this.#sideband.on("close", (close) => {
       this.#finish();
       this.emit("disconnected", close);
+    });
+  }
+
+  /** Whether the sideband or the service has already ended this session. */
+  get finished(): boolean {
+    return this.#finished;
+  }
+
+  /** The bridge can control the replacement before the phone receives its SDP answer. */
+  get sidebandOpen(): boolean {
+    return this.#canSendAppend();
+  }
+
+  /** The provider reported its session lifecycle start on the sideband. */
+  get providerStarted(): boolean {
+    return this.#providerStarted;
+  }
+
+  /** Waits for the control socket so the bridge can close an unsuccessful setup. */
+  async waitForSideband(signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted();
+    if (this.sidebandOpen) return;
+    const event = "sidebandOpen";
+    const closed = new Error("The phone voice session closed before it was ready.");
+    if (this.finished) throw closed;
+    return new Promise<void>((resolve, reject) => {
+      const cleanup = (): void => {
+        this.off(event, ready);
+        this.off("closed", disconnect);
+        this.off("disconnected", disconnect);
+        signal.removeEventListener("abort", abort);
+      };
+      const ready = (): void => {
+        cleanup();
+        resolve();
+      };
+      const disconnect = (): void => {
+        cleanup();
+        reject(closed);
+      };
+      const abort = (): void => {
+        cleanup();
+        reject(new Error("Waiting for the phone voice session was cancelled.", { cause: signal.reason }));
+      };
+      this.on(event, ready);
+      this.on("closed", disconnect);
+      this.on("disconnected", disconnect);
+      signal.addEventListener("abort", abort, { once: true });
     });
   }
 
@@ -485,6 +616,7 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
   #finish(): void {
     if (this.#finished) return;
     this.#finished = true;
+    this.#discardStagedConversation();
     this.#sideband.close();
     this.#resolveClose?.();
   }
@@ -502,6 +634,7 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
     if (this.#finished && event.type !== "session.closed") return;
     switch (event.type) {
       case "session.started":
+        this.#providerStarted = true;
         this.emit("started", event);
         break;
       case "session.delegation.created":
@@ -509,18 +642,23 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
           this.#malformedEvent("session.delegation.created");
           break;
         }
-        this.emit("delegation", {
-          ...event,
-          delegation: { ...event.delegation, type: "delegation" },
+        this.#conversation("delegation", () => {
+          this.emit("delegation", { ...event, delegation: { ...event.delegation, type: "delegation" } });
         });
         break;
       case "session.input_transcript.delta":
-        if (hasTranscriptFields(event)) this.emit("inputTranscript", event);
-        else this.#malformedEvent(event.type);
+        if (!hasTranscriptFields(event)) {
+          this.#malformedEvent(event.type);
+          break;
+        }
+        this.#conversation("transcript", () => { this.emit("inputTranscript", event); });
         break;
       case "session.output_transcript.delta":
-        if (hasTranscriptFields(event)) this.emit("outputTranscript", event);
-        else this.#malformedEvent(event.type);
+        if (!hasTranscriptFields(event)) {
+          this.#malformedEvent(event.type);
+          break;
+        }
+        this.#conversation("transcript", () => { this.emit("outputTranscript", event); });
         break;
       case "session.closed":
         this.emit("closed", event);
@@ -596,6 +734,7 @@ class SidebandAdapter extends TypedEmitter<SidebandEvents> implements SidebandLi
   constructor(ws: SidebandWS) {
     super();
     this.#ws = ws;
+    ws.socket.once("open", () => { this.emit("open"); });
     ws.on("event", (event) => {
       this.emit("event", event);
     });

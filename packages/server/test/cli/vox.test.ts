@@ -3460,7 +3460,7 @@ describe("vox stop", () => {
         import { EventEmitter, once } from "node:events";
         import { writeSync } from "node:fs";
         export class SidebandWS extends EventEmitter {
-          socket = { readyState: 1 };
+          socket = { readyState: 1, once() {} };
           constructor(_client, { session_id }) {
             super();
             if (session_id !== "live_shutdown") throw new Error("unexpected provider session");

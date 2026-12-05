@@ -387,6 +387,13 @@ export interface EventCatalogue {
   "voice.start-failed": { readonly status: number | null; readonly detail?: OpenAiStartErrorDetail };
   /** The voice session is accepting appends (`session.started`). */
   "voice.ready": { readonly sinceCreateMs: number };
+  /**
+   * A phone's voice session held conversation events while the bridge prepared to hand it the
+   * call, and some were never delivered: transcript deltas past the staging bound, or everything it
+   * held when the session ended before it owned the call (`delegations` is then the requests the
+   * voice model handed off on that phone and the agent never got).
+   */
+  "voice.staged-dropped": { readonly transcriptDeltas: number; readonly delegations: number };
   /** OpenAI rate-limited a voice-session create and the bridge is about to try it again. */
   "voice.create-retry": { readonly attempt: number; readonly of: number; readonly delayMs: number };
   /** The voice session ended (`reason`: GPT-Live's close reason, or "disconnected"). */
@@ -569,9 +576,10 @@ export interface EventCatalogue {
   "mailbox.controls-ignored": { readonly error: string; readonly cause: MailboxFailureCause };
   /**
    * Erasing a slot from the bucket failed, so what it held stays there sealed: an ended call's
-   * last status (`slot: "status"`) or a consumed offer (`slot: "offer"`).
+   * last status (`slot: "status"`), a consumed offer (`slot: "offer"`) or a phone's consumed media
+   * acknowledgement (`slot: "media"`).
    */
-  "mailbox.erase-failed": { readonly slot: "status" | "offer"; readonly error: string; readonly cause: MailboxFailureCause };
+  "mailbox.erase-failed": { readonly slot: "status" | "offer" | "media"; readonly error: string; readonly cause: MailboxFailureCause };
 
   // ------------------------------------------------------------ surface commands
   /**

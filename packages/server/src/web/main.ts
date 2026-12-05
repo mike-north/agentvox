@@ -46,7 +46,7 @@ import { nextSeek } from "./seek.js";
 import { WAVE_VERTICES, waveRingPath } from "./wave-ring.js";
 import { deriveCallView, whoIsSpeaking, type CallFacts, type CallView, type NodeId } from "./call-view.js";
 import { createElement, requireElement } from "./dom.js";
-import { LaptopBusyError, LaptopStoppingError, LinkSpentError, LinkTakenError, spentLinkTransport } from "./mailbox-transport.js";
+import { LaptopBusyError, LaptopStoppingError, LinkSpentError, LinkTakenError, PhoneStartFailedError, spentLinkTransport } from "./mailbox-transport.js";
 import { qrModules, qrPath } from "./qr.js";
 import { TranscriptLog, type TranscriptChange, type TranscriptRole } from "./transcript.js";
 import { peerTransitionReporter } from "./peer-report.js";
@@ -153,7 +153,7 @@ if (transport.mode === "mailbox") {
   document.body.classList.add("mailbox");
 }
 /** The local page's connection to the bridge; null on a remote link's page. */
-const bridge: BridgeLink | null = linkSpentOnLoad ? null : transport.bridge;
+const bridge = linkSpentOnLoad ? null : transport.bridge;
 const isLocal = bridge !== null;
 
 // ---------- Facts ----------
@@ -604,7 +604,7 @@ function onConfirmedMute(muted: boolean, rev: number): void {
 // ---------- The bridge (local page) ----------
 
 function onBridgeState(state: BridgeState, rev: number, run: string): void {
-  if (!pageSession.acceptsState(run, rev)) return;
+  if (facts.endedHow === "moved" || !pageSession.acceptsState(run, rev)) return;
   update({ bridge: { stream: facts.bridge?.stream ?? "open", state } });
   renderRemoteLink(state);
   onConfirmedMute(state.muted, rev);
@@ -622,7 +622,8 @@ function onBridgeEvent(event: ReceivedSurfaceEventBody): void {
     case "caption":
       // While this page holds the call it already receives timed fragments over the data
       // channel. Bridge captions are for watchers and may arrive after this tab's media closes.
-      if (facts.voice === "idle" && facts.page !== "ended") {
+      // A call this tab carried that has not been confirmed over yet is still this tab's own.
+      if (facts.voice === "idle" && facts.page !== "ended" && !pageSession.awaitingLocalEnding) {
         renderTranscriptChange(transcript.addText(event.role, event.text));
       }
       break;
@@ -630,7 +631,7 @@ function onBridgeEvent(event: ReceivedSurfaceEventBody): void {
       if (event.level !== "info") console.warn(event.message);
       break;
     case "call.ended":
-      decide({ type: "call-ended", by: event.by });
+      if (facts.endedHow !== "moved") decide({ type: "call-ended", by: event.by });
       break;
   }
 }
@@ -723,21 +724,20 @@ remoteNewButton.addEventListener("click", () => {
  * laptop page stays active and offers Start call in place (see `screenFor`); it does not close.
  */
 function showDrop(reason: CallDropReason): void {
-  update({ dropped: reason });
+  update({ dropped: reason, awaitingEnding: false });
 }
 
 /**
- * The page is a per-call transport: once its call is over the tab has no purpose, so it closes
- * itself. Browsers only honour that for a tab with no further history (which is what the start
- * command opens) or one a script opened, so the ended notice is left showing as the fallback.
+ * An ordinary ending closes the tab when supported by the browser. A move keeps the tab open
+ * so the user can see where the call went.
  * A confirmed ordinary end supersedes a provisional media-loss notice; genuine drops keep
  * their own notice and do not take this close path.
  */
 function closeTab(detail: string, how: "ended" | "moved" = "ended"): void {
   decide({ type: "confirmed-ending" });
   delete facts.dropped;
-  update({ page: "ended", endedHow: how, endedDetail: detail });
-  window.close();
+  update({ page: "ended", endedHow: how, endedDetail: detail, awaitingEnding: false });
+  if (how === "ended") window.close();
 }
 
 /**
@@ -782,10 +782,11 @@ function endedByAgent(): void {
   closeTab("Claude hung up. You can close this tab.");
 }
 
-/** A phone opened a remote link and took this tab's call over: drop the call and close. */
+/** Confirms where the call went after releasing the laptop microphone. */
 function movedToPhone(): void {
-  voice.end();
   closeTab("You can close this tab.", "moved");
+  voice.release();
+  bridge?.stop();
 }
 
 /** The bridge ended this page's call by restarting under it: drop the call and close. */
@@ -815,19 +816,21 @@ function leaveDuplicate(): void {
 }
 
 /**
- * Tells the bridge to hang up this page's call, as the page is being left. The socket goes down
- * with the page, so the `call.hangUp` command is posted instead, with `keepalive` so the request
- * outlives the page.
+ * Posts the owner-scoped hang-up while the surface socket is reconnecting or the page is
+ * leaving. Keepalive lets the request outlive the page.
  */
-function sendHangUp(): void {
-  if (bridge === null) return;
+function postHangUp(): Promise<Response> {
   const command: CommandEnvelope = { type: "command", id: crypto.randomUUID(), name: "call.hangUp", args: {} };
-  void fetch(SURFACE_COMMANDS_PATH, {
+  return fetch(SURFACE_COMMANDS_PATH, {
     method: "POST",
     keepalive: true,
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ surface: pageSurface(transport.clientId), command }),
-  }).catch(() => undefined);
+  });
+}
+
+function sendHangUp(): void {
+  if (bridge !== null) void postHangUp().catch(() => undefined);
 }
 
 // ---------- Session decisions ----------
@@ -855,8 +858,7 @@ function carryOut(effect: PageSessionEffect): void {
       break;
     case "end-local-call":
       if (effect.why === "moved-to-phone") {
-        closeTab("You can close this tab.", "moved");
-        voice.release();
+        movedToPhone();
       } else endedByBridgeRestart();
       break;
     case "end-call":
@@ -986,7 +988,7 @@ function onVoiceState(state: VoiceState): void {
   const wasOnCall = facts.voice === "live" || facts.voice === "closing";
   // An idle cleanup also completes Forget when the user pressed it between calls.
   if (state === "idle") transcript.endSession();
-  const patch: Partial<MutableFacts> = { voice: state };
+  const patch: Partial<MutableFacts> = { voice: state, awaitingEnding: pageSession.awaitingLocalEnding };
   if (state === "connecting") {
     delete facts.dropped;
     patch.page = "active";
@@ -1022,7 +1024,7 @@ function onVoiceState(state: VoiceState): void {
   if (state === "live") startLoop();
   // The call this tab carried is over (hung up here, by the far end, or dropped): close it. A
   // failure while connecting is not a finished call, so the page stays for its error.
-  if (wasOnCall && state === "idle" && facts.page === "active" && facts.dropped === undefined) {
+  if (wasOnCall && state === "idle" && !pageSession.awaitingLocalEnding && facts.page === "active" && facts.dropped === undefined) {
     closeTab("You can close this tab.");
   }
 }
@@ -1078,6 +1080,7 @@ const voice = new VoiceClient(
     } catch (err) {
       if (err instanceof LaptopBusyError) update({ linkRefused: "busy" });
       if (err instanceof LaptopStoppingError) update({ linkRefused: "stopping" });
+      if (err instanceof PhoneStartFailedError) update({ linkRefused: "start-failed" });
       if (err instanceof LinkTakenError) update({ linkRefused: "taken" });
       throw err;
     }
@@ -1094,8 +1097,23 @@ startButton.addEventListener("click", () => {
   void voice.start();
 });
 endButton.addEventListener("click", () => {
-  // The phone also states its hang-up in its desired state, so the bridge ends the call as the
-  // phone's own act; the write is queued before the call connection stops, and still goes out.
+  if (bridge !== null) {
+    const finish = voice.stopCaptureForHangUp();
+    const fallback = setTimeout(finish, 1000);
+    // The owner-scoped command cancels a takeover before the provider closes.
+    const command = bridge.canSend
+      ? bridge.send("call.hangUp", {}).then((outcome) => {
+        if (!outcome.ok && facts.page === "active") update({ error: outcome.message });
+      })
+      : postHangUp().then(() => undefined);
+    void command.then(() => {
+      clearTimeout(fallback);
+      finish();
+    }, () => undefined);
+    if (voice.state === "connecting") finish();
+    return;
+  }
+  // The phone queues its desired end before stopping the connection that carries it.
   if (callLink !== null) void callLink.send("call.hangUp", {});
   voice.end();
 });

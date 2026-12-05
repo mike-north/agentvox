@@ -20,12 +20,19 @@
  * call addresses the same person as the laptop page that minted it. A strict sealed cancellation
  * instead retires the whole mailbox, before claimant/attempt selection. Answer reads bypass caches
  * so an already-polling phone can observe this terminal disposition promptly.
+ *
+ * An accepted call is the phone's only once the bridge commits it: when the phone's media is up,
+ * the page writes its media acknowledgement and waits until the bridge's first status opens
+ * under the call key, which the bridge writes only on committing the call to this phone (see
+ * `call-objects.ts`). The voice client keeps the microphone silent until then.
  */
+import { openMailboxState, sealMediaReady } from "../mailbox/call-objects.js";
 import { optional } from "../util/optional.js";
 import { newKey, open, seal, toBase64Url } from "../mailbox/crypto.js";
 import {
   ANSWER_SCHEMA,
   ATTEMPTS_PER_LINK,
+  PHONE_COMMIT_WAIT_MS,
   answerAad,
   offerAad,
   openCaller,
@@ -133,6 +140,14 @@ export class LaptopStoppingError extends Error {
   }
 }
 
+/** The bridge could not open the voice session for this offer. */
+export class PhoneStartFailedError extends Error {
+  constructor() {
+    super("Couldn't start the call on your phone.");
+    this.name = "PhoneStartFailedError";
+  }
+}
+
 /**
  * Timer functions the poll uses; injectable for tests. Called as methods, so the default
  * (`globalThis`) keeps the receiver browsers require.
@@ -233,7 +248,11 @@ export function mailboxExchange(
           if (answer.to !== clientId) throw new LinkTakenError();
           if (answer.attempt === attempt) {
             if ("refused" in answer.outcome) {
-              throw answer.outcome.refused === "stopping" ? new LaptopStoppingError() : new LaptopBusyError();
+              switch (answer.outcome.refused) {
+                case "stopping": throw new LaptopStoppingError();
+                case "busy": throw new LaptopBusyError();
+                case "start-failed": throw new PhoneStartFailedError();
+              }
             }
             const accepted = await readClaimantAnswer(link, replyKey, attempt, answer.outcome.accepted);
             return { sdp: accepted.sdp, call: callRoutesOf(link.id, accepted) };
@@ -325,7 +344,10 @@ export function mailboxTransport(
       });
       const accepted = await (await inner)(sdp, cid, signal);
       settleCall(accepted.call);
-      return { sdp: accepted.sdp };
+      return {
+        sdp: accepted.sdp,
+        claimCall: (acknowledging) => claimCall(accepted.call, signal, acknowledging, fetchFn ?? ((input, init) => fetch(input, init))),
+      };
     } finally {
       attemptsInFlight -= 1;
       // A promise settles once: after an accepted attempt this changes nothing.
@@ -334,6 +356,97 @@ export function mailboxTransport(
   };
   const callBridge = (follower: BridgeFollower): CallBridgeLink => callConnection(call, follower, fetchFn);
   return { mode: "mailbox", clientId, userName: null, exchange, bridge: null, callBridge };
+}
+
+/**
+ * How often a phone whose media is up looks for the bridge's commit. Short, because its microphone
+ * is silent until it sees it.
+ */
+export const COMMIT_POLL_MS = 250;
+
+/**
+ * Longest one acknowledgement send or status read of a claim may take before it is abandoned and
+ * tried again, so one stalled request cannot use up the phone's whole commit wait.
+ */
+export const CLAIM_REQUEST_TIMEOUT_MS = 5_000;
+
+/**
+ * `fetchFn` bounded by {@link CLAIM_REQUEST_TIMEOUT_MS} as well as by `signal`: whether it
+ * succeeded and its body, or null when it failed, stalled or was aborted.
+ */
+async function boundedFetch(
+  fetchFn: typeof fetch,
+  url: string,
+  init: RequestInit,
+  signal: AbortSignal,
+  timers: PollTimers,
+): Promise<{ readonly ok: boolean; readonly bytes: Uint8Array } | null> {
+  if (signal.aborted) return null;
+  const request = new AbortController();
+  const abort = (): void => { request.abort(signal.reason); };
+  signal.addEventListener("abort", abort, { once: true });
+  const timer = timers.setTimeout(() => { request.abort(); }, CLAIM_REQUEST_TIMEOUT_MS);
+  try {
+    const response = await fetchFn(url, { ...init, signal: request.signal });
+    // The body is read within the same bound: a stalled body is a stalled request.
+    return { ok: response.ok, bytes: new Uint8Array(await response.arrayBuffer()) };
+  } catch {
+    return null;
+  } finally {
+    timers.clearTimeout(timer);
+    signal.removeEventListener("abort", abort);
+  }
+}
+
+/**
+ * Tells the bridge this phone's media is up (its media acknowledgement, sealed under the call key),
+ * calling `acknowledging` with {@link PHONE_COMMIT_WAIT_MS} as it first sends it, and resolves once
+ * the bridge has committed the call to this phone: its status opens under the call key. From the
+ * first send the acknowledgement may have landed, so the bridge decides: a send that fails or
+ * loses its response is never final, only sent again with each status poll until one is
+ * accepted. Aborting `signal` (the attempt ending, or the caller's wait running out) stops it and
+ * rejects with the signal's reason.
+ */
+async function claimCall(
+  channel: CallRoutes,
+  signal: AbortSignal,
+  acknowledging: (waitMs: number) => void,
+  fetchFn: typeof fetch,
+  timers: PollTimers = globalThis,
+): Promise<void> {
+  const body = await sealMediaReady(channel.callKey, channel.id);
+  signal.throwIfAborted();
+  // The acknowledgement can reach the bridge before its response reaches this page.
+  acknowledging(PHONE_COMMIT_WAIT_MS);
+  let acknowledged = false;
+  for (;;) {
+    if (!acknowledged) {
+      const response = await boundedFetch(fetchFn, channel.mediaPutUrl, {
+        method: "PUT",
+        headers: { "content-type": "application/octet-stream" },
+        body: body.slice(),
+      }, signal, timers);
+      acknowledged = response?.ok === true;
+    }
+    signal.throwIfAborted();
+    const status = await boundedFetch(fetchFn, channel.statusGetUrl, { cache: "no-store" }, signal, timers);
+    signal.throwIfAborted();
+    if (status?.ok === true) {
+      const committed = await openMailboxState(channel.callKey, channel.id, status.bytes).then(() => true, () => false);
+      if (committed) return;
+    }
+    await new Promise<void>((resolve, reject) => {
+      const abort = (): void => {
+        timers.clearTimeout(timer);
+        reject(signal.reason as Error);
+      };
+      const timer = timers.setTimeout(() => {
+        signal.removeEventListener("abort", abort);
+        resolve();
+      }, COMMIT_POLL_MS);
+      signal.addEventListener("abort", abort, { once: true });
+    });
+  }
 }
 
 /** Why a command fails on a page that holds no call: its offer was never accepted. */

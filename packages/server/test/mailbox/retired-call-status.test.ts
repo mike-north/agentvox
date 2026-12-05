@@ -65,6 +65,9 @@ describe("an ended phone's retained mailbox status", () => {
     const fake = fakeStore();
     let blockedKey: string | null = null;
     let blocked = false;
+    // The first write is the committed status, published before the call is the phone's; the call's
+    // own first write is the one held here.
+    let passed = 0;
     let enteredWrite: () => void = () => undefined;
     const entered = new Promise<void>((resolve) => {
       enteredWrite = resolve;
@@ -77,7 +80,7 @@ describe("an ended phone's retained mailbox status", () => {
         store: {
           ...fake.store,
           async putObject(key, body, contentType) {
-            if (!blocked && key === blockedKey && body.byteLength > 0) {
+            if (!blocked && key === blockedKey && body.byteLength > 0 && passed++ === 1) {
               blocked = true;
               enteredWrite();
               await held;
@@ -103,6 +106,7 @@ describe("an ended phone's retained mailbox status", () => {
     expect(server.stateStore.state.call.phase).toBe("idle");
     const later = await openOnPhone(fake, await mint(base, "mint-later"));
     expect(await later.exchange("v=0 later-phone", "later-phone")).toBe(FAKE_SDP_ANSWER);
+    await vi.waitFor(() => { expect(started.server.stateStore.state.call.phase).toBe("live"); });
     expect(server.stateStore.state.call.phase).toBe("live");
     expect(later.link.id).not.toBe(first.link.id);
 
@@ -110,7 +114,7 @@ describe("an ended phone's retained mailbox status", () => {
     await vi.waitFor(() => {
       expect(
         fake.writes.filter((write) => write.key === blockedKey && write.body.byteLength > 0).length,
-      ).toBeGreaterThanOrEqual(2);
+      ).toBeGreaterThanOrEqual(3);
     });
     const retiredBody = fake.objects.get(blockedKey);
     if (retiredBody === undefined)
@@ -128,11 +132,13 @@ describe("an ended phone's retained mailbox status", () => {
     const base = `http://127.0.0.1:${String(started.port)}`;
     const first = await openOnPhone(fake, await mint(base, "mint-first"));
     expect(await first.exchange("v=0 first-phone", "first-phone")).toBe(FAKE_SDP_ANSWER);
+    await vi.waitFor(() => { expect(started.server.stateStore.state.call.phase).toBe("live"); });
     const oldCall = first.call();
     if (oldCall === null) throw new Error("The first phone must have its own channel");
     await command(base, "call.hangUp", {}, "end-first");
     const later = await openOnPhone(fake, await mint(base, "mint-later"));
     expect(await later.exchange("v=0 later-phone", "later-phone")).toBe(FAKE_SDP_ANSWER);
+    await vi.waitFor(() => { expect(started.server.stateStore.state.call.phase).toBe("live"); });
     const newCall = later.call();
     if (newCall === null) throw new Error("The later phone must have its own channel");
 
@@ -213,6 +219,7 @@ describe("an ended phone's retained mailbox status", () => {
     shortCredential = false;
     const later = await openOnPhone(fake, await mint(base, "mint-later"));
     expect(await later.exchange("v=0 later-phone", "later-phone")).toBe(FAKE_SDP_ANSWER);
+    await vi.waitFor(() => { expect(started.server.stateStore.state.call.phase).toBe("live"); });
     const laterCall = later.call();
     if (laterCall === null) throw new Error("The later phone must have its own channel");
     await vi.waitFor(() => {
@@ -310,6 +317,7 @@ describe("an ended phone's retained mailbox status", () => {
         await command(base, "call.hangUp", {}, "end-first");
         const later = await openOnPhone(fake, await mint(base, "mint-later"));
         expect(await later.exchange("v=0 later-phone", "later-phone")).toBe(FAKE_SDP_ANSWER);
+        await vi.waitFor(() => { expect(started.server.stateStore.state.call.phase).toBe("live"); });
         expect(server.stateStore.state.call.phase).toBe("live");
         releaseWrite();
         if (attempt === "fail reply") {

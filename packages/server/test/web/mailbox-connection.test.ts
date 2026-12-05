@@ -26,6 +26,7 @@ const CALL: CallRoutes = {
   callKey: new Uint8Array(32).fill(4),
   statusGetUrl: "https://bucket.example/calls/m1/status?sig=status",
   controlPutUrl: "https://bucket.example/calls/m1/control?sig=control",
+  mediaPutUrl: "https://bucket.example/calls/m1/media?sig=media",
 };
 
 /** The link key of the same mailbox, which every holder of the link has. */
