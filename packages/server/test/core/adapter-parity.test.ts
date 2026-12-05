@@ -198,6 +198,54 @@ it("cuts the final fragment once when both shell delegations arrive before speec
   } finally { h.close(); }
 });
 
+it("posts once with the completing caller's token when captures share a delegation ID", async () => {
+  const h = fixture({ speechSettle: { quietMs: 400, capMs: 1500 } });
+  const post = vi.spyOn(h.shell, "post");
+  try {
+    h.words();
+    const first = h.delegate("first");
+    const replay = h.delegate("replay", "d_origin", 1600, Symbol("replay caller"));
+    await Promise.resolve();
+    fire(h, 1500);
+    await Promise.all([first, replay]);
+
+    const offer = await h.shell.listen("shell", 0);
+    if (offer.outcome !== "request") throw new Error("expected a shell offer");
+    h.shell.validateDelivery(offer.deliveryId);
+    const deliver = vi.fn((_owner: symbol | undefined) => "sent" as const);
+    const reply = h.shell.reply("d_origin", deliver);
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(offer.request).toEqual({
+      id: "d_origin", exchange: [{ speaker: "user", text: "Check the release" }],
+    });
+    expect(reply).toBe("sent");
+    expect(deliver.mock.calls).toEqual([[h.call]]);
+  } finally { h.close(); }
+});
+
+it("keeps the original request and caller when the shell adapter receives a duplicate post", async () => {
+  const shell = new ShellAgentAdapter("shell");
+  const originalCall = Symbol("original caller");
+  const id = "d_origin";
+  try {
+    await shell.post({ id, exchange: [{ speaker: "user", text: "Check the release" }] }, originalCall);
+    await shell.post({ id, exchange: [{ speaker: "user", text: "Inspect the build" }] }, Symbol("duplicate caller"));
+
+    const offer = await shell.listen("shell", 0);
+    if (offer.outcome !== "request") throw new Error("expected a shell offer");
+    shell.validateDelivery(offer.deliveryId);
+    const deliver = vi.fn((_owner: symbol | undefined) => "sent" as const);
+    const reply = shell.reply(id, deliver);
+    const next = await shell.listen("shell", 0);
+    expect(offer.request).toEqual({
+      id, exchange: [{ speaker: "user", text: "Check the release" }],
+    });
+    expect(reply).toBe("sent");
+    expect(deliver.mock.calls).toEqual([[originalCall]]);
+    expect(next).toEqual({ outcome: "timeout" });
+  } finally { shell.close(); }
+});
+
 it("preserves the latest caller for an unfinished capture when a cut rejects", async () => {
   const replacement = Symbol("replacement caller");
 
@@ -415,6 +463,7 @@ async function shellBridge(extras?: Parameters<typeof startBridge>[1]) {
 
   return {
     ...bridge,
+    sessionId,
     bind: () => post("/api/shell/start", {}),
     call: () => startCall(`http://127.0.0.1:${String(port)}`, { clientId: "laptop" }),
     end: () => post("/api/shell/end", {}),
@@ -875,7 +924,6 @@ it("posts once to the shell bound after cut preparation with the originating cal
     expect(post.mock.calls.map(([request]) => request)).toEqual([{
       id, exchange: [{ speaker: "user", text: "Check the release" }],
     }]);
-    expect(events.filter(({ kind }) => kind === "request.rebound-before-handover")).toEqual([]);
     const receiving = post.mock.contexts[0];
     if (!(receiving instanceof ShellAgentAdapter)) throw new Error("expected a receiving shell");
     expect(receiving.id).toBe(replacement);
@@ -890,9 +938,116 @@ it("posts once to the shell bound after cut preparation with the originating cal
     expect(receiving.reply(id, deliver)).toBe("no-live-call");
     expect(deliver.mock.calls).toEqual([[originatingCall]]);
     expect(await receiving.listen(replacement, 0)).toEqual({ outcome: "timeout" });
+
+    const original = "10000000-0000-4000-8000-000000000001";
+    const originalIds = { session: original, request: id };
+    const replacementIds = { session: replacement, request: id };
+    // Keep the full event shape while masking elapsed times from the real bridge clock.
+    const trace = events.filter(({ ids }) => ids?.request === id).map((event) => ({
+      ...event,
+      msg: event.msg.replace(/^(waited |handed over in )\d+ ms/u, "$1<ms> ms"),
+      data: {
+        ...event.data,
+        ...("waitedMs" in event.data && { waitedMs: "<ms>" }),
+        ...("sinceHandoverMs" in event.data && { sinceHandoverMs: "<ms>" }),
+      },
+      ...(event.durMs === undefined ? {} : { durMs: "<ms>" }),
+    }));
+    expect(trace).toEqual([
+      {
+        level: "debug", src: "router", kind: "request.delegation-timing",
+        msg: "delegated at 1600 ms; no user speech received yet",
+        ids: { ...originalIds, call: "live_1" },
+        data: { offsetMs: 1600, latestEndMinusOffsetMs: null },
+      },
+      {
+        level: "debug", src: "router", kind: "request.settled",
+        msg: "waited <ms> ms for the user's turn to end (0 fragments)",
+        ids: originalIds,
+        data: { waitedFor: "turn-end", waitedMs: "<ms>", fragments: 0, lastFragmentMs: null, capped: false },
+      },
+      {
+        level: "info", src: "router", kind: "request.queued",
+        msg: "queued for hand-over", ids: replacementIds, data: {}, durMs: "<ms>",
+      },
+      {
+        level: "info", src: "router", kind: "request.handed-over",
+        msg: 'handed over in <ms> ms (17 chars) "Check the release"; waiting for the session to confirm it',
+        ids: replacementIds, data: { chars: 17, voiceLines: 0, voiceChars: 0 }, durMs: "<ms>",
+      },
+      {
+        level: "info", src: "router", kind: "request.delivered",
+        msg: "delivered; waiting for the session to take it up", ids: replacementIds, data: {}, durMs: "<ms>",
+      },
+      {
+        level: "warn", src: "router", kind: "voice.command.dropped",
+        msg: 'voice offline; dropped thinking: "The request is queued until the shell agent listens. Tell the user it is still …"',
+        ids: replacementIds, data: { kind: "thinking", chars: 87 },
+      },
+      {
+        level: "info", src: "router", kind: "request.taken-up",
+        msg: "handed to the host transport; waiting for a shell reply",
+        ids: replacementIds, data: { turn: 1 }, durMs: "<ms>",
+      },
+      {
+        level: "info", src: "router", kind: "request.entered",
+        msg: "request handed to the host transport or acknowledged by a matching reply",
+        ids: replacementIds, data: { via: "shell-output", sinceHandoverMs: "<ms>" },
+      },
+      {
+        level: "info", src: "router", kind: "request.turn-ended",
+        msg: "The shell agent submitted a reply", ids: replacementIds, data: { summary: "silent" },
+      },
+      {
+        level: "info", src: "router", kind: "request.answered",
+        msg: "answered: turn 1 ended", ids: replacementIds, data: { turn: 1 }, durMs: "<ms>",
+      },
+      {
+        level: "warn", src: "router", kind: "voice.command.dropped",
+        msg: 'voice offline; dropped thinking: "The shell agent replied and its turn ended. No further result is pending for th…"',
+        ids: replacementIds, data: { kind: "thinking", chars: 90 },
+      },
+    ]);
   } finally {
     capture.mockRestore();
     post.mockRestore();
+    await h.server.close();
+  }
+});
+
+it("reports a pending capture once across two shell settlements", async () => {
+  const events: EmitInput<EventKind>[] = [];
+  const h = await shellBridge({ emit: (event) => { events.push(event); } });
+  const id = "d_pending";
+  const replacement = "10000000-0000-4000-8000-000000000002";
+  const delegation = vi.spyOn(DelegationRouter.prototype, "onDelegation");
+  try {
+    expect((await h.bind()).status).toBe(200);
+    expect((await h.call()).status).toBe(200);
+    h.voiceEvent({ event_id: "ev_ready", type: "session.started", session: { id: "live_1" } });
+    h.voiceEvent({ event_id: "ev_pending", type: "session.delegation.created", offset_ms: 1600,
+      delegation: { id, target: "client", type: "delegation" } });
+    const cut = delegation.mock.results[0];
+    if (cut?.type !== "return") throw new Error("expected pending delegation");
+
+    const requestEvents = () => events.filter(({ ids }) => ids?.request === id);
+    const drops = () => requestEvents().filter(({ kind }) => kind === "request.undelivered");
+    expect(await h.server.endShellSession(h.sessionId)).toBe(true);
+    expect(drops()).toMatchObject([{
+      msg: "the shell request was dropped before speech capture finished",
+      data: { reason: "shell-session-ended", sinceHandoverMs: 0 },
+    }]);
+    h.dropCall("socket lost");
+    expect(await h.server.startShellSession(replacement)).toBe(true);
+    expect(await h.server.endShellSession(replacement)).toBe(true);
+    expect(requestEvents().map(({ kind }) => kind)).not.toContain("request.settled");
+    await cut.value;
+    expect(drops()).toHaveLength(1);
+    expect(requestEvents().map(({ kind }) => kind)).toEqual([
+      "request.delegation-timing", "request.undelivered", "request.settled",
+    ]);
+  } finally {
+    delegation.mockRestore();
     await h.server.close();
   }
 });
