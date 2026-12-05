@@ -48,6 +48,8 @@ const CALLER_FLAG = /^--[A-Za-z0-9][A-Za-z0-9-]*(?:=.*)?$/s;
 export interface ChromeLaunchOptions {
   /** A scratch directory for this Chrome's profile; never the user's own. */
   readonly profileDir: string;
+  /** The child environment when the caller needs to isolate Chrome from its own process. */
+  readonly env?: NodeJS.ProcessEnv;
   /** Flags beyond the launcher's (fake capture file, feature switches). Launcher-owned flags are refused. */
   readonly args?: readonly string[];
   /** The first page; `about:blank` unless given. */
@@ -101,7 +103,7 @@ export function chromeArgs(opts: Pick<ChromeLaunchOptions, "profileDir" | "args"
  */
 export async function launchChrome(opts: ChromeLaunchOptions): Promise<LaunchedChrome> {
   if (!existsSync(CHROME_PATH)) throw new Error(`chrome: not found at ${CHROME_PATH} (set VOX_E2E_CHROME)`);
-  const child = spawn(CHROME_PATH, chromeArgs(opts), { detached: true, stdio: "ignore" });
+  const child = spawn(CHROME_PATH, chromeArgs(opts), { detached: true, stdio: "ignore", env: opts.env });
   if (child.pid === undefined) throw new Error("chrome: no pid");
   opts.onSpawn?.(child.pid);
   const portFile = join(opts.profileDir, "DevToolsActivePort");
