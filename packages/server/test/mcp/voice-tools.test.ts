@@ -434,6 +434,24 @@ describe("vox MCP server", () => {
     ]);
   });
 
+  // @see ../../../../docs/superpowers/specs/2026-11-09-reply-token.md ("The say contract")
+  it.each(["x", "😀"])("forwards a 64-code-point reply token and rejects 65 before delivery (%s)", async (point) => {
+    const bridge = await withBridge();
+    const client = await connectHost({ VOX_PORT: String(bridge.port), CLAUDE_CODE_SESSION_ID: "sess-42" });
+    const replyToken = point.repeat(64);
+
+    const accepted = await client.callTool({ name: "say", arguments: { text: "Hi.", replyToken } });
+    const refused = await client.callTool({ name: "say", arguments: { text: "Hi.", replyToken: point.repeat(65) } });
+
+    expect(accepted.isError).toBe(false);
+    expect(refused.isError).toBe(true);
+    expect(textOf(refused)).toContain("replyToken");
+    expect(textOf(refused)).toContain("64");
+    expect(bridge.requests).toEqual([
+      { method: "POST", url: "/api/tools/say", body: { text: "Hi.", replyToken, sessionId: "sess-42" } },
+    ]);
+  });
+
   it("reads the bridge's 403 token refusal as the shared outcome text, not as an error", async () => {
     const bridge = await withBridge(403, {
       ok: false,
@@ -590,14 +608,14 @@ describe("vox MCP server", () => {
     },
   );
 
-  it("accepts say text exactly at the character cap when it is ordinary English", async () => {
+  it.each(["", "\u00a0"])("accepts say text at the cap with optional padding %j", async (padding) => {
     const bridge = await withBridge();
     const client = await connectHost({ VOX_PORT: String(bridge.port) });
 
-    const result = await client.callTool({ name: "say", arguments: { text: ENGLISH_AT_CAP } });
+    const result = await client.callTool({ name: "say", arguments: { text: `${padding}${ENGLISH_AT_CAP}${padding}` } });
 
     expect(result.isError).toBe(false);
-    expect(bridge.requests).toHaveLength(1);
+    expect(bridge.requests[0]?.body).toEqual({ text: ENGLISH_AT_CAP, sessionId: null });
   });
 
   /**
@@ -635,11 +653,11 @@ describe("vox MCP server", () => {
     });
   });
 
-  it("rejects whitespace-only say text with the shared wording", async () => {
+  it.each(["  \n", "\u00a0\u00a0"])("rejects whitespace-only say text %j with the shared wording", async (text) => {
     const bridge = await withBridge();
     const client = await connectHost({ VOX_PORT: String(bridge.port) });
 
-    const result = await client.callTool({ name: "say", arguments: { text: "  \n" } });
+    const result = await client.callTool({ name: "say", arguments: { text } });
 
     expect(result.isError).toBe(true);
     expect(textOf(result)).toContain(SAY_EMPTY_MESSAGE);

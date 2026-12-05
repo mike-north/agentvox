@@ -1,8 +1,9 @@
 /**
  * An ended phone's retained status belongs only to its call. A status write already
  * in flight may finish after a later phone joins; its coalesced terminal write must
- * never expose the later call under the retired phone's channel key. The real
- * router, mailbox and phone exchange run against a fake store and voice service.
+ * never expose the later call under the retired phone's channel key. A delayed
+ * answer must preserve the current phone's exclusive control. The real router,
+ * mailbox and phone exchange run against a fake store and voice service.
  *
  * @see ../../../../docs/superpowers/specs/2026-11-01-mailbox-remote-design.md ("End")
  */
@@ -266,6 +267,7 @@ describe("an ended phone's retained mailbox status", () => {
         : `bug: an answer uploaded after retirement cannot let the old phone ${attempt} on the next call`;
     it(name, async () => {
       const fake = fakeStore();
+      const readKeys: string[] = [];
       let blockedKey: string | null = null;
       let blocked = false;
       let enteredWrite: () => void = () => undefined;
@@ -279,6 +281,10 @@ describe("an ended phone's retained mailbox status", () => {
         mailbox: {
           store: {
             ...fake.store,
+            getObject(key, maxBytes) {
+              readKeys.push(key);
+              return fake.store.getObject(key, maxBytes);
+            },
             async putObject(key, body, contentType) {
               if (!blocked && key === blockedKey && body.byteLength > 0) {
                 blocked = true;
@@ -318,8 +324,8 @@ describe("an ended phone's retained mailbox status", () => {
         const oldCall = first.call();
         if (oldCall === null)
           throw new Error("The delayed accepted reply carries its retired channel");
-        await new Promise((resolve) => setTimeout(resolve, FAST_MAILBOX_TIMINGS.controlPollMs * 4));
         if (attempt === "read status") {
+          await new Promise((resolve) => setTimeout(resolve, FAST_MAILBOX_TIMINGS.controlPollMs * 4));
           const body = fake.objects.get(`calls/${oldCall.id}/status`);
           const state =
             body === undefined || body.byteLength === 0
@@ -327,16 +333,31 @@ describe("an ended phone's retained mailbox status", () => {
               : await openMailboxState(oldCall.callKey, oldCall.id, body);
           expect(state?.state.call.phase ?? "idle").toBe("idle");
         } else {
-          const body = await sealDesiredState(oldCall.callKey, oldCall.id, {
+          const laterCall = later.call();
+          if (laterCall === null) throw new Error("The later phone must have its own channel");
+          const put = storeFetch(fake);
+          const oldControl = await sealDesiredState(oldCall.callKey, oldCall.id, {
             seq: 1,
             muted: true,
             call: "ended",
             microphoneLost: true,
           });
-          await storeFetch(fake)(oldCall.controlPutUrl, { method: "PUT", body: body.slice() });
-          await new Promise((resolve) =>
-            setTimeout(resolve, FAST_MAILBOX_TIMINGS.controlPollMs * 4),
-          );
+          expect((await put(oldCall.controlPutUrl, { method: "PUT", body: oldControl.slice() })).ok).toBe(true);
+          const laterControl = await sealDesiredState(laterCall.callKey, laterCall.id, {
+            seq: 1,
+            muted: false,
+            call: "up",
+            microphoneLost: false,
+          });
+          expect((await put(laterCall.controlPutUrl, { method: "PUT", body: laterControl.slice() })).ok).toBe(true);
+
+          // The current phone's no-op ack proves a control poll completed after the delayed answer.
+          await vi.waitFor(async () => {
+            const body = fake.objects.get(`calls/${laterCall.id}/status`);
+            const status = body === undefined ? null : await openMailboxState(laterCall.callKey, laterCall.id, body);
+            expect(readKeys).not.toContain(`calls/${oldCall.id}/control`);
+            expect(status?.acks.find((ack) => ack.seq === 1)?.outcomes).toEqual([]);
+          });
           expect(server.stateStore.state.call.phase).toBe("live");
           expect(server.stateStore.state.muted).toBe(false);
         }

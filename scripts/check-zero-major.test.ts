@@ -1,5 +1,5 @@
 /**
- * Tests for the 0.x release guard.
+ * Tests the 0.x release guard and verifies that versioning rejects a major bump before writing.
  *
  * Expected outcomes follow semver's 0.x rule and the Changesets file format and config: a
  * changeset's YAML frontmatter maps package names to one of `major | minor | patch | none`,
@@ -11,9 +11,9 @@
  * @see https://github.com/changesets/changesets/blob/main/docs/config-file-options.md
  */
 import { spawnSync } from "node:child_process";
-import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   checkZeroMajor,
@@ -371,4 +371,59 @@ describe("node scripts/check-zero-major.ts", () => {
     expect(result.stderr).toContain('.changeset/big.md requests a "major" bump of agentvox');
     expect(result.stderr).toContain('use "minor" instead of "major"');
   });
+});
+
+describe("pnpm version-packages", () => {
+  it("rejects a plugin major changeset before writing 1.0 release files", async () => {
+    const root = await makeWorkspace({ changesets: { "plugin.md": pluginMajorChangeset } });
+    const repo = resolve(import.meta.dirname, "..");
+
+    // Use the real entry point and installed tools, with a local changelog and disposable files.
+    await copyFile(join(repo, "package.json"), join(root, "package.json"));
+    await symlink(join(repo, "node_modules"), join(root, "node_modules"), "junction");
+    await mkdir(join(root, "scripts"));
+    for (const file of ["check-zero-major.ts", "sync-plugin-versions.ts"]) {
+      await copyFile(join(import.meta.dirname, file), join(root, "scripts", file));
+    }
+    // The scripts import the server's shared error-message helper by relative path.
+    const helper = "packages/server/src/util/error-message.ts";
+    await mkdir(join(root, dirname(helper)), { recursive: true });
+    await copyFile(join(repo, helper), join(root, helper));
+
+    const pluginDir = "agent-plugins/agentvox";
+    const metadata = '{"version":"0.1.0"}\n';
+    const pluginFiles = {
+      ".claude-plugin/plugin.json": metadata,
+      ".plugin/plugin.json": metadata,
+      ".codex-plugin/plugin.json": metadata,
+      "aipm.config.ts": 'export default { version: "0.1.0" };\n',
+      "CHANGELOG.md": "# @agtvox/plugin\n\n## 0.1.0\n\nInitial release.\n",
+    };
+    for (const [file, contents] of Object.entries(pluginFiles)) {
+      const path = join(root, pluginDir, file);
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, contents);
+    }
+    const protectedFiles = [
+      "package.json",
+      "packages/server/package.json",
+      join(pluginDir, "package.json"),
+      ...Object.keys(pluginFiles).map((file) => join(pluginDir, file)),
+      ".changeset/plugin.md",
+    ];
+    const before = await Promise.all(protectedFiles.map((file) => readFile(join(root, file))));
+
+    const result = spawnSync("pnpm", ["version-packages"], {
+      cwd: root,
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    if (result.error) {
+      throw result.error;
+    }
+    expect(result.status, result.stdout + result.stderr).toBe(1);
+    expect(result.stderr).toContain('.changeset/plugin.md requests a "major" bump of @agtvox/plugin');
+    const after = await Promise.all(protectedFiles.map((file) => readFile(join(root, file))));
+    expect(after).toEqual(before);
+  }, 35_000);
 });

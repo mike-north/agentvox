@@ -15,7 +15,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { SURFACE_SOCKET_PATH } from "../../src/http/surface-socket.js";
 import { EventLog, humanLine, newRunId } from "../../src/observability/event-log.js";
-import type { SidebandEvents, SidebandLike } from "../../src/openai/live-session.js";
+import type { SidebandClose, SidebandEvents, SidebandLike } from "../../src/openai/live-session.js";
 import { AgentVoxServer } from "../../src/server.js";
 import { postSocketJson, requireSocket } from "./helpers.js";
 import { privateHome } from "../support/private-home.js";
@@ -46,7 +46,14 @@ class FakeSideband implements SidebandLike {
   }
 
   close(): void {
-    for (const l of this.#listeners.get("close") ?? []) l();
+    this.disconnect({ code: 1000, reason: "", unsent: 0 });
+  }
+
+  disconnect(close: SidebandClose): void {
+    // Listeners run once: the session closing its own sideband in response must not re-enter.
+    const listeners = this.#listeners.get("close") ?? [];
+    this.#listeners.delete("close");
+    for (const l of listeners) (l as (event: SidebandClose) => void)(close);
   }
 
   emit(event: ConnectServerEvent): void {
@@ -396,5 +403,77 @@ describe("OpenAI call-start diagnostics", () => {
       expect(await eventFiles()).not.toMatch(leak);
       expect(terminal.join("\n")).not.toMatch(leak);
     }
+  });
+
+  it.each([
+    { kind: "recognized credential shapes", projectId: "proj_test_not_real_0123456789abcdef", apiKey: "sk-fake_0123456789abcdef" },
+    { kind: "exact configured credentials", projectId: PROJECT_ID, apiKey: API_KEY },
+  ])("redacts $kind from a sideband error in the page and logs", async ({ projectId, apiKey }) => {
+    refusal = null;
+    page = await PageSocket.open(wsUrl);
+    page.send({ type: "command", id: "start-1", name: "call.start", args: { sdpOffer: "v=0 offer" } });
+    await page.until((frame) => frame.type === "ack");
+    sideband.emit({
+      type: "error",
+      event_id: "e-project",
+      error: {
+        type: "invalid_request_error",
+        code: `refused_${projectId}: ${apiKey}`,
+        message: `OpenAI project ${projectId} was refused for ${apiKey} (project ${projectId})`,
+      },
+      client_event_id: `answering ${apiKey} / ${projectId}`,
+    });
+    await page.until((frame) => frame.type === "event" && JSON.stringify(frame).includes("voice:"));
+    await log.flush();
+
+    const outputs = {
+      frames: page.raw.join("\n"),
+      file: await eventFiles(),
+      terminal: terminal.join("\n"),
+    };
+    for (const [where, text] of Object.entries(outputs)) {
+      expect(text, `${where} exposes the project ID`).not.toContain(projectId);
+      expect(text, `${where} exposes the API key`).not.toContain(apiKey);
+      expect(text, `${where} does not show redaction`).toContain("[redacted:openai-project]");
+      expect(text, `${where} does not show redaction`).toContain("[redacted:openai-key]");
+    }
+  });
+
+  it("ends the call without exposing its unrecognized service close reason", async () => {
+    refusal = null;
+    page = await PageSocket.open(wsUrl);
+    page.send({ type: "command", id: "start-1", name: "call.start", args: { sdpOffer: "v=0 offer" } });
+    const { rev: startRev } = await page.until((frame) => frame.type === "ack");
+
+    const close = { type: "session.closed", event_id: "e-close", reason: `Refused ${API_KEY} for ${PROJECT_ID}` };
+    sideband.emit(close as unknown as ConnectServerEvent);
+    const ended = await page.until((frame) =>
+      frame.type === "state" && typeof frame["rev"] === "number" && typeof startRev === "number" && frame["rev"] > startRev,
+    );
+    expect(ended).toMatchObject({ state: { call: { phase: "idle" } } });
+    await log.flush();
+
+    const file = await eventFiles();
+    expect(file).toContain('"kind":"voice.closed"');
+    expect(file).toContain('"data":{"reason":"unknown"}');
+    for (const text of [file, terminal.join("\n"), page.raw.join("\n")]) {
+      expect(text).not.toContain(API_KEY);
+      expect(text).not.toContain(PROJECT_ID);
+    }
+  });
+
+  it("redacts configured credentials from the sideband's close reason before logging it", async () => {
+    refusal = null;
+    page = await PageSocket.open(wsUrl);
+    page.send({ type: "command", id: "start-1", name: "call.start", args: { sdpOffer: "v=0 offer" } });
+    await page.until((frame) => frame.type === "ack");
+
+    sideband.disconnect({ code: 1011, reason: `Refused ${API_KEY} for ${PROJECT_ID}`, unsent: 0 });
+    await log.flush();
+
+    const file = await eventFiles();
+    expect(file).not.toContain(API_KEY);
+    expect(file).not.toContain(PROJECT_ID);
+    expect(file).toContain("[redacted:openai-key]");
   });
 });

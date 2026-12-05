@@ -70,9 +70,12 @@ class FakeSideband implements SidebandLike {
     this.closeCalls += 1;
   }
 
-  /** Delivers a decoded server event as the SDK's "event" channel would. */
-  receive(event: ConnectServerEvent): void {
-    for (const l of this.#listeners.event) l(event);
+  /**
+   * Delivers a decoded JSON value as the SDK's "event" channel does. The SDK asserts its static
+   * event union after checking only the top-level `type`, so malformed known events belong here.
+   */
+  receive(event: unknown): void {
+    for (const l of this.#listeners.event) l(event as ConnectServerEvent);
   }
 
   fail(error: Error): void {
@@ -175,6 +178,73 @@ describe("event fan-out", () => {
     expect(inputs).toEqual([inputEvt]);
     expect(outputs).toEqual([outputEvt]);
     expect(closed).toEqual([closedEvent]);
+  });
+
+  it("regression: a malformed delegation event reports a bounded error and leaves the next delegation usable", () => {
+    const { session, sideband } = setup();
+    const errors: LiveSessionError[] = [];
+    const delegations: DelegationCreatedEvent[] = [];
+    session.on("error", (error) => errors.push(error));
+    session.on("delegation", (event) => delegations.push(event));
+    const validDelegation: DelegationCreatedEvent = {
+      type: "session.delegation.created",
+      event_id: "event_valid_delegation",
+      offset_ms: 4200,
+      delegation: { id: "deleg_valid", target: "client", type: "delegation" },
+    };
+
+    sideband.receive({
+      type: "session.delegation.created",
+      event_id: "event_without_delegation",
+      offset_ms: 4100,
+    });
+    sideband.receive(validDelegation);
+
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatchObject({
+      source: "transport",
+      error: { message: "Invalid session.delegation.created event from the Live sideband" },
+    });
+    expect(delegations).toEqual([validDelegation]);
+  });
+
+  it.each([
+    ["session.input_transcript.delta", "inputTranscript"],
+    ["session.output_transcript.delta", "outputTranscript"],
+  ] as const)("drops malformed %s payloads and forwards the next transcript", (type, channel) => {
+    const { session, sideband } = setup();
+    const errors: LiveSessionError[] = [];
+    const transcripts: unknown[] = [];
+    session.on("error", (error) => errors.push(error));
+    session.on(channel, (event) => transcripts.push(event));
+
+    const valid = { type, event_id: "valid", delta: "hello", start_ms: 100, end_ms: 400 };
+    sideband.receive({ ...valid, delta: null });
+    sideband.receive({ ...valid, start_ms: "100" });
+    sideband.receive(valid);
+
+    expect(transcripts).toEqual([valid]);
+    expect(errors).toHaveLength(2);
+    for (const error of errors) {
+      expect(error).toMatchObject({
+        source: "transport",
+        error: { message: `Invalid ${type} event from the Live sideband` },
+      });
+    }
+  });
+
+  it("reports a malformed API error as a bounded diagnostic", () => {
+    const { session, sideband } = setup();
+    const errors: LiveSessionError[] = [];
+    session.on("error", (error) => errors.push(error));
+
+    sideband.receive({ type: "error", event_id: "missing_error_details" });
+
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatchObject({
+      source: "transport",
+      error: { message: "Invalid error event from the Live sideband" },
+    });
   });
 
   it("surfaces API error events as server errors with their client_event_id", () => {
@@ -355,6 +425,33 @@ describe("close handshake", () => {
     expect(sideband.closeCalls).toBe(1);
   });
 
+  it("ignores a retired sideband's speech and errors while retaining its close reason", async () => {
+    const { session, sideband } = setup();
+    const transcript = vi.fn();
+    const closed = vi.fn();
+    const error = vi.fn();
+    session.on("error", error);
+    session.on("outputTranscript", transcript);
+    session.on("closed", closed);
+
+    const done = session.close();
+    await vi.advanceTimersByTimeAsync(CLOSE_TIMEOUT_MS);
+    await done;
+
+    sideband.receive({
+      type: "session.output_transcript.delta",
+      event_id: "late-output",
+      delta: "Old call speech.",
+      start_ms: 100,
+      end_ms: 200,
+    });
+    sideband.fail(new Error("Old transport closed."));
+    sideband.receive(closedEvent);
+    expect(transcript).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
+    expect(closed).toHaveBeenCalledExactlyOnceWith(closedEvent);
+  });
+
   it("resolves early if the sideband drops mid-handshake", async () => {
     const { session, sideband } = setup();
     const done = session.close();
@@ -408,7 +505,7 @@ describe("buildSessionConfig", () => {
     expect(config.audio).toEqual({ output: { voice: "marin" } });
   });
 
-  it("restricts the browser data channel to captions and lifecycle events and sends nothing", () => {
+  it("regression: keeps raw OpenAI errors off the browser data channel", () => {
     expect(config.client?.data_channel).toEqual({
       allowed_client_events: ["session.close", "session.input_audio.mute", "session.input_audio.unmute"],
       allowed_server_events: [
@@ -416,9 +513,9 @@ describe("buildSessionConfig", () => {
         { type: "session.closed" },
         { type: "session.input_transcript.delta" },
         { type: "session.output_transcript.delta" },
-        { type: "error" },
       ],
     });
+    expect(BROWSER_VISIBLE_SERVER_EVENTS).not.toContain("error");
     expect(BROWSER_VISIBLE_SERVER_EVENTS).not.toContain("session.delegation.created");
   });
 });

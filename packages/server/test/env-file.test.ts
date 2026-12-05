@@ -2,17 +2,18 @@
  * Tests for the bridge's settings file, `~/.agentvox/.env`: it is read, never merged into
  * `process.env`; only the settings the bridge needs are taken from it, so a variable such as
  * `OPENAI_BASE_URL`, `NODE_OPTIONS` or `AWS_ENDPOINT_URL` in the file changes nothing; the shell's
- * values win over the file's; a file other users can read is narrowed to the owner; and a project's
- * `.env` is never a source, only something `doctor` can point out.
+ * values win over the file's; the reader reports whether permissions are private, were narrowed,
+ * or still allow access by others. A project's `.env` is only something `doctor` can point out.
  *
  * @see https://nodejs.org/api/util.html#utilparseenvcontent
  */
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, fchmodSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import type * as fsModule from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ENV_FILE_SETTINGS,
   ignoredProjectEnvFiles,
@@ -22,6 +23,12 @@ import {
   userEnvFilePath,
   userNameSetIn,
 } from "../src/env-file.js";
+
+// Use the real filesystem and allow individual tests to simulate permission failures or concurrent writes.
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof fsModule>();
+  return { ...fs, fchmodSync: vi.fn(fs.fchmodSync), fstatSync: vi.fn(fs.fstatSync), lstatSync: vi.fn(fs.lstatSync) };
+});
 
 let root: string;
 
@@ -97,7 +104,7 @@ describe("readUserEnvFile", () => {
     expect(readUserEnvFile(join(root, "missing", ".env"))).toEqual({
       file: null,
       values: {},
-      tightened: false,
+      permissions: null,
     });
   });
 
@@ -105,15 +112,37 @@ describe("readUserEnvFile", () => {
   it("narrows a file other users can read to the owner and says it did", () => {
     const file = settingsFile("OPENAI_API_KEY=sk-file\n", 0o644);
     const read = readUserEnvFile(file);
-    expect(read.tightened).toBe(true);
+    expect(read.permissions).toBe("tightened");
     expect(statSync(file).mode & 0o777).toBe(0o600);
     expect(read.values).toEqual({ OPENAI_API_KEY: "sk-file" });
   });
 
   it("leaves an owner-only file as it is", () => {
     const file = settingsFile("OPENAI_API_KEY=sk-file\n", 0o600);
-    expect(readUserEnvFile(file).tightened).toBe(false);
+    expect(readUserEnvFile(file).permissions).toBe("private");
     expect(statSync(file).mode & 0o777).toBe(0o600);
+  });
+
+  it.each([
+    { mode: 0o600, permissions: "private" },
+    { mode: 0o644, permissions: "exposed" },
+  ])("reads linked settings and reports the target as $permissions without changing its mode", ({ mode, permissions }) => {
+    const target = settingsFile("OPENAI_API_KEY=sk-file\n", mode);
+    const link = join(root, "linked.env");
+    symlinkSync(target, link);
+
+    expect(readUserEnvFile(link)).toEqual({ file: link, values: { OPENAI_API_KEY: "sk-file" }, permissions });
+    expect(statSync(target).mode & 0o777).toBe(mode);
+  });
+
+  it("reports settings as still exposed when the permission change fails", () => {
+    const file = settingsFile("OPENAI_API_KEY=sk-file\n", 0o644);
+    vi.mocked(fchmodSync).withImplementation(() => {
+      throw new Error("read-only file system");
+    }, () => {
+      expect(readUserEnvFile(file)).toEqual({ file, values: { OPENAI_API_KEY: "sk-file" }, permissions: "exposed" });
+    });
+    expect(statSync(file).mode & 0o777).toBe(0o644);
   });
 });
 
@@ -167,6 +196,33 @@ describe("rereadVoiceSettings", () => {
       openaiProjectId: null,
     });
     expect(process.env["OPENAI_API_KEY"]).toBeUndefined();
+  });
+
+  // Regression: opening a settings FIFO for a blocking read stopped both bridge startup and the
+  // live settings reread. A child turns that hang into a bounded test failure.
+  describe.each(["fifo", "symlink-to-fifo"])("when the settings path is a %s", (kind) => {
+    it.each([
+      { reader: "readUserEnvFile", args: "", expected: { file: null, values: {}, permissions: null } },
+      { reader: "rereadVoiceSettings", args: "{}, ", expected: { openaiApiKey: null, openaiProjectId: null } },
+    ])("$reader returns promptly", ({ reader, args, expected }) => {
+      const fifo = join(root, "settings-pipe");
+      execFileSync("mkfifo", [fifo]);
+      const file = kind === "fifo" ? fifo : join(root, "settings-link.env");
+      if (kind === "symlink-to-fifo") symlinkSync(fifo, file);
+      const module = fileURLToPath(new URL("../src/env-file.ts", import.meta.url));
+      const script =
+        `import { ${reader} } from ${JSON.stringify(module)};\n` +
+        `console.log(JSON.stringify(${reader}(${args}${JSON.stringify(file)})));`;
+      const run = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], {
+        cwd: fileURLToPath(new URL("..", import.meta.url)),
+        timeout: 8_000,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      expect(run.error).toBeUndefined();
+      expect(run.status).toBe(0);
+      expect(JSON.parse(run.stdout.trim())).toEqual(expected);
+    }, 15_000);
   });
 });
 
@@ -235,6 +291,27 @@ describe("ignoredProjectEnvFiles", () => {
     mkdirSync(project, { recursive: true });
     writeFileSync(join(project, ".env"), `OPENAI_API_KEY=x\n${"A=b\n".repeat(40_000)}`);
     expect(ignoredProjectEnvFiles(project, join(root, ".agentvox", ".env"))).toEqual([]);
+  });
+
+  it("skips a project .env that grows past the scan limit after the size check", () => {
+    const project = join(root, "project");
+    mkdirSync(project);
+    const file = join(project, ".env");
+    writeFileSync(file, "OPENAI_API_KEY=fake\n");
+    const before = statSync(file);
+    const grow = () => {
+      writeFileSync(file, `OPENAI_API_KEY=fake\n${"A=b\n".repeat(40_000)}`);
+      return before;
+    };
+    vi.mocked(lstatSync).mockImplementationOnce(grow);
+    vi.mocked(fstatSync).mockImplementationOnce(grow);
+    try {
+      expect(ignoredProjectEnvFiles(project, join(root, ".agentvox", ".env"))).toEqual([]);
+      expect(statSync(file).size).toBeGreaterThan(before.size);
+    } finally {
+      vi.mocked(lstatSync).mockReset();
+      vi.mocked(fstatSync).mockReset();
+    }
   });
 
   // Regression: a repository can commit `.env` as a symlink to a pipe or device. Reading it

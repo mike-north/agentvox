@@ -29,6 +29,7 @@ export const claudePhrasebook: AgentPhrasebook = {
     handoverStatus: `Generating <|SpawnThinking|> passes the request to the terminal. It does not do the work and does not record a decision. Until Claude's result arrives the request is in progress, and you do not know how it will turn out.`,
     deliveryStatus: `After each hand-over a note says either that Claude is ${HANDOVER_NOTE_PHRASES.working}, or that the request is ${HANDOVER_NOTE_PHRASES.queued}. A request that was queued gets a later note once Claude ${HANDOVER_NOTE_PHRASES.started}.`,
     queuedStatus: "When it says queued, say so: you are still on earlier work, and you will start this once that is done. Once a note says it has started, say you are on it now.",
+    settledContext: "Settled conversation can reach the terminal as context even without a hand-over. Only a hand-over signals a request for work, and its note confirms the request's status.",
     queuedProgress: "If the latest note says the request is queued, say that you are still on earlier work and will start it once that is done.",
     handoverAck: 'Acknowledge the hand-over, not an outcome: one brief line such as "On it.", "Let me look." or "Let me write that down."',
     queuedAck: `your one line says so instead, in the first person: "${HANDOVER_NOTE_PHRASES.queuedAcknowledgement}"`,

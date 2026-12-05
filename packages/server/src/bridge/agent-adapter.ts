@@ -120,6 +120,8 @@ export interface AgentPhrasebook {
     readonly handoverStatus: string;
     readonly deliveryStatus: string;
     readonly queuedStatus: string;
+    /** What reaches the agent when the voice model answers without handing anything over. */
+    readonly settledContext: string;
     readonly queuedProgress: string;
     readonly handoverAck: string;
     readonly queuedAck: string;

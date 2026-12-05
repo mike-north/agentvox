@@ -2,16 +2,19 @@
  * `vox stop`: the one supported way to stop a running bridge, for the person at the terminal.
  *
  * It posts to the bridge's own `POST /api/bridge/stop` route and then waits, a bounded time, for
- * the private socket to refuse connections, so "stopped" means the bridge is gone. The bridge, not this
+ * the private socket to be definitely absent or refusing connections, so "stopped" means the
+ * bridge is gone. An unreachable socket before that acknowledgment, or an inconclusive follow-up
+ * probe, is an error because an older TCP-only bridge may still be running. The bridge, not this
  * command, decides: it refuses while a call is not idle, because stopping would hang up someone's
  * live conversation, unless `--hang-up` says that is meant. Nothing here signals a process by pid
- * or port.
+ * or port, and it never falls back to TCP.
  *
  * Like `vox link` it is a human's command with no MCP twin: an agent may run it only with the
  * user's go-ahead.
  *
- * Exit status: 0 when the bridge stopped or none was running; 1 when it refused, cannot be stopped
- * this way, or is still listening after the wait; 2 for a usage error.
+ * Exit status: 0 when the bridge confirmed a stop; 1 when the command cannot reach or confirm the
+ * bridge, it refused, cannot be stopped this way, or is still listening after the wait; 2 for a
+ * usage error.
  *
  * @see ../../contracts/src/bridge-stop.ts
  */
@@ -56,10 +59,10 @@ Options:
   --hang-up         end a call that is not idle, then stop
   --help, -h        this help
 
-Exit status: 0 when the bridge stopped, or none was running on the port; 1 when it refused
-because of a call, cannot be stopped this way (an older bridge), could not be reached from inside
-Claude Code's sandbox (it may well be running), or is still listening after the wait, with the
-reason on stderr; 2 for a usage error.
+Exit status: 0 when the bridge confirmed it stopped; 1 when it refused because of a call, no
+reachable private bridge could acknowledge the stop, the socket could not be checked conclusively,
+the bridge cannot be stopped this way (an older bridge), or it is still listening after the wait,
+with the reason on stderr; 2 for a usage error.
 
 Environment: VOX_PORT (default 7331)
 `;
@@ -108,7 +111,7 @@ export interface StopOutcome {
 /** Seams a test replaces; the real network when omitted. */
 export interface StopDeps {
   readonly fetchImpl?: typeof fetch;
-  /** Whether the selected bridge's socket accepts connections. */
+  /** Whether the selected bridge's socket accepts connections; rejects when the probe cannot tell. */
   readonly isListening?: (port: number) => Promise<boolean>;
   readonly waitMs?: number;
   /** The environment `vox stop` runs in; decides whether a refused connection may be the sandbox's doing. */
@@ -119,19 +122,44 @@ function failure(message: string): StopOutcome {
   return { code: 1, stdout: "", stderr: `vox: ${message}\n` };
 }
 
-/** Whether the private socket for the bridge on `port` accepts connections. */
-export function socketAccepts(port: number): Promise<boolean> {
-  return new Promise((resolve) => {
+/**
+ * Whether the private socket accepts connections. A timeout or an inconclusive error rejects.
+ * A reset counts as still accepting: a listener took the connection and then dropped it, as a
+ * bridge does while it closes, so the caller should look again rather than give up.
+ */
+export function socketAccepts(port: number, timeoutMs = STOP_WAIT_MS): Promise<boolean> {
+  return new Promise((resolve, reject) => {
     const socket = connect({ path: bridgeSocketPath(homedir(), port) });
+    const timeout = setTimeout(() => {
+      socket.destroy();
+      reject(Object.assign(new Error("Private socket probe timed out"), { code: "ETIMEDOUT" }));
+    }, timeoutMs);
     socket.once("connect", () => {
+      clearTimeout(timeout);
       socket.destroy();
       resolve(true);
     });
-    socket.once("error", () => {
+    socket.once("error", (err: NodeJS.ErrnoException) => {
+      clearTimeout(timeout);
       socket.destroy();
-      resolve(false);
+      if (err.code === "ENOENT" || err.code === "ECONNREFUSED") resolve(false);
+      else if (err.code === "ECONNRESET") resolve(true);
+      else reject(err);
     });
   });
+}
+
+/** The operating-system code beneath either a fetch wrapper or a direct socket failure. */
+function socketErrorCode(err: unknown): string | undefined {
+  const cause = err instanceof Error && err.cause !== undefined ? err.cause : err;
+  if (typeof cause !== "object" || cause === null || !("code" in cause)) return undefined;
+  return typeof cause.code === "string" ? cause.code : undefined;
+}
+
+/** A parenthesized system code when one is available, for concise terminal diagnostics. */
+function shownSocketErrorCode(err: unknown): string {
+  const code = socketErrorCode(err);
+  return code === undefined ? "" : ` (${code})`;
 }
 
 const PHASE_WORDS: Readonly<Record<StopBlockingPhase, string>> = {
@@ -147,7 +175,6 @@ const PHASE_WORDS: Readonly<Record<StopBlockingPhase, string>> = {
  */
 export async function stopBridge(port: number, hangUp: boolean, deps: StopDeps = {}): Promise<StopOutcome> {
   const fetchImpl = deps.fetchImpl ?? socketFetch(port);
-  const isListening = deps.isListening ?? socketAccepts;
   const waitMs = deps.waitMs ?? STOP_WAIT_MS;
   const env = deps.env ?? process.env;
   let response: Response;
@@ -165,7 +192,13 @@ export async function stopBridge(port: number, hangUp: boolean, deps: StopDeps =
       if (env["SANDBOX_RUNTIME"] === "1") {
         return failure(`${sandboxUnreachableMessage(port)} Run vox stop from your own terminal.`);
       }
-      return { code: 0, stdout: `Agent Vox is not running on port ${String(port)}; nothing to stop.\n`, stderr: "" };
+      const code = socketErrorCode(err);
+      if (code === "ENOENT" || code === "ECONNREFUSED") {
+        return failure(`no reachable Agent Vox private bridge on port ${String(port)}; an older TCP-only bridge may still be running.`);
+      }
+      return failure(
+        `Agent Vox's private socket on port ${String(port)} could not be reached${shownSocketErrorCode(err)}; it may still be running.`,
+      );
     }
     if (err instanceof DOMException && err.name === "TimeoutError") return failure("Agent Vox did not answer in time");
     return failure(`Agent Vox request failed: ${errorMessage(err)}`);
@@ -186,12 +219,23 @@ export async function stopBridge(port: number, hangUp: boolean, deps: StopDeps =
       `a call is ${PHASE_WORDS[phase]}${where}, so Agent Vox was not stopped. If the person on the call agrees to end it, run vox stop --hang-up.`,
     );
   }
-  const deadline = Date.now() + waitMs;
-  while (await isListening(port)) {
-    if (Date.now() >= deadline) {
+  const deadline = performance.now() + waitMs;
+  const isListening = deps.isListening ?? (() => socketAccepts(port, Math.max(0, deadline - performance.now())));
+  for (;;) {
+    let listening: boolean;
+    try {
+      listening = await isListening(port);
+    } catch (err) {
+      return failure(
+        `Agent Vox agreed to stop, but its private socket could not be checked${shownSocketErrorCode(err)}; it may still be running.`,
+      );
+    }
+    if (!listening) break;
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) {
       return failure(`Agent Vox agreed to stop but is still listening on port ${String(port)} after ${String(waitMs / 1000)} s`);
     }
-    await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+    await new Promise((resolve) => setTimeout(resolve, Math.min(POLL_MS, remaining)));
   }
   const unheard = answer.data.unconfirmed === undefined ? "" : unconfirmedNote(answer.data.unconfirmed);
   return { code: 0, stdout: `Agent Vox stopped (port ${String(port)}).\n`, stderr: unheard };

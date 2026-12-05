@@ -43,7 +43,6 @@ const LIVE: BridgeState = {
 /** A manual clock: timers run only when the test advances it. */
 function manualClock(): {
   setTimer: (fn: () => void, ms: number) => () => void;
-  now: () => number;
   advance: (ms: number) => void;
 } {
   let now = 0;
@@ -56,7 +55,6 @@ function manualClock(): {
         timers = timers.filter((t) => t !== timer);
       };
     },
-    now: () => now,
     advance: (ms) => {
       now += ms;
       const due = timers.filter((t) => t.at <= now);
@@ -136,7 +134,6 @@ function connected(): {
     },
     fetchFn: mailbox.fetchFn,
     setTimer: clock.setTimer,
-    now: clock.now,
   });
   const gets = (): number => mailbox.requests.filter((r) => r.method === "GET").length;
   const poll = async (): Promise<void> => {
@@ -235,6 +232,88 @@ describe("following the bridge's state", () => {
     expect(h.states).toEqual([]);
   });
 
+  it("marks the link lost at the freshness deadline even between polls", async () => {
+    const h = connected();
+    await h.mailbox.writeState(object(3));
+    h.connection.start();
+    await h.connection.settled();
+
+    // A late poll shifts the poll schedule past the freshness deadline.
+    h.clock.advance(1);
+    for (let elapsed = STATUS_POLL_MS; elapsed < STATUS_STALE_MS; elapsed += STATUS_POLL_MS) await h.poll();
+    h.clock.advance(STATUS_POLL_MS - 2);
+    expect(h.links).toEqual(["connecting", "open"]);
+    h.clock.advance(1);
+    expect(h.links).toEqual(["connecting", "open", "lost"]);
+    h.connection.stop();
+  });
+
+  it("does not extend freshness when an authenticated older revision arrives", async () => {
+    const h = connected();
+    await h.mailbox.writeState(object(5));
+    h.connection.start();
+    await h.connection.settled();
+
+    await h.mailbox.writeState(object(4));
+    for (let elapsed = 0; elapsed < STATUS_STALE_MS; elapsed += STATUS_POLL_MS) await h.poll();
+    expect(h.states.map((state) => state.rev)).toEqual([5]);
+    expect(h.links).toEqual(["connecting", "open", "lost"]);
+    h.connection.stop();
+  });
+
+  it("bug: a stalled live status body marks the link lost by the freshness deadline and polling recovers", async () => {
+    const clock = manualClock();
+    const initial = await sealMailboxState(CALL.callKey, CALL.id, object(1));
+    const recovered = await sealMailboxState(CALL.callKey, CALL.id, object(2));
+    const links: LinkState[] = [];
+    const revisions: number[] = [];
+    let gets = 0;
+    let stalledReadAborted = false;
+    const fetchFn: typeof fetch = (_input, init) => {
+      gets += 1;
+      if (gets === 1) return Promise.resolve(new Response(initial.slice(), { status: 200 }));
+      if (gets === 2) {
+        const stalledBody = new ReadableStream<Uint8Array>({
+          start(controller) {
+            init?.signal?.addEventListener("abort", () => {
+              stalledReadAborted = true;
+              controller.error(new DOMException("The status read was aborted.", "AbortError"));
+            });
+          },
+        });
+        return Promise.resolve(new Response(stalledBody, { status: 200 }));
+      }
+      return Promise.resolve(new Response(recovered.slice(), { status: 200 }));
+    };
+    const connection = new MailboxConnection({
+      call: CALL,
+      onState: (_state, rev) => revisions.push(rev),
+      onLink: (link) => links.push(link),
+      fetchFn,
+      setTimer: clock.setTimer,
+    });
+
+    connection.start();
+    await connection.settled();
+    expect(links).toEqual(["connecting", "open"]);
+
+    clock.advance(STATUS_POLL_MS);
+    await vi.waitFor(() => {
+      expect(gets).toBe(2);
+    });
+    clock.advance(STATUS_STALE_MS - STATUS_POLL_MS);
+    await vi.waitFor(() => {
+      expect(links).toEqual(["connecting", "open", "lost"]);
+    });
+    expect(stalledReadAborted).toBe(true);
+    await connection.settled();
+
+    clock.advance(STATUS_POLL_MS);
+    await connection.settled();
+    expect(revisions).toEqual([1, 2]);
+    expect(links).toEqual(["connecting", "open", "lost", "open"]);
+  });
+
   it("stops polling once stopped", async () => {
     const h = connected();
     h.connection.start();
@@ -244,6 +323,7 @@ describe("following the bridge's state", () => {
     h.clock.advance(10 * STATUS_POLL_MS);
     await h.connection.settled();
     expect(h.mailbox.requests).toHaveLength(requests);
+    expect(h.links).toEqual(["connecting"]);
   });
 });
 
@@ -629,7 +709,7 @@ describe("final state after media closes between phone polls", () => {
     let gets = 0;
     const connection = new MailboxConnection({
       call: CALL, onState: () => undefined, onLink: () => undefined,
-      setTimer: clock.setTimer, now: clock.now,
+      setTimer: clock.setTimer,
       fetchFn: (_url, init) => {
         gets += 1;
         init?.signal?.addEventListener("abort", () => { aborted = true; });
