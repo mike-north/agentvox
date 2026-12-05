@@ -1570,6 +1570,16 @@ export class AgentVoxServer {
       voice: this.#opts.config.voice,
       instructions,
       sdpOffer,
+      onCreateRetry: (retry) => {
+        this.#emit({
+          level: "warn",
+          src: "voice",
+          kind: "voice.create-retry",
+          msg: `OpenAI is limiting requests (429); trying again in ${String(retry.delayMs / 1000)} s (retry ${String(retry.attempt)} of ${String(retry.of)})`,
+          ids: optional({ surface: clientId }, true),
+          data: { attempt: retry.attempt, of: retry.of, delayMs: retry.delayMs },
+        });
+      },
     }, this.#opts.liveSessionDeps, create.signal).catch((err: unknown) => {
       const cause: unknown = create.signal.reason;
       if (cause instanceof VoiceCreateTimeoutError) throw cause;

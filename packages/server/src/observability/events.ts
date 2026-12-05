@@ -387,6 +387,8 @@ export interface EventCatalogue {
   "voice.start-failed": { readonly status: number | null; readonly detail?: OpenAiStartErrorDetail };
   /** The voice session is accepting appends (`session.started`). */
   "voice.ready": { readonly sinceCreateMs: number };
+  /** OpenAI rate-limited a voice-session create and the bridge is about to try it again. */
+  "voice.create-retry": { readonly attempt: number; readonly of: number; readonly delayMs: number };
   /** The voice session ended (`reason`: GPT-Live's close reason, or "disconnected"). */
   "voice.ended": {
     readonly reason: string;
