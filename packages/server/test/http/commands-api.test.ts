@@ -194,8 +194,9 @@ function send(
   name: string,
   args: unknown = {},
   id = `c${String(++nextCommandId)}`,
+  resume?: true,
 ): Promise<{ status: number; body: unknown }> {
-  return postJson(`${baseUrl}${SURFACE_COMMANDS_PATH}`, { surface, command: { type: "command", id, name, args } });
+  return postJson(`${baseUrl}${SURFACE_COMMANDS_PATH}`, { surface, command: { type: "command", id, name, args, resume } });
 }
 
 /** A promise the test resolves, and a gate OpenAI's session creation waits on. */
@@ -504,7 +505,7 @@ describe("POST /api/surface/commands", () => {
       await until(() => createCount === 1, "the HTTP set-up to reach OpenAI");
       await disconnect();
       await until(() => responseEvents.mock.calls.some(([event]) => event === "close"), "the bridge to see the HTTP response close");
-      const repost = send(P1, "call.start", offer, "resume");
+      const repost = send(P1, "call.start", offer, "resume", true);
       release();
       expect((await repost).body).toMatchObject({ type: "ack", commandId: "resume", result: { sdpAnswer: "v=0 answer" } });
       expect(state().call.phase).toBe("live");
@@ -535,7 +536,7 @@ describe("POST /api/surface/commands", () => {
       expect(sidebands).toHaveLength(0);
       release();
       await until(() => sidebands[0]?.open === false, "the abandoned session to close");
-      expect((await send(P1, "call.start", offer, "abandoned")).body).toEqual({
+      expect((await send(P1, "call.start", offer, "abandoned", true)).body).toEqual({
         type: "rejected", commandId: "abandoned", reason: "not-allowed-now", message: lostConnection,
       });
       expect(createCount).toBe(1);
@@ -559,7 +560,7 @@ describe("POST /api/surface/commands", () => {
       expect((await other).body).toMatchObject({ type: "ack", commandId: "shared", result: { sdpAnswer: "v=0 answer" } });
       expect(createCount).toBe(2);
       expect(sidebands.map((sideband) => sideband.open)).toEqual([false, true]);
-      expect((await send(P1, "call.start", offer, "shared")).body).toEqual({
+      expect((await send(P1, "call.start", offer, "shared", true)).body).toEqual({
         type: "rejected", commandId: "shared", reason: "not-allowed-now", message: lostConnection,
       });
     } finally {
@@ -573,7 +574,7 @@ describe("POST /api/surface/commands", () => {
     try {
       const original = send(P1, "call.start", offer, "takeover");
       await until(() => createCount === 1, "the first HTTP set-up to reach OpenAI");
-      const repost = send(P1, "call.start", offer, "takeover");
+      const repost = send(P1, "call.start", offer, "takeover", true);
       expect((await original).body).toEqual({
         type: "rejected", commandId: "takeover", reason: "not-allowed-now", message: lostConnection,
       });

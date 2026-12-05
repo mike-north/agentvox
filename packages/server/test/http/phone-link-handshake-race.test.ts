@@ -230,7 +230,7 @@ it("a terminal stop names the connecting session and requires hang-up before rel
     body: { ok: false, outcome: "call-not-idle", phase: "connecting", session: "original-project" },
   });
   expect(await postSocketJson(socket, "/api/bridge/stop", { hangUp: true })).toMatchObject({
-    body: { ok: true, outcome: "stopping" },
+    body: { ok: true, outcome: "stopping", pid: process.pid },
   });
   expect(h.server.stateStore.state.call.phase).toBe("idle");
   h.signing.release();

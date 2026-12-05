@@ -1,5 +1,5 @@
 /**
- * Checks liveness for harness-owned processes. A Linux process that already exited may still
+ * Checks liveness without sending a signal. A Linux process that already exited may still
  * have a PID until its parent reaps it.
  */
 import { readFileSync } from "node:fs";

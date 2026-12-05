@@ -364,7 +364,7 @@ describe("OpenAI call-start diagnostics", () => {
         expect(await page.until((frame) => frame["commandId"] === "hang-up")).toMatchObject({ type: "ack" });
       } else {
         expect(await postSocketJson(requireSocket(server.socketPath), "/api/bridge/stop", { hangUp: true })).toMatchObject({
-          body: { ok: true, outcome: "stopping" },
+          body: { ok: true, outcome: "stopping", pid: process.pid },
         });
         requestStart(page, "start-while-stopping");
         expect(await page.until((frame) => frame["commandId"] === "start-while-stopping")).toMatchObject({ type: "rejected", reason: "not-allowed-now" });

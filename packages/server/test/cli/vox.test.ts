@@ -14,6 +14,7 @@
  * @see https://code.claude.com/docs/en/env-vars (CLAUDE_CODE_SESSION_ID)
  */
 import { spawn } from "node:child_process";
+import { createServer as createHttpServer } from "node:http";
 import { connect, createServer, type Socket } from "node:net";
 import {
   chmodSync,
@@ -90,7 +91,7 @@ import {
 } from "../say-texts.js";
 import { listen, listenPrivately, postJson, type RunningServer, type RunningSocket } from "../http/helpers.js";
 import { guardedPath } from "../support/no-real-claude.js";
-import { isRunning } from "../../e2e/harness/process-liveness.js";
+import { isRunning } from "../../src/util/process-liveness.js";
 import { own, ownPidFile } from "../support/owned-children.js";
 import { privateHome } from "../support/private-home.js";
 import { CLI_BUNDLE, MCP_BUNDLE } from "../support/server-build.js";
@@ -3309,7 +3310,7 @@ describe("vox log lines", () => {
 });
 
 /**
- * `vox stop`: asks the bridge to exit through its stop route, then reports once the port refuses.
+ * `vox stop`: asks the bridge to exit through its stop route, then waits for process exit.
  * One case runs a real bridge child on a port the OS reported free; the others use a stand-in
  * route to produce the bridge's refusals and an older bridge's missing route. Every command sets
  * VOX_PORT to a test port; nothing here can reach a bridge on 7331.
@@ -3461,7 +3462,7 @@ describe("vox stop", () => {
       // The rejection handler also covers a child that exits before the route can respond.
       void pending.catch(() => undefined);
       expect(await awaitProvider(creating, "creation")).toBe("creating");
-      child.kill("SIGTERM");
+      const stopping = stop(["--hang-up"], bridgePort);
       expect((await pending).body).toEqual({
         type: "rejected", commandId: "shutdown-start", reason: "not-allowed-now",
         message: "The connection to Agent Vox dropped while the call was being set up. Start the call again.",
@@ -3471,13 +3472,113 @@ describe("vox stop", () => {
       child.send("release creation");
       expect(await awaitProvider(closing, "close request")).toBe("closing");
       expect(await exitsWhileGated()).toBe(false);
+      expect(await Promise.race([stopping.then(() => false), new Promise((resolve) => { setTimeout(() => { resolve(true); }, 300); })])).toBe(true);
       child.send("acknowledge close");
       expect(await exited).toBe(0);
       expect(stdout).toContain("provider: session.close\nprovider: session.closed\n");
+      expect(await stopping).toEqual({
+        code: 0, stdout: `Agent Vox stopped (port ${String(bridgePort)}).\n`,
+        stderr: "Waiting for Agent Vox to finish cleanup and exit.\n",
+      });
     } finally {
       if (child.connected) child.disconnect();
     }
   }, 20_000);
+
+  it.each(["stalled error body", "allocated session with no response", "retryable error"] as const)(
+    "bounds real CLI provider creation: %s",
+    async (scenario) => {
+      const bridgePort = await freePort();
+      let markCreate!: () => void;
+      const creating = new Promise<void>((resolve) => { markCreate = resolve; });
+      let markAborted!: () => void;
+      const aborted = new Promise<void>((resolve) => { markAborted = resolve; });
+      let creates = 0;
+      let allocated = false;
+      const provider = createHttpServer((req, res) => {
+        creates++;
+        req.resume();
+        res.once("close", markAborted);
+        if (scenario === "allocated session with no response") {
+          allocated = true;
+        } else if (scenario === "stalled error body") {
+          res.writeHead(400, { "content-type": "application/json" });
+          res.write('{"error":');
+        } else {
+          res.writeHead(503, { "content-type": "application/json", "retry-after-ms": "10" });
+          res.end('{"error":{"message":"unavailable"}}');
+        }
+        markCreate();
+      });
+      await new Promise<void>((resolve) => { provider.listen(0, "127.0.0.1", resolve); });
+      try {
+        const address = provider.address();
+        if (address === null || typeof address === "string") throw new Error("missing fake provider port");
+        const preload = join(SCRATCH_CWD, "loopback-provider.mjs");
+        writeFileSync(preload, `
+          const fetch = globalThis.fetch;
+          globalThis.fetch = (input, init) => {
+            const url = new URL(input);
+            if (url.origin !== "https://api.openai.com") throw new Error("unexpected provider URL");
+            return fetch("http://127.0.0.1:${String(address.port)}" + url.pathname, init);
+          };
+        `);
+        const child = own(spawn(process.execPath, [
+          "--import", preload, CLI_BUNDLE, "start", "--port", String(bridgePort), "--no-open",
+          "--socket", join(SCRATCH_CWD, "absent.sock"), "--cwd", SCRATCH_CWD,
+        ], {
+          cwd: SCRATCH_CWD,
+          env: { ...NODE_SUBCOMMAND_ENV, VOX_PORT: String(bridgePort), OPENAI_API_KEY: "test-key-not-real", OPENAI_PROJECT_ID: "test-project" },
+        }));
+        child.stdout.resume();
+        child.stderr.resume();
+        const exited = new Promise<number | null>((resolve) => { child.once("exit", resolve); });
+        await vi.waitFor(() => { expect(existsSync(bridgeSocketPath(TEST_HOME, bridgePort))).toBe(true); }, { timeout: 5_000 });
+        const offer = postJson(`http://127.0.0.1:${String(bridgePort)}/api/surface/commands`, {
+          surface: { host: "page", role: "media", id: "shutdown-page" },
+          command: { type: "command", id: "shutdown-start", name: "call.start", args: { sdpOffer: "v=0 offer" } },
+        });
+        void offer.catch(() => undefined);
+        await creating;
+        if (scenario === "retryable error") {
+          expect((await offer).body).toMatchObject({ type: "rejected" });
+          expect(creates).toBe(1);
+          expect(await stop([], bridgePort)).toMatchObject({ code: 0 });
+          expect(await exited).toBe(0);
+          return;
+        }
+        expect(allocated).toBe(scenario === "allocated session with no response");
+        const started = performance.now();
+        const stopping = own(spawn(installFixture({ built: true }), ["stop", "--hang-up"], {
+          cwd: SCRATCH_CWD, env: { ...NODE_SUBCOMMAND_ENV, VOX_PORT: String(bridgePort) },
+        }));
+        let stdout = "";
+        let stderr = "";
+        const stopped = new Promise<number | null>((resolve) => { stopping.once("close", resolve); });
+        stopping.stdout.setEncoding("utf8").on("data", (chunk: string) => { stdout += chunk; });
+        stopping.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr += chunk; });
+        expect((await offer).body).toEqual({
+          type: "rejected", commandId: "shutdown-start", reason: "not-allowed-now",
+          message: "The connection to Agent Vox dropped while the call was being set up. Start the call again.",
+        });
+        await vi.waitFor(() => { expect(stderr).toBe("Waiting for Agent Vox to finish cleanup and exit.\n"); });
+        expect(stdout).toBe("");
+        expect(child.exitCode).toBeNull();
+        const stopResult = stopped.then((code) => ({ code, bridgeExit: child.exitCode }));
+        await vi.waitFor(() => { expect(child.exitCode).toBe(0); }, { timeout: Math.max(1, 23_000 - (performance.now() - started)) });
+        expect(await stopResult).toEqual({ code: 0, bridgeExit: 0 });
+        expect(await exited).toBe(0);
+        await aborted;
+        expect(performance.now() - started).toBeLessThan(23_000);
+        expect(stdout).toBe(`Agent Vox stopped (port ${String(bridgePort)}).\n`);
+        expect(creates).toBe(1);
+      } finally {
+        provider.closeAllConnections();
+        await new Promise<void>((resolve) => { provider.close(() => { resolve(); }); });
+      }
+    },
+    30_000,
+  );
 
   it("says no bridge is running, and succeeds, when the port refuses", async () => {
     const closed = await freePort();

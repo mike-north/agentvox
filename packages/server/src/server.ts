@@ -234,6 +234,9 @@ export class CallSetupCancelledError extends Error {
   }
 }
 
+/** During shutdown, how long an in-flight voice create has to deliver its complete response. */
+const SHUTDOWN_VOICE_CREATE_DEADLINE_MS = 20_000;
+
 /** The reason a call start or placement is refused once the bridge has agreed to stop. */
 const BRIDGE_STOPPING_REASON = "The bridge is stopping.";
 
@@ -439,6 +442,7 @@ export class AgentVoxServer {
    * Serializes call set-ups even when one fails, so they never overlap.
    */
   readonly #callSetups = new SerialQueue();
+  #creatingVoice: AbortController | null = null;
   /** Call set-ups requested and not yet finished, oldest first; the call is `connecting` while any is not cancelled. */
   readonly #setups: CallSetup[] = [];
   /** How many hang-ups are waiting for the live session to close; the call is `ending` meanwhile. */
@@ -713,7 +717,7 @@ export class AgentVoxServer {
     if (phase === null) {
       this.#stopping = true;
       await this.#settleShellForShutdown();
-      return { ok: true, outcome: "stopping" };
+      return { ok: true, outcome: "stopping", pid: process.pid };
     }
     if (!options.hangUp) {
       return { ok: false, outcome: "call-not-idle", phase, session: this.boundSession?.label ?? null };
@@ -729,7 +733,7 @@ export class AgentVoxServer {
       if (!this.#shutdownStarted) this.#shellShutdown = undefined;
       throw err;
     }
-    return { ok: true, outcome: "stopping" };
+    return { ok: true, outcome: "stopping", pid: process.pid };
   }
 
   /** Only unsupported checking falls back to the listing; a failed proof stays a refusal. */
@@ -1465,6 +1469,8 @@ export class AgentVoxServer {
       cwd: bound?.cwd ?? null,
       platform: this.#shell === null ? "claude-code" : "shell",
     });
+    const create = new AbortController();
+    this.#creatingVoice = create;
     const live = await LiveVoiceSession.create({
       apiKey,
       projectId: this.#voiceSettings.openaiProjectId,
@@ -1472,7 +1478,7 @@ export class AgentVoxServer {
       voice: this.#opts.config.voice,
       instructions,
       sdpOffer,
-    }, this.#opts.liveSessionDeps);
+    }, this.#opts.liveSessionDeps, create.signal).finally(() => { this.#creatingVoice = null; });
     const cancellation = setupCancellation(setup);
     if (cancellation !== undefined) {
       this.#emit({
@@ -1729,6 +1735,8 @@ export class AgentVoxServer {
   async close(): Promise<void> {
     this.#shutdownStarted = true;
     this.#stopping = true;
+    const create = this.#creatingVoice;
+    const cancelCreateDeadline = create === null ? undefined : unrefTimer(() => { create.abort(); }, SHUTDOWN_VOICE_CREATE_DEADLINE_MS);
     this.#clearOwnerGoneTimer();
     await this.#settleShellForShutdown();
     clearInterval(this.#reportSweep);
@@ -1755,8 +1763,6 @@ export class AgentVoxServer {
     this.#delegation.close();
     this.#adapter?.close();
     this.#surfaces.close();
-    // Before the listeners close: `vox stop` reports "stopped" when the port refuses, and that must
-    // mean no command is still running either.
     await stoppingCommands;
     // Stop accepting connections before settling pending shell listens, so a client can tell
     // bridge shutdown from a session ending on a bridge that is still reachable.
@@ -1765,7 +1771,7 @@ export class AgentVoxServer {
     await Promise.all([closeServer(this.#http), closingSocket]);
     // Refuse pending answers before waiting for OpenAI. The setup queue owns late provider
     // creation and its close handshake, even after the answer transport has gone away.
-    await Promise.all([erasing, this.#callSetups.run(() => undefined)]);
+    await Promise.all([erasing, this.#callSetups.run(() => undefined)]).finally(() => { cancelCreateDeadline?.(); });
   }
 
   /**

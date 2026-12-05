@@ -22,7 +22,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
-import { isRunning } from "../../e2e/harness/process-liveness.js";
+import { isRunning } from "../../src/util/process-liveness.js";
 import { own, ownPidFile, reapOwnedChildren, stopUnownedBridges } from "./owned-children.js";
 
 const VITEST = join(dirname(createRequire(import.meta.url).resolve("vitest/package.json")), "vitest.mjs");

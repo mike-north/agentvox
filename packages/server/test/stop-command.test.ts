@@ -1,6 +1,6 @@
 /**
  * Unit tests for `vox stop`'s client: how it reads the bridge's answers and how it waits for the
- * port to close. Expected texts are written from the stop contract.
+ * process to exit. Expected texts are written from the stop contract.
  *
  * @see ../../contracts/src/bridge-stop.ts
  */
@@ -23,21 +23,24 @@ describe("parseStopArgs", () => {
 });
 
 describe("stopBridge", () => {
-  it("fails, naming the wait, when the port still accepts connections after the bridge agreed", async () => {
+  it("fails, naming the wait, when the process is still running after the bridge agreed", async () => {
     const out = await stopBridge(7, false, {
-      fetchImpl: json(200, { ok: true, outcome: "stopping" }),
-      isListening: () => Promise.resolve(true),
+      fetchImpl: json(200, { ok: true, outcome: "stopping", pid: process.pid }),
+      isRunning: () => true,
       waitMs: 120,
     });
     expect(out.code).toBe(1);
-    expect(out.stderr).toBe("vox: Agent Vox agreed to stop but is still listening on port 7 after 0.12 s\n");
+    expect(out.stderr).toBe("vox: Agent Vox agreed to stop but has not exited after 0.12 s\n");
   });
 
-  it("waits until the port refuses, then reports stopped", async () => {
+  it("waits until the process exits, then reports stopped", async () => {
     let checks = 0;
     const out = await stopBridge(7, true, {
-      fetchImpl: json(200, { ok: true, outcome: "stopping" }),
-      isListening: () => Promise.resolve(++checks < 3),
+      fetchImpl: json(200, { ok: true, outcome: "stopping", pid: process.pid }),
+      isRunning: (pid) => {
+        expect(pid).toBe(process.pid);
+        return ++checks < 3;
+      },
       waitMs: 2_000,
     });
     expect(out).toEqual({ code: 0, stdout: "Agent Vox stopped (port 7).\n", stderr: "" });
@@ -75,6 +78,14 @@ describe("stopBridge", () => {
   it("tells an older bridge's reader to check vox doctor for a call before the guarded kill", async () => {
     const out = await stopBridge(7, false, { fetchImpl: json(404, {}) });
     expect(out.stderr).toContain("only once vox doctor shows no call");
+  });
+
+  it("reports an older bridge accepted the stop when its exit cannot be verified", async () => {
+    const out = await stopBridge(7, false, { fetchImpl: json(200, { ok: true, outcome: "stopping" }) });
+    expect(out).toEqual({
+      code: 1, stdout: "",
+      stderr: "vox: Agent Vox agreed to stop, but this older bridge did not provide a process ID to verify its exit\n",
+    });
   });
 
   it("does not trust an answer that is not the stop contract", async () => {

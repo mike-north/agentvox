@@ -61,6 +61,8 @@ export interface CommandEnvelope {
   readonly id: string;
   readonly name: string;
   readonly args: unknown;
+  /** Requests the outcome of an earlier call start or takes over its pending answer. */
+  readonly resume?: true;
 }
 
 /** Runtime schema of a {@link CommandEnvelope}. */
@@ -69,6 +71,7 @@ export const commandEnvelopeSchema = z.strictObject({
   id: z.string().min(1).max(128),
   name: z.string(),
   args: z.unknown(),
+  resume: z.literal(true).exactOptional(),
 });
 
 /** Anything a surface sends the bridge. */

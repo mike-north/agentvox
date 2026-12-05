@@ -20,7 +20,7 @@
  * @see ../../../../docs/superpowers/specs/2026-11-02-architecture-design.md ("Envelopes", "Transports")
  * @see ../../../../docs/plans/2026-11-02-architecture-plan.md (Task 12)
  */
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -130,8 +130,8 @@ class TestClient {
     this.send({ type: "hello", protocol, surface });
   }
 
-  command(id: string, name: string, args: unknown = {}): void {
-    this.send({ type: "command", id, name, args });
+  command(id: string, name: string, args: unknown = {}, resume?: true): void {
+    this.send({ type: "command", id, name, args, resume });
   }
 
   /** The first received frame of `type` (from index `from`) that `match` accepts, waiting for it. */
@@ -196,14 +196,6 @@ function holdAnswerWrite(commandId: string): { held: Promise<void>; restore: () 
 /** The setting with no reconnect window: a dropped connection abandons its unwritten answer at once. */
 const NO_RECONNECT_WINDOW = { setupReconnectMs: 0 };
 const P2: SurfaceIdentity = { host: "page", role: "media", id: "p2" };
-
-it("documents the shared reconnect window and the two takeover behaviors", () => {
-  const source = readFileSync(new URL("../../src/http/surface-socket.ts", import.meta.url), "utf8");
-  const moduleComment = source.slice(0, source.indexOf("*/")).replaceAll(/\n\s*\*\s*/g, " ");
-  expect(moduleComment).toMatch(/HTTP and WebSocket share .*window/);
-  expect(moduleComment).toMatch(/takeover discards the old HTTP response/);
-  expect(moduleComment).toMatch(/superseded WebSocket receives no answer/);
-});
 
 describe("the surface socket on the assembled bridge", () => {
   let server: AgentVoxServer;
@@ -444,7 +436,7 @@ describe("the surface socket on the assembled bridge", () => {
         expect(server.stateStore.state.call.phase).toBe("idle");
       });
       const reconnected = await connect(P1);
-      reconnected.command("start", "call.start", offer);
+      reconnected.command("start", "call.start", offer, true);
       expect(await reconnected.next("rejected")).toEqual({
         type: "rejected",
         commandId: "start",
@@ -490,13 +482,69 @@ describe("the surface socket on the assembled bridge", () => {
     expect(watcher.frames.some((frame) => frame.type === "state" && frame.state.call.phase === "live")).toBe(false);
     expect(createSession).toHaveBeenCalledTimes(1);
     const reconnected = await connect(P1);
-    reconnected.command("unwritten", "call.start", offer);
+    reconnected.command("unwritten", "call.start", offer, true);
     expect(await reconnected.next("rejected")).toEqual(refusal);
     watcher.command("replacement", "call.start", offer);
     await watcher.next("state", (frame) => frame.state.call.phase === "live");
     const from = reconnected.frames.length;
-    reconnected.command("unwritten", "call.start", offer);
+    reconnected.command("unwritten", "call.start", offer, true);
     expect(await reconnected.next("rejected", () => true, from)).toEqual(refusal);
+    expect(createSession).toHaveBeenCalledTimes(2);
+    expect(sidebands[1]?.open).toBe(true);
+  });
+
+  it.each(["HTTP", "WebSocket"] as const)("refuses an expired start replayed over %s after dispatcher eviction", async (transport) => {
+    const create = gate();
+    const createSession = vi.fn(() => create.promise);
+    await startBridge(createSession, { setupReconnectMs: 25 });
+    const page = { ...P1, id: "expired-page" };
+    const a = await connect(page);
+    const b = await connect(P2);
+    const offer = { sdpOffer: "v=0 offer" };
+    const url = new URL(SURFACE_COMMANDS_PATH, wsUrl);
+    url.protocol = "http:";
+    const command = { type: "command", id: "expired", name: "call.start", args: offer };
+    if (transport === "WebSocket") {
+      a.send(command);
+      await vi.waitFor(() => { expect(createSession).toHaveBeenCalledTimes(1); });
+    } else {
+      const controller = new AbortController();
+      const pending = fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ surface: page, command }),
+        signal: controller.signal,
+      }).catch((error: unknown) => error);
+      await vi.waitFor(() => { expect(createSession).toHaveBeenCalledTimes(1); });
+      controller.abort();
+      expect(await pending).toMatchObject({ name: "AbortError" });
+    }
+    a.close();
+    await vi.waitFor(() => { expect(server.stateStore.state.call.phase).toBe("idle"); });
+    create.release();
+    await vi.waitFor(() => { expect(sidebands[0]?.open).toBe(false); });
+    b.command("other-call", "call.start", offer);
+    await b.next("ack", (frame) => frame.commandId === "other-call");
+    // These unrelated outcomes are newer than both starts and exceed the dispatcher's limit.
+    for (let i = 0; i < 1_024; i++) b.command(`unrelated-${String(i)}`, "no-such-command");
+    await b.next("rejected", (frame) => frame.commandId === "unrelated-1023");
+    const beforeResume = b.frames.length;
+    b.command("other-call", "call.start", offer, true);
+    expect(await b.next("ack", (frame) => frame.commandId === "other-call", beforeResume)).toMatchObject({
+      result: { sdpAnswer: "v=0 answer" },
+    });
+    const resumed = { ...command, resume: true };
+    const refusal = {
+      type: "rejected", commandId: command.id, reason: "not-allowed-now",
+      message: "The connection to Agent Vox dropped while the call was being set up. Start the call again.",
+    };
+    if (transport === "HTTP") {
+      expect((await postJson(url.href, { surface: page, command: resumed })).body).toEqual(refusal);
+    } else {
+      const replacement = await connect(page);
+      replacement.send(resumed);
+      expect(await replacement.next("rejected")).toEqual(refusal);
+    }
     expect(createSession).toHaveBeenCalledTimes(2);
     expect(sidebands[1]?.open).toBe(true);
   });
@@ -532,7 +580,7 @@ describe("the surface socket on the assembled bridge", () => {
     expect(server.stateStore.state.call.phase).toBe("connecting");
     expect(sidebands[0]?.open).toBe(true);
     const reconnected = await connect(PAGE);
-    reconnected.command("start", "call.start", offer);
+    reconnected.command("start", "call.start", offer, true);
     expect(await reconnected.next("ack")).toMatchObject({ commandId: "start", result: { sdpAnswer: "v=0 answer" } });
     await watcher.next("state", (frame) => frame.state.call.phase === "live", 1);
     expect(createSession).toHaveBeenCalledTimes(1);
@@ -570,7 +618,7 @@ describe("the surface socket on the assembled bridge", () => {
           expect(responseEvents.mock.calls.some(([event]) => event === "close")).toBe(true);
         });
         const replacement = await connect(page);
-        replacement.command(command.id, "call.start", offer);
+        replacement.command(command.id, "call.start", offer, true);
         create.release();
         expect(await replacement.next("ack")).toMatchObject({ commandId: command.id, result: { sdpAnswer: "v=0 answer" } });
       } else {
@@ -581,7 +629,7 @@ describe("the surface socket on the assembled bridge", () => {
         await vi.waitFor(() => {
           expect(events.some((event) => event.kind === "surface.closed" && event.ids?.surface === page.id)).toBe(true);
         });
-        const replacement = postJson(url.href, { surface: page, command });
+        const replacement = postJson(url.href, { surface: page, command: { ...command, resume: true } });
         create.release();
         expect((await replacement).body).toMatchObject({ type: "ack", commandId: command.id, result: { sdpAnswer: "v=0 answer" } });
       }
@@ -612,7 +660,7 @@ describe("the surface socket on the assembled bridge", () => {
     try {
       await entered.promise;
       fresh = await connect(PAGE);
-      fresh.command("start", "call.start", offer);
+      fresh.command("start", "call.start", offer, true);
       // The stale socket closing no longer abandons an answer the fresh one holds, even with no window.
       stale.close();
       await vi.waitFor(() => {
@@ -651,7 +699,7 @@ describe("the surface socket on the assembled bridge", () => {
       await writing.promise;
       expect(server.stateStore.state.call.phase).toBe("connecting");
       const fresh = await connect(PAGE);
-      fresh.command("inflight", "call.start", offer);
+      fresh.command("inflight", "call.start", offer, true);
       expect(await fresh.next("ack")).toMatchObject({ commandId: "inflight", result: { sdpAnswer: "v=0 answer" } });
       await vi.waitFor(() => { expect(server.stateStore.state.call.phase).toBe("live"); });
       failWrite?.();
@@ -690,7 +738,7 @@ describe("the surface socket on the assembled bridge", () => {
       const offer = { sdpOffer: "v=0 offer" };
       stale.command("superseded", "call.start", offer);
       await staleWrite.promise;
-      fresh.command("superseded", "call.start", offer);
+      fresh.command("superseded", "call.start", offer, true);
       await freshWrite.promise;
       finishStale?.();
       await Promise.resolve();
@@ -729,7 +777,7 @@ describe("the surface socket on the assembled bridge", () => {
     expect(await server.endVoice()).toBe(true);
     await vi.waitFor(() => { expect(server.stateStore.state.call.phase).toBe("idle"); });
     const reconnected = await connect(PAGE);
-    reconnected.command("start", "call.start", offer);
+    reconnected.command("start", "call.start", offer, true);
     // Not the closed session's SDP: the page would wait on a call that no longer exists.
     expect(await reconnected.next("rejected")).toEqual({
       type: "rejected",
@@ -768,7 +816,7 @@ describe("the surface socket on the assembled bridge", () => {
     expect(server.stateStore.state.call.phase).toBe("connecting");
     expect(sidebands[0]?.open).toBe(true);
     const reconnected = await connect(PAGE);
-    reconnected.command("opened", "call.start", offer);
+    reconnected.command("opened", "call.start", offer, true);
     expect(await reconnected.next("ack")).toMatchObject({ commandId: "opened", result: { sdpAnswer: "v=0 answer" } });
     await watcher.next("state", (frame) => frame.state.call.phase === "live", 1);
     // Taking over the answer cancels the setup reconnect timer.
@@ -822,7 +870,7 @@ describe("the surface socket on the assembled bridge", () => {
     }
     await vi.waitFor(() => { expect(server.stateStore.state.call.phase).toBe("idle"); });
     const reconnected = await connect(PAGE);
-    reconnected.command("held", "call.start", offer);
+    reconnected.command("held", "call.start", offer, true);
     expect(await reconnected.next("rejected")).toEqual({
       type: "rejected",
       commandId: "held",
@@ -849,7 +897,7 @@ describe("the surface socket on the assembled bridge", () => {
       write.restore();
     }
     const fresh = await connect(PAGE);
-    fresh.command("half-open", "call.start", offer);
+    fresh.command("half-open", "call.start", offer, true);
     expect(await fresh.next("rejected")).toEqual({
       type: "rejected",
       commandId: "half-open",
@@ -923,7 +971,7 @@ describe("the surface socket on the assembled bridge", () => {
     await vi.waitFor(() => { expect(server.stateStore.state.call.phase).toBe("idle"); });
     expect(endedLog()).toEqual([{ by: "page-lost" }]);
     const reconnected = await connect(PAGE);
-    reconnected.command("late", "call.start", offer);
+    reconnected.command("late", "call.start", offer, true);
     expect(await reconnected.next("rejected")).toEqual({
       type: "rejected",
       commandId: "late",

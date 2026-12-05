@@ -182,7 +182,7 @@ function startCallUnawaited(): Promise<{ status: number; body: unknown }> {
 describe("POST /api/bridge/stop", () => {
   it("agrees to stop while idle, and exits after the answer", async () => {
     const answer = await postStop({});
-    expect(answer).toEqual({ status: 200, body: { ok: true, outcome: "stopping" } });
+    expect(answer).toEqual({ status: 200, body: { ok: true, outcome: "stopping", pid: process.pid } });
     expect(await exited()).toBe(1);
   });
 
@@ -208,7 +208,7 @@ describe("POST /api/bridge/stop", () => {
   it("with hangUp ends the call, then agrees to stop", async () => {
     await startCall(base, { clientId: "stop-page" });
     const answer = await postStop({ hangUp: true });
-    expect(answer).toEqual({ status: 200, body: { ok: true, outcome: "stopping" } });
+    expect(answer).toEqual({ status: 200, body: { ok: true, outcome: "stopping", pid: process.pid } });
     expect(await exited()).toBe(1);
     const snapshot = await fetch(`${base}/api/surface/snapshot?host=cli&role=launcher&surfaceId=t`);
     expect(((await snapshot.json()) as { state: { call: { phase: string } } }).state.call.phase).toBe("idle");
@@ -257,7 +257,7 @@ describe("POST /api/bridge/stop", () => {
     const release = holdCreation();
     const started = startCallUnawaited();
     await until(async () => (await phase()) === "connecting", "connecting");
-    expect(await postStop({ hangUp: true })).toEqual({ status: 200, body: { ok: true, outcome: "stopping" } });
+    expect(await postStop({ hangUp: true })).toEqual({ status: 200, body: { ok: true, outcome: "stopping", pid: process.pid } });
     release();
     expect((await started).body).toMatchObject({ type: "rejected", message: "The call was hung up while it was being set up." });
     expect(await phase()).toBe("idle");
@@ -266,7 +266,7 @@ describe("POST /api/bridge/stop", () => {
 
   it("with hangUp ends a placed call, then agrees", async () => {
     await command(BAND, "call.place", { sessionId: "placed-session" });
-    expect(await postStop({ hangUp: true })).toEqual({ status: 200, body: { ok: true, outcome: "stopping" } });
+    expect(await postStop({ hangUp: true })).toEqual({ status: 200, body: { ok: true, outcome: "stopping", pid: process.pid } });
     const snapshot = await fetch(`${base}/api/surface/snapshot?host=cli&role=launcher&surfaceId=t`);
     expect(((await snapshot.json()) as { state: { call: { placement: unknown } } }).state.call.placement).toBeNull();
     expect(await exited()).toBe(1);
@@ -275,7 +275,7 @@ describe("POST /api/bridge/stop", () => {
   // Regression (S4): a call.start that arrived after the stop was agreed and before the process
   // exited came up (live, SDP answered) and the exit then cut it without anyone choosing that.
   it("refuses a call.start and a call.place once the stop was agreed, before the process exits", async () => {
-    expect(await postStop({})).toEqual({ status: 200, body: { ok: true, outcome: "stopping" } });
+    expect(await postStop({})).toEqual({ status: 200, body: { ok: true, outcome: "stopping", pid: process.pid } });
     // The test's exit hook leaves the bridge up, as the real one is for the moments before it exits.
     expect((await startCallUnawaited()).body).toMatchObject({
       type: "rejected",
@@ -294,7 +294,7 @@ describe("POST /api/bridge/stop", () => {
   // arrives once a `--hang-up` stop was agreed cannot bring up a call the exit then cuts.
   it("refuses a call.start once a hang-up stop was agreed, before the process exits", async () => {
     await startCall(base, { clientId: "stop-page" });
-    expect(await postStop({ hangUp: true })).toEqual({ status: 200, body: { ok: true, outcome: "stopping" } });
+    expect(await postStop({ hangUp: true })).toEqual({ status: 200, body: { ok: true, outcome: "stopping", pid: process.pid } });
     expect((await startCallUnawaited()).body).toMatchObject({
       type: "rejected",
       reason: "not-allowed-now",
@@ -368,7 +368,7 @@ describe("POST /api/bridge/stop", () => {
       req.end("{}");
     });
     expect(answer.status).toBe(200);
-    expect(JSON.parse(answer.text)).toEqual({ ok: true, outcome: "stopping" });
+    expect(JSON.parse(answer.text)).toEqual({ ok: true, outcome: "stopping", pid: process.pid });
     expect(await exited()).toBe(1);
   });
 

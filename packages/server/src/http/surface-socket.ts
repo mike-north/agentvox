@@ -16,8 +16,9 @@
  *    before the answer is written leaves it waiting five seconds for such a replay;
  *    after that the answer is abandoned, which cancels the setup and closes its voice session.
  *    HTTP and WebSocket share this window, and the replay can arrive over either transport.
- *    A takeover discards the old HTTP response if it is still open. A superseded WebSocket
- *    receives no answer for that start and can still carry other commands;
+ *    A takeover discards the old HTTP response if it is still open and prevents later answer
+ *    writes to the old WebSocket. A frame already handed to that socket may still arrive there.
+ *    Only the current holder’s write completion can establish the call;
  *  - `event`s go to every greeted connection;
  *  - a frame that is not JSON or not an envelope closes it `4003`, an oversized one `1009`
  *    (enforced by `ws` itself). Either way only that connection closes;
@@ -230,14 +231,14 @@ export class SurfaceSocket {
       this.#closeConnection(conn, SOCKET_CLOSE.noHello, "hello must come first");
       return;
     }
-    const { id, name, args } = envelope.data;
+    const { id, name, args, resume } = envelope.data;
     if (name !== "call.start") {
       void this.#deps.dispatch(surface, { id, name, args }, "connection").then((answer) => {
         this.#send(conn, answer);
       });
       return;
     }
-    this.#callAnswers.hold(surface, { id, name, args }, conn.callAnswer);
+    this.#callAnswers.hold(surface, { id, name, args }, conn.callAnswer, resume);
   }
 
   #greet(conn: Connection, surface: SurfaceIdentity): void {

@@ -249,7 +249,7 @@ export interface LiveSessionDeps {
    * Creates the session. `credentials` are the ones the call is made with: OpenAI's own client was
    * built with them already, and a stand-in uses them to answer as OpenAI would (a refused key).
    */
-  readonly createSession: (params: LiveCreateParams, credentials: LiveCredentials) => PromiseLike<LiveCreateResponse>;
+  readonly createSession: (params: LiveCreateParams, credentials: LiveCredentials, signal?: AbortSignal) => PromiseLike<LiveCreateResponse>;
   readonly connect: (sessionId: string) => SidebandLike;
 }
 
@@ -299,6 +299,7 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
   static async create(
     opts: CreateLiveSessionOptions,
     deps?: LiveSessionDeps,
+    signal?: AbortSignal,
   ): Promise<LiveVoiceSession> {
     const credentials: LiveCredentials = { apiKey: opts.apiKey, projectId: opts.projectId ?? null };
     const resolved = deps ?? openAiDeps(credentials.apiKey, credentials.projectId);
@@ -308,7 +309,7 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
     };
     let created: LiveCreateResponse;
     try {
-      created = await resolved.createSession(params, credentials);
+      created = await resolved.createSession(params, credentials, signal);
     } catch (err) {
       throw new OpenAiCreateError(err);
     }
@@ -468,7 +469,8 @@ export function createOpenAiClient(apiKey: string, projectId: string | null): Op
 function openAiDeps(apiKey: string, projectId: string | null): LiveSessionDeps {
   const client = createOpenAiClient(apiKey, projectId);
   return {
-    createSession: (params) => client.live.create(params),
+    // Create can allocate a session before returning an answer, so a retry can allocate it twice.
+    createSession: (params, _credentials, signal) => client.live.create(params, { maxRetries: 0, signal }),
     connect: (sessionId) => connectSideband(client, sessionId),
   };
 }

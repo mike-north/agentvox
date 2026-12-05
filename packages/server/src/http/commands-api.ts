@@ -6,7 +6,8 @@
  * By default (`answer: "response"`) the command goes to the dispatcher as a `connection`
  * transport, since the answer goes back on this very request, and the answer is the dispatcher's
  * `ack` or `rejected` envelope with `200`: a refused command is a normal answer, not an HTTP
- * error. A repost from the same surface with the same start command id can take over a pending SDP answer.
+ * error. A call start repost with `command.resume: true` can take over a matching pending SDP answer
+ * or retrieve its outcome. An unknown resume is refused.
  * That is the mode `vox link` relies on to receive a secret result.
  *
  * A polling caller opts in with `answer: "poll"`: the command runs as a `stored` transport, its
@@ -114,7 +115,7 @@ export function registerCommandRoutes(router: Router, deps: CommandRoutesDeps): 
             reject(error instanceof Error ? error : new Error(errorMessage(error)));
           }
         },
-      });
+      }, command.resume);
     });
   });
 }
