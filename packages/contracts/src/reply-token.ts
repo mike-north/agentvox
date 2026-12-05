@@ -20,40 +20,53 @@ export const REPLY_TOKEN_PREFIX = "vrt_";
 export const REPLY_TOKEN_BYTES = 24;
 
 /** Characters after the prefix: the base64url spelling of {@link REPLY_TOKEN_BYTES} bytes. */
-export const REPLY_TOKEN_BODY_CHARS = 32;
+export const REPLY_TOKEN_BODY_CHARS = Math.ceil((REPLY_TOKEN_BYTES * 8) / 6);
+
+// The base64url alphabet used by the bridge's encoder. Keep the source in the
+// intersection of ECMAScript regex and POSIX ERE so Bash can run the same grammar.
+const body = "[A-Za-z0-9_-]";
+const prefix = REPLY_TOKEN_PREFIX.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const fullBody = `${body}{${String(REPLY_TOKEN_BODY_CHARS)}}`;
+const tokenSource = prefix + fullBody;
+/** A token or visible fragment in scratch-session diagnostics, where wrapping can cut a token anywhere. */
+export const REPLY_TOKEN_FRAGMENT_IN_TEXT = new RegExp(`${prefix}${body}+`, "gu");
+
+const tokenInText = new RegExp(tokenSource, "u");
 
 /** Exactly one reply token and nothing else. */
-export const REPLY_TOKEN_PATTERN = /^vrt_[A-Za-z0-9_-]{32}$/u;
+export const REPLY_TOKEN_PATTERN = new RegExp(`^${tokenSource}$`, "u");
 
 /**
  * A token-shaped run inside longer text, for finding (and masking or refusing) every token a text
  * holds. Global, so callers use it with `replace` or `matchAll`, never with `test` (which keeps
  * state between calls).
  */
-export const REPLY_TOKEN_IN_TEXT = /vrt_[A-Za-z0-9_-]{32}/gu;
+export const REPLY_TOKEN_IN_TEXT = new RegExp(tokenSource, "gu");
 
 /**
  * What a token reads as wherever it is shown or passed on but must not travel whole: the plugin's
  * drawn rows, and every text the bridge sends the voice model.
  */
-export const MASKED_REPLY_TOKEN = "vrt_…";
+export const MASKED_REPLY_TOKEN = `${REPLY_TOKEN_PREFIX}…`;
 
 /**
- * Every trace of a token in text: a whole token, one whose `_` is URL-encoded (`vrt%5F…`), and the
- * start of a token that text cut short with an ellipsis (`vrt_` and 1 to 31 token characters, then
- * `…`). The bridge masks before it cuts, so the cut form is a backstop for text cut elsewhere.
- * Global, so only for `replace`.
+ * Whole tokens and ellipsis-truncated tokens, including when a URL encoder
+ * escaped underscores in the prefix. The bridge masks text before truncating it.
  */
-const REPLY_TOKEN_TRACES = /vrt(?:_|%5[Ff])(?:[A-Za-z0-9_-]{32}|[A-Za-z0-9_-]{1,31}…)/gu;
+const tracePrefix = prefix.replaceAll("_", "(?:_|%5[Ff])");
+const truncatedBody = REPLY_TOKEN_BODY_CHARS > 1
+  ? `|${body}{1,${String(REPLY_TOKEN_BODY_CHARS - 1)}}…`
+  : "";
+const REPLY_TOKEN_TRACES = new RegExp(`${tracePrefix}(?:${fullBody}${truncatedBody})`, "gu");
 
 /** `text` with every trace of a token (see {@link REPLY_TOKEN_TRACES}) replaced by {@link MASKED_REPLY_TOKEN}. */
 export function maskReplyTokens(text: string): string {
-  return text.replace(REPLY_TOKEN_TRACES, MASKED_REPLY_TOKEN);
+  return text.replace(REPLY_TOKEN_TRACES, () => MASKED_REPLY_TOKEN);
 }
 
 /** Whether `text` holds anything shaped like a reply token. */
 export function containsReplyToken(text: string): boolean {
-  return /vrt_[A-Za-z0-9_-]{32}/u.test(text);
+  return tokenInText.test(text);
 }
 
 /** Why say text holding a token-shaped string is refused, on every surface (it must never be spoken). */

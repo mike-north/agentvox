@@ -8,7 +8,7 @@
  * about it. `listen` and `doctor` also have shared input schemas here.
  */
 import { z } from "zod";
-import { containsReplyToken, SAY_HOLDS_REPLY_TOKEN_MESSAGE } from "./reply-token.js";
+import { containsReplyToken, REPLY_TOKEN_PREFIX, SAY_HOLDS_REPLY_TOKEN_MESSAGE } from "./reply-token.js";
 import { estimateSayTokens, sayTooManyTokensMessage, SAY_TOKEN_BUDGET } from "./say-tokens.js";
 
 /**
@@ -21,6 +21,21 @@ import { estimateSayTokens, sayTooManyTokensMessage, SAY_TOKEN_BUDGET } from "./
  * @see https://json-schema.org/draft/2020-12/json-schema-validation#section-6.3.1
  */
 export const SAY_MAX_CHARS = 900;
+
+/** The reply length guidance used in agent and terminal help. */
+export const SAY_SENTENCE_GUIDANCE = "six sentences";
+
+/** Replies that can wait behind a permission question before a new reply is refused. */
+export const MAX_HELD_SAYS = 4;
+
+/** Plain-language wording for the count of replies waiting behind a permission question. */
+function waitingReplies(count: number): string {
+  const words = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
+  return count === 1 ? "one reply is" : `${words[count] ?? String(count)} replies are`;
+}
+
+/** Why shell replies without a correlation ID are refused. */
+export const SAY_NEEDS_REQUEST_MESSAGE = "say needs the request ID from listen";
 
 /** Why a `say` call with no text (or only whitespace) is refused, on every surface. */
 export const SAY_EMPTY_MESSAGE = "say needs the text to speak";
@@ -89,7 +104,7 @@ export const sayShape = {
     .string()
     .max(REPLY_TOKEN_FIELD_MAX_CHARS)
     .optional()
-    .describe("For Claude replies, the reply token from the latest Agent Vox message in this conversation (it starts with vrt_). Shell replies use session and requestId."),
+    .describe(`For Claude replies, the reply token from the latest Agent Vox message in this conversation (it starts with ${REPLY_TOKEN_PREFIX}). Shell replies use session and requestId.`),
 };
 
 /** Complete `say` input as advertised to Claude. */
@@ -192,7 +207,7 @@ export const SAY_RESULT_TEXT: Readonly<Record<SayOutcome, string>> = {
   [SAY_HELD_FOR_PERMISSION_OUTCOME]:
     "Held: a permission question is waiting for the user's spoken answer. This reply plays once it is answered or passes to the terminal, within about a minute. If the call drops first, it may be offered on the user's next call; if the call ends any other way, nobody hears it. Do not send it again.",
   [SAY_HOLD_FULL_OUTCOME]:
-    "Not spoken: four replies are already waiting behind a permission question; nobody heard this one. Put your reply in the terminal.",
+    `Not spoken: ${waitingReplies(MAX_HELD_SAYS)} already waiting behind a permission question; nobody heard this one. Put your reply in the terminal.`,
   [SAY_CONTAINS_TRIGGER_PHRASE_OUTCOME]:
     "Not spoken: the text contains a phrase the voice agent acts on (stopping Claude, hanging up, or a permission answer); nobody heard it. Say the same thing in other words.",
   [SAY_TOKEN_REFUSED_OUTCOME]:

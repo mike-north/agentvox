@@ -33,9 +33,9 @@ started, not a repeat of what the user said.
 
 1. **Finish with `say`, carrying the call's reply token.** End the turn by calling the `say` tool
    (it may appear as `mcp__vox__say`) with a reply as short as you can make it while giving the user what they need to understand and
-   decide, at most six spoken sentences: what you did or found, or the question you need answered.
+   decide, at most six sentences: what you did or found, or the question you need answered. <!-- vox-contract: say-sentences -->
    Most replies are one or two sentences, about ten to thirty words; go longer only when the user
-   needs more to decide, as when you explain a choice. The bridge refuses text over 900 characters. Where the `say` tool is not
+   needs more to decide, as when you explain a choice. The bridge refuses text over 900 characters. Where the `say` tool is not <!-- vox-contract: say-max-chars -->
    available (the `vox` MCP server is not installed), run the same thing in the shell
    instead: `vox say --reply-token <token> "Done. The tests pass."`. It prints the same outcome
    the tool would and exits 0 even when the bridge is down. Run `vox say …` on its own, as the only command in its Bash call:
@@ -105,4 +105,4 @@ Good `say` texts:
 - "Got it. I've noted that we're keeping the retry logic in the client."
 
 Bad `say` texts: a pasted error message, a bulleted list of changed files, a code snippet, or
-anything longer than six sentences, or a choice you only point at ("see the terminal for the options") when a few spoken sentences could explain it.
+anything longer than six sentences, or a choice you only point at ("see the terminal for the options") when a few spoken sentences could explain it. <!-- vox-contract: say-examples -->

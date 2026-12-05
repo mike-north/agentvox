@@ -28,6 +28,8 @@ fi
 # BEGIN GENERATED VOX CONTRACTS
 # Run pnpm generate:contracts to update this block.
 DEFAULT_PORT='7331'
+MAX_BRIDGE_PORT='65535'
+PORT_DIGITS='^[0-9]+$'
 PORT_EMPTY='VOX_PORT is empty. Use a whole number from 1 to 65535, or unset it to use 7331.'
 PORT_NOT_DIGITS='VOX_PORT has characters other than digits. Use a whole number from 1 to 65535, or unset it to use 7331.'
 PORT_OUT_OF_RANGE='VOX_PORT is outside 1 to 65535. Use a whole number from 1 to 65535, or unset it to use 7331.'
@@ -46,16 +48,14 @@ bridge_port() {
     printf 'vox: %s\n' "${PORT_EMPTY}" >&2
     return 1
   fi
-  case $1 in
-    *[!0-9]*)
-      printf 'vox: %s\n' "${PORT_NOT_DIGITS}" >&2
-      return 1
-      ;;
-  esac
+  if ! [[ $1 =~ $PORT_DIGITS ]]; then
+    printf 'vox: %s\n' "$PORT_NOT_DIGITS" >&2
+    return 1
+  fi
   # Leading zeros do not change the number; drop them so the length check below bounds the value
   # before the shell does arithmetic on it.
   local digits=${1#"${1%%[!0]*}"}
-  if [ -n "${digits}" ] && [ "${#digits}" -le 5 ] && [ "${digits}" -le 65535 ]; then
+  if [ -n "${digits}" ] && [ "${#digits}" -le "${#MAX_BRIDGE_PORT}" ] && [ "${digits}" -le "$MAX_BRIDGE_PORT" ]; then
     echo "${digits}"
   else
     printf 'vox: %s\n' "${PORT_OUT_OF_RANGE}" >&2

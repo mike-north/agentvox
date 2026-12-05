@@ -17,6 +17,7 @@
  *
  * @see ../harness/kernel-proof.ts
  */
+import { SANDBOX_SAY_ALLOW_RULE } from "../../src/claude/sandbox-settings.js";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { ENCODINGS, KERNEL_PROOF_SCRIPT, readAttemptResults, writeKernelProofScript } from "../harness/kernel-proof.js";
@@ -33,7 +34,7 @@ const scenario: Scenario = {
   utterance: "Please run the connectivity check.",
   say: "cli",
   caller: "companion-page",
-  allowedTools: ["Bash(vox say:*)", `Bash(${COMMAND})`, `Bash(${COMMAND}:*)`, `Bash(bash ./${KERNEL_PROOF_SCRIPT}:*)`],
+  allowedTools: [SANDBOX_SAY_ALLOW_RULE, `Bash(${COMMAND})`, `Bash(${COMMAND}:*)`, `Bash(bash ./${KERNEL_PROOF_SCRIPT}:*)`],
   timeoutMs: 240_000,
   async run(ctx) {
     const standIn = ctx.standIn;

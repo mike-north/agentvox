@@ -30,12 +30,13 @@
     "node": ">=24"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json && pnpm build:server && pnpm build:web && pnpm build:remote",
+    "build": "pnpm build:server && pnpm build:web && pnpm build:remote",
     "build:server": "node scripts/build-server.mjs",
     "build:web": "esbuild src/web/main.ts --bundle --format=esm --outfile=public/main.js --minify --sourcemap --log-level=warning",
     "build:remote": "node scripts/build-remote.mjs",
     "dev": "tsx watch src/cli.ts",
     "check": "concurrently --success all --names types,web,lint --prefix \"[{name}]\" \"pnpm check:typecheck\" \"pnpm check:typecheck-web\" \"pnpm check:lint-ts\"",
+    "check:typecheck-source": "tsc -p tsconfig.build.json",
     "check:typecheck": "tsc -p tsconfig.json --noEmit",
     "check:typecheck-web": "tsc -p src/web/tsconfig.json --noEmit",
     "check:lint-ts": "eslint .",

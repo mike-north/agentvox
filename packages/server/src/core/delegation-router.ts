@@ -154,7 +154,7 @@ import type {
 } from "@agtvox/contracts";
 import type { AgentAdapter } from "../bridge/agent-adapter.js";
 import { RequestLedger, type EndedState, type RequestRecord, type RequestTransition } from "../bridge/request-ledger.js";
-import { SAY_CONTAINS_TRIGGER_PHRASE_OUTCOME, SAY_HELD_FOR_PERMISSION_OUTCOME, SAY_HOLD_FULL_OUTCOME, SAY_NO_LIVE_CALL_OUTCOME, SAY_SENT_OUTCOME, maskReplyTokens, type CorrelationIds, type SayOutcome } from "@agtvox/contracts";
+import { MAX_HELD_SAYS, SAY_CONTAINS_TRIGGER_PHRASE_OUTCOME, SAY_HELD_FOR_PERMISSION_OUTCOME, SAY_HOLD_FULL_OUTCOME, SAY_NO_LIVE_CALL_OUTCOME, SAY_SENT_OUTCOME, maskReplyTokens, type CorrelationIds, type SayOutcome } from "@agtvox/contracts";
 import type { ShellAgentAdapter } from "../shell/adapter.js";
 import type { EmitInput, EntrySource, EventKind, EventSink, TriggerIgnoredWhy, UndeliveredReason } from "../observability/events.js";
 
@@ -447,15 +447,6 @@ const MAX_STOP_ERROR_CHARS = 120;
  * the search.
  */
 const MAX_CODEWORD_PICKS = 64;
-
-/**
- * How many of Claude's replies are held while a permission waits for the user's answer. Claude
- * itself waits on the permission, so a held reply is rare (a subagent, or a caller that is not
- * Claude); the bound keeps a flood from piling up behind the question. The `hold-full` result text
- * (`SAY_RESULT_TEXT` in `@agtvox/contracts`, generated into `vox say`) spells this number as a word, and a
- * test ties the two together.
- */
-export const MAX_HELD_SAYS = 4;
 
 /**
  * How long a trigger phrase spoken before any user speech was transcribed waits for a late

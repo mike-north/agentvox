@@ -7,6 +7,8 @@
  * Tier A scripts the model (the stand-in transcribes the request and delegates it); Tier B asks
  * only what the real model decides: that it delegates the spoken question and receives the reply.
  */
+import { SAY_SENT_OUTCOME } from "@agtvox/contracts";
+import { SANDBOX_SAY_ALLOW_RULE } from "../../src/claude/sandbox-settings.js";
 import { exec } from "./system.js";
 import { requestAudioCheck, sayPathsUsed } from "./run-checks.js";
 import type { ScenarioContext } from "./scenario.js";
@@ -19,7 +21,7 @@ export const BRANCH_QUESTION = "What branch is this checkout on?";
 export const GIT_READS = ["Bash(git branch:*)", "Bash(git rev-parse:*)", "Bash(git status:*)"];
 
 /** The tool each `say` path needs allowed. */
-export const SAY_TOOL: Record<SayPath, string> = { mcp: "mcp__vox__say", cli: "Bash(vox say:*)" };
+export const SAY_TOOL: Record<SayPath, string> = { mcp: "mcp__vox__say", cli: SANDBOX_SAY_ALLOW_RULE };
 
 /**
  * Asks the branch question on the call that is up, and records every check from the request's
@@ -56,7 +58,7 @@ export async function askWhichBranch(ctx: ScenarioContext, say: SayPath): Promis
 
   const said = await ctx.waitForEvent("say for this request", (e) => e.kind === "tool.say.received" && e.request === request);
   const outcome = (said.data as { outcome?: unknown }).outcome;
-  ctx.check("say was accepted for this call", outcome === "sent", `${said.kind} ${request}: outcome ${String(outcome)}`);
+  ctx.check("say was accepted for this call", outcome === SAY_SENT_OUTCOME, `${said.kind} ${request}: outcome ${String(outcome)}`);
   const attributed = await ctx.waitForEvent("the reply attributed to the request", (e) => e.kind === "request.said" && e.request === request);
   ctx.check("the reply was recorded as said for the request", true, `${attributed.kind}: ${attributed.msg}`);
 

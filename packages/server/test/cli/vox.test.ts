@@ -1347,11 +1347,22 @@ printf '{"ok":true,"outcome":"sent"}\n200'
         stdout: "",
         stderr: "vox: say text is 901 characters; the limit is 900\n",
       });
-      expect(await run(["say"], { ...options, input: "€".repeat(5000) })).toEqual({
-        code: 2,
-        stdout: "",
-        stderr: "vox: say text is 5000 characters; the limit is 900\n",
-      });
+      const cpuTimes: number[] = [];
+      for (const length of [250_000, 1_000_000]) {
+        const result = await run(
+          ["-c", 'TIMEFORMAT="cpu %U %S"; time "$@"', "timed-vox", SCRIPT, "say"],
+          { command: "/bin/bash", env: { ...options.env, LC_ALL: "C" }, input: "€".repeat(length) },
+        );
+        expect(result.code).toBe(2);
+        expect(result.stdout).toBe("");
+        const [diagnostic, timing] = result.stderr.trimEnd().split("\n");
+        expect(diagnostic).toBe(`vox: say text is ${String(length)} characters; the limit is 900`);
+        const match = /^cpu ([\d.]+) ([\d.]+)$/.exec(timing ?? "");
+        expect(match).not.toBeNull();
+        cpuTimes.push(Number(match?.[1]) + Number(match?.[2]));
+      }
+      // Use child CPU time so other suites using the same workers do not skew the ratio.
+      expect(cpuTimes[1] ?? Infinity).toBeLessThan((cpuTimes[0] ?? 0) * 6.5);
       expect(existsSync(capture)).toBe(false);
 
       const ending = " Résumé prêt.";
@@ -1364,13 +1375,14 @@ printf '{"ok":true,"outcome":"sent"}\n200'
         stderr: "",
       });
       expect(readFileSync(capture, "utf8").split("\n")).toContain(`text=${text}`);
-    });
+    }, 30_000);
 
     /** The length the schema's `.trim().max()` compares against the limit. */
     const schemaLength = (text: string): number => Array.from(text.trim()).length;
 
     it.each([
       ["ordinary English", ENGLISH_AT_CAP],
+      ["English after a Unicode byte-order mark", `\uFEFF${ENGLISH_AT_CAP}`],
       ["English padded with whitespace the schema trims", `  ${ENGLISH_AT_CAP}\t\n`],
     ])("speaks text exactly at the limit: %s", async (_label, text) => {
       expect(schemaLength(text)).toBe(SAY_MAX_CHARS);
@@ -1379,6 +1391,15 @@ printf '{"ok":true,"outcome":"sent"}\n200'
 
       expect(res).toEqual({ code: 0, stdout: `${SAY_RESULT_TEXT.sent}\n`, stderr: "" });
       expect(events).toEqual([{ sessionId: "s-42", text: text.trim() }]);
+    });
+
+    it("trims ECMAScript whitespace even when its UTF-8 bytes straddle stdin chunks", async () => {
+      const space = "\t\n\v\f\r \u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF";
+      const input = " ".repeat(4095) + "\uFEFF" + space + ENGLISH_AT_CAP + space.repeat(200);
+      expect(await run(["say"], { input, env: { LC_ALL: "C" } })).toEqual({
+        code: 0, stdout: `${SAY_RESULT_TEXT.sent}\n`, stderr: "",
+      });
+      expect(events).toEqual([{ sessionId: "s-42", text: ENGLISH_AT_CAP }]);
     });
 
     // Bug: `vox say` left the limit to the bridge, so over-long text exited 0 with the

@@ -63,7 +63,7 @@ export const SAY_TOKEN_LIMIT = 500;
  * whole `content` of its append (the delegation id travels in its own field), so no tokens are
  * reserved for wrapping.
  */
-export const SAY_TOKEN_BUDGET = 450;
+export const SAY_TOKEN_BUDGET = Math.floor(SAY_TOKEN_LIMIT * 0.9);
 
 /**
  * Estimated tokens for each kind of character: the one place to tune how the estimate treats a

@@ -27,6 +27,7 @@
  *
  * The terminal is ended by the id `hc run` returned for it, never by a pattern.
  */
+import { MASKED_REPLY_TOKEN, REPLY_TOKEN_FRAGMENT_IN_TEXT } from "@agtvox/contracts";
 import { EMPTY_MESSAGE, NOT_DIGITS_MESSAGE, OUT_OF_RANGE_MESSAGE } from "../../src/bridge-port.js";
 import { randomUUID } from "node:crypto";
 import { copyFileSync, cpSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -134,7 +135,7 @@ const QUOTED_LINE_CHARS = 200;
  */
 export function describeLiveMentions(mentions: readonly { readonly file: string; readonly mention: PortMention }[]): string {
   const lines = mentions.map(({ file, mention }) => {
-    const text = mention.text.replace(/vrt_[A-Za-z0-9_-]+/g, "vrt_…");
+    const text = mention.text.replace(REPLY_TOKEN_FRAGMENT_IN_TEXT, () => MASKED_REPLY_TOKEN);
     return `${file}:${String(mention.line)}: ${text.length > QUOTED_LINE_CHARS ? `${text.slice(0, QUOTED_LINE_CHARS)}…` : text}`;
   });
   return (

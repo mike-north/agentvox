@@ -20,16 +20,13 @@ import { pathToFileURL } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { bridgeNotRunningMessage, isConnectionFailure, parseBridgePort } from "../bridge-port.js";
+import { bridgeNotRunningMessage, isConnectionFailure, parseBridgePort, SAY_REQUEST_TIMEOUT_MESSAGE, SAY_REQUEST_TIMEOUT_SECONDS } from "../bridge-port.js";
 import { DEFAULT_PORT } from "../config.js";
 import { readPackageVersion } from "../package-version.js";
-import { doctorInputSchema, listenInputSchema, listenResultSchema, shellSessionIdSchema, SAY_PATH, SAY_RESULT_TEXT, SAY_SENT_OUTCOME, sayInputSchema, sayRefusalOutcomeOf, sayResultSchema, type SayRefusalOutcome } from "@agtvox/contracts";
+import { doctorInputSchema, listenInputSchema, listenResultSchema, shellSessionIdSchema, SAY_PATH, SAY_RESULT_TEXT, SAY_SENTENCE_GUIDANCE, SAY_NEEDS_REQUEST_MESSAGE, SAY_SENT_OUTCOME, sayInputSchema, sayRefusalOutcomeOf, sayResultSchema, type SayRefusalOutcome } from "@agtvox/contracts";
 import { inspectBridge } from "../doctor-command.js";
 import { socketFetch } from "../socket-http.js";
 import { checkDelivery, confirmOutput, listenDeadline, listenRequest, writeListenOutput, type ListenRequest, type ListenResult } from "../shell/listen-client.js";
-
-/** How long to wait for the local server before giving up on a tool call. */
-const REQUEST_TIMEOUT_MS = 5000;
 
 /** Where and as whom the tools talk to the Agent Vox bridge. */
 export interface BridgeTarget {
@@ -75,7 +72,7 @@ export async function callBridge(
   if (target.portRefusal !== undefined) return textResult(target.portRefusal, true);
   const session = args["session"] ?? target.shellSessionId;
   if (session !== undefined && !shellSessionIdSchema.safeParse(session).success) return textResult("say: --session must be a UUID", true);
-  if (session !== undefined && typeof args["requestId"] !== "string") return textResult("say needs the request ID from listen", true);
+  if (session !== undefined && typeof args["requestId"] !== "string") return textResult(SAY_NEEDS_REQUEST_MESSAGE, true);
   const url = `http://127.0.0.1:${String(target.port)}${SAY_PATH}`;
   let response: Response;
   try {
@@ -83,11 +80,11 @@ export async function callBridge(
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ ...args, sessionId: target.sessionId, ...optional({ session }) }),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal: AbortSignal.timeout(SAY_REQUEST_TIMEOUT_SECONDS * 1000),
     });
   } catch (err) {
     if (err instanceof DOMException && err.name === "TimeoutError") {
-      return textResult("Agent Vox did not respond in time", true);
+      return textResult(SAY_REQUEST_TIMEOUT_MESSAGE, true);
     }
     if (isConnectionFailure(err)) return textResult(bridgeNotRunningMessage(target.port, session !== undefined));
     return textResult(`Agent Vox request failed: ${errorMessage(err)}`, true);
@@ -152,7 +149,7 @@ export function createVoiceToolsServer(
     {
       title: "Say aloud",
       description:
-        "Speak to the user through the voice agent. Keep it as short as you can while giving them what they need to understand and decide, at most six sentences: most replies are one or two, and a choice or question you put to the user is explained aloud. Use for the spoken summary of what you did or found; never for code, JSON, lists or long text. For Claude replies, pass the replyToken from the latest Agent Vox message in this conversation. For shell replies, pass the shell session ID (or set VOX_SESSION) and the requestId returned by listen.",
+        `Speak to the user through the voice agent. Keep it as short as you can while giving them what they need to understand and decide, at most ${SAY_SENTENCE_GUIDANCE}: most replies are one or two, and a choice or question you put to the user is explained aloud. Use for the spoken summary of what you did or found; never for code, JSON, lists or long text. For Claude replies, pass the replyToken from the latest Agent Vox message in this conversation. For shell replies, pass the shell session ID (or set VOX_SESSION) and the requestId returned by listen.`,
       inputSchema: sayInputSchema,
     },
     ({ text, replyToken, session, requestId }) =>

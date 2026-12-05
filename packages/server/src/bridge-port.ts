@@ -9,18 +9,27 @@
 import { DEFAULT_PORT } from "./config.js";
 
 /** A value made only of decimal digits; no sign, space, or trailing text. */
-const DIGITS_ONLY = /^\d+$/;
+export const PORT_DIGITS = /^[0-9]+$/;
+
+/** Largest port representable by the transport. */
+export const MAX_BRIDGE_PORT = 65535;
+
+/** Deadline for a local say request on both the MCP and CLI paths. */
+export const SAY_REQUEST_TIMEOUT_SECONDS = 5;
+
+/** The shared result when the local bridge misses the request deadline. */
+export const SAY_REQUEST_TIMEOUT_MESSAGE = "Agent Vox did not respond in time";
 
 /** The refusal for a `VOX_PORT` that is not only digits. */
 export const NOT_DIGITS_MESSAGE =
-  `VOX_PORT has characters other than digits. Use a whole number from 1 to 65535, or unset it to use ${String(DEFAULT_PORT)}.`;
+  `VOX_PORT has characters other than digits. Use a whole number from 1 to ${String(MAX_BRIDGE_PORT)}, or unset it to use ${String(DEFAULT_PORT)}.`;
 
 /** The refusal for a `VOX_PORT` that is set to the empty string: set but not a port, unlike unset. */
-export const EMPTY_MESSAGE = `VOX_PORT is empty. Use a whole number from 1 to 65535, or unset it to use ${String(DEFAULT_PORT)}.`;
+export const EMPTY_MESSAGE = `VOX_PORT is empty. Use a whole number from 1 to ${String(MAX_BRIDGE_PORT)}, or unset it to use ${String(DEFAULT_PORT)}.`;
 
 /** The refusal for a `VOX_PORT` of digits that is not from 1 to 65535. */
 export const OUT_OF_RANGE_MESSAGE =
-  `VOX_PORT is outside 1 to 65535. Use a whole number from 1 to 65535, or unset it to use ${String(DEFAULT_PORT)}.`;
+  `VOX_PORT is outside 1 to ${String(MAX_BRIDGE_PORT)}. Use a whole number from 1 to ${String(MAX_BRIDGE_PORT)}, or unset it to use ${String(DEFAULT_PORT)}.`;
 
 /** What reading `VOX_PORT` gave: the port, or the refusal that says what is wrong with the value. */
 export type PortSetting = { readonly ok: true; readonly port: number } | { readonly ok: false; readonly message: string };
@@ -37,9 +46,9 @@ export type PortSetting = { readonly ok: true; readonly port: number } | { reado
 export function parseBridgePort(raw: string | undefined): PortSetting {
   if (raw === undefined) return { ok: true, port: DEFAULT_PORT };
   if (raw === "") return { ok: false, message: EMPTY_MESSAGE };
-  if (!DIGITS_ONLY.test(raw)) return { ok: false, message: NOT_DIGITS_MESSAGE };
+  if (!PORT_DIGITS.test(raw)) return { ok: false, message: NOT_DIGITS_MESSAGE };
   const significant = raw.replace(/^0+/, "");
-  if (significant === "" || significant.length > 5 || Number(significant) > 65535) {
+  if (significant === "" || significant.length > String(MAX_BRIDGE_PORT).length || Number(significant) > MAX_BRIDGE_PORT) {
     return { ok: false, message: OUT_OF_RANGE_MESSAGE };
   }
   return { ok: true, port: Number(significant) };
