@@ -23,7 +23,7 @@ const answerLocation = "the host transport";
 export type ShellDelivery = "queued" | "uncertain" | "handed-off";
 
 export class ShellAgentAdapter implements AgentAdapter {
-  readonly #captures = new Map<string, symbol>();
+  readonly #captures: Map<string, symbol>;
   readonly #posting = new Map<string, { readonly call: symbol }>();
   readonly context = null;
   readonly #queue = new Map<string, { request: DelegatedRequest; call: symbol | undefined; delivery: ShellDelivery }>();
@@ -35,7 +35,9 @@ export class ShellAgentAdapter implements AgentAdapter {
   #seen = false;
   #closed = false;
 
-  constructor(readonly id: string) {}
+  constructor(readonly id: string, captures = new Map<string, symbol>()) {
+    this.#captures = captures;
+  }
 
   readonly events: AgentEventSource = {
     subscribe: (listener) => {
@@ -288,7 +290,8 @@ export class ShellAgentAdapter implements AgentAdapter {
     this.#lease?.release();
     this.#closed = true;
     this.#queue.clear();
-    this.#captures.clear();
+    // A cut already in progress still consumes its capture to report a rebind.
+    // Delivery settlement consumes captures separately when it reports drop notices.
     this.#posting.clear();
     this.#seenRequests.clear();
     this.#completed.clear();

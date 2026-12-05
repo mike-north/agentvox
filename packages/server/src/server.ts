@@ -392,6 +392,8 @@ export class AgentVoxServer {
   /** The bound session's adapter; null until a session is bound. At most one exists at a time. */
   #adapter: ClaudeCodeAdapter | null = null;
   #shell: ShellAgentAdapter | null = null;
+  /** Pending cuts outlive a rebind and are retired together when shell delivery settles. */
+  readonly #shellCaptures = new Map<string, symbol>();
   readonly #startedShellSessions = new Set<string>();
   readonly #endedShellSessions = new Set<string>();
   #shellStartLink: { link: string | null; mailboxId: string | null } | null = null;
@@ -919,7 +921,7 @@ export class AgentVoxServer {
     this.#shell?.close();
     this.#adapter?.close();
     this.#adapter = null;
-    this.#shell = new ShellAgentAdapter(id);
+    this.#shell = new ShellAgentAdapter(id, this.#shellCaptures);
     this.#startedShellSessions.add(id);
     this.#unsubscribeAdapter = this.#shell.events.subscribe((event) => { this.#onAgentEvent(event); });
     this.#bindingGeneration += 1;

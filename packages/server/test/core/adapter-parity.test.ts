@@ -3,10 +3,13 @@
  * by hand from the same inputs run on main at e20be2f2.
  */
 import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { listenResultSchema, type DelegatedRequest, type VoiceCommand } from "@agtvox/contracts";
 import type { DelegationCreatedEvent } from "openai/resources/live/live";
 import type { AgentAdapter } from "../../src/bridge/agent-adapter.js";
+import { ClaudeCodeAdapter } from "../../src/claude/adapter.js";
 import { claudeDeliveryPolicy } from "../../src/claude/delivery-policy.js";
 import { claudePhrasebook } from "../../src/claude/phrasebook.js";
 import { buildInstructions } from "../../src/openai/prompt.js";
@@ -407,8 +410,8 @@ it("withdraws through the previous binding and finalizes through the current ada
   } finally { h.close(); }
 });
 
-async function shellBridge() {
-  const bridge = await startBridge(0);
+async function shellBridge(extras?: Parameters<typeof startBridge>[1]) {
+  const bridge = await startBridge(0, extras);
   const { server, port } = bridge;
   const socket = requireSocket(server.socketPath);
   const sessionId = "10000000-0000-4000-8000-000000000001";
@@ -692,5 +695,144 @@ it("attributes shell receipt to its transport even when a take-up callback chang
       data: { via: "shell-output", sinceHandoverMs: 0 },
       msg: "request handed to the host transport or acknowledged by a matching reply",
     });
+    expect(h.voice.at(-1)).toEqual({
+      kind: "thinking", delegationId: "d_origin",
+      content: "Background only, nothing to say now. The request that was queued is no longer waiting: Claude Code has started on it. It is not finished. Mention this only if asked whether it went through or how it is going.",
+    });
   } finally { h.close(); }
+});
+
+it("records a pending shell capture that completes after rebind without handing it over", async () => {
+  const next = claudeFixture();
+  const h = fixture({ speechSettle: { quietMs: 400, capMs: 1500 } });
+  const post = vi.spyOn(h.shell, "post");
+  try {
+    const pending = h.delegate("first");
+    await Promise.resolve();
+    h.bind(next.adapter);
+    h.router.onSessionBound({ sameSession: false, previous: { label: "shell", adapter: h.shell } });
+    h.shell.close();
+    fire(h, 1500);
+    await pending;
+
+    expect(h.events.filter(({ kind }) => kind === "request.rebound-before-handover")).toEqual([{
+      level: "debug", src: "router", kind: "request.rebound-before-handover",
+      msg: "the bridge was re-bound while the request waited for the user's turn to end; it was not handed over",
+      ids: { request: "d_origin" }, data: {},
+    }]);
+    expect(post).not.toHaveBeenCalled();
+    expect(next.posted).toEqual([]);
+    expect(h.voice).toEqual([]);
+  } finally { h.close(); }
+});
+
+it("records one rebind event after a shell call drops during capture, without posting or appending", async () => {
+  const events: EmitInput<EventKind>[] = [];
+  const h = await shellBridge({ emit: (event) => { events.push(event); } });
+  const shellPost = vi.spyOn(ShellAgentAdapter.prototype, "post");
+  const claudePost = vi.spyOn(ClaudeCodeAdapter.prototype, "post");
+  try {
+    expect((await h.bind()).status).toBe(200);
+    await h.call();
+    h.voiceEvent({ event_id: "ev_ready", type: "session.started", session: { id: "live_1" } });
+    const id = "d_pending";
+    h.voiceEvent({ event_id: "ev_pending", type: "session.delegation.created", offset_ms: 1600,
+      delegation: { id, target: "client", type: "delegation" } });
+    const requestEvents = () => events.filter(({ ids }) => ids?.request === id).map(({ kind }) => kind);
+    expect(requestEvents()).toContain("request.delegation-timing");
+
+    h.dropCall("socket lost");
+    h.server.bindSession({
+      sessionId: "next", label: "Next", socketPath: join(tmpdir(), "unused-inbox.sock"),
+      cwd: null, token: null, interrupt: { kind: "none" },
+    });
+    await expect.poll(requestEvents, { timeout: 3000 }).toContain("request.settled");
+
+    expect(requestEvents().filter((kind) => kind === "request.rebound-before-handover")).toHaveLength(1);
+    expect(shellPost).not.toHaveBeenCalled();
+    expect(claudePost).not.toHaveBeenCalled();
+    expect(h.voiceSends().filter((event) => "delegation_id" in event && event.delegation_id === id)).toEqual([]);
+    expect(requestEvents()).not.toContain("voice.command.sent");
+  } finally {
+    shellPost.mockRestore();
+    claudePost.mockRestore();
+    await h.server.close();
+  }
+});
+
+it("replaces a nearly expired confirmation timer with a fresh 10000 ms timer on reoffer", async () => {
+  const claude = claudeFixture();
+  claude.requireClaim();
+  const h = fixture({ agent: claude.adapter });
+  try {
+    h.words();
+    await h.delegate("first");
+    fire(h, 10_000, 599_000);
+    const previous = activeTimers(h)[0];
+    expect(previous?.ms).toBe(1000);
+
+    h.router.onAgentEvent({ kind: "request.reoffered", requestId: "d_origin" });
+
+    expect(previous?.cancelled).toBe(true);
+    expect(activeTimers(h).map(({ ms }) => ms)).toEqual([10_000]);
+  } finally { h.close(); }
+});
+
+it("logs the original handover time at timeout and exact late hook and plugin receipt text", async () => {
+  const claude = claudeFixture();
+  claude.requireClaim();
+  const h = fixture({ agent: claude.adapter });
+  try {
+    h.words();
+    await h.delegate("first");
+    h.advance(599_000);
+    h.router.onAgentEvent({ kind: "request.reoffered", requestId: "d_origin" });
+    fire(h, 10_000, 600_000);
+    h.router.onAgentEvent({ kind: "turn.started", requestId: "d_origin" });
+    h.router.onAgentEvent({ kind: "request.taken-up", requestId: "d_origin" });
+
+    expect(h.events.filter(({ kind }) => kind === "request.stopped-following" || kind === "request.entered-late")).toEqual([
+      {
+        level: "warn", src: "router", kind: "request.stopped-following", ids: { request: "d_origin" },
+        msg: "claimed prompt has not started within the delivery bound; no longer following it",
+        data: { reason: "start-timeout", turn: null, sinceHandoverMs: 1_199_000 }, durMs: 1_199_000,
+      },
+      {
+        level: "warn", src: "router", kind: "request.entered-late", ids: { request: "d_origin" },
+        msg: "its UserPromptSubmit hook reports it entered, but the bridge was no longer waiting for it", data: { via: "hook" },
+      },
+      {
+        level: "warn", src: "router", kind: "request.entered-late", ids: { request: "d_origin" },
+        msg: "its plugin reports it entered, but the bridge was no longer waiting for it", data: { via: "plugin" },
+      },
+    ]);
+  } finally { h.close(); }
+});
+
+it("settles an unfinished capture when the replacement shell session ends", async () => {
+  const events: EmitInput<EventKind>[] = [];
+  const h = await shellBridge({ emit: (event) => { events.push(event); } });
+  const id = "d_pending_previous";
+  const replacement = "10000000-0000-4000-8000-000000000002";
+  try {
+    expect((await h.bind()).status).toBe(200);
+    await h.call();
+    h.voiceEvent({ event_id: "ev_ready", type: "session.started", session: { id: "live_1" } });
+    h.voiceEvent({ event_id: "ev_pending", type: "session.delegation.created", offset_ms: 1600,
+      delegation: { id, target: "client", type: "delegation" } });
+    const requestEvents = () => events.filter(({ ids }) => ids?.request === id);
+    expect(requestEvents().map(({ kind }) => kind)).toContain("request.delegation-timing");
+
+    h.dropCall("socket lost");
+    expect(await h.server.startShellSession(replacement)).toBe(true);
+    expect(await h.server.endShellSession(replacement)).toBe(true);
+    await expect.poll(() => requestEvents().map(({ kind }) => kind), { timeout: 3000 }).toContain("request.settled");
+
+    expect(requestEvents().filter(({ kind }) => kind === "request.undelivered")).toMatchObject([{
+      msg: "the shell request was dropped before speech capture finished",
+      data: { reason: "shell-session-ended", sinceHandoverMs: 0 },
+    }]);
+    expect(requestEvents().map(({ kind }) => kind)).not.toContain("request.rebound-before-handover");
+    expect(requestEvents().map(({ kind }) => kind)).not.toContain("voice.command.sent");
+  } finally { await h.server.close(); }
 });
