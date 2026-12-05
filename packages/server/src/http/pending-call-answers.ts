@@ -51,7 +51,7 @@ export class PendingCallAnswers {
       connection.write(lostSetupAnswer(command.id), () => undefined);
       return;
     }
-    const key = JSON.stringify([surface.id, surface.role, command.id]);
+    const key = JSON.stringify([surface.id, command.id]);
     let start = this.#starts.get(key);
     if (start?.expiresAt !== undefined && performance.now() >= start.expiresAt) {
       this.#abandon(start);

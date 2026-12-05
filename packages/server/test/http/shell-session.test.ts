@@ -930,7 +930,7 @@ it("bug: a closing phrase or a missing late refusal lets graceful stop cut off d
     delta: "I can't take that request because the bridge is stopping.", start_ms: 5000, end_ms: 5001 });
   const stopped = await stopping;
   expect(stopped.status).toBe(200);
-  expect(stopped.body).toEqual({ ok: true, outcome: "stopping" });
+  expect(stopped.body).toEqual({ ok: true, outcome: "stopping", pid: process.pid });
   expect(h.voiceSends().some((event) => event.type === "session.close")).toBe(true);
   expect(emit).not.toHaveBeenCalledWith(expect.objectContaining({ kind: "voice.shutdown-notice-unconfirmed" }));
 });
@@ -947,7 +947,7 @@ it("bug: graceful stop hangs indefinitely when no output can confirm the closing
     const stopped = await h.post("/api/bridge/stop", { hangUp: true });
     expect(stopped.status).toBe(200);
     // bug #269: the stop result says the caller may not have heard the closing notice.
-    expect(stopped.body).toEqual({ ok: true, outcome: "stopping", unconfirmed: { notice: true, refusals: 0 } });
+    expect(stopped.body).toEqual({ ok: true, outcome: "stopping", pid: process.pid, unconfirmed: { notice: true, refusals: 0 } });
     expect(emit).toHaveBeenCalledWith(expect.objectContaining({ kind: "voice.shutdown-notice-unconfirmed",
       data: { notice: true, refusals: 0 } }));
     expect(h.voiceSends().filter((event) => event.type === "session.commentary.append")).toHaveLength(1);
