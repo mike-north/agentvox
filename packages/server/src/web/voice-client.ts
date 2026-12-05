@@ -42,6 +42,7 @@ import { DefaultMicrophoneFollower } from "./default-microphone.js";
 import type { MicrophoneSwitchProblem } from "./microphone-problem.js";
 import type { TranscriptRole } from "./transcript.js";
 import type { SdpExchange } from "./transport.js";
+import type { SdpExchangeAnswer } from "./transport-types.js";
 import { parseVoiceChannelEvent, type VoiceChannelCommand } from "./voice-events.js";
 import type { VoiceState } from "./voice-state.js";
 
@@ -88,7 +89,10 @@ const MICROPHONE_CONSTRAINTS: MediaTrackConstraints = { echoCancellation: true, 
 
 /** Longest we wait for ICE candidate gathering before giving up. */
 const ICE_GATHER_TIMEOUT_MS = 10_000;
-/** Longest we wait for `session.started` after applying the SDP answer. */
+/**
+ * Longest we wait for `session.started` after applying the SDP answer; a call the bridge must
+ * commit then waits as long as its transport says once its media acknowledgement has landed.
+ */
 const START_TIMEOUT_MS = 20_000;
 /** Longest we wait for `session.closed` after sending `session.close`. */
 const CLOSE_TIMEOUT_MS = 15_000;
@@ -131,6 +135,12 @@ export class VoiceClient {
   #output: MediaStream | null = null;
   /** Whether the user muted the microphone, so a replacement track starts muted too. */
   #muted = false;
+  /**
+   * Whether the microphone is held silent until the bridge commits the call to this page (an
+   * exchange answer with `claimCall`), so that only one voice model hears the user while a call
+   * moves here. Like {@link #muted}, it applies to a replacement track too.
+   */
+  #inputHeld = false;
   #follower: DefaultMicrophoneFollower | null = null;
   #timer: ReturnType<typeof setTimeout> | null = null;
   /**
@@ -169,22 +179,29 @@ export class VoiceClient {
       this.#peer = connection;
       let answerApplied = false;
       let providerStarted = false;
-      let acknowledging = false;
-      const readiness: { acknowledgeMedia?: () => Promise<void> } = {};
+      let claiming = false;
+      const readiness: { claimCall?: SdpExchangeAnswer["claimCall"] } = {};
       const maybeLive = (): void => {
-        if (attempt !== this.#attempt || this.#state !== "connecting" || !answerApplied || !providerStarted || acknowledging) return;
-        const { acknowledgeMedia } = readiness;
-        if (acknowledgeMedia === undefined) {
+        if (attempt !== this.#attempt || this.#state !== "connecting" || !answerApplied || !providerStarted || claiming) return;
+        const { claimCall } = readiness;
+        if (claimCall === undefined) {
           this.#clearTimer();
           this.#setState("live");
           return;
         }
         if (connection.connectionState !== "connected" || this.#channel?.readyState !== "open" ||
             this.#output?.getAudioTracks().some((track) => track.readyState === "live") !== true) return;
-        acknowledging = true;
-        void acknowledgeMedia().then(() => {
+        claiming = true;
+        // Once the bridge can see this media, it either commits the call here or closes this
+        // session by its own setup deadline; giving up first could end a call the bridge has
+        // just moved here. The page waits as long as the transport says the bridge may take.
+        void claimCall((waitMs) => {
+          if (attempt === this.#attempt) this.#armTimer(waitMs, "The voice session did not start in time.");
+        }).then(() => {
           if (attempt !== this.#attempt) return;
           this.#clearTimer();
+          this.#inputHeld = false;
+          this.#applyMicrophoneEnabled();
           this.#setState("live");
         }, (err: unknown) => {
           if (attempt !== this.#attempt) return;
@@ -274,7 +291,12 @@ export class VoiceClient {
 
       const answer = await this.#exchange(sdp, this.#clientId, attempt.signal);
       if (attempt !== this.#attempt) return; // ended while negotiating
-      if (answer.acknowledgeMedia !== undefined) readiness.acknowledgeMedia = answer.acknowledgeMedia;
+      if (answer.claimCall !== undefined) {
+        readiness.claimCall = answer.claimCall;
+        // Before the answer is applied, so no audio has reached the voice model yet.
+        this.#inputHeld = true;
+        this.#applyMicrophoneEnabled();
+      }
       await connection.setRemoteDescription({ type: "answer", sdp: answer.sdp });
       if (attempt !== this.#attempt) return;
       answerApplied = true;
@@ -314,9 +336,7 @@ export class VoiceClient {
   setMuted(muted: boolean): void {
     if (this.#state !== "live") return;
     this.#muted = muted;
-    this.#microphone?.getAudioTracks().forEach((track) => {
-      track.enabled = !muted;
-    });
+    this.#applyMicrophoneEnabled();
     this.#send({ type: muted ? "session.input_audio.mute" : "session.input_audio.unmute" });
     this.#events.onMuteChanged(muted);
   }
@@ -382,7 +402,7 @@ export class VoiceClient {
     const sender = this.#sender;
     const [track] = stream.getAudioTracks();
     if (connection !== this.#peer || sender === null || track === undefined) throw new Error("No call to move.");
-    track.enabled = !this.#muted;
+    track.enabled = this.#microphoneEnabled();
     await sender.replaceTrack(track);
     // Ended while the sender switched: cleanup already released the call, and the follower
     // releases this capture.
@@ -390,11 +410,23 @@ export class VoiceClient {
     const previous = this.#microphone;
     this.#microphone = stream;
     // A mute pressed while the sender switched acted on the old track; this one must match it.
-    track.enabled = !this.#muted;
+    track.enabled = this.#microphoneEnabled();
     previous?.getTracks().forEach((old) => {
       old.stop();
     });
     this.#events.onStreams(stream, this.#output);
+  }
+
+  /** Whether the microphone should carry sound: neither muted by the user nor held for a claim. */
+  #microphoneEnabled(): boolean {
+    return !this.#muted && !this.#inputHeld;
+  }
+
+  #applyMicrophoneEnabled(): void {
+    const enabled = this.#microphoneEnabled();
+    this.#microphone?.getAudioTracks().forEach((track) => {
+      track.enabled = enabled;
+    });
   }
 
   #listen(channel: RTCDataChannel, onStarted: () => void): void {
@@ -479,6 +511,7 @@ export class VoiceClient {
     this.#sender = null;
     this.#output = null;
     this.#muted = false;
+    this.#inputHeld = false;
     channel?.close();
     peer?.close();
     this.#audio.srcObject = null;

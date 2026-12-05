@@ -11,7 +11,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { EmitInput, EventKind } from "../../src/observability/events.js";
 import { NoAnswerError, PhoneStartFailedError } from "../../src/web/mailbox-transport.js";
 import { HANG_UP_PHRASE } from "../../src/openai/trigger-phrases.js";
-import { openMailboxState } from "../../src/mailbox/call-objects.js";
+import { openMailboxState, sealDesiredState, sealMediaReady } from "../../src/mailbox/call-objects.js";
 import { FAKE_SDP_ANSWER, startBridge } from "../conformance/bridge-fixture.js";
 import { fakeStore } from "../mailbox/fake-store.js";
 import { FAST_MAILBOX_TIMINGS, openOnPhone } from "../mailbox/fake-phone.js";
@@ -529,6 +529,32 @@ it("publishes the phone answer while the laptop owns the call and moves only aft
   await h.phoneMediaStarted();
   await vi.waitFor(() => { expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "phone" }); });
   expect(h.moves).toEqual(["call.moved-to-phone"]);
+});
+
+it("bug: a phone hang-up stated before its media acknowledgement lands keeps the laptop's call (the acknowledgement overwrote the hang-up)", async () => {
+  const h = await heldOffer({ laptop: true, phoneSidebandConnecting: true, manualPhoneMedia: true });
+  h.signing.release();
+  await vi.waitFor(() => { expect(h.sidebandCount()).toBe(2); });
+  h.openSideband();
+  expect(await h.exchange).toBe(FAKE_SDP_ANSWER);
+  const channel = h.phone.call();
+  if (channel === null) throw new Error("The accepted phone must hold its own channel");
+  // The phone's acknowledgement PUT is still in flight when its user taps End: the hang-up lands
+  // first and the acknowledgement after it, before the bridge next reads either.
+  const hangUp = await sealDesiredState(channel.callKey, channel.id, { seq: 1, muted: false, call: "ended", microphoneLost: false });
+  const acknowledgement = await sealMediaReady(channel.callKey, channel.id);
+  h.fake.objects.set(`calls/${channel.id}/control`, hangUp);
+  h.fake.objects.set(`calls/${channel.id}/media`, acknowledgement);
+  await h.failed.entered;
+  expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "laptop" });
+  expect(h.moves).toEqual([]);
+  expect(h.events.some((event) => event.kind === "mailbox.handing-over")).toBe(false);
+  expect(h.voiceSends(0)).not.toContainEqual(expect.objectContaining({ type: "session.close" }));
+  expect(h.voiceSends(1)).toContainEqual(expect.objectContaining({ type: "session.close" }));
+  // The phone was never told it held the call.
+  expect(h.fake.objects.get(`calls/${channel.id}/status`)?.byteLength ?? 0).toBe(0);
+  // Its acknowledgement is not left behind for a call that never moved.
+  await vi.waitFor(() => { expect(h.fake.objects.get(`calls/${channel.id}/media`)?.byteLength ?? 0).toBe(0); });
 });
 
 it("bug: a phone offer expires behind a stalled laptop create and cannot take over later", async () => {

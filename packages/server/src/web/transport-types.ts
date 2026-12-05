@@ -24,7 +24,20 @@ export type CallBridgeLink = BridgeLink & {
  * page so the bridge can tell which page owns the call. Aborting `signal` abandons the exchange:
  * it stops any network work and rejects with the signal's reason.
  */
-export type SdpExchange = (sdp: string, clientId: string, signal: AbortSignal) => Promise<{ sdp: string; acknowledgeMedia?: () => Promise<void> }>;
+export type SdpExchange = (sdp: string, clientId: string, signal: AbortSignal) => Promise<SdpExchangeAnswer>;
+
+/**
+ * An exchange's answer. `claimCall` is present when the call is the page's only once the bridge
+ * commits it (a phone through the mailbox): the voice client calls it once its media is up, keeps
+ * the microphone silent until it resolves, and treats a rejection as a failed start. It calls
+ * `acknowledging` as soon as the bridge may learn the page's media is up, with how long the page
+ * must then wait: from then the bridge decides whether the call moves, so the page's own start
+ * deadline gives way to that wait.
+ */
+export interface SdpExchangeAnswer {
+  readonly sdp: string;
+  readonly claimCall?: (acknowledging: (waitMs: number) => void) => Promise<void>;
+}
 
 /** Everything about this page load that depends on how the page was served. */
 export interface Transport {

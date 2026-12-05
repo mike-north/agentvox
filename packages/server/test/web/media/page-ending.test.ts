@@ -116,6 +116,8 @@ function bootPage(mailbox?: {
   readonly fragment: string; readonly routes: string; readonly fetchFn: typeof fetch; readonly rejectSdp?: boolean; readonly iceStalled?: boolean;
 }, sendPageCommand?: (name: string, args: unknown) => Promise<unknown>, localFetch?: typeof fetch): {
   commands: { name: string; args: unknown }[];
+  /** Every microphone track the page was granted, so a test can read whether it carries sound. */
+  microphoneTracks: { readonly enabled: boolean }[];
   stopTrack: ReturnType<typeof vi.fn>; applySdp: ReturnType<typeof vi.fn>; closePeer: ReturnType<typeof vi.fn>;
   page: Page; latestChannel: () => Channel; elements: Map<string, Element>; close: ReturnType<typeof vi.fn>;
 } {
@@ -124,6 +126,7 @@ function bootPage(mailbox?: {
   const commands: { name: string; args: unknown }[] = [];
   const channels: Channel[] = [];
   const stopTrack = vi.fn();
+  const microphoneTracks: { enabled: boolean }[] = [];
   const applySdp = vi.fn();
   const closePeer = vi.fn();
   /** A negotiated browser peer whose media never leaves the test. */
@@ -156,6 +159,7 @@ function bootPage(mailbox?: {
       stop: stopTrack, enabled: true, label: "Synthetic page microphone", readyState: "live",
       getSettings: () => ({ deviceId: "synthetic-page-microphone" }),
     });
+    microphoneTracks.push(track);
     return Object.assign(new EventTarget(), { getTracks: () => [track], getAudioTracks: () => [track] });
   }
   const module: { exports: unknown } = { exports: {} };
@@ -191,7 +195,7 @@ function bootPage(mailbox?: {
   });
   const page = module.exports as Page;
   return {
-    page, elements, close, commands, stopTrack, applySdp, closePeer,
+    page, elements, close, commands, microphoneTracks, stopTrack, applySdp, closePeer,
     latestChannel: () => {
       const channel = channels.at(-1);
       if (channel === undefined) throw new Error("media channel was not created");
@@ -500,7 +504,7 @@ it("closing and reopening the real QR card leaves the pending link available wit
 });
 
 /** Runs the actual page command against an ephemeral bridge with a sealed in-memory mailbox. */
-async function handoverBridge(connectingSideband?: number) {
+async function handoverBridge(connectingSideband?: number, callTimeReads: Promise<void> = Promise.resolve()) {
   const fake = fakeStore();
   const moves = vi.fn();
   const answerFailed = vi.fn();
@@ -509,8 +513,10 @@ async function handoverBridge(connectingSideband?: number) {
     mailbox: {
       store: {
         ...fake.store,
-        getObject: (key, limit) => {
+        getObject: async (key, limit) => {
           if (key.endsWith("/control")) controlReads();
+          // A test can hold the bridge's reads of the phone's objects while the phone writes them.
+          if (key.endsWith("/control") || key.endsWith("/media")) await callTimeReads;
           return fake.store.getObject(key, limit);
         },
       },
@@ -645,6 +651,92 @@ it("the real phone page acknowledges its media over the claimant channel before 
     await vi.waitFor(() => { expect(h.server.stateStore.state.call).toMatchObject({ media: "phone", phase: "live" }); });
     expect(h.moves).toHaveBeenCalledOnce();
   } finally {
+    releasePhone();
+    await h.server.close();
+  }
+});
+
+it("bug: the real phone page keeps its microphone silent from its media acknowledgement until the bridge commits the call (both voice models heard the user)", async () => {
+  let readMedia = (): void => undefined;
+  const h = await handoverBridge(undefined, new Promise<void>((resolve) => { readMedia = resolve; }));
+  let releasePhone = (): void => undefined;
+  try {
+    expect((await h.send("call.start", { sdpOffer: "v=0 laptop" })).ok).toBe(true);
+    const link = await h.mint();
+    const ticket = await openOnPhone(h.fake, link);
+    const html = new TextDecoder().decode(h.fake.objects.get(`calls/${ticket.link.id}/index.html`));
+    const routes = new RegExp(`<meta name="${ROUTES_META_NAME}" content="([A-Za-z0-9_-]+)" />`).exec(html)?.[1];
+    if (routes === undefined) throw new Error("missing test phone routes");
+    const phone = bootPage({ fragment: new URL(link).hash, routes, fetchFn: storeFetch(h.fake) });
+    releasePhone = () => { phone.page.voice.release(); };
+    await vi.waitFor(() => { expect(phone.applySdp).toHaveBeenCalledOnce(); }, { timeout: 2000 });
+    phone.latestChannel().message({ type: "session.started" });
+    // The acknowledgement has landed; the bridge has not read it, so the laptop still has the call.
+    await vi.waitFor(() => { expect(h.fake.objects.get(`calls/${ticket.link.id}/media`)?.byteLength).toBeGreaterThan(0); });
+    expect(h.server.stateStore.state.call).toMatchObject({ media: "laptop", phase: "live" });
+    expect(phone.page.voice.state).toBe("connecting");
+    expect(phone.microphoneTracks.map((track) => track.enabled)).toEqual([false]);
+    readMedia();
+    await vi.waitFor(() => { expect(phone.page.voice.state).toBe("live"); });
+    expect(phone.microphoneTracks.map((track) => track.enabled)).toEqual([true]);
+    await vi.waitFor(() => { expect(h.server.stateStore.state.call).toMatchObject({ media: "phone", phase: "live" }); });
+  } finally {
+    readMedia();
+    releasePhone();
+    await h.server.close();
+  }
+});
+
+it("bug: a phone that hangs up while its media acknowledgement is in flight leaves the laptop's call up (the late acknowledgement overwrote the hang-up)", async () => {
+  let readCallTime = (): void => undefined;
+  const h = await handoverBridge(undefined, new Promise<void>((resolve) => { readCallTime = resolve; }));
+  let releaseAcknowledgement = (): void => undefined;
+  let releasePhone = (): void => undefined;
+  try {
+    expect((await h.send("call.start", { sdpOffer: "v=0 laptop" })).ok).toBe(true);
+    const link = await h.mint();
+    const ticket = await openOnPhone(h.fake, link);
+    const html = new TextDecoder().decode(h.fake.objects.get(`calls/${ticket.link.id}/index.html`));
+    const routes = new RegExp(`<meta name="${ROUTES_META_NAME}" content="([A-Za-z0-9_-]+)" />`).exec(html)?.[1];
+    if (routes === undefined) throw new Error("missing test phone routes");
+    const read = storeFetch(h.fake);
+    const held = new Promise<void>((resolve) => { releaseAcknowledgement = resolve; });
+    const acknowledging = vi.fn();
+    let callTimePuts = 0;
+    const phone = bootPage({
+      fragment: new URL(link).hash,
+      routes,
+      // The page's first write to a call-time object is its media acknowledgement. It reaches
+      // storage only after the test releases it, whatever the page has aborted on its side.
+      fetchFn: async (url, init) => {
+        const path = new URL(url instanceof Request ? url.url : url.toString()).pathname;
+        if (init?.method === "PUT" && /\/calls\/[^/]+\/(control|media)$/.test(path) && callTimePuts++ === 0) {
+          const { signal: _signal, ...unabortable } = init;
+          acknowledging();
+          await held;
+          return read(url, unabortable);
+        }
+        return read(url, init);
+      },
+    });
+    releasePhone = () => { phone.page.voice.release(); };
+    await vi.waitFor(() => { expect(phone.applySdp).toHaveBeenCalledOnce(); }, { timeout: 2000 });
+    phone.latestChannel().message({ type: "session.started" });
+    await vi.waitFor(() => { expect(acknowledging).toHaveBeenCalledOnce(); });
+    phone.elements.get("end")?.dispatchEvent(new Event("click"));
+    // The hang-up the phone states lands first, and the acknowledgement after it, both before the
+    // bridge next reads the phone's objects.
+    await vi.waitFor(() => { expect(callTimePuts).toBe(2); });
+    const landed = h.fake.writes.length;
+    releaseAcknowledgement();
+    await vi.waitFor(() => { expect(h.fake.writes.length).toBeGreaterThan(landed); });
+    readCallTime();
+    await vi.waitFor(() => { expect(h.answerFailed).toHaveBeenCalledOnce(); });
+    expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "laptop" });
+    expect(h.moves).not.toHaveBeenCalled();
+  } finally {
+    readCallTime();
+    releaseAcknowledgement();
     releasePhone();
     await h.server.close();
   }

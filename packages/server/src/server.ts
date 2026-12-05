@@ -33,6 +33,7 @@
  */
 import type { PhoneLinkFailureCause } from "@agtvox/contracts";
 import { describeLinkFailure } from "./mailbox/link-failure.js";
+import { PHONE_SETUP_BUDGET_MS } from "./mailbox/link.js";
 import { sendJson } from "./http/router.js";
 import { bridgeSocketPath, callDropReason, type CallDropReason, type CallEndedBy } from "@agtvox/contracts";
 import { readFile } from "node:fs/promises";
@@ -221,8 +222,6 @@ export class CallSetupCancelledError extends Error {
   }
 }
 
-/** Bounds phone preparation, queueing and voice setup within the phone's 60-second answer wait. */
-const PHONE_SETUP_TIMEOUT_MS = 30_000;
 
 /** The reason a call start or placement is refused once the bridge has agreed to stop. */
 const BRIDGE_STOPPING_REASON = "The bridge is stopping.";
@@ -526,7 +525,7 @@ export class AgentVoxServer {
               const reserved = this.#reserveVoiceSession(
                 { ...call, clientId: MAILBOX_OWNER_PREFIX + call.clientId },
                 mailboxId,
-                AbortSignal.timeout(PHONE_SETUP_TIMEOUT_MS),
+                AbortSignal.timeout(PHONE_SETUP_BUDGET_MS),
               );
               return {
                 answerOffer: async (commit, publishStagedAnswer) => (await reserved.start(commit, publishStagedAnswer)).sdpAnswer,
@@ -1157,8 +1156,13 @@ export class AgentVoxServer {
   }
 
   /**
-   * Closes the laptop session after the phone media starts. The move is reported when the
-   * phone takes ownership, since its sideband can still drop while the laptop is closing.
+   * Closes the laptop session once the call is committed to the phone. The move is reported when
+   * the phone takes ownership, since its sideband can still drop while the laptop is closing.
+   *
+   * The laptop's voice model is muted first, so from the commit only the phone's hears the user
+   * (the phone unmutes on the same commit). What the laptop's model still hands off while it
+   * closes was heard before the commit, when the phone's microphone was silent, so it is still
+   * routed: each spoken request reaches the agent once.
    */
   async #moveCallToPhone(): Promise<void> {
     const live = this.#live;
@@ -1167,6 +1171,7 @@ export class AgentVoxServer {
       await live.close();
       return;
     }
+    this.#mirrorMute(live, true);
     await this.#closeLive(live, "moved-to-phone");
   }
 
@@ -1427,7 +1432,19 @@ export class AgentVoxServer {
     }
     let movedToPhone = false;
     const outgoingOwner = movingToPhone ? this.#callOwner : null;
-    if (isPhone) live.stageConversation();
+    if (isPhone) {
+      live.stageConversation();
+      live.on("stagedConversationDropped", (dropped) => {
+        this.#emit({
+          level: "warn",
+          src: "voice",
+          kind: "voice.staged-dropped",
+          msg: `voice session ${live.sessionId}: ${String(dropped.delegations)} delegation(s) and ${String(dropped.transcriptDeltas)} transcript delta(s) held during the phone setup were not delivered`,
+          ids: { call: live.sessionId },
+          data: dropped,
+        });
+      });
+    }
     if (isPhone && !wasCancelled(setup)) {
       try {
         await live.waitForSideband(setup.voiceSignal);
@@ -1512,7 +1529,10 @@ export class AgentVoxServer {
     };
     live.on("started", onReady);
     live.on("delegation", (event) => {
-      if (this.#live !== live || this.#closeRequests.has(live) || event.delegation.target !== "client") return;
+      if (this.#live !== live || event.delegation.target !== "client") return;
+      // A laptop closing for a move still hands off what it heard before the commit.
+      const closing = this.#closeRequests.get(live);
+      if (closing !== undefined && closing !== "moved-to-phone") return;
       if (this.#stopping) return;
       if (shellCall !== undefined && this.#shell?.closed === true) {
         const refusal = reportShellNotice(live, shellRefusal(event.delegation.id, "end"));

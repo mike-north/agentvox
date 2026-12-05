@@ -53,6 +53,7 @@ const ROUTES: MailboxRoutes = {
 };
 const STATUS_URL = "https://bucket.s3.amazonaws.com/abc/status?X-Amz-Signature=3";
 const CONTROL_URL = "https://bucket.s3.amazonaws.com/abc/control?X-Amz-Signature=4";
+const MEDIA_URL = "https://bucket.s3.amazonaws.com/abc/media?X-Amz-Signature=5";
 /** Bytes 128..159: a call key, distinct from the link key and the reply key. */
 const CALL_KEY = Uint8Array.from({ length: 32 }, (_, i) => i + 128);
 
@@ -312,9 +313,9 @@ describe("ANSWER_SCHEMA", () => {
 
 describe("claimant answer", () => {
   const ID = "abcdefghijklmnopqrstuv";
-  const CALL: CallRoutes = { id: ID, callKey: CALL_KEY, statusGetUrl: STATUS_URL, controlPutUrl: CONTROL_URL };
+  const CALL: CallRoutes = { id: ID, callKey: CALL_KEY, statusGetUrl: STATUS_URL, controlPutUrl: CONTROL_URL, mediaPutUrl: MEDIA_URL };
   /** The call channel on the wire: the call key as base64url and the URLs by their short names. */
-  const CHANNEL = { key: toBase64Url(CALL_KEY), status: STATUS_URL, control: CONTROL_URL };
+  const CHANNEL = { key: toBase64Url(CALL_KEY), status: STATUS_URL, control: CONTROL_URL, media: MEDIA_URL };
   const ANSWER = { sdp: "v=0 answer", call: CHANNEL };
 
   it("round-trips the SDP and the call's channel sealed under the offer's reply key", async () => {
@@ -326,7 +327,7 @@ describe("claimant answer", () => {
     const sealed = await sealClaimantAnswer(REPLY_KEY, ID, 2, ANSWER);
     expect(JSON.parse(await open(REPLY_KEY, `${ID}/claimant-answer/2`, fromBase64Url(sealed)))).toEqual({
       sdp: "v=0 answer",
-      call: { key: toBase64Url(CALL_KEY), status: STATUS_URL, control: CONTROL_URL },
+      call: { key: toBase64Url(CALL_KEY), status: STATUS_URL, control: CONTROL_URL, media: MEDIA_URL },
     });
   });
 
@@ -354,6 +355,7 @@ describe("claimant answer", () => {
       { ...CHANNEL, key: toBase64Url(CALL_KEY.slice(0, 16)) },
       { ...CHANNEL, status: "http://bucket.example/s" },
       { ...CHANNEL, control: "javascript:alert(1)" },
+      { ...CHANNEL, media: "http://bucket.example/m" },
       { ...CHANNEL, extra: "x" },
     ]) {
       await expect(openClaimantAnswer(REPLY_KEY, ID, 1, await inner({ sdp: "v=0", call }))).rejects.toThrow();

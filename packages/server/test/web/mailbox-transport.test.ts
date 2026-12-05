@@ -14,6 +14,7 @@ import type { BridgeState } from "@agtvox/contracts";
 import { openDesiredState, sealMailboxState } from "../../src/mailbox/call-objects.js";
 import {
   OFFER_SCHEMA,
+  PHONE_COMMIT_WAIT_MS,
   answerAad,
   offerAad,
   sealCaller,
@@ -27,6 +28,8 @@ import {
   ANSWER_POLL_MS,
   ANSWER_WAIT_MS,
   AnswerUnreadableError,
+  CLAIM_REQUEST_TIMEOUT_MS,
+  COMMIT_POLL_MS,
   LaptopBusyError,
   LaptopStoppingError,
   LinkExpiredError,
@@ -54,10 +57,11 @@ const CALL: CallRoutes = {
   callKey: new Uint8Array(32).fill(6),
   statusGetUrl: "https://bucket.example/calls/m1/status?sig=status",
   controlPutUrl: "https://bucket.example/calls/m1/control?sig=control",
+  mediaPutUrl: "https://bucket.example/calls/m1/media?sig=media",
 };
 
 /** {@link CALL} as the claimant answer carries it. */
-const CHANNEL = { key: toBase64Url(CALL.callKey), status: CALL.statusGetUrl, control: CALL.controlPutUrl };
+const CHANNEL = { key: toBase64Url(CALL.callKey), status: CALL.statusGetUrl, control: CALL.controlPutUrl, media: CALL.mediaPutUrl };
 
 interface Call {
   readonly url: string;
@@ -603,7 +607,7 @@ describe("mailboxTransport", () => {
     bridge?.start();
     const answer = await t.exchange("offer-sdp", "phone-1", live());
     expect(answer.sdp).toBe("answer");
-    expect(typeof answer.acknowledgeMedia).toBe("function");
+    expect(typeof answer.claimCall).toBe("function");
     await vi.waitFor(() => {
       expect(states).toEqual([{ s: STATE, rev: 4, run: "r_1" }]);
     });
@@ -611,6 +615,90 @@ describe("mailboxTransport", () => {
     expect(links).toEqual(["connecting", "open"]);
     expect(calls.map((c) => c.url)).toEqual([LINK.offerPutUrl, LINK.answerGetUrl, CALL.statusGetUrl]);
     expect(calls[2]?.init?.method).toBeUndefined();
+  });
+
+  it("claims the call: acknowledges its media, gives the page the whole commit wait, then resolves on the committed status", async () => {
+    const sealed = await sealRoutes(TICKET, LINK);
+    const body = await sealMailboxState(CALL.callKey, CALL.id, { run: "r_1", rev: 4, state: STATE, acks: [] });
+    const { fetchFn, calls } = scriptedFetch(200, [accepted("answer"), () => Promise.resolve(new Response(body.slice()))]);
+    const t = mailboxTransport(TICKET, { routes: sealed, caller: null }, "phone-1", fetchFn);
+    const answer = await t.exchange("offer-sdp", "phone-1", live());
+    const waits: number[] = [];
+    await answer.claimCall?.((waitMs) => waits.push(waitMs));
+    expect(waits).toEqual([PHONE_COMMIT_WAIT_MS]);
+    expect(calls.map((c) => c.url)).toEqual([LINK.offerPutUrl, LINK.answerGetUrl, CALL.mediaPutUrl, CALL.statusGetUrl]);
+  });
+
+  it("bug: defers to the bridge as it sends the media acknowledgement, which can land before its response (it waited for the response)", async () => {
+    const sealed = await sealRoutes(TICKET, LINK);
+    const body = await sealMailboxState(CALL.callKey, CALL.id, { run: "r_1", rev: 4, state: STATE, acks: [] });
+    const { fetchFn: scripted } = scriptedFetch(200, [accepted("answer"), () => Promise.resolve(new Response(body.slice()))]);
+    let respond = (): void => undefined;
+    const held = new Promise<void>((resolve) => { respond = resolve; });
+    const mediaSent = vi.fn();
+    const fetchFn = (async (url: string, init?: RequestInit) => {
+      if (url === CALL.mediaPutUrl) {
+        mediaSent();
+        await held;
+      }
+      return scripted(url, init);
+    }) as typeof fetch;
+    const t = mailboxTransport(TICKET, { routes: sealed, caller: null }, "phone-1", fetchFn);
+    const answer = await t.exchange("offer-sdp", "phone-1", live());
+    const waits: number[] = [];
+    const claimed = answer.claimCall?.((waitMs) => waits.push(waitMs));
+    await vi.waitFor(() => { expect(mediaSent).toHaveBeenCalled(); });
+    expect(waits).toEqual([PHONE_COMMIT_WAIT_MS]);
+    respond();
+    await claimed;
+  });
+
+  it("bug: an acknowledgement whose response is lost or refused is sent again, not treated as the end of the claim (the phone gave up after it may have landed)", async () => {
+    const sealed = await sealRoutes(TICKET, LINK);
+    const body = await sealMailboxState(CALL.callKey, CALL.id, { run: "r_1", rev: 4, state: STATE, acks: [] });
+    let statusReads = 0;
+    const { fetchFn: scripted } = scriptedFetch(200, [accepted("answer"), () => {
+      statusReads += 1;
+      // The bridge commits only after the acknowledgement it already holds; until then, nothing.
+      return Promise.resolve(statusReads < 3 ? new Response(null, { status: 404 }) : new Response(body.slice()));
+    }]);
+    let mediaPuts = 0;
+    const fetchFn = ((url: string, init?: RequestInit) => {
+      if (url === CALL.mediaPutUrl) {
+        mediaPuts += 1;
+        if (mediaPuts === 1) return Promise.reject(new TypeError("network connection lost"));
+        if (mediaPuts === 2) return Promise.resolve(new Response(null, { status: 503 }));
+      }
+      return scripted(url, init);
+    }) as typeof fetch;
+    const t = mailboxTransport(TICKET, { routes: sealed, caller: null }, "phone-1", fetchFn);
+    const answer = await t.exchange("offer-sdp", "phone-1", live());
+    let claimed = false;
+    void answer.claimCall?.(() => undefined).then(() => { claimed = true; });
+    // vi.waitFor advances the faked clock by its interval on each check, driving the polls.
+    await vi.waitFor(() => { expect(claimed).toBe(true); }, { interval: COMMIT_POLL_MS });
+    expect(mediaPuts).toBe(3);
+  });
+
+  it("bug: a stalled acknowledgement send is abandoned, so the phone still sees the commit (one stall used up its wait)", async () => {
+    const sealed = await sealRoutes(TICKET, LINK);
+    const body = await sealMailboxState(CALL.callKey, CALL.id, { run: "r_1", rev: 4, state: STATE, acks: [] });
+    const { fetchFn: scripted } = scriptedFetch(200, [accepted("answer"), () => Promise.resolve(new Response(body.slice()))]);
+    let mediaPuts = 0;
+    const fetchFn = ((url: string, init?: RequestInit) => {
+      if (url === CALL.mediaPutUrl && ++mediaPuts === 1) return stalled(init);
+      return scripted(url, init);
+    }) as typeof fetch;
+    const t = mailboxTransport(TICKET, { routes: sealed, caller: null }, "phone-1", fetchFn);
+    const answer = await t.exchange("offer-sdp", "phone-1", live());
+    const claim = { done: false };
+    void answer.claimCall?.(() => undefined).then(() => { claim.done = true; });
+    for (let waited = 0; !claim.done && waited <= CLAIM_REQUEST_TIMEOUT_MS + COMMIT_POLL_MS; waited += COMMIT_POLL_MS) {
+      await vi.advanceTimersByTimeAsync(COMMIT_POLL_MS);
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    expect(claim.done).toBe(true);
+    expect(mediaPuts).toBe(1);
   });
 
   it("states the phone's mute, sealed under the call key, to the control URL its accepted answer carried", async () => {

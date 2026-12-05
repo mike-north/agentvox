@@ -53,7 +53,7 @@ import type { StateChange } from "../bridge/state-store.js";
 import { fromBase64Url, newKey, newMailboxId, open, seal } from "./crypto.js";
 import type { EmitInput, EventKind, EventSink } from "../observability/events.js";
 import { setTimeout as delay } from "node:timers/promises";
-import { openDesiredState, sealMailboxState, type DesiredState, type MailboxAck } from "./call-objects.js";
+import { openDesiredState, opensAsMediaReady, sealMailboxState, type DesiredState, type MailboxAck } from "./call-objects.js";
 import {
   LINK_VERSION,
   OFFER_SCHEMA,
@@ -105,7 +105,7 @@ export const STOP_ERASE_WAIT_MS = 2000;
 const ERASED = new Uint8Array(0);
 
 /** A slot the service erases once it no longer needs what is in it. */
-type ErasedSlot = "status" | "offer";
+type ErasedSlot = "status" | "offer" | "media";
 
 /**
  * Longest gap between writes of the bridge's object while a phone holds the call. The phone treats
@@ -118,6 +118,23 @@ export const CONTROL_POLL_MS = 2000;
 
 /** Largest desired-state object the laptop will read: a sealed `{ seq, muted, call, microphoneLost }` is about 130 bytes. */
 export const MAX_CONTROL_BYTES = 1024;
+
+/**
+ * How often the laptop looks for the phone's media acknowledgement while a phone call is being set
+ * up. Short, because the phone's microphone stays silent from the moment its media is up until
+ * the bridge has committed the call to it (see `call-objects.ts`): this is most of that silence.
+ */
+export const MEDIA_POLL_MS = 250;
+
+/**
+ * How soon the bridge tries again to publish a committed call's first status after a failed write.
+ * Short, because from the commit the laptop's voice model is muted and the phone's microphone stays
+ * silent until that status lands.
+ */
+export const COMMIT_RETRY_MS = 250;
+
+/** Largest media acknowledgement the laptop will read: a sealed `{ mediaReady: true }` is about 50 bytes. */
+export const MAX_MEDIA_BYTES = 256;
 
 /** How often the laptop checks the mailbox for the phone's sealed offer. */
 export const OFFER_POLL_MS = 1000;
@@ -137,6 +154,8 @@ export interface MailboxTimings {
   readonly offerPollMs: number;
   readonly statusHeartbeatMs: number;
   readonly controlPollMs: number;
+  readonly mediaPollMs: number;
+  readonly commitRetryMs: number;
   readonly endedStatusKeptMs: number;
 }
 
@@ -144,6 +163,8 @@ const DEFAULT_TIMINGS: MailboxTimings = {
   offerPollMs: OFFER_POLL_MS,
   statusHeartbeatMs: STATUS_HEARTBEAT_MS,
   controlPollMs: CONTROL_POLL_MS,
+  mediaPollMs: MEDIA_POLL_MS,
+  commitRetryMs: COMMIT_RETRY_MS,
   endedStatusKeptMs: ENDED_STATUS_KEPT_MS,
 };
 
@@ -279,6 +300,20 @@ function controlKey(id: string): string {
   return `calls/${id}/control`;
 }
 
+/** Object key the phone writes its sealed media acknowledgement to, once, during call setup. */
+function mediaKey(id: string): string {
+  return `calls/${id}/media`;
+}
+
+/** Object key of an erased slot of mailbox `id`. */
+function erasedKey(id: string, slot: ErasedSlot): string {
+  switch (slot) {
+    case "status": return statusKey(id);
+    case "offer": return offerKey(id);
+    case "media": return mediaKey(id);
+  }
+}
+
 /** One minted mailbox while it waits for an offer; discarded once answered, expired or replaced. */
 interface PendingMailbox {
   readonly current: () => boolean;
@@ -407,6 +442,11 @@ export class MailboxService {
    * or abort a call subsequently accepted through another mailbox.
    */
   #answeredMailboxId: string | null = null;
+  /**
+   * A phone call the bridge already holds whose objects wait for its committed status to land
+   * before they start; `ended` records that the call ended meanwhile, so they end as they start.
+   */
+  #registering: { readonly id: string; ended: boolean; readonly retire: AbortController } | null = null;
   /** The answered call whose status the phone reads; null when no phone holds the call. */
   #remote: RemoteCall | null = null;
   /** Incremented per mint so a mint overtaken by a newer one does not install itself. */
@@ -547,6 +587,11 @@ export class MailboxService {
    * {@link ENDED_STATUS_KEPT_MS} later.
    */
   noteCallEnded(): void {
+    if (this.#registering !== null) {
+      this.#registering.ended = true;
+      // Its ending is published once the call's objects start; stop retrying its committed status.
+      this.#registering.retire.abort();
+    }
     const remote = this.#remote;
     this.#endRemote();
     // The bridge publishes the ended call right after telling the service, in the same turn.
@@ -608,9 +653,10 @@ export class MailboxService {
   /**
    * Starts the call-time objects for the call mailbox `p` just answered, beginning now, sealed
    * under the call key sent to its phone. Skipped when the call already ended or the service
-   * stopped while the answer was being delivered.
+   * stopped while the answer was being delivered. `warnedWrite` says a write failure was already
+   * logged for this call (its committed status), so a persistent failure still logs once.
    */
-  #startRemote(p: PendingMailbox, callDrop: boolean, callKey: Uint8Array): void {
+  #startRemote(p: PendingMailbox, callDrop: boolean, callKey: Uint8Array, warnedWrite: boolean): void {
     if (this.#stopped || this.#answeredMailboxId !== p.id) return;
     this.#endRemote();
     const remote: RemoteCall = {
@@ -626,7 +672,7 @@ export class MailboxService {
       warnedControl: false,
       writing: false,
       dirty: false,
-      warnedWrite: false,
+      warnedWrite,
       ended: false,
       finalState: null,
       silenced: false,
@@ -697,7 +743,7 @@ export class MailboxService {
   /** Overwrites `slot` of mailbox `id` with {@link ERASED}. A failure is logged, never thrown. */
   async #erase(id: string, slot: ErasedSlot): Promise<void> {
     try {
-      await this.#opts.store.putObject(slot === "status" ? statusKey(id) : offerKey(id), ERASED, "application/octet-stream");
+      await this.#opts.store.putObject(erasedKey(id, slot), ERASED, "application/octet-stream");
     } catch (err) {
       const { message: error, cause } = describeMailboxFailure(err);
       this.#emit({
@@ -855,25 +901,90 @@ export class MailboxService {
     const { store } = this.#opts;
     const ttlMs = await this.#statusTtl();
     signal.throwIfAborted();
-    const [statusGetUrl, controlPutUrl] = await Promise.all([
+    const [statusGetUrl, controlPutUrl, mediaPutUrl] = await Promise.all([
       store.presign("GET", statusKey(p.id), ttlMs),
       store.presign("PUT", controlKey(p.id), ttlMs, "application/octet-stream"),
+      store.presign("PUT", mediaKey(p.id), ttlMs, "application/octet-stream"),
     ]);
-    return { id: p.id, callKey: newKey(), statusGetUrl, controlPutUrl };
+    return { id: p.id, callKey: newKey(), statusGetUrl, controlPutUrl, mediaPutUrl };
   }
 
-  /** Only the claimant can acknowledge its media using the call key sent with the SDP. */
+  /**
+   * Waits until the phone that holds `routes` acknowledges its media. Only that phone has the call
+   * key, so only it can. A hang-up in its desired state always wins: the acknowledgement is read
+   * first and the desired state after it, so an ending the phone stated before the bridge's read
+   * refuses the call even when its acknowledgement landed later.
+   */
   async #waitForPhoneMedia(routes: CallRoutes, signal: AbortSignal): Promise<void> {
+    try {
+      await this.#pollPhoneMedia(routes, signal);
+    } finally {
+      // Read or not, the acknowledgement means nothing once this wait ends; a later call on this
+      // link has another call key, so it could never open there.
+      this.#track(this.#erase(routes.id, "media"));
+    }
+  }
+
+  /** {@link #waitForPhoneMedia}'s polls of the phone's acknowledgement and desired state. */
+  async #pollPhoneMedia(routes: CallRoutes, signal: AbortSignal): Promise<void> {
+    const { store } = this.#opts;
     while (!signal.aborted) {
+      const acknowledged = await abortable((async () => {
+        const body = await store.getObject(mediaKey(routes.id), MAX_MEDIA_BYTES);
+        return body !== null && await opensAsMediaReady(routes.callKey, routes.id, body);
+      })().catch(() => false), signal);
       const desired = await abortable((async () => {
-        const body = await this.#opts.store.getObject(controlKey(routes.id), MAX_CONTROL_BYTES);
+        const body = await store.getObject(controlKey(routes.id), MAX_CONTROL_BYTES);
         return body === null ? null : await openDesiredState(routes.callKey, routes.id, body);
       })().catch(() => null), signal);
       if (desired?.call === "ended") throw new Error("The phone hung up during setup.");
-      if (desired?.mediaReady === true) return;
-      await delay(this.#timings.controlPollMs, undefined, { signal });
+      if (acknowledged) return;
+      await delay(this.#timings.mediaPollMs, undefined, { signal });
     }
     signal.throwIfAborted();
+  }
+
+  /**
+   * Publishes the phone's first status at the moment the bridge commits the call to it, before the
+   * laptop's session has closed; the phone keeps its microphone silent until it can open one (see
+   * `call-objects.ts`), and the laptop's voice model is muted from the commit, so until it lands
+   * nobody hears the user. A failed write is therefore retried every `commitRetryMs` until one
+   * lands, `retire` aborts (the call ended or failed) or the service stops. The state is whatever
+   * the bridge holds at each attempt; the call's own publications follow once the phone owns the
+   * call. The first failure is logged; resolves with whether one was, so the call's own write
+   * failures are not logged again.
+   */
+  async #publishCommitted(p: PendingMailbox, routes: CallRoutes, callDrop: boolean, retire: AbortSignal): Promise<boolean> {
+    let warned = false;
+    while (!this.#stopped) {
+      try {
+        const change = this.#opts.state();
+        const body = await sealMailboxState(routes.callKey, routes.id, {
+          ...change, state: visibleState(change.state, "remote-media", { callDrop }), acks: [],
+        });
+        await this.#opts.store.putObject(statusKey(routes.id), body, "application/octet-stream");
+        return warned;
+      } catch (err) {
+        if (!warned) {
+          const { message: error, cause } = describeMailboxFailure(err);
+          this.#emit({
+            level: "warn",
+            kind: "mailbox.status-write-failed",
+            msg: `publishing the committed call to the phone failed: ${error}`,
+            ids: { mailbox: p.id },
+            data: { error, cause },
+          });
+          warned = true;
+        }
+      }
+      if (retire.aborted) return warned;
+      try {
+        await delay(this.#timings.commitRetryMs, undefined, { signal: retire });
+      } catch {
+        return warned;
+      }
+    }
+    return warned;
   }
 
   /** Call-time URL lifetime: {@link STATUS_URL_TTL_MS}, cut short to the signing credential's life. */
@@ -985,6 +1096,13 @@ export class MailboxService {
     let reservation: ReservedPhoneCall | null = null;
     let clearExpiry: (() => void) | undefined;
     let opening = false;
+    // The committed status's publication, once the bridge commits the call to this phone.
+    // `settle` resolves once a committed call's status is either the call's own or erased.
+    const commitment: { published: Promise<boolean> | null; readonly retire: AbortController; settle: (() => void) | null } = {
+      published: null,
+      retire: new AbortController(),
+      settle: null,
+    };
     const stagedAnswer = { writing: false };
     try {
       if (!p.current()) return;
@@ -1041,6 +1159,11 @@ export class MailboxService {
         cancellation.throwIfAborted();
         if (!p.current()) throw new Error("The binding changed while preparing the phone call.");
         this.#preparing.set(acceptedOffer, null);
+        const published = this.#publishCommitted(p, routes, offer.callDrop === true, commitment.retire.signal);
+        commitment.published = published;
+        // Stopping waits until this call's status is the call's own or erased (both paths below), so
+        // the bucket is left with no status for a call nothing will end.
+        this.#track(new Promise<void>((resolve) => { commitment.settle = resolve; }));
         if (moving) {
           this.#emit({
             level: "info",
@@ -1057,7 +1180,25 @@ export class MailboxService {
         await this.#waitForPhoneMedia(routes, signal);
       });
       opening = false;
+      // The phone owns the call: from here the call's own publications, heartbeat included, keep
+      // trying, and they must not be overtaken by the committed status's last attempt. A call
+      // ending while that attempt lands is this one.
+      commitment.retire.abort();
+      const registering = { id: p.id, ended: false, retire: commitment.retire };
+      this.#registering = registering;
+      let warnedWrite: boolean;
+      try {
+        warnedWrite = await commitment.published ?? false;
+      } finally {
+        if (this.#registering === registering) this.#registering = null;
+      }
       this.#preparing.delete(reservation);
+      if (this.#stopped) {
+        // Nothing will keep or erase this call's status now.
+        await this.#erase(p.id, "status");
+        commitment.settle?.();
+        return;
+      }
       this.#answeredMailboxId = p.id;
       this.#emit({
         level: "info",
@@ -1066,8 +1207,17 @@ export class MailboxService {
         ids: { mailbox: p.id, surface: call.clientId },
         data: {},
       });
-      this.#startRemote(p, offer.callDrop === true, routes.callKey);
+      this.#startRemote(p, offer.callDrop === true, routes.callKey, warnedWrite);
+      // An ending the bridge reported before the objects started is published to the phone now.
+      if (registering.ended) this.noteCallEnded();
     } catch (err) {
+      if (commitment.published !== null) {
+        // The phone was told it held the call, then the call failed: leave it no status to read.
+        commitment.retire.abort();
+        await commitment.published;
+        await this.#erase(p.id, "status");
+        commitment.settle?.();
+      }
       // A stop agreed while this offer was being answered rejects the session: tell the phone why
       // rather than leaving it to wait out its answer timeout.
       if (this.#opts.stopping() && !stagedAnswer.writing) {
@@ -1105,6 +1255,7 @@ export class MailboxService {
         }
       }
     } finally {
+      commitment.settle?.();
       clearExpiry?.();
       if (reservation !== null) {
         this.#preparing.delete(reservation);

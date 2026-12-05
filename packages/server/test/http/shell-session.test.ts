@@ -10,6 +10,9 @@ import { MCP_BUNDLE } from "../support/server-build.js";
 import { dirname } from "node:path";
 import { ShellAgentAdapter } from "../../src/shell/adapter.js";
 import { MAILBOX_URL_TTL_MS } from "../../src/mailbox/mailbox.js";
+import { openMailboxState } from "../../src/mailbox/call-objects.js";
+import { STAGED_TRANSCRIPT_LIMIT } from "../../src/openai/live-session.js";
+import type { EmitInput, EventKind } from "../../src/observability/events.js";
 import { randomUUID } from "node:crypto";
 import { request } from "node:http";
 import { getEncoding } from "js-tiktoken";
@@ -429,6 +432,180 @@ it("routes a request spoken on the staged phone exactly once after the laptop cl
   if (result.outcome !== "request") throw new Error("expected shell reservation");
   expect((await h.post("/api/tools/listen/validate", { sessionId: SHELL, deliveryId: result.deliveryId })).status).toBe(200);
   expect(h.server.shellStatus()?.queued).toBe(0);
+});
+
+it("bug: a phone request staged behind a full transcript bound reaches the agent, and the dropped delta is logged", async () => {
+  const fake = fakeStore();
+  const moving = gate();
+  const events: EmitInput<EventKind>[] = [];
+  const h = await fixture({
+    mailbox: { store: fake.store, timings: FAST_MAILBOX_TIMINGS },
+    emit: (event) => {
+      events.push(event);
+      if (event.kind === "mailbox.handing-over") moving.release();
+    },
+  });
+  const start = await h.bind();
+  await h.call();
+  const phone = await openOnPhone(fake, (start.body as { link: string }).link);
+  const release = h.holdClose();
+  try {
+    expect(await phone.exchange("v=0 handover", "phone")).toBe(FAKE_SDP_ANSWER);
+    await moving.promise;
+    h.voiceEvent({ event_id: "phone-speech", type: "session.input_transcript.delta",
+      delta: "Check the phone deployment", start_ms: 1000, end_ms: 1500 });
+    for (let n = 0; n < STAGED_TRANSCRIPT_LIMIT; n += 1) {
+      h.voiceEvent({ event_id: `phone-out-${String(n)}`, type: "session.output_transcript.delta", delta: "", start_ms: 1500, end_ms: 1500 });
+    }
+    h.voiceEvent({ event_id: "phone-delegation", type: "session.delegation.created",
+      offset_ms: 1600, delegation: { id: "phone-request", target: "client", type: "delegation" } });
+  } finally {
+    release();
+  }
+  await vi.waitFor(() => { expect(h.server.shellStatus()?.queued).toBe(1); });
+  expect(listenResultSchema.parse((await h.listen()).body)).toMatchObject({ outcome: "request", request: { id: "phone-request" } });
+  expect(events.filter((event) => event.kind === "voice.staged-dropped").map((event) => event.data)).toEqual([{ transcriptDeltas: 1, delegations: 0 }]);
+});
+
+it("a request spoken between the phone's media acknowledgement and the commit reaches the agent once, through the laptop", async () => {
+  const fake = fakeStore();
+  const reads = gate();
+  const h = await fixture({
+    mailbox: {
+      store: { ...fake.store, getObject: async (key, limit) => {
+        if (key.endsWith("/media")) await reads.promise;
+        return fake.store.getObject(key, limit);
+      } },
+      timings: FAST_MAILBOX_TIMINGS,
+    },
+  });
+  cleanup.push(() => { reads.release(); return Promise.resolve(); });
+  const start = await h.bind();
+  await h.call();
+  h.voiceEvent({ event_id: "laptop-ready", type: "session.started", session: { id: "live_1" } }, 0);
+  const phone = await openOnPhone(fake, (start.body as { link: string }).link, false, false);
+  expect(await phone.exchange("v=0 handover", "phone")).toBe(FAKE_SDP_ANSWER);
+  const channel = phone.call();
+  if (channel === null) throw new Error("the accepted phone must hold its own channel");
+  await phone.acknowledgeMedia();
+  // The bridge has not read the acknowledgement: the laptop still has the call and hears the user.
+  h.voiceEvent({ event_id: "laptop-speech", type: "session.input_transcript.delta",
+    delta: "Check the deployment", start_ms: 1000, end_ms: 1500 }, 0);
+  h.voiceEvent({ event_id: "laptop-delegation", type: "session.delegation.created",
+    offset_ms: 1600, delegation: { id: "laptop-request", target: "client", type: "delegation" } }, 0);
+  await vi.waitFor(() => { expect(h.server.shellStatus()?.queued).toBe(1); });
+  expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "laptop" });
+  // No status yet, so the phone page keeps its microphone silent: its voice model cannot hear the
+  // same request.
+  expect(fake.objects.has(`calls/${channel.id}/status`)).toBe(false);
+  reads.release();
+  await vi.waitFor(async () => {
+    const status = fake.objects.get(`calls/${channel.id}/status`);
+    if (status === undefined) throw new Error("not committed yet");
+    await openMailboxState(channel.callKey, channel.id, status);
+  });
+  await vi.waitFor(() => { expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "phone" }); });
+  expect(h.server.shellStatus()?.queued).toBe(1);
+  expect(listenResultSchema.parse((await h.listen()).body)).toMatchObject({ outcome: "request", request: { id: "laptop-request" } });
+});
+
+it("bug: a laptop request handed off just after the commit, for speech before it, reaches the agent once (it was dropped)", async () => {
+  const fake = fakeStore();
+  const moving = gate();
+  const h = await fixture({
+    mailbox: { store: fake.store, timings: FAST_MAILBOX_TIMINGS },
+    emit: (event) => { if (event.kind === "mailbox.handing-over") moving.release(); },
+  });
+  const start = await h.bind();
+  await h.call();
+  h.voiceEvent({ event_id: "laptop-ready", type: "session.started", session: { id: "live_1" } }, 0);
+  const phone = await openOnPhone(fake, (start.body as { link: string }).link);
+  const release = h.holdClose();
+  try {
+    // Heard on the laptop while the phone's microphone was still silent.
+    h.voiceEvent({ event_id: "laptop-speech", type: "session.input_transcript.delta",
+      delta: "Check the deployment", start_ms: 1000, end_ms: 1500 }, 0);
+    expect(await phone.exchange("v=0 handover", "phone")).toBe(FAKE_SDP_ANSWER);
+    await moving.promise;
+    // From the commit only the phone's voice model hears the user.
+    const sent = h.voiceSends(0).map((event) => event.type);
+    expect(sent).toContain("session.input_audio.mute");
+    expect(sent.indexOf("session.input_audio.mute")).toBeLessThan(sent.indexOf("session.close"));
+    h.voiceEvent({ event_id: "laptop-delegation", type: "session.delegation.created",
+      offset_ms: 1900, delegation: { id: "laptop-request", target: "client", type: "delegation" } }, 0);
+    await vi.waitFor(() => { expect(h.server.shellStatus()?.queued).toBe(1); });
+  } finally {
+    release();
+  }
+  await vi.waitFor(() => { expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "phone" }); });
+  expect(h.server.shellStatus()?.queued).toBe(1);
+  expect(listenResultSchema.parse((await h.listen()).body)).toMatchObject({
+    outcome: "request", request: { id: "laptop-request", exchange: [{ speaker: "user", text: "Check the deployment" }] },
+  });
+});
+
+it("publishes the phone's committed status before the laptop's session has finished closing", async () => {
+  const fake = fakeStore();
+  const moving = gate();
+  const h = await fixture({
+    mailbox: { store: fake.store, timings: FAST_MAILBOX_TIMINGS },
+    emit: (event) => { if (event.kind === "mailbox.handing-over") moving.release(); },
+  });
+  const start = await h.bind();
+  await h.call();
+  const phone = await openOnPhone(fake, (start.body as { link: string }).link, false, false);
+  const release = h.holdClose();
+  try {
+    expect(await phone.exchange("v=0 handover", "phone")).toBe(FAKE_SDP_ANSWER);
+    const channel = phone.call();
+    if (channel === null) throw new Error("the accepted phone must hold its own channel");
+    await phone.acknowledgeMedia();
+    await moving.promise;
+    await vi.waitFor(async () => {
+      const status = fake.objects.get(`calls/${channel.id}/status`);
+      if (status === undefined) throw new Error("not committed yet");
+      await openMailboxState(channel.callKey, channel.id, status);
+    });
+    expect(h.server.stateStore.state.call.media).toBe("laptop");
+  } finally {
+    release();
+  }
+  await vi.waitFor(() => { expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "phone" }); });
+});
+
+it("bug: a failed committed status is retried while the laptop closes, so the phone is not left silent (it waited for the close)", async () => {
+  const fake = fakeStore();
+  const moving = gate();
+  let statusPuts = 0;
+  const store = { ...fake.store, putObject: (key: string, body: Uint8Array, type: string, signal?: AbortSignal) => {
+    if (key.endsWith("/status") && statusPuts++ === 0) return Promise.reject(new Error("S3 refused the write"));
+    return fake.store.putObject(key, body, type, signal);
+  } };
+  const h = await fixture({
+    mailbox: { store, timings: FAST_MAILBOX_TIMINGS },
+    emit: (event) => { if (event.kind === "mailbox.handing-over") moving.release(); },
+  });
+  const start = await h.bind();
+  await h.call();
+  const phone = await openOnPhone(fake, (start.body as { link: string }).link, false, false);
+  const release = h.holdClose();
+  try {
+    expect(await phone.exchange("v=0 handover", "phone")).toBe(FAKE_SDP_ANSWER);
+    const channel = phone.call();
+    if (channel === null) throw new Error("the accepted phone must hold its own channel");
+    await phone.acknowledgeMedia();
+    await moving.promise;
+    await vi.waitFor(async () => {
+      const status = fake.objects.get(`calls/${channel.id}/status`);
+      if (status === undefined) throw new Error("not committed yet");
+      await openMailboxState(channel.callKey, channel.id, status);
+    });
+    expect(statusPuts).toBeGreaterThanOrEqual(2);
+    expect(h.server.stateStore.state.call.media).toBe("laptop");
+  } finally {
+    release();
+  }
+  await vi.waitFor(() => { expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "phone" }); });
 });
 
 it("bug: the setup deadline can drop a committed phone and its inherited shell reply", async () => {

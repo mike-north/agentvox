@@ -53,6 +53,7 @@ import type { MailboxStore } from "../../src/mailbox/s3-store.js";
 import {
   openMailboxState,
   sealDesiredState,
+  sealMediaReady,
   type DesiredState,
   type MailboxState,
 } from "../../src/mailbox/call-objects.js";
@@ -168,10 +169,7 @@ function harness(overrides: { fake?: FakeStore; store?: MailboxStore } = {}): Ha
         const parsed = ANSWER_SCHEMA.parse(JSON.parse(await open(offer.link.key, answerAad(id), body.slice())));
         if ("cancelled" in parsed || !("accepted" in parsed.outcome)) return version;
         const channel = (await acceptedInner(fake, offer.link, parsed.attempt, offer.replyKey)).call;
-        const ready = await sealDesiredState(fromBase64Url(channel.key), id, {
-          seq: 0, mediaReady: true, call: "up", muted: false, microphoneLost: false,
-        });
-        fake.objects.set(`calls/${id}/control`, ready);
+        fake.objects.set(`calls/${id}/media`, await sealMediaReady(fromBase64Url(channel.key), id));
         return version;
       },
     },
@@ -655,6 +653,31 @@ describe("MailboxService polling", () => {
     h.service.noteCallEnded();
   });
 
+  it("bug: stopping while the laptop closes for a committed move leaves no status for the dead call (stop returned first)", async () => {
+    const h = harness();
+    const link = linkOf((await h.service.mint()).link);
+    h.call.live = "laptop";
+    let finishClose = (): void => undefined;
+    const closing = new Promise<void>((resolve) => { finishClose = resolve; });
+    h.handOver.mockImplementationOnce(async () => {
+      await closing;
+      throw new Error("the bridge stopped while the laptop closed");
+    });
+    await putOffer(h.fake, link, offerJson({ sdp: "v=0\r\n", clientId: "client-1" }));
+    await tick();
+    await vi.waitFor(() => { expect(h.fake.objects.has(`calls/${link.id}/answer`)).toBe(true); });
+    const call = callRoutesOf(link.id, await acceptedInner(h.fake, link));
+    // The committed status lands while the laptop is still closing.
+    await vi.waitFor(() => { expect(h.fake.objects.get(`calls/${call.id}/status`)?.byteLength).toBeGreaterThan(0); });
+    let stopped = false;
+    const stopping = h.service.stop().then(() => { stopped = true; });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(stopped).toBe(false);
+    finishClose();
+    await stopping;
+    expect(h.fake.objects.get(`calls/${call.id}/status`)?.byteLength).toBe(0);
+  });
+
   it.each(["laptop", "none"] as const)("seals a failed-start refusal when the live call is %s", async (live) => {
     const h = harness();
     h.call.live = live;
@@ -920,7 +943,8 @@ describe("MailboxService state for the phone", () => {
     });
     const h = harness({ fake, store: { ...fake.store, putObject } });
     const link = await answeredCall(h);
-    const writes = (): Uint8Array[] => bodies;
+    // The committed status (written when the call is committed to the phone) is not a heartbeat.
+    const writes = (): Uint8Array[] => bodies.slice(1);
     await vi.waitFor(() => {
       expect(writes()).toHaveLength(1);
     });
@@ -932,6 +956,35 @@ describe("MailboxService state for the phone", () => {
     const [first, second] = writes();
     expect(second).not.toEqual(first);
     expect(await stateIn(h, link)).toMatchObject({ rev: 5 });
+    await h.service.stop();
+  });
+
+  it("bug: a phone call that ends while its committed status is uploading publishes its ending and starts no heartbeat", async () => {
+    const fake = fakeStore();
+    let releaseCommitted = (): void => undefined;
+    const committed = new Promise<void>((resolve) => { releaseCommitted = resolve; });
+    let statusPuts = 0;
+    const h = harness({ fake, store: { ...fake.store, async putObject(key, body, type, signal) {
+      if (key.endsWith("/status") && statusPuts++ === 0) await committed;
+      return fake.store.putObject(key, body, type, signal);
+    } } });
+    const link = linkOf((await h.service.mint()).link);
+    await putOffer(h.fake, link, offerJson({ sdp: "v=0\r\n", clientId: "client-1" }));
+    await tick();
+    await vi.waitFor(() => { expect(statusPuts).toBe(1); });
+    // The bridge holds the phone's call and it ends before the committed status lands.
+    const idle: BridgeState = { ...PHONE_STATE, call: { phase: "idle", media: null, placement: null } };
+    h.bridge.change = { run: "r_test", rev: 6, state: idle };
+    h.service.noteCallEnded();
+    releaseCommitted();
+    const answered = { link, call: callRoutesOf(link.id, await acceptedInner(h.fake, link)) };
+    await vi.waitFor(async () => {
+      expect(await stateIn(h, answered)).toMatchObject({ rev: 6, state: { call: { phase: "idle" } } });
+    });
+    expect(h.service.status().remoteLive).toBe(false);
+    const written = statusPuts;
+    await vi.advanceTimersByTimeAsync(STATUS_HEARTBEAT_MS * 3);
+    expect(statusPuts).toBe(written);
     await h.service.stop();
   });
 
@@ -991,13 +1044,17 @@ describe("MailboxService state for the phone", () => {
     const h = harness({ fake, store: { ...fake.store, putObject } });
     failing = true;
     const link = await answeredCall(h);
+    // The committed status (retried until the phone owns the call) and the call's first write all
+    // fail; the failure is logged once.
     const writes = (): number => putObject.mock.calls.filter(([key]) => key.endsWith("/status")).length;
     await vi.waitFor(() => {
-      expect(writes()).toBe(1);
+      expect(writes()).toBeGreaterThanOrEqual(2);
     });
+    await vi.advanceTimersByTimeAsync(0);
+    const before = writes();
     await vi.advanceTimersByTimeAsync(STATUS_HEARTBEAT_MS);
     await vi.waitFor(() => {
-      expect(writes()).toBe(2);
+      expect(writes()).toBe(before + 1);
     });
     expect(h.events.filter((l) => l.kind === "mailbox.status-write-failed").length).toBe(1);
     expectSafeFailure(h.events, "mailbox.status-write-failed");

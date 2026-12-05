@@ -64,6 +64,9 @@ describe("an ended phone's retained mailbox status", () => {
     const fake = fakeStore();
     let blockedKey: string | null = null;
     let blocked = false;
+    // The first write is the committed status, published before the call is the phone's; the call's
+    // own first write is the one held here.
+    let passed = 0;
     let enteredWrite: () => void = () => undefined;
     const entered = new Promise<void>((resolve) => {
       enteredWrite = resolve;
@@ -76,7 +79,7 @@ describe("an ended phone's retained mailbox status", () => {
         store: {
           ...fake.store,
           async putObject(key, body, contentType) {
-            if (!blocked && key === blockedKey && body.byteLength > 0) {
+            if (!blocked && key === blockedKey && body.byteLength > 0 && passed++ === 1) {
               blocked = true;
               enteredWrite();
               await held;
@@ -110,7 +113,7 @@ describe("an ended phone's retained mailbox status", () => {
     await vi.waitFor(() => {
       expect(
         fake.writes.filter((write) => write.key === blockedKey && write.body.byteLength > 0).length,
-      ).toBeGreaterThanOrEqual(2);
+      ).toBeGreaterThanOrEqual(3);
     });
     const retiredBody = fake.objects.get(blockedKey);
     if (retiredBody === undefined)

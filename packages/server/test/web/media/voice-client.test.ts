@@ -4,9 +4,10 @@
  * Browser media is replaced locally; no microphone or OpenAI connection is opened.
  * @see ../../../../../docs/superpowers/specs/2026-11-01-companion-page-brief.md (dead state)
  */
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { BridgeState, CallDropReason } from "@agtvox/contracts";
+import { PHONE_COMMIT_WAIT_MS, PHONE_SETUP_BUDGET_MS } from "../../../src/mailbox/link.js";
 import { PageSession } from "../../../src/web/page-session.js";
 import type { VoiceState } from "../../../src/web/voice-client.js";
 import { VoiceClient, type VoiceClientEvents } from "../../../src/web/voice-client.js";
@@ -221,7 +222,12 @@ it.each(["intentional", "expired", "unavailable"] as const)("regression: media c
         apply(session.handle({ type: "state", run, rev, state }));
       },
     });
-    await vi.waitFor(() => { expect(fake.objects.has(`calls/${phone.link.id}/status`)).toBe(true); });
+    // The phone's first status is written at commit, before the call is live; wait for the live one.
+    await vi.waitFor(async () => {
+      const bytes = fake.objects.get(`calls/${phone.link.id}/status`);
+      if (bytes === undefined) throw new Error("no status yet");
+      expect((await openMailboxState(channel.callKey, channel.id, bytes)).state.call.phase).toBe("live");
+    });
     connection.start();
     await connection.settled();
     expect(followed.at(-1)?.call.phase).toBe("live");
@@ -276,4 +282,90 @@ it("reports peer-connection and ICE state changes, with both states, as they hap
     { connection: "disconnected", ice: "disconnected" },
     { connection: "failed", ice: "failed" },
   ]);
+});
+
+/**
+ * A phone's call is its own only once the bridge commits it. From the moment its media
+ * acknowledgement lands the bridge decides, so the page's start deadline restarts there.
+ */
+describe("a call the bridge must commit", () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  async function claiming(): Promise<{
+    voice: VoiceClient; acknowledge: () => void; commit: () => void; track: { enabled: boolean };
+  }> {
+    vi.useFakeTimers();
+    vi.stubGlobal("RTCPeerConnection", Peer);
+    vi.stubGlobal("MediaStream", class { constructor(readonly tracks: unknown[]) {} getAudioTracks(): unknown[] { return this.tracks; } });
+    const track = { stop: vi.fn(), enabled: true };
+    vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: () => Promise.resolve({ getTracks: () => [track], getAudioTracks: () => [track] }) } });
+    let acknowledged: ((waitMs: number) => void) | null = null;
+    let commit: () => void = () => undefined;
+    const claimed = new Promise<void>((resolve) => { commit = resolve; });
+    const voice = new VoiceClient({ srcObject: null, play: () => Promise.resolve() } as unknown as HTMLAudioElement, {
+      onState: () => undefined, onDropped: () => undefined, onTranscript: () => undefined, onMuteChanged: () => undefined,
+      onError: () => undefined, onMicrophone: () => undefined, onPeer: () => undefined, onStreams: () => undefined, onAudioBlocked: () => undefined,
+    }, () => {
+      const peer = Peer.current;
+      peer.connectionState = "connected";
+      peer.dispatchEvent(Object.assign(new Event("track"), { track: { kind: "audio", readyState: "live" } }));
+      return Promise.resolve({ sdp: "v=0 answer", claimCall: (ack: (waitMs: number) => void) => { acknowledged = ack; return claimed; } });
+    }, "phone-test");
+    await voice.start();
+    Peer.current.channel.message({ type: "session.started" });
+    await vi.advanceTimersByTimeAsync(0);
+    return {
+      voice, track, commit,
+      acknowledge: () => {
+        if (acknowledged === null) throw new Error("the page never claimed the call");
+        acknowledged(PHONE_COMMIT_WAIT_MS);
+      },
+    };
+  }
+
+  it("bug: a phone acknowledged late keeps waiting for the bridge past its own start deadline (it gave up after the commit)", async () => {
+    const { voice, acknowledge, commit, track } = await claiming();
+    await vi.advanceTimersByTimeAsync(19_000);
+    acknowledge();
+    await vi.advanceTimersByTimeAsync(19_000);
+    expect(voice.state).toBe("connecting");
+    expect(track.enabled).toBe(false);
+    commit();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(voice.state).toBe("live");
+    expect(track.enabled).toBe(true);
+    voice.release();
+  });
+
+  it("bug: a phone acknowledged early outlasts the bridge's whole setup budget (it gave up 20 s after acknowledging)", async () => {
+    // The bridge's setup budget began before the acknowledgement could land, so its commit can
+    // come up to that whole budget after it, plus the time to deliver the committed status.
+    expect(PHONE_COMMIT_WAIT_MS).toBeGreaterThan(PHONE_SETUP_BUDGET_MS);
+    const { voice, acknowledge, commit, track } = await claiming();
+    await vi.advanceTimersByTimeAsync(1_000);
+    acknowledge();
+    await vi.advanceTimersByTimeAsync(PHONE_SETUP_BUDGET_MS);
+    expect(voice.state).toBe("connecting");
+    expect(track.enabled).toBe(false);
+    commit();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(voice.state).toBe("live");
+    expect(track.enabled).toBe(true);
+    voice.release();
+  });
+
+  it("still gives up when the bridge never sees its media", async () => {
+    const { voice } = await claiming();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(voice.state).toBe("idle");
+  });
+
+  it("still gives up on a bridge that never commits after the acknowledgement", async () => {
+    const { voice, acknowledge } = await claiming();
+    acknowledge();
+    await vi.advanceTimersByTimeAsync(PHONE_COMMIT_WAIT_MS - 1);
+    expect(voice.state).toBe("connecting");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(voice.state).toBe("idle");
+  });
 });
