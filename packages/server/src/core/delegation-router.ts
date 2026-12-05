@@ -158,7 +158,7 @@ import type { EmitInput, EntrySource, EventKind, EventSink, TriggerIgnoredWhy, U
  */
 export interface EndingBinding {
   readonly label: string;
-  readonly adapter: Pick<AgentAdapter, "deliveryPolicy" | "stopFollowing">;
+  readonly adapter: Pick<AgentAdapter, "deliveryPolicy">;
 }
 
 /** Everything the router needs from the outside world, injected so it is testable in isolation. */
@@ -1663,7 +1663,7 @@ export class DelegationRouter {
           why: `not confirmed ${this.#sinceHandover(record)} when the bridge was re-bound${disposition === "withdrawn" ? "; withdrawn from the session" : ", before it was handed over"}`,
           withdraw: false,
           tell: reboundTell(this.#user().name, this.#phrases.terminology),
-        }, binding.previous?.adapter ?? null);
+        });
       }
     } finally {
       this.#closingBinding = false;
@@ -1962,10 +1962,10 @@ export class DelegationRouter {
   }
 
   /**
-   * Ends `record`, which the session has (it took it up, or it was handed over beyond recall),
-   * `stopped-following` because the bridge was re-bound: the agent goes on with it in the previous
-   * session, and the bridge no longer follows it. Nothing is withdrawn, and the voice model is
-   * told silently, in words true for a re-bind to `sameSession` or to another one.
+   * Retires a request whose receipt was confirmed or could no longer be ruled out.
+   * On rebind, this method sends the voice model the note for a move within or between sessions.
+   * During delivery settlement, it records the disposition and the settlement caller reports
+   * the teardown notice to the issuing call.
    */
   #stopFollowing(record: RequestRecord, sameSession: boolean, settlement?: { readonly reason: ReturnType<DeliveryPolicy["settle"]>["reason"]; readonly why: string }): void {
     const sinceHandoverMs = this.#msSinceHandover(record);
@@ -1992,12 +1992,11 @@ export class DelegationRouter {
   #undeliver(
     id: string,
     how: { readonly reason: UndeliveredReason; readonly why: string; readonly withdraw: boolean; readonly tell: string | null },
-    endingAgent: Pick<AgentAdapter, "stopFollowing"> | null = this.#deps.agent(),
   ): void {
     const record = this.#inFlight(id);
     if (record === null) return;
     if (how.withdraw) this.#deps.agent()?.withdraw(id);
-    endingAgent?.stopFollowing(id);
+    this.#deps.agent()?.stopFollowing(id);
     const sinceHandoverMs = this.#msSinceHandover(record);
     this.#ledger.undeliver(id);
     this.#emit({
@@ -2020,14 +2019,11 @@ export class DelegationRouter {
    */
   #armWindow(requestId: string, extensionMs?: number): void {
     const record = this.#inFlight(requestId);
-    if (record === null) return;
     const override = this.#deps.deliveryConfirmMs;
     const request = { id: requestId, ...(override === undefined ? {} : { windowMs: override }) };
-    const windowMs = extensionMs ?? this.#delivery.confirmWindowMs(request, this.#now() - this.#attemptStartedAt(record));
-    if (windowMs === null) {
-      this.#ledger.clearWindow(requestId);
-      return;
-    }
+    const elapsed = record !== null && extensionMs === undefined ? this.#now() - this.#attemptStartedAt(record) : null;
+    // A callback can retire the request before registration. The timer still lapses normally.
+    const windowMs = extensionMs ?? this.#delivery.confirmWindowMs(request, elapsed);
     const cancel = this.#setTimer(() => {
       this.#onWindowLapsed(requestId, windowMs);
     }, windowMs);
@@ -2056,7 +2052,8 @@ export class DelegationRouter {
 
   /** `via` names who reported the request taken up: its prompt report or its plugin. */
   #onRequestReceived(requestId: string, via: EntrySource): void {
-    const source = this.#phrases.entryLabel(via);
+    const { entryLabel, entryLog } = this.#phrases;
+    const source = entryLabel(via);
     const record = this.#inFlight(requestId);
     if (record?.state === "taken-up") return; // hook and plugin both report: the second is routine
     if (record === null) {
@@ -2080,7 +2077,7 @@ export class DelegationRouter {
     this.#emit({
       level: "info",
       kind: "request.entered",
-      msg: this.#phrases.entryLog(via, sinceHandoverMs),
+      msg: entryLog(via, sinceHandoverMs),
       ids: { request: requestId },
       data: { via, sinceHandoverMs },
     });
@@ -2130,11 +2127,9 @@ export class DelegationRouter {
       ...(this.#deps.busySilenceMs === undefined ? {} : { busyLimitMs: this.#deps.busySilenceMs }),
     });
     switch (result.kind) {
+      case "leave-queued":
+        return;
       case "extend": {
-        if (result.windowMs === null) {
-          this.#ledger.clearWindow(requestId);
-          return;
-        }
         this.#emit({ level: "info", kind: "request.confirm-extended", msg: result.why, ids: { request: requestId }, data: { sinceHandoverMs: this.#msSinceHandover(record), windowMs: result.windowMs } });
         this.#armWindow(requestId, result.refreshWindow === true ? undefined : result.windowMs);
         return;
@@ -3070,8 +3065,9 @@ export class DelegationRouter {
       this.#closeTurn(null);
       // Take back offers still ours. Sending Escape does not prove the host discarded a
       // claimed prompt, so follow those until an explicit refusal, session loss or their bound.
+      const delivery = this.#delivery;
       for (const record of this.#waiting()) {
-        const result = this.#delivery.onInterrupted(record.id);
+        const result = delivery.onInterrupted(record.id);
         if (result === null) continue;
         this.#undeliver(record.id, { reason: "stopped", why: `${this.#phrases.terminology.name} was stopped before it took the request up`, withdraw: result.withdraw, tell: null });
       }

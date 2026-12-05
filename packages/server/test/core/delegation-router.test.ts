@@ -8,7 +8,8 @@
  * @see https://developers.openai.com/api/docs/guides/live-prompting
  * @see ../../../../docs/superpowers/specs/2026-10-30-voice-claude-design.md
  */
-import { DEFAULT_BUSY_SILENCE_MS, DEFAULT_DELIVERY_CONFIRM_MS } from "../../src/claude/delivery-policy.js";
+import { DEFAULT_BUSY_SILENCE_MS } from "../../src/claude/delivery-policy.js";
+import { DEFAULT_DELIVERY_CONFIRM_MS } from "../../src/bridge/agent-adapter.js";
 import { adapterDelivery, unboundAgent } from "../support/adapter-delivery.js";
 import type {
   DelegationCreatedEvent,

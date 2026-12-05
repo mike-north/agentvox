@@ -7,6 +7,7 @@
  * @see ../../../../docs/superpowers/specs/2026-12-02-shell-agent-sessions.md
  */
 import { randomUUID } from "node:crypto";
+import { DEFAULT_DELIVERY_CONFIRM_MS } from "../bridge/agent-adapter.js";
 import type { AgentAdapter, AgentEventSource, AgentPhrasebook, DeliveryPolicy, DroppedCapture, HandoverFacts } from "../bridge/agent-adapter.js";
 import type { AgentDescription, AgentEvent, DelegatedRequest, PermissionDecision, SayOutcome } from "@agtvox/contracts";
 
@@ -22,7 +23,7 @@ const answerLocation = "the host transport";
 export type ShellDelivery = "queued" | "uncertain" | "handed-off";
 
 export class ShellAgentAdapter implements AgentAdapter {
-  readonly #captures = new Map<string, { call: symbol; noticeCall: symbol }>();
+  readonly #captures = new Map<string, symbol>();
   readonly #posting = new Map<string, { readonly call: symbol }>();
   readonly context = null;
   readonly #queue = new Map<string, { request: DelegatedRequest; call: symbol | undefined; delivery: ShellDelivery }>();
@@ -51,26 +52,19 @@ export class ShellAgentAdapter implements AgentAdapter {
   }
   matches(id: string | null): boolean { return !this.#closed && id === this.id; }
 
-  /** Pins the issuing call. A concurrent replay still cuts speech but cannot post again. */
+  /** The first completed cut consumes the capture. A rejection leaves it available to a replay. */
   capture(id: string, call: symbol): { ready: () => boolean; release: () => void } {
-    const pending = this.#captures.get(id);
-    if (pending !== undefined) {
-      // A replay updates the pending drop notice while the first capture keeps its posting call.
-      pending.noticeCall = call;
-      return { ready: () => false, release: () => undefined };
-    }
-    const capture = { call, noticeCall: call };
-    this.#captures.set(id, capture);
+    // Teardown reports unfinished capture to the latest caller. A post belongs to the cut's caller.
+    this.#captures.set(id, call);
+    const posting = { call };
     return {
       ready: () => {
-        if (this.#captures.get(id) !== capture) return false;
-        this.#captures.delete(id);
-        this.#posting.set(id, capture);
+        if (!this.#captures.delete(id)) return false;
+        this.#posting.set(id, posting);
         return true;
       },
       release: () => {
-        if (this.#captures.get(id) === capture) this.#captures.delete(id);
-        if (this.#posting.get(id) === capture) this.#posting.delete(id);
+        if (this.#posting.get(id) === posting) this.#posting.delete(id);
       },
     };
   }
@@ -152,10 +146,8 @@ export class ShellAgentAdapter implements AgentAdapter {
 
   readonly deliveryPolicy: DeliveryPolicy = {
     canReceiveNow: () => this.waiting,
-    confirmWindowMs: () => null,
-    onConfirmLapsed: () => ({
-      kind: "extend", windowMs: null, why: "waiting for a shell listener",
-    }),
+    confirmWindowMs: (request) => request.windowMs ?? DEFAULT_DELIVERY_CONFIRM_MS,
+    onConfirmLapsed: () => ({ kind: "leave-queued" }),
     onInterrupted: () => null,
     onRebind: (id, delivered) => this.withdraw(id) ? "withdrawn" : delivered ? "handed-over" : "not-handed-over",
     settle: (reason) => {
@@ -188,9 +180,9 @@ export class ShellAgentAdapter implements AgentAdapter {
 
   /** Retires captures after their drop notices have been reported. */
   *#dropCaptures(): Iterable<DroppedCapture> {
-    for (const [id, capture] of this.#captures) {
+    for (const [id, call] of this.#captures) {
       yield {
-        id, call: capture.noticeCall,
+        id, call,
         why: "the shell request was dropped before speech capture finished",
         notice: { kind: "dropped", text: "A spoken request that was still being captured was dropped." },
       };

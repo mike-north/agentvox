@@ -17,7 +17,7 @@
  * @see ../../../../docs/superpowers/specs/2026-11-02-architecture-design.md ("The agent contract")
  * @see ../fixtures/agent/README.md (how the recordings were made and sanitized)
  */
-import { DEFAULT_DELIVERY_CONFIRM_MS } from "../../src/claude/delivery-policy.js";
+import { DEFAULT_DELIVERY_CONFIRM_MS } from "../../src/bridge/agent-adapter.js";
 import type {
   DeliveryState,
   EndedDelivery,

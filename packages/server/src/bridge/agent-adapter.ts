@@ -37,10 +37,14 @@ export interface ConfirmationFacts {
   readonly busyLimitMs?: number;
 }
 
+/** The ordinary interval for reporting whether a handover was taken up. */
+export const DEFAULT_DELIVERY_CONFIRM_MS = 10_000;
+
 export type ConfirmationDisposition =
+  | { readonly kind: "leave-queued" }
   | {
       readonly kind: "extend";
-      readonly windowMs: number | null;
+      readonly windowMs: number;
       /** Recompute the timer from the current policy and attempt after reporting the extension. */
       readonly refreshWindow?: true;
       readonly why: string;
@@ -81,7 +85,8 @@ export interface DeliverySettlement {
 export interface DeliveryPolicy {
   /** Whether the session can accept a request without first waiting for another action. */
   canReceiveNow(): boolean;
-  confirmWindowMs(request: { readonly id: string; readonly windowMs?: number }, attemptElapsedMs: number): number | null;
+  /** A missing attempt means the request retired during a callback before the window was armed. */
+  confirmWindowMs(request: { readonly id: string; readonly windowMs?: number }, attemptElapsedMs: number | null): number;
   onConfirmLapsed(requestId: string, facts: ConfirmationFacts): ConfirmationDisposition;
   /** Records which pending offers can be withdrawn after an interrupt. */
   onInterrupted(requestId: string): { readonly withdraw: boolean } | null;

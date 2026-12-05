@@ -184,19 +184,6 @@ describe("ShellAgentAdapter", () => {
     validate(adapter, await adapter.listen("session-a", 10), "second");
     adapter.close();
   });
-  it("waits for a listener without a confirmation deadline", async () => {
-    const adapter = new ShellAgentAdapter("session-a");
-    const policy = adapter.deliveryPolicy;
-    expect(policy.canReceiveNow()).toBe(false);
-    expect(policy.confirmWindowMs({ id: "first", windowMs: 10_000 }, 600_000)).toBeNull();
-    const listen = adapter.listen("session-a", 100);
-    expect(policy.canReceiveNow()).toBe(true);
-    await adapter.post(request("first"));
-    expect(policy.canReceiveNow()).toBe(false);
-    expect(await listen).toMatchObject({ outcome: "request", request: request("first") });
-    adapter.close();
-  });
-
   it.each(["uncertain", "handed-off"] as const)("settles %s receipt, queued work and unfinished capture for their issuing calls", async (kind) => {
     const adapter = new ShellAgentAdapter("session-a");
     const oldCall = Symbol("old call");

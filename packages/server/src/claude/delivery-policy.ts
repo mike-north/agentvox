@@ -2,9 +2,8 @@
  * Decides how long to follow Claude Code delivery, using plugin ownership for reported sessions
  * and turn activity for listing-bound sessions. The router owns the clock and request ledger.
  */
-import type { DeliveryPolicy } from "../bridge/agent-adapter.js";
+import { DEFAULT_DELIVERY_CONFIRM_MS, type DeliveryPolicy } from "../bridge/agent-adapter.js";
 
-export const DEFAULT_DELIVERY_CONFIRM_MS = 10_000;
 /** One long tool call can take ten minutes without reporting activity. */
 export const DEFAULT_BUSY_SILENCE_MS = 600_000;
 /** An unsubmitted claim can get a fresh attempt; a host-owned prompt cannot be cancelled. */
@@ -20,7 +19,8 @@ export function claudeDeliveryPolicy(transport: {
     canReceiveNow: () => true,
     confirmWindowMs: (request, elapsed) => {
       const interval = request.windowMs ?? DEFAULT_DELIVERY_CONFIRM_MS;
-      return transport.claimRequired() ? Math.max(0, Math.min(interval, CLAIMED_REQUEST_START_BOUND_MS - elapsed)) : interval;
+      const remaining = elapsed === null ? interval : CLAIMED_REQUEST_START_BOUND_MS - elapsed;
+      return transport.claimRequired() ? Math.max(0, Math.min(interval, remaining)) : interval;
     },
     onConfirmLapsed: (id, facts) => {
       if (transport.claimRequired()) {

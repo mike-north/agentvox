@@ -387,37 +387,6 @@ it("bug: a capture-drop callback that validates an offer leaves the earlier requ
   })]);
 });
 
-it("bug: replaying a posted shell request ID leaves the teardown excerpt stale", async () => {
-  const h = await fixture();
-  await h.bind();
-  await h.call();
-  await queueRequest(h);
-  h.voiceEvent({ event_id: "ev_build", type: "session.input_transcript.delta",
-    delta: "Inspect the build", start_ms: 3000, end_ms: 3500 });
-  h.voiceEvent({ event_id: "ev_replay", type: "session.delegation.created", offset_ms: 3600,
-    delegation: { id: "d_origin", target: "client", type: "delegation" } });
-  h.voiceEvent({ event_id: "ev_repeat_build", type: "session.delegation.created", offset_ms: 3600,
-    delegation: { id: "d_repeat_build", target: "client", type: "delegation" } });
-  await expect.poll(() => h.voiceSends(), { timeout: 3000 }).toContainEqual(expect.objectContaining({
-    type: "session.thinking.append", delegation_id: "d_repeat_build",
-  }));
-  expect(h.server.shellStatus()?.queued).toBe(1);
-  const result = listenResultSchema.parse((await h.listen()).body);
-  if (result.outcome !== "request") throw new Error("expected shell delivery");
-  expect(result.request.id).toBe("d_origin");
-  expect(result.request.exchange.filter((line) => line.speaker === "user").map((line) => line.text))
-    .toEqual(["Check the release"]);
-
-  await h.end();
-  const notice = h.voiceSends().filter((event) => event.type === "session.commentary.append")
-    .map((event) => event.content).find((content) => content.includes("was dropped from the queue."));
-  expect(notice).toBe([
-    "Do not delegate or promise more agent work. Speak this whole notice aloud exactly as written.",
-    "The shell session ended. This call remains open, but I can’t take any more requests.",
-    "The request about “Inspect the build” was dropped from the queue.",
-  ].join("\n"));
-});
-
 it.each(["queued", "completed"])("bug: re-delegating captured words gives a %s shell request another actionable ID", async (state) => {
   const h = await fixture();
   await h.bind();

@@ -13,7 +13,7 @@
  * @see https://developers.openai.com/api/docs/guides/live-conversations
  * @see https://developers.openai.com/api/docs/guides/live-delegation
  */
-import { DEFAULT_DELIVERY_CONFIRM_MS } from "../../src/claude/delivery-policy.js";
+import { DEFAULT_DELIVERY_CONFIRM_MS } from "../../src/bridge/agent-adapter.js";
 import { adapterDelivery, unboundAgent } from "../support/adapter-delivery.js";
 import type { DelegationCreatedEvent, InputTranscriptDeltaEvent } from "openai/resources/live/live";
 import { describe, expect, it } from "vitest";
