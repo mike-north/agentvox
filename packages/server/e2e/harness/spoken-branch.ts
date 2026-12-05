@@ -1,4 +1,8 @@
-/** Match scratch branch names in the spoken replies used to decide call scenarios. */
+/**
+ * Decides whether a spoken reply names the scratch branch. It is responsible only for matching
+ * a branch name against speech; it does not read the repository or judge anything else in the
+ * reply. A spoken form of the name must match as a whole, never as part of a longer word.
+ */
 
 /**
  * Accepts a complete branch mention in either literal or spoken form. A spoken
