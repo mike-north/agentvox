@@ -25,6 +25,8 @@ import {
   CLOSE_TIMEOUT_MS,
   LiveVoiceSession,
   CLOSE_REASON_MAX_BYTES,
+  STAGED_TRANSCRIPT_LIMIT,
+  type StagedConversationDrop,
   boundCloseReason,
   buildSessionConfig,
   type LiveSessionError,
@@ -272,6 +274,78 @@ describe("event fan-out", () => {
     session.off("disconnected", listener);
     sideband.drop();
     expect(listener).not.toHaveBeenCalled();
+  });
+});
+
+describe("staged conversation", () => {
+  const outputDelta = (n: number): OutputTranscriptDeltaEvent => ({
+    type: "session.output_transcript.delta",
+    event_id: `out_${String(n)}`,
+    delta: "x",
+    start_ms: n,
+    end_ms: n + 1,
+  });
+  const delegation: DelegationCreatedEvent = {
+    type: "session.delegation.created",
+    event_id: "deleg_evt",
+    offset_ms: 9000,
+    delegation: { id: "deleg_late", target: "client", type: "delegation" },
+  };
+
+  it("a delegation staged after the transcript bound is full is still delivered on promotion (staging buffer dropped delegations)", () => {
+    const { session, sideband } = setup();
+    session.stageConversation();
+    for (let n = 0; n < STAGED_TRANSCRIPT_LIMIT; n += 1) sideband.receive(outputDelta(n));
+    sideband.receive(delegation);
+    const delegations: DelegationCreatedEvent[] = [];
+    const outputs: OutputTranscriptDeltaEvent[] = [];
+    session.on("delegation", (e) => delegations.push(e));
+    session.on("outputTranscript", (e) => outputs.push(e));
+    session.promoteConversation();
+    expect(delegations).toEqual([delegation]);
+    expect(outputs).toHaveLength(STAGED_TRANSCRIPT_LIMIT);
+  });
+
+  it("reports transcript deltas dropped past the bound once, at promotion, and keeps arrival order", () => {
+    const { session, sideband } = setup();
+    const drops: StagedConversationDrop[] = [];
+    session.on("stagedConversationDropped", (d) => drops.push(d));
+    session.stageConversation();
+    sideband.receive(delegation);
+    for (let n = 0; n < STAGED_TRANSCRIPT_LIMIT + 3; n += 1) sideband.receive(outputDelta(n));
+    expect(drops).toEqual([]);
+    const order: string[] = [];
+    session.on("delegation", (e) => order.push(e.event_id));
+    session.on("outputTranscript", (e) => order.push(e.event_id));
+    session.promoteConversation();
+    expect(drops).toEqual([{ transcriptDeltas: 3, delegations: 0 }]);
+    expect(order[0]).toBe("deleg_evt");
+    expect(order.at(-1)).toBe(`out_${String(STAGED_TRANSCRIPT_LIMIT - 1)}`);
+  });
+
+  it("reports nothing when nothing was dropped", () => {
+    const { session, sideband } = setup();
+    const drops: StagedConversationDrop[] = [];
+    session.on("stagedConversationDropped", (d) => drops.push(d));
+    session.stageConversation();
+    sideband.receive(outputDelta(1));
+    session.promoteConversation();
+    expect(drops).toEqual([]);
+  });
+
+  it("reports every staged event as dropped when the session ends before promotion", () => {
+    const { session, sideband } = setup();
+    const drops: StagedConversationDrop[] = [];
+    const delegations: DelegationCreatedEvent[] = [];
+    session.on("stagedConversationDropped", (d) => drops.push(d));
+    session.on("delegation", (e) => delegations.push(e));
+    session.stageConversation();
+    sideband.receive(outputDelta(1));
+    sideband.receive(delegation);
+    sideband.receive(closedEvent);
+    session.promoteConversation();
+    expect(drops).toEqual([{ transcriptDeltas: 1, delegations: 1 }]);
+    expect(delegations).toEqual([]);
   });
 });
 

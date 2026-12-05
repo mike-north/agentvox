@@ -38,6 +38,23 @@ import { OpenAiCreateError } from "./start-failure.js";
 export const CLOSE_TIMEOUT_MS = 15_000;
 
 /**
+ * Most transcript deltas a staged session keeps before the bridge owns it. The bound keeps memory
+ * finite if the provider floods the sideband during setup; delegations are outside it, because a
+ * dropped delegation is a request the voice model believes it handed off and the agent never gets.
+ */
+export const STAGED_TRANSCRIPT_LIMIT = 1024;
+
+/**
+ * Conversation events a staged session did not deliver: transcript deltas beyond
+ * {@link STAGED_TRANSCRIPT_LIMIT}, and, when the session ended before the bridge owned it, every
+ * staged event it threw away.
+ */
+export interface StagedConversationDrop {
+  readonly transcriptDeltas: number;
+  readonly delegations: number;
+}
+
+/**
  * Delay before the model speaks an automatic acknowledgement of a delegation. Gives the router a
  * moment to append its own context (which cancels the automatic one) when it has something better.
  */
@@ -196,12 +213,23 @@ export interface LiveSessionEvents {
   readonly inputTranscript: [InputTranscriptDeltaEvent];
   /** A fragment of the model's speech. */
   readonly outputTranscript: [OutputTranscriptDeltaEvent];
+  /**
+   * Staged conversation events were not delivered. Reported once per staging, when it ends
+   * (promotion or the session finishing), and only when something was dropped.
+   */
+  readonly stagedConversationDropped: [StagedConversationDrop];
   /** Emitted only when a listener is attached; otherwise the failure is dropped, never thrown. */
   readonly error: [LiveSessionError];
   /** The session finished finalizing (any reason, including our own close request). */
   readonly closed: [SessionClosedEvent];
   /** The sideband socket went away. The Live session may still be running without control. */
   readonly disconnected: [SidebandClose];
+}
+
+/** One conversation event held while a session is staged. */
+interface StagedEvent {
+  readonly kind: "delegation" | "transcript";
+  readonly deliver: () => void;
 }
 
 type Listener<Args extends readonly unknown[]> = (...args: Args) => void;
@@ -272,25 +300,56 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
   #resolveClose: (() => void) | null = null;
   #finished = false;
   #providerStarted = false;
-  #stagedConversation: (() => void)[] | null = null;
+  #stagedConversation: StagedEvent[] | null = null;
+  #stagedTranscripts = 0;
+  #droppedTranscripts = 0;
 
   /** Keeps early conversation input until bridge ownership and routing are ready. */
   stageConversation(): void {
     this.#stagedConversation = [];
+    this.#stagedTranscripts = 0;
+    this.#droppedTranscripts = 0;
   }
 
   /** Replays conversation events in their arrival order once the bridge owns the session. */
   promoteConversation(): void {
     const pending = this.#stagedConversation;
+    if (pending === null) return;
     this.#stagedConversation = null;
-    pending?.forEach((deliver) => { deliver(); });
+    this.#reportStagedDrop(0);
+    pending.forEach(({ deliver }) => { deliver(); });
   }
 
-  #conversation(deliver: () => void): void {
+  #conversation(kind: StagedEvent["kind"], deliver: () => void): void {
     const staged = this.#stagedConversation;
-    if (staged === null) deliver();
-    // Bound memory even if a provider floods the sideband during setup.
-    else if (staged.length < 1024) staged.push(deliver);
+    if (staged === null) {
+      deliver();
+      return;
+    }
+    if (kind === "transcript") {
+      if (this.#stagedTranscripts >= STAGED_TRANSCRIPT_LIMIT) {
+        this.#droppedTranscripts += 1;
+        return;
+      }
+      this.#stagedTranscripts += 1;
+    }
+    staged.push({ kind, deliver });
+  }
+
+  /** Ends staging without delivering anything, reporting every staged event as dropped. */
+  #discardStagedConversation(): void {
+    const staged = this.#stagedConversation;
+    if (staged === null) return;
+    this.#stagedConversation = null;
+    const delegations = staged.filter((event) => event.kind === "delegation").length;
+    this.#droppedTranscripts += staged.length - delegations;
+    this.#reportStagedDrop(delegations);
+  }
+
+  #reportStagedDrop(delegations: number): void {
+    const transcriptDeltas = this.#droppedTranscripts;
+    this.#droppedTranscripts = 0;
+    if (transcriptDeltas > 0 || delegations > 0) this.emit("stagedConversationDropped", { transcriptDeltas, delegations });
   }
   /** Transport errors emitted synchronously by SDK send must count as refused handoffs. */
   #transportErrors = 0;
@@ -477,7 +536,7 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
   #finish(): void {
     if (this.#finished) return;
     this.#finished = true;
-    this.#stagedConversation = null;
+    this.#discardStagedConversation();
     this.#sideband.close();
     this.#resolveClose?.();
   }
@@ -489,13 +548,13 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
         this.emit("started", event);
         break;
       case "session.delegation.created":
-        this.#conversation(() => { this.emit("delegation", event); });
+        this.#conversation("delegation", () => { this.emit("delegation", event); });
         break;
       case "session.input_transcript.delta":
-        this.#conversation(() => { this.emit("inputTranscript", event); });
+        this.#conversation("transcript", () => { this.emit("inputTranscript", event); });
         break;
       case "session.output_transcript.delta":
-        this.#conversation(() => { this.emit("outputTranscript", event); });
+        this.#conversation("transcript", () => { this.emit("outputTranscript", event); });
         break;
       case "session.closed":
         this.emit("closed", event);
