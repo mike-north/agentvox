@@ -1978,7 +1978,7 @@ export class AgentVoxServer {
       }
       if (this.#callOwner !== null && endingLeavesReply(closing)) return "refused";
     }
-    if (this.#shellDrop?.call === call || this.#setups.some((setup) => setup.handover === call && !setup.cancelled)) {
+    if (this.#shellDrop?.call === call || this.#setups.some((setup) => setup.handover === call && setup.cancellation === undefined)) {
       return "refused";
     }
     return "gone";
@@ -2593,6 +2593,6 @@ export function labelForCwd(cwd: string): string {
  * notice or a late refusal was not confirmed before the call was hung up.
  */
 function stoppingAnswer(told: NoticeOutcome | null): StopBridgeResponse {
-  if (told === null || told.confirmed) return { ok: true, outcome: "stopping" };
-  return { ok: true, outcome: "stopping", unconfirmed: told.unconfirmed };
+  if (told === null || told.confirmed) return { ok: true, outcome: "stopping", pid: process.pid };
+  return { ok: true, outcome: "stopping", pid: process.pid, unconfirmed: told.unconfirmed };
 }
