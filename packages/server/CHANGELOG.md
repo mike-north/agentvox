@@ -1,5 +1,162 @@
 # agentvox
 
+## 0.7.0
+
+### Minor Changes
+
+- [#288](https://github.com/mike-north/agentvox/pull/288) [`728fe00`](https://github.com/mike-north/agentvox/commit/728fe00cb3704019c539b1b835bc63d925f7961e) Thanks [@mike-north](https://github.com/mike-north)! - `vox stop` now exits 1 when it cannot confirm that the bridge stopped, including when the private socket is missing or refuses the connection. Scripts that relied on a successful no-op should handle that exit status as an unconfirmed stop.
+
+- [#271](https://github.com/mike-north/agentvox/pull/271) [`2dab025`](https://github.com/mike-north/agentvox/commit/2dab025dc6d1b2c062d351beca2c65f2ecb78c21) Thanks [@mike-north](https://github.com/mike-north)! - Hold a shell reply the call keeps refusing and speak it to that same call once it can, so the queue no longer stalls behind it. A refusal that lasts a delivery lease now settles with the new `held-for-call` say outcome. Session end and graceful stop speak held replies and a held end notice when the call can take them, and `vox session end` says when the caller has not been told yet.
+
+- [#237](https://github.com/mike-north/agentvox/pull/237) [`dd7b688`](https://github.com/mike-north/agentvox/commit/dd7b6885dac663bdefc3ae5d8ecfd12166824b14) Thanks [@mike-north](https://github.com/mike-north)! - Run `vox listen --follow` to read shell-session requests continuously, with one flushed line per request or one JSON object per line with `--json`.
+
+- [#237](https://github.com/mike-north/agentvox/pull/237) [`dd7b688`](https://github.com/mike-north/agentvox/commit/dd7b6885dac663bdefc3ae5d8ecfd12166824b14) Thanks [@mike-north](https://github.com/mike-north)! - Add shell agent voice sessions with a private-socket listen loop and a headless bridge launcher. The installable `voice-shell-session` skill walks Bash-capable agents through the loop.
+
+- [#130](https://github.com/mike-north/agentvox/pull/130) [`0d52db7`](https://github.com/mike-north/agentvox/commit/0d52db7ca6f6862fe587f261898144a1cd4f1865) Thanks [@mike-north](https://github.com/mike-north)! - Rename the plugin to `agentvox` and register `/vox` as a global command, with `/agentvox:vox`
+  available when the shortcut is already taken. The former `/vox:voice` command becomes `/vox`
+  or `/agentvox:vox`; the phone-link command becomes `/agentvox:link`, with no global link shortcut.
+  Only a directly typed phone-link command can mint, including through Remote Control.
+
+  Replace an existing `vox@agentvox` installation:
+
+  ```bash
+  claude plugin uninstall vox@agentvox -s user
+  claude plugin marketplace update agentvox
+  claude plugin install agentvox@agentvox -s user
+  ```
+
+  Use `-s project` or `-s local` in both plugin commands if that was the installation scope, then
+  restart your Claude Code sessions. Updating the marketplace leaves the old identity enabled but
+  unavailable, with the error `Plugin vox not found in marketplace agentvox`. Uninstalling it
+  removes that stale registration; installing the new identity restores the commands.
+
+  The marketplace also supports native Codex installation; voice sessions still require Claude Code.
+
+- [#238](https://github.com/mike-north/agentvox/pull/238) [`8a03ae2`](https://github.com/mike-north/agentvox/commit/8a03ae230c0f3ca099a9b15640ef3376d236e3dc) Thanks [@mike-north](https://github.com/mike-north)! - Calls now use GPT-Live-1.1 because OpenAI deprecated `gpt-live-1` and will shut it down on
+  June 1, 2027 ([OpenAI deprecations](https://developers.openai.com/api/docs/deprecations)).
+
+### Patch Changes
+
+- [#288](https://github.com/mike-north/agentvox/pull/288) [`728fe00`](https://github.com/mike-north/agentvox/commit/728fe00cb3704019c539b1b835bc63d925f7961e) Thanks [@mike-north](https://github.com/mike-north)! - Acknowledge hook payloads with excessively nested tool input instead of reporting a hook failure.
+
+- [#288](https://github.com/mike-north/agentvox/pull/288) [`728fe00`](https://github.com/mike-north/agentvox/commit/728fe00cb3704019c539b1b835bc63d925f7961e) Thanks [@mike-north](https://github.com/mike-north)! - Keep the browser microphone muted when another surface confirms mute while a call is still connecting.
+
+- [#288](https://github.com/mike-north/agentvox/pull/288) [`728fe00`](https://github.com/mike-north/agentvox/commit/728fe00cb3704019c539b1b835bc63d925f7961e) Thanks [@mike-north](https://github.com/mike-north)! - Keep a pending stop tied to the session where it began, so binding another session cannot close its turn, withdraw its waiting requests, or queue the stop there.
+
+- [#288](https://github.com/mike-north/agentvox/pull/288) [`728fe00`](https://github.com/mike-north/agentvox/commit/728fe00cb3704019c539b1b835bc63d925f7961e) Thanks [@mike-north](https://github.com/mike-north)! - Reject surface command names longer than 128 characters before dispatch so invalid local requests cannot exhaust retained-command memory.
+
+- [#286](https://github.com/mike-north/agentvox/pull/286) [`ce1f460`](https://github.com/mike-north/agentvox/commit/ce1f460927f6007e5e408f2be0dc36dbbef66052) Thanks [@mike-north](https://github.com/mike-north)! - The bridge health check used by `vox doctor` and the MCP `doctor` tool now times out after five seconds, even if the socket keeps sending data. It also rejects health responses larger than 64 KiB.
+
+- [#288](https://github.com/mike-north/agentvox/pull/288) [`728fe00`](https://github.com/mike-north/agentvox/commit/728fe00cb3704019c539b1b835bc63d925f7961e) Thanks [@mike-north](https://github.com/mike-north)! - Bound memory used by hook diagnostics in long-running bridges by retaining only the 256 most recently active unbound reporting windows.
+
+- [#288](https://github.com/mike-north/agentvox/pull/288) [`728fe00`](https://github.com/mike-north/agentvox/commit/728fe00cb3704019c539b1b835bc63d925f7961e) Thanks [@mike-north](https://github.com/mike-north)! - Finish shutting down the bridge after `vox stop` even when a local client leaves an HTTP request unfinished.
+
+- [#133](https://github.com/mike-north/agentvox/pull/133) [`5357024`](https://github.com/mike-north/agentvox/commit/535702453370b153a7b5dc13c735a9761efa301d) Thanks [@mike-north](https://github.com/mike-north)! - A spoken request claimed by a busy session is followed for up to ten minutes per delivery attempt. If it has not started by then, the call can offer a retry; a prompt still held by the session may start later. Session loss and reported refusals are handled immediately, and a request proven never submitted can still be offered to its successor.
+
+- [#288](https://github.com/mike-north/agentvox/pull/288) [`728fe00`](https://github.com/mike-north/agentvox/commit/728fe00cb3704019c539b1b835bc63d925f7961e) Thanks [@mike-north](https://github.com/mike-north)! - Keep resumed-call background within the voice service's append budget, including when retained conversation context contains multilingual text.
+
+- [#288](https://github.com/mike-north/agentvox/pull/288) [`728fe00`](https://github.com/mike-north/agentvox/commit/728fe00cb3704019c539b1b835bc63d925f7961e) Thanks [@mike-north](https://github.com/mike-north)! - Prevent a FIFO, device or oversized settings file from blocking bridge startup or live settings refreshes.
+
+- [#288](https://github.com/mike-north/agentvox/pull/288) [`728fe00`](https://github.com/mike-north/agentvox/commit/728fe00cb3704019c539b1b835bc63d925f7961e) Thanks [@mike-north](https://github.com/mike-north)! - Stop inbox posts from hanging when a connected session stops reading their payload.
+
+- [#262](https://github.com/mike-north/agentvox/pull/262) [`7703be0`](https://github.com/mike-north/agentvox/commit/7703be0319372c930b9fc7581f4d1eec822c29b9) Thanks [@mike-north](https://github.com/mike-north)! - If a laptop page loses its connection while a call is connecting, it has about five seconds to reconnect and keep its call. After that, Agent Vox cancels setup, closes any voice session it knows about, and asks the page to start the call again.
+
+  A voice service request can wait up to 20 seconds before the page reports that it took too long. A stalled start then releases the next start to contact the service. The bridge closes sessions it learns about, but the service can create a session without returning its ID in time.
+
+  After accepting a stop, `vox stop` waits for the accepting bridge to exit. If it cannot connect to the private socket, it reports that no bridge answered there.
+
+- [#288](https://github.com/mike-north/agentvox/pull/288) [`728fe00`](https://github.com/mike-north/agentvox/commit/728fe00cb3704019c539b1b835bc63d925f7961e) Thanks [@mike-north](https://github.com/mike-north)! - Clearing a session now discards buffered voice trigger phrases and their prior speech evidence, so a phrase from the old session cannot interrupt the replacement session.
+
+- [#288](https://github.com/mike-north/agentvox/pull/288) [`728fe00`](https://github.com/mike-north/agentvox/commit/728fe00cb3704019c539b1b835bc63d925f7961e) Thanks [@mike-north](https://github.com/mike-north)! - When asked about delivery, the voice model explains that settled conversation can reach the terminal as context before a handover requests work.
+
+- [#288](https://github.com/mike-north/agentvox/pull/288) [`728fe00`](https://github.com/mike-north/agentvox/commit/728fe00cb3704019c539b1b835bc63d925f7961e) Thanks [@mike-north](https://github.com/mike-north)! - Block embedding of the local companion page so another site cannot disguise the phone-link control and replace a pending invitation.
+
+- [#288](https://github.com/mike-north/agentvox/pull/288) [`728fe00`](https://github.com/mike-north/agentvox/commit/728fe00cb3704019c539b1b835bc63d925f7961e) Thanks [@mike-north](https://github.com/mike-north)! - Focusing the companion page now skips tabs for other bridges whose port numbers start with the same digits.
+
+- [#288](https://github.com/mike-north/agentvox/pull/288) [`728fe00`](https://github.com/mike-north/agentvox/commit/728fe00cb3704019c539b1b835bc63d925f7961e) Thanks [@mike-north](https://github.com/mike-north)! - Forget a voice permission when its hook hold expires, so a later identical tool call remains independently answerable.
+
+- [#288](https://github.com/mike-north/agentvox/pull/288) [`728fe00`](https://github.com/mike-north/agentvox/commit/728fe00cb3704019c539b1b835bc63d925f7961e) Thanks [@mike-north](https://github.com/mike-north)! - Redact OpenAI project IDs from provider errors, companion-page messages, terminal output and event logs.
+
+- [#288](https://github.com/mike-north/agentvox/pull/288) [`728fe00`](https://github.com/mike-north/agentvox/commit/728fe00cb3704019c539b1b835bc63d925f7961e) Thanks [@mike-north](https://github.com/mike-north)! - Ignore whitespace-only phone call offers so the invitation stays usable and the laptop call stays live.
+
+- [#288](https://github.com/mike-north/agentvox/pull/288) [`728fe00`](https://github.com/mike-north/agentvox/commit/728fe00cb3704019c539b1b835bc63d925f7961e) Thanks [@mike-north](https://github.com/mike-north)! - Ensure a phone receives the call's final status when the preceding mailbox status update fails.
+
+- [#288](https://github.com/mike-north/agentvox/pull/288) [`728fe00`](https://github.com/mike-north/agentvox/commit/728fe00cb3704019c539b1b835bc63d925f7961e) Thanks [@mike-north](https://github.com/mike-north)! - Keep the companion page transcript empty after **End and forget this conversation**, even if more speech text arrives while the call closes.
+
+- [#288](https://github.com/mike-north/agentvox/pull/288) [`728fe00`](https://github.com/mike-north/agentvox/commit/728fe00cb3704019c539b1b835bc63d925f7961e) Thanks [@mike-north](https://github.com/mike-north)! - A wordless delegation no longer claims speech from a separate future turn that arrives while the delegation settles.
+
+- [#263](https://github.com/mike-north/agentvox/pull/263) [`06c6013`](https://github.com/mike-north/agentvox/commit/06c60137379acb9a8dff2da07fab7c0bce4c2969) Thanks [@mike-north](https://github.com/mike-north)! - Keep the laptop call running until the phone applies its answer and confirms over its sealed call channel that WebRTC is connected, its data channel is open and remote audio is available. If setup fails before the move starts, or the phone hangs up during setup, the laptop keeps the call. A completed move leaves “Call moved to your phone” visible on the laptop tab that carried the call. Hang up stops laptop capture even while the bridge socket reconnects.
+
+  While a call moves, each spoken request reaches the agent once: the phone shows “connecting” with its microphone silent from the moment its audio is up until the laptop hands it the call, typically under a second. In that gap only the laptop hears the user, and for a fraction of a second as the call is handed over neither device does.
+
+  Both provider sessions can be open and billed during the 30-second setup budget and up to 15 seconds of local waiting for close. Provider billing can outlast that window if the close does not reach the provider.
+
+- [#288](https://github.com/mike-north/agentvox/pull/288) [`728fe00`](https://github.com/mike-north/agentvox/commit/728fe00cb3704019c539b1b835bc63d925f7961e) Thanks [@mike-north](https://github.com/mike-north)! - Keep replies to requests that survive a session clear eligible for reoffer when the voice model only repeats the original question.
+
+- [#288](https://github.com/mike-north/agentvox/pull/288) [`728fe00`](https://github.com/mike-north/agentvox/commit/728fe00cb3704019c539b1b835bc63d925f7961e) Thanks [@mike-north](https://github.com/mike-north)! - Keep a replacement call open if it starts while a confirmed session switch is looking up its destination. Switching sessions then requires a fresh confirmation for the new call.
+
+- [#239](https://github.com/mike-north/agentvox/pull/239) [`e301008`](https://github.com/mike-north/agentvox/commit/e3010088ae0a9620ab2079a43cf2600ef1709557) Thanks [@mike-north](https://github.com/mike-north)! - Show OpenAI call-start HTTP status and validated error identifiers in the bridge terminal and event log, with hints for known codes.
+  Authentication and access failures show status only. Cancelled starts are omitted.
+
+- [#288](https://github.com/mike-north/agentvox/pull/288) [`728fe00`](https://github.com/mike-north/agentvox/commit/728fe00cb3704019c539b1b835bc63d925f7961e) Thanks [@mike-north](https://github.com/mike-north)! - Keep objections spoken after a permission verdict from being mistaken for approval when voice transcript fragments arrive out of order.
+
+- [#139](https://github.com/mike-north/agentvox/pull/139) [`a1b10f0`](https://github.com/mike-north/agentvox/commit/a1b10f0d1a80eb76c3ce526c11fb6c0d87e4a174) Thanks [@mike-north](https://github.com/mike-north)! - Phone link failures explain credential, permission, and connection problems. `vox doctor` reports whether the running bridge can resolve its signing credentials and the last phone link failure.
+
+- [#288](https://github.com/mike-north/agentvox/pull/288) [`728fe00`](https://github.com/mike-north/agentvox/commit/728fe00cb3704019c539b1b835bc63d925f7961e) Thanks [@mike-north](https://github.com/mike-north)! - Screen readers now get each call pipeline button's own state without extra text from another button's tooltip.
+
+- [#288](https://github.com/mike-north/agentvox/pull/288) [`728fe00`](https://github.com/mike-north/agentvox/commit/728fe00cb3704019c539b1b835bc63d925f7961e) Thanks [@mike-north](https://github.com/mike-north)! - Retrying a call command while it is still running reuses the original result, even when other
+  commands fill the bridge's cache. If every slot is busy, the bridge asks callers to try again.
+
+- [#288](https://github.com/mike-north/agentvox/pull/288) [`728fe00`](https://github.com/mike-north/agentvox/commit/728fe00cb3704019c539b1b835bc63d925f7961e) Thanks [@mike-north](https://github.com/mike-north)! - Keep a reloaded companion page open and return it to Start call when the old tab's delayed hang-up arrives during the reload handover.
+
+- [#288](https://github.com/mike-north/agentvox/pull/288) [`728fe00`](https://github.com/mike-north/agentvox/commit/728fe00cb3704019c539b1b835bc63d925f7961e) Thanks [@mike-north](https://github.com/mike-north)! - Keep OpenAI error diagnostics on the bridge so credential-shaped details cannot reach browser pages.
+
+- [#288](https://github.com/mike-north/agentvox/pull/288) [`728fe00`](https://github.com/mike-north/agentvox/commit/728fe00cb3704019c539b1b835bc63d925f7961e) Thanks [@mike-north](https://github.com/mike-north)! - Prevent event log writes from following symlinks or appending to files that are not private regular files.
+
+- [#288](https://github.com/mike-north/agentvox/pull/288) [`728fe00`](https://github.com/mike-north/agentvox/commit/728fe00cb3704019c539b1b835bc63d925f7961e) Thanks [@mike-north](https://github.com/mike-north)! - Require the bridge's private socket for request lifecycle reports and spoken-reply notice collection, preventing loopback clients from changing or draining session handoffs.
+
+- [#137](https://github.com/mike-north/agentvox/pull/137) [`e5a4b7d`](https://github.com/mike-north/agentvox/commit/e5a4b7d395bfa11dbcd3875647910628fc2a99fa) Thanks [@mike-north](https://github.com/mike-north)! - Call summaries are written without following links in their folder.
+
+- [#288](https://github.com/mike-north/agentvox/pull/288) [`728fe00`](https://github.com/mike-north/agentvox/commit/728fe00cb3704019c539b1b835bc63d925f7961e) Thanks [@mike-north](https://github.com/mike-north)! - Polling retries no longer receive cached answers from connection-only commands, preventing phone invitation links and other secret results from entering polling snapshots.
+
+- [#288](https://github.com/mike-north/agentvox/pull/288) [`728fe00`](https://github.com/mike-north/agentvox/commit/728fe00cb3704019c539b1b835bc63d925f7961e) Thanks [@mike-north](https://github.com/mike-north)! - Keep both doctor surfaces from changing the settings file's permissions while checking the phone link bucket.
+
+- [#288](https://github.com/mike-north/agentvox/pull/288) [`728fe00`](https://github.com/mike-north/agentvox/commit/728fe00cb3704019c539b1b835bc63d925f7961e) Thanks [@mike-north](https://github.com/mike-north)! - Phone links now report a lost bridge when a status response stalls and resume polling when the bridge becomes reachable again.
+
+- [#288](https://github.com/mike-north/agentvox/pull/288) [`728fe00`](https://github.com/mike-north/agentvox/commit/728fe00cb3704019c539b1b835bc63d925f7961e) Thanks [@mike-north](https://github.com/mike-north)! - Redact secret-shaped values from diagnostic events before sending them to companion surfaces.
+
+- [#288](https://github.com/mike-north/agentvox/pull/288) [`728fe00`](https://github.com/mike-north/agentvox/commit/728fe00cb3704019c539b1b835bc63d925f7961e) Thanks [@mike-north](https://github.com/mike-north)! - Bridge diagnostics now remember recently reporting companion pages even when their connection status hasn't changed, avoiding duplicate log entries and preserving room for new reports.
+
+- [#288](https://github.com/mike-north/agentvox/pull/288) [`728fe00`](https://github.com/mike-north/agentvox/commit/728fe00cb3704019c539b1b835bc63d925f7961e) Thanks [@mike-north](https://github.com/mike-north)! - Prevent new calls and delayed call placements from being accepted after the bridge begins shutting down.
+
+- [#288](https://github.com/mike-north/agentvox/pull/288) [`728fe00`](https://github.com/mike-north/agentvox/commit/728fe00cb3704019c539b1b835bc63d925f7961e) Thanks [@mike-north](https://github.com/mike-north)! - Reject invalid HTTP and WebSocket request targets with a client error so they cannot interrupt a running bridge.
+
+- [#288](https://github.com/mike-north/agentvox/pull/288) [`728fe00`](https://github.com/mike-north/agentvox/commit/728fe00cb3704019c539b1b835bc63d925f7961e) Thanks [@mike-north](https://github.com/mike-north)! - Prevent repeated request delivery failures from accumulating utterance metadata in long-running bridge sessions.
+
+- [#288](https://github.com/mike-north/agentvox/pull/288) [`728fe00`](https://github.com/mike-north/agentvox/commit/728fe00cb3704019c539b1b835bc63d925f7961e) Thanks [@mike-north](https://github.com/mike-north)! - Keep replies held behind a permission question tied to the request they originally answered, even when another request enters the same turn before the hold clears.
+
+- [#288](https://github.com/mike-north/agentvox/pull/288) [`728fe00`](https://github.com/mike-north/agentvox/commit/728fe00cb3704019c539b1b835bc63d925f7961e) Thanks [@mike-north](https://github.com/mike-north)! - Retire a replaced call's reply token and held replies when its close wait expires, so late socket closure cannot let an old reply reach the new call.
+
+- [#288](https://github.com/mike-north/agentvox/pull/288) [`728fe00`](https://github.com/mike-north/agentvox/commit/728fe00cb3704019c539b1b835bc63d925f7961e) Thanks [@mike-north](https://github.com/mike-north)! - Ignore malformed Live delegation events without disrupting later voice requests. Calls still end when the service returns an unrecognized close reason, and diagnostics report the reason as unknown.
+
+- [#140](https://github.com/mike-north/agentvox/pull/140) [`97571b3`](https://github.com/mike-north/agentvox/commit/97571b3eb486f4de192a0de9d3958a11ea399646) Thanks [@mike-north](https://github.com/mike-north)! - Phone link failure details in the event log no longer include storage service messages.
+
+- [#288](https://github.com/mike-north/agentvox/pull/288) [`728fe00`](https://github.com/mike-north/agentvox/commit/728fe00cb3704019c539b1b835bc63d925f7961e) Thanks [@mike-north](https://github.com/mike-north)! - Prevent bridge shutdown and command deadlines from hanging when a completed command leaves stdout open in a descendant process.
+
+- [#270](https://github.com/mike-north/agentvox/pull/270) [`24d369f`](https://github.com/mike-north/agentvox/commit/24d369f1962815ce53aad698950c17ae74a1948e) Thanks [@mike-north](https://github.com/mike-north)! - `vox stop` no longer cuts off the notice telling a shell agent's caller what happened to their requests. The bridge now waits while the notice is being spoken, up to thirty seconds, keeps long notices short enough to say in that time (counting only the dispositions that occurred), gives a request made during the notice time to be refused aloud, and, if the caller may have missed any of it, says so on stderr while still stopping.
+
+- [#134](https://github.com/mike-north/agentvox/pull/134) [`fbaf9db`](https://github.com/mike-north/agentvox/commit/fbaf9dbc85ac2ce9c460a8c0202ba93f7bedd5a4) Thanks [@mike-north](https://github.com/mike-north)! - Stopping the bridge cancels unfinished inbox posts and their timers, preventing delivery events after shutdown. Messages already accepted by the session remain with it.
+
+- [#288](https://github.com/mike-north/agentvox/pull/288) [`728fe00`](https://github.com/mike-north/agentvox/commit/728fe00cb3704019c539b1b835bc63d925f7961e) Thanks [@mike-north](https://github.com/mike-north)! - Ending a call now stops a newly selected microphone immediately, even while the browser is still switching audio tracks.
+
+- [#261](https://github.com/mike-north/agentvox/pull/261) [`bbe3362`](https://github.com/mike-north/agentvox/commit/bbe33629737cb6bf01bef5cb14fbaa76088b2701) Thanks [@mike-north](https://github.com/mike-north)! - `vox start --port` rejects invalid port values before startup. Use decimal digits for a port from 1 to 65535.
+
+- [#288](https://github.com/mike-north/agentvox/pull/288) [`728fe00`](https://github.com/mike-north/agentvox/commit/728fe00cb3704019c539b1b835bc63d925f7961e) Thanks [@mike-north](https://github.com/mike-north)! - Keep a claimed spoken request under observation when discovery cannot yet determine the retired session's successor.
+
+- [#288](https://github.com/mike-north/agentvox/pull/288) [`728fe00`](https://github.com/mike-north/agentvox/commit/728fe00cb3704019c539b1b835bc63d925f7961e) Thanks [@mike-north](https://github.com/mike-north)! - `vox say` trims the same whitespace as MCP in every locale and rejects reply tokens longer than 64 Unicode code points before contacting the bridge.
+
+- [#288](https://github.com/mike-north/agentvox/pull/288) [`728fe00`](https://github.com/mike-north/agentvox/commit/728fe00cb3704019c539b1b835bc63d925f7961e) Thanks [@mike-north](https://github.com/mike-north)! - `vox start` warns when the settings file still grants access to other users, including when a dotfiles symlink points to a file with loose permissions or a read-only volume prevents narrowing. The warning leaves out settings values.
+
 ## 0.6.0
 
 ### Minor Changes
