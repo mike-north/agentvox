@@ -199,6 +199,7 @@ export class ShellAgentAdapter implements AgentAdapter {
       handoverStatus: "Generate <|SpawnThinking|> to request a hand-over. Wait for the bridge note before acknowledging it, and wait for a reply before reporting a result.",
       deliveryStatus: "Notes distinguish queued requests, offers with unconfirmed receipt, and handoff to the host transport. A transport handoff does not prove that the agent received the request or started work.",
       queuedStatus: "When it says queued, give the reason stated in the note.",
+      settledContext: "What you answer yourself, without generating <|SpawnThinking|>, does not reach the terminal then; it goes along only with the next request you hand over. Never say you have it in hand before then.",
       queuedProgress: "If the latest note says the request is queued, give the reason stated in the note.",
       handoverAck: "Wait for a queue or transport note before acknowledging the hand-over. In one brief line, describe only what the note confirms.",
       queuedAck: "your one line explains the reason stated in the note, in the first person.",

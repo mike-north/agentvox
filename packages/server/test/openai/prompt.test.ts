@@ -135,6 +135,12 @@ describe("buildInstructions", () => {
     expect(instructions).not.toContain("say the detail is on screen");
   });
 
+  it("bug: a shell agent has no context channel, so its prompt keeps self-answered words for the next request", () => {
+    const instructions = buildInstructions({ userName: null, sessionLabel: "Shell agent", cwd: null }, shellPhrases);
+    expect(instructions).toContain("it goes along only with the next request you hand over");
+    expect(instructions).not.toContain("Settled conversation can reach the terminal as context");
+  });
+
   it("bug: the shell prompt acknowledges unconfirmed handoff with On it", () => {
     const instructions = buildInstructions({ userName: null, sessionLabel: "Shell agent", cwd: null }, shellPhrases);
     expect(instructions).toContain("Wait for a queue or transport note before acknowledging the hand-over.");

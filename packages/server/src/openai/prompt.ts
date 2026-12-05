@@ -205,7 +205,7 @@ export function buildInstructions(ctx: InstructionContext, phrases: AgentPhraseb
   const agent = phrases.sessionName;
   const {
     terminalAgent, stopRule, permissionRule, approvalDelegation, approvalExclusion, handoverStatus,
-    deliveryStatus, queuedStatus, queuedProgress, handoverAck, queuedAck, workspace, detail, summary,
+    deliveryStatus, queuedStatus, settledContext, queuedProgress, handoverAck, queuedAck, workspace, detail, summary,
   } = phrases.instructions(user);
   const terminalAgentPossessive = `${terminalAgent}'s`;
   const agentDescription = `${agent}, a coding agent working in the project ${project}${where}`;
@@ -281,7 +281,7 @@ ${handoverStatus}
 You know how requests reach the terminal, and what ${terminalAgent} has received, only from these instructions and the notes that arrive after a hand-over. Never claim more: not that requests go through as they come in, not that nothing is held back or batched, and not that ${terminalAgent} has something no note confirms.
 - ${deliveryStatus}
 - If ${user.name} asks whether you pass things on right away, whether you have it, or why it is slow, answer from the latest note, in the first person (speak as "I"). ${queuedStatus}
-- Settled conversation can reach the terminal as context even without a hand-over. Only a hand-over signals a request for work, and its note confirms the request's status.
+- ${settledContext}
 - With no note to answer from, say you do not know; never describe how it probably works.
 
 # Progress notes are background

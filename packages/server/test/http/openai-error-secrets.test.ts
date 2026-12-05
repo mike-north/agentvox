@@ -15,7 +15,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { SURFACE_SOCKET_PATH } from "../../src/http/surface-socket.js";
 import { EventLog, humanLine, newRunId } from "../../src/observability/event-log.js";
-import type { SidebandEvents, SidebandLike } from "../../src/openai/live-session.js";
+import type { SidebandClose, SidebandEvents, SidebandLike } from "../../src/openai/live-session.js";
 import { AgentVoxServer } from "../../src/server.js";
 import { postSocketJson, requireSocket } from "./helpers.js";
 import { privateHome } from "../support/private-home.js";
@@ -46,7 +46,14 @@ class FakeSideband implements SidebandLike {
   }
 
   close(): void {
-    for (const l of this.#listeners.get("close") ?? []) l();
+    this.disconnect({ code: 1000, reason: "", unsent: 0 });
+  }
+
+  disconnect(close: SidebandClose): void {
+    // Listeners run once: the session closing its own sideband in response must not re-enter.
+    const listeners = this.#listeners.get("close") ?? [];
+    this.#listeners.delete("close");
+    for (const l of listeners) (l as (event: SidebandClose) => void)(close);
   }
 
   emit(event: ConnectServerEvent): void {
@@ -453,5 +460,20 @@ describe("OpenAI call-start diagnostics", () => {
       expect(text).not.toContain(API_KEY);
       expect(text).not.toContain(PROJECT_ID);
     }
+  });
+
+  it("redacts configured credentials from the sideband's close reason before logging it", async () => {
+    refusal = null;
+    page = await PageSocket.open(wsUrl);
+    page.send({ type: "command", id: "start-1", name: "call.start", args: { sdpOffer: "v=0 offer" } });
+    await page.until((frame) => frame.type === "ack");
+
+    sideband.disconnect({ code: 1011, reason: `Refused ${API_KEY} for ${PROJECT_ID}`, unsent: 0 });
+    await log.flush();
+
+    const file = await eventFiles();
+    expect(file).not.toContain(API_KEY);
+    expect(file).not.toContain(PROJECT_ID);
+    expect(file).toContain("[redacted:openai-key]");
   });
 });
