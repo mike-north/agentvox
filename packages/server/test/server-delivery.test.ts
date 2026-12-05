@@ -484,7 +484,7 @@ describe("re-binding replaces the bound session's adapter", () => {
       type: "session.thinking.append",
       content: "Background only, nothing to say now. Agent Vox has stopped following this request. Claude already has it waiting in its session and picks it up there after its current work; its result appears only in that session's terminal, not on this call. Mention it only if the user asks about it.",
     },
-  ])("asks the previous adapter to settle a pending request as $status", async ({ claimed, outcome, status, type, content }) => {
+  ])("asks the previous adapter to classify a pending request as $status", async ({ claimed, outcome, status, type, content }) => {
     const previous = adapters[0];
     if (previous === undefined) throw new Error("Expected the bound adapter");
     const classify = vi.spyOn(previous.deliveryPolicy, "onRebind");
@@ -503,7 +503,7 @@ describe("re-binding replaces the bound session's adapter", () => {
     rebind();
 
     expect(classify).toHaveBeenCalledExactlyOnceWith(id, wasDelivered);
-    if (!claimed) expect(retire).toHaveBeenCalledExactlyOnceWith(id);
+    expect(retire).not.toHaveBeenCalled();
     expect(eventKinds).toContain(outcome);
     expect(state().agent.requests).toEqual([]);
     expect(state().agent.lastEnded).toBeNull();
