@@ -189,6 +189,9 @@ describe("POST /api/bridge/stop", () => {
   it("treats an empty body as no options", async () => {
     const res = await stopFetch(STOP(), { method: "POST" });
     expect(res.status).toBe(200);
+    if (process.platform === "linux") {
+      expect(res.headers.get("x-agentvox-process-start")).toMatch(/^\d+$/);
+    }
   });
 
   it("refuses with the phase while a call is live, and stops nothing", async () => {

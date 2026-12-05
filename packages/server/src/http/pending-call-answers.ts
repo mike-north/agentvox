@@ -4,7 +4,7 @@
  * A lost holder leaves the setup available for a short window before the bridge cancels it.
  */
 import type { SurfaceIdentity } from "@agtvox/contracts";
-import { CommandResponse, lostSetupAnswer, type CommandAnswer, type CommandDispatcher, type IncomingCommand } from "../bridge/commands.js";
+import { CommandResponse, lostSetupAnswer, supersededSetupAnswer, type CommandAnswer, type CommandDispatcher, type IncomingCommand } from "../bridge/commands.js";
 import { unrefTimer, type CancelTimer } from "../util/timers.js";
 
 /** Starts when the bridge observes the holder's connection loss. Zero abandons it immediately. */
@@ -107,7 +107,10 @@ export class PendingCallAnswers {
     };
     start.holder = holder;
     connection.closed.addEventListener("abort", lost, { once: true });
-    previous?.connection.discard?.();
+    if (previous !== undefined) {
+      if (previous.connection.discard !== undefined) previous.connection.discard();
+      else previous.connection.write(supersededSetupAnswer(id), () => undefined);
+    }
     void start.answer.then((answer) => {
       if (start.holder !== holder) return;
       holder.writing = true;

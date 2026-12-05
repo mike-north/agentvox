@@ -1118,14 +1118,18 @@ function run(args: readonly string[], opts: RunOptions = {}): Promise<RunResult>
 }
 
 describe("terminal callers with a TCP-only bridge", () => {
-  it.each(["say", "doctor", "link", "stop"])("treats %s as not running without a private socket", async (command) => {
+  it.each(["say", "doctor", "link", "stop"])("keeps %s on the private socket even when a TCP bridge answers", async (command) => {
     const home = privateHome();
     const args = command === "say" ? [command, "hello"] : [command];
     const result = await run(args, {
       command: installFixture({ built: true }),
       env: { ...NODE_SUBCOMMAND_ENV, HOME: home },
     });
-    expect(`${result.stdout}${result.stderr}`).toMatch(/not running/i);
+    if (command === "stop") {
+      expect(result).toEqual({ code: 0, stdout: "No Agent Vox bridge answered on the private socket.\n", stderr: "" });
+    } else {
+      expect(`${result.stdout}${result.stderr}`).toMatch(/not running/i);
+    }
     expect(events).toEqual([]);
     expect(snapshotQueries).toEqual([]);
     expect(mints).toEqual([]);
@@ -3326,13 +3330,14 @@ describe("vox stop", () => {
     });
 
   /** A stand-in bridge whose stop route answers `answer` and records the requests' bodies. */
-  async function standIn(answer: StopBridgeResponse): Promise<{ server: RunningServer; hangUps: boolean[] }> {
+  async function standIn(answer: StopBridgeResponse, delayMs = 0): Promise<{ server: RunningServer; hangUps: boolean[] }> {
     const router = new Router();
     const hangUps: boolean[] = [];
     registerBridgeRoutes(router, {
-      stop: (options) => {
+      stop: async (options) => {
         hangUps.push(options.hangUp);
-        return Promise.resolve(answer);
+        if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
+        return answer;
       },
       exit: () => undefined,
     });
@@ -3485,7 +3490,7 @@ describe("vox stop", () => {
     }
   }, 20_000);
 
-  it.each(["stalled error body", "allocated session with no response", "retryable error"] as const)(
+  it.each(["stalled error body", "allocated session with no response", "retryable error", "stalled start with a queued start"] as const)(
     "bounds real CLI provider creation: %s",
     async (scenario) => {
       const bridgePort = await freePort();
@@ -3501,7 +3506,7 @@ describe("vox stop", () => {
         res.once("close", markAborted);
         if (scenario === "allocated session with no response") {
           allocated = true;
-        } else if (scenario === "stalled error body") {
+        } else if (scenario === "stalled error body" || (scenario === "stalled start with a queued start" && creates === 1)) {
           res.writeHead(400, { "content-type": "application/json" });
           res.write('{"error":');
         } else {
@@ -3540,6 +3545,33 @@ describe("vox stop", () => {
         });
         void offer.catch(() => undefined);
         await creating;
+        if (scenario === "stalled start with a queued start") {
+          const queued = postJson(`http://127.0.0.1:${String(bridgePort)}/api/surface/commands`, {
+            surface: { host: "page", role: "media", id: "queued-page" },
+            command: { type: "command", id: "queued-start", name: "call.start", args: { sdpOffer: "v=0 offer" } },
+          });
+          void queued.catch(() => undefined);
+          await expect(Promise.race([
+            queued.then(() => "answered"),
+            new Promise((resolve) => { setTimeout(() => { resolve("queued"); }, 100).unref(); }),
+          ])).resolves.toBe("queued");
+          expect(creates).toBe(1);
+          const timeoutAnswer = await Promise.race([
+            offer,
+            new Promise<never>((_resolve, reject) => {
+              setTimeout(() => { reject(new Error("the first start did not reach its deadline")); }, 23_000).unref();
+            }),
+          ]);
+          expect(timeoutAnswer.body).toEqual({
+            type: "rejected", commandId: "shutdown-start", reason: "failed",
+            message: "The voice service took too long to start the call. Try again.",
+          });
+          await aborted;
+          await vi.waitFor(() => { expect(creates).toBe(2); });
+          expect((await queued).body).toMatchObject({ type: "rejected", commandId: "queued-start" });
+          expect(await stop([], bridgePort)).toMatchObject({ code: 0 });
+          return;
+        }
         if (scenario === "retryable error") {
           expect((await offer).body).toMatchObject({ type: "rejected" });
           expect(creates).toBe(1);
@@ -3564,9 +3596,21 @@ describe("vox stop", () => {
         await vi.waitFor(() => { expect(stderr).toBe("Waiting for Agent Vox to finish cleanup and exit.\n"); });
         expect(stdout).toBe("");
         expect(child.exitCode).toBeNull();
-        const stopResult = stopped.then((code) => ({ code, bridgeExit: child.exitCode }));
+        if (scenario === "stalled error body") {
+          await vi.waitFor(async () => {
+            await expect(socketFetch(bridgePort, TEST_HOME)(`http://127.0.0.1:${String(bridgePort)}/api/health`)).rejects.toThrow();
+          });
+          expect(await stop([], bridgePort)).toEqual({
+            code: 0, stdout: "No Agent Vox bridge answered on the private socket.\n", stderr: "",
+          });
+          expect(child.exitCode).toBeNull();
+        }
+        const stopResult = stopped.then((code) => ({
+          code, bridgeRunning: child.pid !== undefined && isRunning(child.pid),
+        }));
         await vi.waitFor(() => { expect(child.exitCode).toBe(0); }, { timeout: Math.max(1, 23_000 - (performance.now() - started)) });
-        expect(await stopResult).toEqual({ code: 0, bridgeExit: 0 });
+        // The CLI may see the zombie before this worker receives its child's exit event.
+        expect(await stopResult).toEqual({ code: 0, bridgeRunning: false });
         expect(await exited).toBe(0);
         await aborted;
         expect(performance.now() - started).toBeLessThan(23_000);
@@ -3580,14 +3624,14 @@ describe("vox stop", () => {
     30_000,
   );
 
-  it("says no bridge is running, and succeeds, when the port refuses", async () => {
+  it("reports no private-socket answer and succeeds when the socket is unreachable", async () => {
     const closed = await freePort();
 
     const res = await stop([], closed);
 
     expect(res).toEqual({
       code: 0,
-      stdout: `Agent Vox is not running on port ${String(closed)}; nothing to stop.\n`,
+      stdout: "No Agent Vox bridge answered on the private socket.\n",
       stderr: "",
     });
   });
@@ -3607,20 +3651,20 @@ describe("vox stop", () => {
     );
   });
 
-  it.each(["0", "", "true"])("keeps the not-running answer when SANDBOX_RUNTIME is %j", async (value) => {
+  it.each(["0", "", "true"])("keeps the private-socket answer when SANDBOX_RUNTIME is %j", async (value) => {
     const closed = await freePort();
     const res = await stop([], closed, { SANDBOX_RUNTIME: value });
     expect(res.code).toBe(0);
-    expect(res.stdout).toBe(`Agent Vox is not running on port ${String(closed)}; nothing to stop.\n`);
+    expect(res.stdout).toBe("No Agent Vox bridge answered on the private socket.\n");
   });
 
-  it("refuses while a call is up, naming the phase, the session and --hang-up", async () => {
+  it("prints only the refusal when a live call delays the stop response", async () => {
     const { server: bridge, hangUps } = await standIn({
       ok: false,
       outcome: "call-not-idle",
       phase: "live",
       session: "my-session",
-    });
+    }, 400);
     try {
       const res = await stop([], Number(new URL(bridge.baseUrl).port));
 

@@ -661,10 +661,9 @@ describe("the surface socket on the assembled bridge", () => {
       await entered.promise;
       fresh = await connect(PAGE);
       fresh.command("start", "call.start", offer, true);
-      // The stale socket closing no longer abandons an answer the fresh one holds, even with no window.
-      stale.close();
-      await vi.waitFor(() => {
-        expect(events.some((e) => e.kind === "surface.closed" && e.ids?.surface === PAGE.id)).toBe(true);
+      expect(await stale.next("rejected")).toEqual({
+        type: "rejected", commandId: "start", reason: "superseded",
+        message: "Another connection took over this call setup.",
       });
     } finally {
       create.release();

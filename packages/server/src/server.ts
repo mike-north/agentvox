@@ -234,8 +234,19 @@ export class CallSetupCancelledError extends Error {
   }
 }
 
-/** During shutdown, how long an in-flight voice create has to deliver its complete response. */
-const SHUTDOWN_VOICE_CREATE_DEADLINE_MS = 20_000;
+/** Maximum provider wait for a voice create, including the complete response body. */
+const VOICE_CREATE_DEADLINE_MS = 20_000;
+
+/** Shutdown gives an outstanding create a shorter chance to return an ID we can close. */
+const SHUTDOWN_VOICE_CREATE_DEADLINE_MS = VOICE_CREATE_DEADLINE_MS / 2;
+
+/** The provider did not complete a voice create within its request budget. */
+class VoiceCreateTimeoutError extends Error {
+  constructor() {
+    super("The voice service took too long to start the call. Try again.");
+    this.name = "VoiceCreateTimeoutError";
+  }
+}
 
 /** The reason a call start or placement is refused once the bridge has agreed to stop. */
 const BRIDGE_STOPPING_REASON = "The bridge is stopping.";
@@ -1471,6 +1482,7 @@ export class AgentVoxServer {
     });
     const create = new AbortController();
     this.#creatingVoice = create;
+    const cancelDeadline = unrefTimer(() => { create.abort(new VoiceCreateTimeoutError()); }, VOICE_CREATE_DEADLINE_MS);
     const live = await LiveVoiceSession.create({
       apiKey,
       projectId: this.#voiceSettings.openaiProjectId,
@@ -1478,8 +1490,16 @@ export class AgentVoxServer {
       voice: this.#opts.config.voice,
       instructions,
       sdpOffer,
-    }, this.#opts.liveSessionDeps, create.signal).finally(() => { this.#creatingVoice = null; });
-    const cancellation = setupCancellation(setup);
+    }, this.#opts.liveSessionDeps, create.signal).catch((err: unknown) => {
+      const cause: unknown = create.signal.reason;
+      if (cause instanceof VoiceCreateTimeoutError) throw cause;
+      throw err;
+    }).finally(() => {
+      cancelDeadline();
+      this.#creatingVoice = null;
+    });
+    const timedOut: unknown = create.signal.reason;
+    const cancellation = setupCancellation(setup) ?? (timedOut instanceof VoiceCreateTimeoutError ? timedOut : undefined);
     if (cancellation !== undefined) {
       this.#emit({
         level: "info",
@@ -2245,7 +2265,7 @@ export class AgentVoxServer {
           if (err instanceof CallSetupCancelledError || err instanceof BridgeStoppingError) {
             throw new CommandRefusal("not-allowed-now", err.message);
           }
-          throw new CommandRefusal("failed", err instanceof OpenAiCreateError ? err.message : "The call couldn't start. Try again.");
+          throw new CommandRefusal("failed", err instanceof OpenAiCreateError || err instanceof VoiceCreateTimeoutError ? err.message : "The call couldn't start. Try again.");
         }
       },
       // The device holding the mic has already acted on its own mute, so while a call is up the

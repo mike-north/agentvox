@@ -5,6 +5,7 @@
  * @see ../../contracts/src/bridge-stop.ts
  */
 import { describe, expect, it } from "vitest";
+import { isRunning } from "../src/util/process-liveness.js";
 import { parseStopArgs, stopBridge, StopUsageError } from "../src/stop-command.js";
 
 const json = (status: number, body: unknown): typeof fetch => () =>
@@ -47,6 +48,22 @@ describe("stopBridge", () => {
     expect(checks).toBe(3);
   });
 
+  it("treats a reused accepting PID as exited", async () => {
+    const out = await stopBridge(7, false, {
+      fetchImpl: () => Promise.resolve(new Response(JSON.stringify({ ok: true, outcome: "stopping", pid: process.pid }), {
+        headers: { "x-agentvox-process-start": "original" },
+      })),
+      isRunning: (pid, identity) => isRunning(pid, identity, () => ({ state: "S", identity: "replacement" })),
+      waitMs: 0,
+    });
+    expect(out.code).toBe(0);
+  });
+
+  it("treats a Darwin zombie as exited and a live process with unreadable state as running", () => {
+    expect(isRunning(process.pid, "original", () => ({ state: "Z+", identity: "original" }))).toBe(false);
+    expect(isRunning(process.pid, "original", () => undefined)).toBe(true);
+  });
+
   it.each([
     ["connecting", "starting"],
     ["ending", "ending"],
@@ -72,7 +89,7 @@ describe("stopBridge", () => {
     expect(sandboxed.code).toBe(1);
     expect(sandboxed.stdout).toBe("");
     const plain = await stopBridge(7, false, { fetchImpl: refused, env: {} });
-    expect(plain).toEqual({ code: 0, stdout: "Agent Vox is not running on port 7; nothing to stop.\n", stderr: "" });
+    expect(plain).toEqual({ code: 0, stdout: "No Agent Vox bridge answered on the private socket.\n", stderr: "" });
   });
 
   it("tells an older bridge's reader to check vox doctor for a call before the guarded kill", async () => {

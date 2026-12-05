@@ -262,6 +262,11 @@ function rejected(commandId: string, reason: RejectReason, message: string): Rej
   return { type: "rejected", commandId, reason, message };
 }
 
+/** Retires the old holder's exchange while the replacement keeps the setup. */
+export function supersededSetupAnswer(commandId: string): RejectedEnvelope {
+  return rejected(commandId, "superseded", "Another connection took over this call setup.");
+}
+
 /** The refusal sent to a page whose unwritten SDP answer was abandoned or voided. */
 export function lostSetupAnswer(commandId: string): RejectedEnvelope {
   return rejected(commandId, "not-allowed-now", PAGE_LOST_SETUP_MESSAGE);
