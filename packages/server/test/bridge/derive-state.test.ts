@@ -46,6 +46,13 @@ describe("deriveBridgeState", () => {
     });
   });
 
+  it("serializes an optional drop before the remaining call fields", () => {
+    expect(JSON.stringify(deriveBridgeState(QUIET).call))
+      .toBe('{"tokenGeneration":0,"phase":"idle","media":null,"placement":null}');
+    expect(JSON.stringify(deriveBridgeState({ ...QUIET, dropped: "expired" }).call))
+      .toBe('{"dropped":"expired","tokenGeneration":0,"phase":"idle","media":null,"placement":null}');
+  });
+
   it("says remote links are a feature exactly when the bridge has them configured", () => {
     expect(deriveBridgeState({ ...QUIET, remoteLinksConfigured: true }).features).toEqual({ remoteLinks: true, voice: { missing: [] } });
     expect(deriveBridgeState(QUIET).features).toEqual({ remoteLinks: false, voice: { missing: [] } });

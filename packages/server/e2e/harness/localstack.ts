@@ -23,6 +23,7 @@
  * @see https://docs.localstack.cloud/aws/services/s3/ (path-style addressing, dummy credentials)
  * @see https://docs.aws.amazon.com/AmazonS3/latest/userguide/versioning-workflows.html
  */
+import { errorMessage } from "../../src/util/error-message.js";
 import { randomBytes } from "node:crypto";
 import { Agent, get } from "node:https";
 import { createRequire } from "node:module";
@@ -310,7 +311,7 @@ async function sweepStale(s3: S3Module, client: S3.S3Client, now: Date): Promise
       await emptyAndDelete(s3, client, name);
       swept.push(name);
     } catch (err) {
-      failed.push(`${name}: ${err instanceof Error ? err.message : String(err)}`);
+      failed.push(`${name}: ${errorMessage(err)}`);
     }
   }
   return { swept, failed };

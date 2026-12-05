@@ -1,4 +1,5 @@
 /** Attributes observed utterance delays from timing events, without reading conversation text. */
+import { optional } from "../util/optional.js";
 
 /** The timing facts emitted by the router or read from an event log. */
 export interface TimingEvent {
@@ -34,7 +35,7 @@ export function attributeUtteranceDelays(events: readonly TimingEvent[]): Uttera
     if (!event.kind.startsWith("utterance.") || typeof data !== "object" || data === null || !("utterance" in data) || typeof data.utterance !== "string") continue;
     const utterance = data.utterance;
     const key = `${event.run ?? ""}\0${utterance}`;
-    const row = rows.get(key) ?? { utterance, ...(event.run === undefined ? {} : { run: event.run }) };
+    const row = rows.get(key) ?? { utterance, ...optional({ run: event.run }) };
     rows.set(key, row);
     if (event.kind === "utterance.speech-ended" && "endMs" in data && typeof data.endMs === "number") row.end = data.endMs;
     if (!("atMs" in data) || typeof data.atMs !== "number") continue;
@@ -56,7 +57,7 @@ export function attributeUtteranceDelays(events: readonly TimingEvent[]): Uttera
   const result: UtteranceAttribution[] = [];
   for (const row of rows.values()) {
     if (row.end === undefined || row.settled === undefined) continue;
-    const identity = { utterance: row.utterance, ...(row.run === undefined ? {} : { run: row.run }) };
+    const identity = { utterance: row.utterance, ...optional({ run: row.run }) };
     if (row.delegated === undefined && row.stored !== undefined) {
       const durationMs = Math.max(0, row.stored - row.end);
       result.push({ ...identity, cause: "bridge", durationMs, causeDurationMs: durationMs });

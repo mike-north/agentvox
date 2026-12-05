@@ -11,6 +11,7 @@
  * from` wording. Transcript text is always on a labelled line, or inside the quoted line, and
  * never carries a line break.
  */
+import { oneLine } from "../util/text.js";
 import { CALL_START_TAG, type ExchangeLine } from "@agtvox/contracts";
 import { addressee } from "../core/user-name.js";
 
@@ -54,18 +55,6 @@ export function renderCallStartRow(token: string): string {
 }
 
 /**
- * Transcript text as one envelope line: every line break (including U+2028 and U+2029, which a
- * multiline `^` also honours) and control character becomes a space, so spoken words can never
- * open a line of their own and pass for the tag or the `Spoken request from` line.
- */
-function oneLine(text: string): string {
-  return text
-    .replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ")
-    .replace(/\s+/gu, " ")
-    .trim();
-}
-
-/**
  * The label on the user's lines: their name, or "The user" when the call carries none, or when
  * the name would read as the voice model's own label.
  */
@@ -74,7 +63,10 @@ function userLineLabel(userName: string | null): string {
   return name.toLowerCase() === VOICE_LINE_LABEL.toLowerCase() ? addressee(null).nameAtStart : name;
 }
 
-/** The existing quotation form keeps the two speakers' words distinct. */
+/**
+ * The quotation form keeps the two speakers' words distinct. Flattening transcript lines prevents
+ * spoken words from starting a line that looks like an envelope tag or a speaker label.
+ */
 function quotedExchange(exchange: readonly ExchangeLine[], userName: string | null): string[] {
   const hasVoice = exchange.some((line) => line.speaker === "voice");
   const userLabel = userLineLabel(userName);
