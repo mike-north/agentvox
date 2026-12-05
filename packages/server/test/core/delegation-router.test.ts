@@ -8,6 +8,9 @@
  * @see https://developers.openai.com/api/docs/guides/live-prompting
  * @see ../../../../docs/superpowers/specs/2026-10-30-voice-claude-design.md
  */
+import { DEFAULT_BUSY_SILENCE_MS } from "../../src/claude/delivery-policy.js";
+import { DEFAULT_DELIVERY_CONFIRM_MS } from "../../src/bridge/agent-adapter.js";
+import { adapterDelivery, unboundAgent } from "../support/adapter-delivery.js";
 import type {
   DelegationCreatedEvent,
   InputTranscriptDeltaEvent,
@@ -21,8 +24,6 @@ import { EventLog } from "../../src/observability/event-log.js";
 import { SAY_RESULT_TEXT, type CorrelationIds } from "@agtvox/contracts";
 import type { EmitInput, EventKind, EventSink } from "../../src/observability/events.js";
 import {
-  DEFAULT_BUSY_SILENCE_MS,
-  DEFAULT_DELIVERY_CONFIRM_MS,
   DelegationRouter,
   HANG_UP_MAX_SPEECH_WAIT_MS,
   HANG_UP_PLAYOUT_TAIL_MS,
@@ -33,7 +34,7 @@ import {
 } from "../../src/core/delegation-router.js";
 import { approvalPhrase, HANG_UP_PHRASE, STOP_PHRASE, TRIGGER_PHRASE_NAMES } from "../../src/openai/trigger-phrases.js";
 import { containsTriggerPhrase } from "../../src/core/triggers.js";
-import { HANDOVER_NOTE_PHRASES } from "../../src/core/handover-notes.js";
+import { HANDOVER_NOTE_PHRASES } from "../../src/claude/handover-notes.js";
 import { MICROPHONE_LOST_NOTE } from "../../src/core/microphone-notes.js";
 import type { AgentEvent, DelegatedRequest, PermissionDecision, SurfaceEventBody, VoiceCommand } from "@agtvox/contracts";
 import type { AgentAdapter } from "../../src/bridge/agent-adapter.js";
@@ -140,6 +141,7 @@ function description(reachable: boolean): Extract<AgentEvent, { kind: "agent.cha
 
 /** An agent that accepts every request and message and holds nothing, for routers built by hand. */
 const quietAgent: AgentAdapter = {
+  ...adapterDelivery(),
   post: () => Promise.resolve(),
   postMessage: () => Promise.resolve(),
   withdraw: () => false,
@@ -162,7 +164,7 @@ function inFlightIds(h: Harness): string[] {
 }
 
 function harness(
-  opts: { logTranscript?: boolean; sink?: EventSink; pickCodeword?: (avoid: ReadonlySet<string>) => string; onSendVoice?: (h: Harness) => void; setTimer?: ScheduleTimer } = {},
+  opts: { onStatusChanged?: () => void; now?: (current: number) => number; useFakeClock?: boolean; logTranscript?: boolean; sink?: EventSink; pickCodeword?: (avoid: ReadonlySet<string>) => string; onSendVoice?: (h: Harness) => void; setTimer?: ScheduleTimer } = {},
 ): Harness {
   heldDecisions.clear();
   const h: Harness = {
@@ -190,6 +192,7 @@ function harness(
     router: undefined as unknown as DelegationRouter,
   };
   const agent: AgentAdapter = {
+    ...adapterDelivery((id) => h.agent.withdraw(id)),
     post: (request) => {
       if (h.postShouldFail) return Promise.reject(new Error("socket refused"));
       const words = { id: request.id, text: userWordsOf(request) };
@@ -221,7 +224,7 @@ function harness(
     close: () => undefined,
   };
   h.agent = agent;
-  h.router = new DelegationRouter({
+  h.router = new DelegationRouter({ ...unboundAgent,
     agent: () => (h.agentBound ? h.agent : null),
     sendVoice: (command) => {
       if (!h.voiceUp) return false;
@@ -239,6 +242,7 @@ function harness(
     },
     onStatusChanged: () => {
       h.statusChanges += 1;
+      opts.onStatusChanged?.();
     },
     replyKept: (text) => {
       h.kept.push(text);
@@ -247,8 +251,12 @@ function harness(
       h.events.push(event);
       opts.sink?.(event);
     },
-    now: () => h.nowMs,
+    now: () => opts.useFakeClock === true ? Date.now() : (opts.now?.(h.nowMs) ?? h.nowMs),
     setTimer: opts.setTimer ?? ((fn, ms) => {
+      if (opts.useFakeClock === true) {
+        const timer = setTimeout(fn, ms);
+        return () => { clearTimeout(timer); };
+      }
       const entry = { fn, ms, cancelled: false };
       h.timers.push(entry);
       return () => {
@@ -335,6 +343,7 @@ async function flushMicrotasks(): Promise<void> {
 
 describe("router timer registration", () => {
   const deps = {
+    ...unboundAgent,
     agent: () => null,
     sendVoice: () => false,
     hangUp: () => Promise.resolve(),
@@ -406,7 +415,7 @@ describe("router timer registration", () => {
 describe("DelegationRouter", () => {
   it("attributes a slow context-only utterance to bridge delay without waiting for a request", async () => {
     const h = harness();
-    Object.assign(h.agent, { postContext: () => Promise.resolve(true) });
+    Object.assign(h.agent, { context: () => Promise.resolve(true) });
     h.nowMs += 500;
     h.router.onInputTranscript(inputDelta("Synthetic remark.", 100, 500));
     h.nowMs += 8_000;
@@ -420,7 +429,7 @@ describe("DelegationRouter", () => {
       const dir = mkdtempSync(join(tmpdir(), "vox-timing-"));
       const log = new EventLog({ dir, run: "r_timing", now: () => new Date("2026-11-06T00:00:00Z") });
       const h = harness({ logTranscript: false, sink: log.emit });
-      Object.assign(h.agent, { postContext: () => Promise.resolve(cause !== "fallback") });
+      Object.assign(h.agent, { context: () => Promise.resolve(cause !== "fallback") });
       h.nowMs += 500;
       h.router.onInputTranscript(inputDelta("Synthetic request.", 100, 500));
       h.nowMs += cause === "bridge" ? 8_000 : 1_000;
@@ -443,7 +452,7 @@ describe("DelegationRouter", () => {
 
   it("attributes a request behind queued work to the queue wait", async () => {
     const h = harness();
-    Object.assign(h.agent, { postContext: () => Promise.resolve(true) });
+    Object.assign(h.agent, { context: () => Promise.resolve(true) });
     h.router.onInputTranscript(inputDelta("First request.", 100, 500));
     await h.router.onDelegation(delegation("d_waiting", 600));
     h.router.onInputTranscript(inputDelta("Second request.", 3_000, 3_400));
@@ -461,7 +470,7 @@ describe("DelegationRouter", () => {
   it("does not hand over old words when a context receipt arrives after the conversation ends", async () => {
     const h = harness();
     let finish: (stored: boolean) => void = () => undefined;
-    Object.assign(h.agent, { postContext: () => new Promise<boolean>((resolve) => { finish = resolve; }) });
+    Object.assign(h.agent, { context: () => new Promise<boolean>((resolve) => { finish = resolve; }) });
     h.router.onInputTranscript(inputDelta("Old words.", 100, 500));
     const pending = h.router.onDelegation(delegation("d_old_end", 600));
     await flushMicrotasks();
@@ -475,7 +484,7 @@ describe("DelegationRouter", () => {
     const h = harness();
     let finish: (stored: boolean) => void = () => undefined;
     const sequences: number[] = [];
-    Object.assign(h.agent, { postContext: (sequence: number) => {
+    Object.assign(h.agent, { context: (sequence: number) => {
       sequences.push(sequence);
       return sequences.length === 1 ? new Promise<boolean>((resolve) => { finish = resolve; }) : Promise.resolve(true);
     } });
@@ -496,7 +505,7 @@ describe("DelegationRouter", () => {
     const h = harness();
     const sequences: number[] = [];
     let finish: (stored: boolean) => void = () => undefined;
-    Object.assign(h.agent, { postContext: (sequence: number) => {
+    Object.assign(h.agent, { context: (sequence: number) => {
       sequences.push(sequence);
       return new Promise<boolean>((resolve) => { finish = resolve; });
     } });
@@ -516,7 +525,7 @@ describe("DelegationRouter", () => {
   it("does not hand over a request when its context receipt arrives after close", async () => {
     const h = harness();
     let finish: (stored: boolean) => void = () => undefined;
-    Object.assign(h.agent, { postContext: () => new Promise<boolean>((resolve) => { finish = resolve; }) });
+    Object.assign(h.agent, { context: () => new Promise<boolean>((resolve) => { finish = resolve; }) });
     h.router.onInputTranscript(inputDelta("Request.", 100, 500));
     const pending = h.router.onDelegation(delegation("d_closing", 600));
     await flushMicrotasks();
@@ -531,7 +540,7 @@ describe("DelegationRouter", () => {
   it("offers settled speech before any delegation", async () => {
     const h = harness();
     const postContext = vi.fn(() => Promise.resolve(true));
-    Object.assign(h.agent, { postContext });
+    Object.assign(h.agent, { context: postContext });
     h.router.onInputTranscript(inputDelta("A remark.", 100, 500));
     const timer = h.timers.find((entry) => entry.ms === 900 && !entry.cancelled);
     expect(timer).toBeDefined();
@@ -543,7 +552,7 @@ describe("DelegationRouter", () => {
   it("sends settled words as context and uses their acknowledged sequence for the request", async () => {
     const h = harness();
     const rows: { sequence: number; words: string }[] = [];
-    Object.assign(h.agent, { postContext: (sequence: number, exchange: readonly { text: string }[]) => {
+    Object.assign(h.agent, { context: (sequence: number, exchange: readonly { text: string }[]) => {
       rows.push({ sequence, words: exchange.map((line) => line.text).join(" ") });
       return Promise.resolve(true);
     } });
@@ -556,7 +565,7 @@ describe("DelegationRouter", () => {
 
   it("signals the latest request rather than earlier request-like conversation", async () => {
     const h = harness();
-    Object.assign(h.agent, { postContext: () => Promise.resolve(true) });
+    Object.assign(h.agent, { context: () => Promise.resolve(true) });
     h.router.onInputTranscript(inputDelta("Create the unrelated file.", 100, 500));
     h.timers.find((entry) => entry.ms === 900 && !entry.cancelled)?.fn();
     await flushMicrotasks();
@@ -568,7 +577,7 @@ describe("DelegationRouter", () => {
   it("keeps distinct user turns independently addressable when they settle together", async () => {
     const h = harness();
     const rows: string[] = [];
-    Object.assign(h.agent, { postContext: (_sequence: number, lines: readonly { text: string }[]) => {
+    Object.assign(h.agent, { context: (_sequence: number, lines: readonly { text: string }[]) => {
       rows.push(lines.map((line) => line.text).join(" "));
       return Promise.resolve(true);
     } });
@@ -582,7 +591,7 @@ describe("DelegationRouter", () => {
   it("keeps the words in a request when context delivery fails", async () => {
     const h = harness();
     const postContext = vi.fn(() => Promise.resolve(false));
-    Object.assign(h.agent, { postContext });
+    Object.assign(h.agent, { context: postContext });
     h.router.onInputTranscript(inputDelta("Run the tests.", 100, 500));
     await h.router.onDelegation(delegation("d_fallback", 600));
     expect(postContext).toHaveBeenCalledOnce();
@@ -594,7 +603,7 @@ describe("DelegationRouter", () => {
 
   it("keeps the full request when a word is split across acknowledged context rows", async () => {
     const h = harness();
-    Object.assign(h.agent, { postContext: () => Promise.resolve(true) });
+    Object.assign(h.agent, { context: () => Promise.resolve(true) });
     h.router.onInputTranscript(inputDelta("Re", 100, 200));
     h.timers.find((entry) => entry.ms === 900 && !entry.cancelled)?.fn();
     h.router.onInputTranscript(inputDelta("lease branch", 200, 400));
@@ -608,7 +617,7 @@ describe("DelegationRouter", () => {
   it("does not hand over a request after its context receipt crosses a rebind", async () => {
     const h = harness();
     let finish: (stored: boolean) => void = () => undefined;
-    Object.assign(h.agent, { postContext: () => new Promise<boolean>((resolve) => { finish = resolve; }) });
+    Object.assign(h.agent, { context: () => new Promise<boolean>((resolve) => { finish = resolve; }) });
     h.router.onInputTranscript(inputDelta("Old words.", 100, 500));
     const pending = h.router.onDelegation(delegation("d_old", 600));
     await flushMicrotasks();
@@ -621,7 +630,7 @@ describe("DelegationRouter", () => {
   it("drops a late fragment from the old binding before delivering new context", async () => {
     const h = harness();
     const rows: string[] = [];
-    Object.assign(h.agent, { postContext: (_sequence: number, lines: readonly { text: string }[]) => {
+    Object.assign(h.agent, { context: (_sequence: number, lines: readonly { text: string }[]) => {
       rows.push(lines.map((line) => line.text).join(" "));
       return Promise.resolve(true);
     } });
@@ -670,7 +679,7 @@ describe("DelegationRouter", () => {
   it("keeps request order when an earlier context receipt is slower than a later one", async () => {
     const h = harness();
     let finish: (stored: boolean) => void = () => undefined;
-    Object.assign(h.agent, { postContext: (sequence: number) => sequence === 1
+    Object.assign(h.agent, { context: (sequence: number) => sequence === 1
       ? new Promise<boolean>((resolve) => { finish = resolve; })
       : Promise.resolve(true) });
     h.router.onInputTranscript(inputDelta("First request.", 100, 500));
@@ -687,7 +696,7 @@ describe("DelegationRouter", () => {
 
   it("retains an older in-flight request's words for reply attribution when many newer requests arrive", async () => {
     const h = harness();
-    Object.assign(h.agent, { postContext: () => Promise.resolve(true) });
+    Object.assign(h.agent, { context: () => Promise.resolve(true) });
     for (let i = 0; i < 17; i += 1) {
       const start = i * 3_000 + 100;
       h.router.onInputTranscript(inputDelta(i === 0 ? "Merge." : `Unrelated task ${String(i)}.`, start, start + 400));
@@ -704,7 +713,7 @@ describe("DelegationRouter", () => {
 
   it("attributes identical requests, a repeated question, and stale and later replies by request id", async () => {
     const h = harness();
-    Object.assign(h.agent, { postContext: () => Promise.resolve(true) });
+    Object.assign(h.agent, { context: () => Promise.resolve(true) });
     h.router.onInputTranscript(inputDelta("Merge the PR.", 100, 500));
     await h.router.onDelegation(delegation("d_first", 600));
     h.router.onInputTranscript(inputDelta("Merge the PR.", 3_000, 3_400));
@@ -1171,11 +1180,90 @@ describe("DelegationRouter", () => {
       await h.router.onDelegation(delegation(id, 700));
     }
 
+    it("arms the full ordinary extension after emitting the event, even when it differs from the initial window", async () => {
+      vi.useFakeTimers();
+      try {
+        const h = harness({
+          useFakeClock: true,
+          sink: (event) => {
+            if (event.kind === "request.confirm-extended") vi.setSystemTime(Date.now() + 200);
+          },
+        });
+        const policy = h.agent.deliveryPolicy;
+        const lapse = vi.spyOn(policy, "onConfirmLapsed").mockReturnValueOnce({
+          kind: "extend", windowMs: 300, why: "adapter-selected extension",
+        });
+        vi.spyOn(policy, "confirmWindowMs").mockReturnValue(1_000);
+
+        await delegate(h);
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(lapse).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(299);
+        expect(lapse).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(lapse).toHaveBeenCalledTimes(2);
+        expect(lapse).toHaveBeenLastCalledWith("d_1", expect.objectContaining({
+          attemptElapsedMs: 1_500, windowMs: 300,
+        }));
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("bug: adopting claim-based delivery in the extension sink leaves an uncapped timer", async () => {
+      const h = harness({
+        sink: (event) => {
+          if (event.kind === "request.confirm-extended") {
+            Object.assign(h.agent, adapterDelivery((id) => h.agent.withdraw(id), true));
+          }
+        },
+      });
+      await delegate(h);
+      h.nowMs += 595_000;
+      h.router.onAgentEvent(toolUsed("fixture activity"));
+      confirmTimer(h)?.fn();
+
+      expect(h.events.find((event) => event.kind === "request.confirm-extended")).toMatchObject({
+        data: { windowMs: 10_000 },
+      });
+      expect(h.timers.filter((timer) => !timer.cancelled).map((timer) => timer.ms)).toEqual([5_000]);
+    });
+
+    it("bug: a slow withdrawal event leaves the undelivered message with stale elapsed time", async () => {
+      const h = harness();
+      Object.assign(h.agent, adapterDelivery(() => {
+        h.nowMs += 200;
+        return true;
+      }, true));
+      await delegate(h);
+      h.nowMs += 10_000;
+      confirmTimer(h)?.fn();
+
+      expect(h.events.find((event) => event.kind === "request.undelivered")).toMatchObject({
+        msg: "not confirmed 10200 ms after handover; withdrawn before submission",
+        data: { sinceHandoverMs: 10_200 },
+      });
+    });
+
+    it("extends the window after foreground tool activity without a turn-start report", async () => {
+      const h = harness();
+      await delegate(h);
+      h.nowMs += 9_000;
+      h.router.onAgentEvent(toolUsed("read source"));
+      h.nowMs += 1_000;
+      confirmTimer(h)?.fn();
+      expect(inFlightIds(h)).toEqual(["d_1"]);
+      expect(h.events).toContainEqual(expect.objectContaining({
+        kind: "request.confirm-extended", ids: { request: "d_1" },
+        data: { sinceHandoverMs: 10_000, windowMs: 10_000 },
+      }));
+    });
+
     describe("claimed requests awaiting a start", () => {
       /** The host owns this prompt; the bridge can observe it but cannot cancel it. */
-      async function claimed(): Promise<Harness> {
-        const h = harness();
-        Object.assign(h.agent, { deliveryRequiresTimelyClaim: true });
+      async function claimed(sink?: EventSink): Promise<Harness> {
+        const h = harness(sink === undefined ? {} : { sink });
+        Object.assign(h.agent, adapterDelivery((id) => h.agent.withdraw(id), true));
         h.canWithdraw = false;
         await delegate(h);
         return h;
@@ -1188,6 +1276,41 @@ describe("DelegationRouter", () => {
         expect(timer).toBeDefined();
         timer?.fn();
       }
+
+      it("bug: confirmation samples unrelated busy silence before checking the claimed-start deadline", async () => {
+        let clockStep = 0;
+        const h = harness({ now: (current) => {
+          h.nowMs += clockStep;
+          return current;
+        } });
+        Object.assign(h.agent, adapterDelivery((id) => h.agent.withdraw(id), true));
+        h.canWithdraw = false;
+        await delegate(h);
+        h.router.onAgentEvent(toolUsed("fixture activity"));
+        clockStep = 1;
+        advance(h, 599_999);
+
+        expect(inFlightIds(h)).toEqual(["d_1"]);
+        expect(h.events.find((event) => event.kind === "request.confirm-extended")).toMatchObject({
+          data: { windowMs: 0 },
+        });
+      });
+
+      it("bug: a slow status callback leaves the claimed-start timeout duration stale", async () => {
+        let delay = 0;
+        const h = harness({ onStatusChanged: () => { h.nowMs += delay; } });
+        Object.assign(h.agent, adapterDelivery((id) => h.agent.withdraw(id), true));
+        h.canWithdraw = false;
+        await delegate(h);
+        delay = 200;
+        advance(h, 600_000);
+
+        expect(inFlightIds(h)).toEqual([]);
+        expect(h.events.find((event) => event.kind === "request.stopped-following")).toMatchObject({
+          data: { reason: "start-timeout", sinceHandoverMs: 600_200 },
+          durMs: 600_200,
+        });
+      });
 
       it("records every extension and ends after ten minutes despite session activity", async () => {
         const h = await claimed();
@@ -1202,6 +1325,38 @@ describe("DelegationRouter", () => {
         expect(outcomes).toHaveLength(1);
         expect(outcomes[0]?.content).toMatch(/never started/i);
         expect(outcomes[0]?.content).not.toMatch(/not received/i);
+      });
+
+      it.each([
+        { sinkDelay: 585_000, remaining: 5_000 },
+        { sinkDelay: 600_000, remaining: 0 },
+      ])("stops following on the next timer turn with $remaining ms left after the extension event sink", async ({ sinkDelay, remaining }) => {
+        const h = await claimed((event) => {
+          if (event.kind === "request.confirm-extended") h.nowMs += sinkDelay;
+        });
+        advance(h);
+
+        expect(inFlightIds(h)).toEqual(["d_1"]);
+        const nextTurn = h.timers.find((timer) => !timer.cancelled && timer.ms === remaining);
+        expect(nextTurn).toBeDefined();
+        advance(h, remaining);
+        expect(inFlightIds(h)).toEqual([]);
+        expect(h.events.find((e) => e.kind === "request.stopped-following")).toMatchObject({
+          data: { reason: "start-timeout" },
+        });
+      });
+
+      it("bug: a backward clock correction in the extension sink leaves a shortened timer", async () => {
+        const h = await claimed((event) => {
+          if (event.kind === "request.confirm-extended") h.nowMs -= 60_000;
+        });
+        advance(h, 595_000);
+
+        expect(inFlightIds(h)).toEqual(["d_1"]);
+        expect(h.events.find((event) => event.kind === "request.confirm-extended")).toMatchObject({
+          data: { windowMs: 5_000 },
+        });
+        expect(h.timers.filter((timer) => !timer.cancelled).map((timer) => timer.ms)).toEqual([10_000]);
       });
 
       it.each(["gone", "refused"])("tells one never-started outcome immediately when %s", async (signal) => {
@@ -1468,7 +1623,7 @@ describe("DelegationRouter", () => {
     it("honours a configured window", async () => {
       const h = harness();
       let armed: number | null = null;
-      const router = new DelegationRouter({
+      const router = new DelegationRouter({ ...unboundAgent,
         agent: () => quietAgent,
         sendVoice: () => true,
         hangUp: () => Promise.resolve(),
@@ -2699,7 +2854,7 @@ describe("DelegationRouter", () => {
 
       it("ends the call when the playout tail elapses and not a millisecond sooner", async () => {
         let hangUps = 0;
-        const router = new DelegationRouter({
+        const router = new DelegationRouter({ ...unboundAgent,
           agent: () => quietAgent,
           sendVoice: () => true,
           hangUp: () => {
@@ -2743,7 +2898,7 @@ describe("DelegationRouter", () => {
 
     it("does not declare an irrevocably queued reported-session request unreceived while the host is busy", async () => {
       const h = harness();
-      Object.assign(h.agent, { deliveryRequiresTimelyClaim: true });
+      Object.assign(h.agent, adapterDelivery((id) => h.agent.withdraw(id), true));
       h.canWithdraw = false;
       h.router.onAgentEvent({ kind: "turn.started", requestId: null });
       await say(h, "fixture queued request", "d_reported_busy", 100);

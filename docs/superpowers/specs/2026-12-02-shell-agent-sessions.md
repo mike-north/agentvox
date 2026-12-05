@@ -68,11 +68,24 @@ confirms handoff to its transport. A matching reply also confirms receipt. A flu
 prove the host started an agent turn. Ending or gracefully stopping the session settles all
 outstanding work. On a live call the issuing caller is told which requests were dropped, which
 had uncertain receipt, and which were handed to the host transport but can no longer get a
-spoken reply. Session end and graceful bridge stop summarize long lists by disposition. Both
-refuse new delegations aloud. The bridge waits up to twelve seconds for attributed speech of
-the notices themselves, with an allowance for estimated playout. Stop then closes the call.
+spoken reply. Session end and graceful bridge stop list requests only while the notice fits the
+append's token limit and about twenty seconds of expected speech (at about 150 words a minute);
+longer lists are summarized by the count of each disposition that occurred. Both refuse new
+delegations aloud. The bridge waits for attributed speech of the notices themselves: speech must
+begin within twelve seconds of an append, and once it is flowing the wait follows it, allowing for
+the words still to be said, pauses between transcript deltas and estimated playout. The whole wait
+never exceeds thirty seconds from the notice's append. During a stop, a delegation that arrives in
+that window gets a spoken refusal with its own twelve-second start allowance, within the same
+thirty-second cap. Stop then closes the call. If the closing notice or any late refusal was not
+confirmed when the wait ends, the stop result names that in `unconfirmed` (whether the notice was
+unconfirmed, and how many refusals) and `vox stop` prints a note on stderr; the stop itself still
+succeeds.
 Session end leaves the call open, observes its notice in the background, and retains
-unconfirmed dispositions for a committed handover.
+unconfirmed dispositions for a committed handover. Replies the bridge holds are spoken before
+either notice and are not reported as lost. If the call cannot take the session-end notice, the
+bridge holds it for that call and speaks it once when it can; `session end` then reports that
+the caller has not been told yet (`callerNotice: "held-for-call"`). A graceful stop waits up to
+twelve seconds for such a call to take held replies and its closing notice before hanging up.
 The bridge logs an unconfirmed-notice warning if it lacks transcript evidence. The voice
 transcript is evidence of what the model said. The bridge has no listener-side playback receipt.
 A disconnected caller cannot receive speech.
@@ -81,7 +94,11 @@ A bridge crash loses its in-memory queue. Neither the queue nor these notices su
 The agent replies with `vox say --session <id> --request <request-id>` and then arms another
 `vox listen`. MCP say takes the same request ID as `requestId`. A sent reply completes the
 request. A temporary sideband refusal returns `reply-unavailable` and leaves the request at the
-head of the queue. Retry with the same ID and saved reply. A committed phone handover or a
+head of the queue. Retry with the same ID and saved reply. The bridge also holds the refused reply
+for the call it came from and speaks it, once, as soon as that call can take it, never to another
+caller. If the call still refuses it after one delivery lease, the request settles: the queue moves
+on and a retry returns `held-for-call`, which completes the request. The reply stays held for that
+call, and a retry returns `sent` once the bridge has spoken it. A committed phone handover or a
 reconnect from the media surface whose call dropped can continue that call. The reply stays
 retryable during the interruption. A reply for a call that ended with a hang-up or replacement
 returns terminal `no-live-call` even if another caller is connected. Retries of a completed

@@ -6,7 +6,10 @@
  */
 import { describe, expect, it } from "vitest";
 import { isRunning } from "../src/util/process-liveness.js";
-import { parseStopArgs, stopBridge, StopUsageError } from "../src/stop-command.js";
+import { parseStopArgs, stopBridge, StopUsageError, STOP_REQUEST_TIMEOUT_MS } from "../src/stop-command.js";
+import { SHELL_STOP_WRITABLE_WAIT_MS } from "../src/shell/owed-speech.js";
+import { NOTICE_WAIT_CAP_MS } from "../src/shell/disposition.js";
+import { CLOSE_TIMEOUT_MS } from "../src/openai/live-session.js";
 
 const json = (status: number, body: unknown): typeof fetch => () =>
   Promise.resolve(new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } }));
@@ -24,6 +27,11 @@ describe("parseStopArgs", () => {
 });
 
 describe("stopBridge", () => {
+  it("outwaits every wait a graceful stop may make before it answers", () => {
+    // A graceful stop may wait for the call to take speech, then for the closing notice, then for
+    // Live to close; the client must outwait all three or it reports a failed stop that succeeded.
+    expect(STOP_REQUEST_TIMEOUT_MS).toBeGreaterThan(SHELL_STOP_WRITABLE_WAIT_MS + NOTICE_WAIT_CAP_MS + CLOSE_TIMEOUT_MS);
+  });
   it("fails, naming the wait, when the process is still running after the bridge agreed", async () => {
     const out = await stopBridge(7, false, {
       fetchImpl: json(200, { ok: true, outcome: "stopping", pid: process.pid }),
@@ -62,6 +70,19 @@ describe("stopBridge", () => {
   it("treats a Darwin zombie as exited and a live process with unreadable state as running", () => {
     expect(isRunning(process.pid, "original", () => ({ state: "Z+", identity: "original" }))).toBe(false);
     expect(isRunning(process.pid, "original", () => undefined)).toBe(true);
+  });
+
+  it("bug #269: still reports stopped, with a note, when the caller may have missed the closing speech", async () => {
+    const stopped = (unconfirmed: object) => stopBridge(7, true, {
+      fetchImpl: json(200, { ok: true, outcome: "stopping", pid: process.pid, unconfirmed }),
+      isRunning: () => false,
+    });
+    expect(await stopped({ notice: true, refusals: 0 })).toEqual({ code: 0, stdout: "Agent Vox stopped (port 7).\n",
+      stderr: "vox: the caller may not have heard the notice saying what happened to the call's requests before the call was hung up.\n" });
+    expect((await stopped({ notice: false, refusals: 1 })).stderr)
+      .toBe("vox: the caller may not have heard 1 spoken request's refusal before the call was hung up.\n");
+    expect((await stopped({ notice: true, refusals: 2 })).stderr)
+      .toBe("vox: the caller may not have heard the notice saying what happened to the call's requests or 2 spoken requests' refusals before the call was hung up.\n");
   });
 
   it.each([

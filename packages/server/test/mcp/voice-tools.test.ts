@@ -258,7 +258,7 @@ describe("vox MCP server", () => {
     const adapter = new ShellAgentAdapter(id);
     const router = new Router();
     registerShellRoutes(router, {
-      start: () => Promise.resolve(null), end: () => false,
+      start: () => Promise.resolve(null), end: () => null,
       startResult: () => null,
       listen: (session, timeout, signal, claimId) => adapter.listen(session, timeout, signal, claimId),
       validateDelivery: (session, deliveryId) => !adapter.matches(session) ? "wrong-session" : adapter.validateDelivery(deliveryId) ? "current" : "delivery-expired",
@@ -306,7 +306,7 @@ describe("vox MCP server", () => {
     const adapter = new ShellAgentAdapter(id);
     const router = new Router();
     registerShellRoutes(router, {
-      start: () => Promise.resolve(null), end: () => false,
+      start: () => Promise.resolve(null), end: () => null,
       startResult: () => null,
       listen: (session, timeout, signal, claim) => adapter.listen(session, timeout, signal, claim),
       validateDelivery: (_session, delivery) => adapter.validateDelivery(delivery) ? "current" : "delivery-expired",
@@ -352,7 +352,7 @@ describe("vox MCP server", () => {
     const adapter = new ShellAgentAdapter(id);
     const router = new Router();
     registerShellRoutes(router, {
-      start: () => Promise.resolve(null), end: () => false,
+      start: () => Promise.resolve(null), end: () => null,
       startResult: () => null,
       listen: (session, timeout, signal, claim) => adapter.listen(session, timeout, signal, claim),
       validateDelivery: () => "delivery-expired", beginOutput: () => "delivery-expired", confirmOutput: () => undefined, status: () => null, mint: () => Promise.resolve(null),

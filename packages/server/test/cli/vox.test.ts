@@ -62,6 +62,7 @@ import {
   sayTooLongMessage,
   sayTooManyTokensMessage,
   type CommandArgs,
+  type ShellEndCallerNotice,
   type BridgeState,
   type StopBridgeResponse,
   type CommandResult,
@@ -253,6 +254,17 @@ describe("shell session CLI", () => {
     expect((await run(["session", "end", "--session", "10000000-0000-4000-8000-000000000001"])).code).toBe(5);
     expect((await run(["session", "end", "--session", id])).code).toBe(0);
     expect((await run(["listen", "--session", id, "--timeout", "0"])).code).toBe(5);
+  }, 20_000);
+
+  // Issue #268: an end whose notice the call could not take yet says the caller was not told.
+  it.each([
+    ["handed-to-call", "Shell session ended.\n"],
+    ["held-for-call", "Shell session ended, but the caller has not been told yet: the call could not accept the notice. Agent Vox holds it and speaks it to that call once it can.\n"],
+  ] as const)("reports a %s session-end notice", async (notice, stdout) => {
+    const started = await run(["session", "start", "--json"]);
+    const { sessionId } = JSON.parse(started.stdout) as { sessionId: string };
+    endNotice = notice;
+    expect(await run(["session", "end", "--session", sessionId])).toEqual({ code: 0, stdout, stderr: "" });
   }, 20_000);
 
   it("bug: Claude-tool session start rebinds or mints on an existing bridge", async () => {
@@ -654,7 +666,7 @@ describe("vox listen --follow", () => {
     const router = new Router();
     await adapter.post(request);
     registerShellRoutes(router, {
-      start: () => Promise.resolve(null), end: () => false, status: () => null, mint: () => Promise.resolve(null),
+      start: () => Promise.resolve(null), end: () => null, status: () => null, mint: () => Promise.resolve(null),
       startResult: () => null,
       listen: (session, timeout, signal, claimId) => adapter.listen(session, timeout, signal, claimId),
       validateDelivery: (_session, deliveryId) => {
@@ -923,6 +935,8 @@ let events: SayCall[];
 let port: number;
 /** What the fake bridge reports it did with each `say` call. */
 let sayOutcome: SayOutcome;
+/** What the fake bridge answers a session end with about telling the caller. */
+let endNotice: ShellEndCallerNotice;
 /** What the fake bridge's `remoteLink.mint` handler does: resolve a link or throw a refusal. */
 let mintHandler: () => Promise<CommandResult<"remoteLink.mint">>;
 /** Every `remoteLink.mint` the fake bridge's handler ran: who sent it, and its arguments. */
@@ -1004,6 +1018,7 @@ beforeEach(async () => {
   TEST_HOME = privateHome();
   events = [];
   sayOutcome = "sent";
+  endNotice = "none";
   mintHandler = () => Promise.resolve(FAKE_MINTED);
   mints = [];
   commandAnswerOverride = null;
@@ -1035,7 +1050,7 @@ beforeEach(async () => {
       return Promise.resolve({ link: null });
     },
     startResult: (id) => shellAdapter?.matches(id) === true ? { link: null } : null,
-    end: (id) => { if (shellAdapter?.matches(id) !== true) return false; shellAdapter.close(); return true; },
+    end: (id) => { if (shellAdapter?.matches(id) !== true) return null; shellAdapter.close(); return endNotice; },
     listen: (id, timeoutMs, signal, claimId) => shellAdapter?.listen(id, timeoutMs, signal, claimId) ?? Promise.resolve({ outcome: "wrong-session" }),
     validateDelivery: (id, deliveryId) => shellAdapter?.matches(id) !== true ? "wrong-session" : shellAdapter.validateDelivery(deliveryId) ? "current" : "delivery-expired",
     beginOutput: (id, deliveryId) => shellAdapter?.matches(id) !== true ? "wrong-session" : shellAdapter.beginOutput(deliveryId) ? "current" : "delivery-expired",
@@ -1203,7 +1218,7 @@ describe("vox say", () => {
   });
 
   it("prints each hold and refusal outcome's shared text, with exit status 0 (MCP/CLI parity)", async () => {
-    for (const outcome of ["held-for-permission", "hold-full", "contains-trigger-phrase"] as const) {
+    for (const outcome of ["held-for-call", "held-for-permission", "hold-full", "contains-trigger-phrase"] as const) {
       sayOutcome = outcome;
       expect(await run(["say", "Reply."]), outcome).toEqual({ code: 0, stdout: `${SAY_RESULT_TEXT[outcome]}\n`, stderr: "" });
     }
