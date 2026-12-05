@@ -87,6 +87,42 @@ it.each(["connecting", "live"])("bug: ending a %s shell call permits a Claude re
   expect(h.server.boundSession?.sessionId).toBe(CLAUDE.sessionId);
 });
 
+it("bug: an ended shell session pins a laptop call whose start response disconnected", async () => {
+  const voice = gate();
+  const entered = gate();
+  const cancelled = gate();
+  cleanup.push(() => { voice.release(); return Promise.resolve(); });
+  const h = await fixture({
+    setupReconnectMs: 0,
+    createSession: async () => {
+      entered.release();
+      await voice.promise;
+      return { session: { id: "live_abandoned" }, transport: { type: "webrtc", sdp: FAKE_SDP_ANSWER } };
+    },
+    emit: (event) => { if (event.kind === "call.setup-cancelled") cancelled.release(); },
+  });
+  expect((await h.bind()).status).toBe(200);
+  const client = request({
+    hostname: "127.0.0.1", port: h.port, path: "/api/surface/commands", method: "POST",
+    headers: { "content-type": "application/json" },
+  });
+  client.on("error", () => undefined);
+  client.end(JSON.stringify({
+    surface: { host: "page", role: "media", id: "abandoning-page" },
+    command: { type: "command", name: "call.start", id: "start", args: { sdpOffer: "v=0 offer" } },
+  }));
+  await entered.promise;
+  expect((await h.end()).status).toBe(200);
+  expect(h.server.stateStore.state.call.phase).toBe("connecting");
+  client.destroy();
+  await expect.poll(() => h.server.stateStore.state.call.phase).toBe("idle");
+  voice.release();
+  await cancelled.promise;
+  await expect.poll(() => h.server.stateStore.state.call.phase).toBe("idle");
+  h.server.bindSession(CLAUDE);
+  expect(h.server.boundSession?.sessionId).toBe(CLAUDE.sessionId);
+});
+
 it("bug: private-socket recovery requires the original start connection or revives a retired invitation", async () => {
   const fake = fakeStore();
   const h = await fixture({ mailbox: { store: fake.store, timings: FAST_MAILBOX_TIMINGS } });
@@ -894,7 +930,7 @@ it("bug: a closing phrase or a missing late refusal lets graceful stop cut off d
     delta: "I can't take that request because the bridge is stopping.", start_ms: 5000, end_ms: 5001 });
   const stopped = await stopping;
   expect(stopped.status).toBe(200);
-  expect(stopped.body).toEqual({ ok: true, outcome: "stopping" });
+  expect(stopped.body).toEqual({ ok: true, outcome: "stopping", pid: process.pid });
   expect(h.voiceSends().some((event) => event.type === "session.close")).toBe(true);
   expect(emit).not.toHaveBeenCalledWith(expect.objectContaining({ kind: "voice.shutdown-notice-unconfirmed" }));
 });
@@ -911,7 +947,7 @@ it("bug: graceful stop hangs indefinitely when no output can confirm the closing
     const stopped = await h.post("/api/bridge/stop", { hangUp: true });
     expect(stopped.status).toBe(200);
     // bug #269: the stop result says the caller may not have heard the closing notice.
-    expect(stopped.body).toEqual({ ok: true, outcome: "stopping", unconfirmed: { notice: true, refusals: 0 } });
+    expect(stopped.body).toEqual({ ok: true, outcome: "stopping", pid: process.pid, unconfirmed: { notice: true, refusals: 0 } });
     expect(emit).toHaveBeenCalledWith(expect.objectContaining({ kind: "voice.shutdown-notice-unconfirmed",
       data: { notice: true, refusals: 0 } }));
     expect(h.voiceSends().filter((event) => event.type === "session.commentary.append")).toHaveLength(1);

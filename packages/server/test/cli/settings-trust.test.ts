@@ -33,7 +33,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { isRunning } from "../../e2e/harness/process-liveness.js";
+import { isRunning } from "../../src/util/process-liveness.js";
 import { own } from "../support/owned-children.js";
 import { waitForOutput } from "../support/wait-for-output.js";
 import { CLI_BUNDLE } from "../support/server-build.js";

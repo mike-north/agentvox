@@ -447,8 +447,10 @@ describe("OpenAI call-start diagnostics", () => {
 
     const close = { type: "session.closed", event_id: "e-close", reason: `Refused ${API_KEY} for ${PROJECT_ID}` };
     sideband.emit(close as unknown as ConnectServerEvent);
+    // The call turns live once its answer is written, so wait for the state that follows the close.
     const ended = await page.until((frame) =>
-      frame.type === "state" && typeof frame["rev"] === "number" && typeof startRev === "number" && frame["rev"] > startRev,
+      frame.type === "state" && typeof frame["rev"] === "number" && typeof startRev === "number" && frame["rev"] > startRev
+        && (frame["state"] as { call: { phase: string } }).call.phase === "idle",
     );
     expect(ended).toMatchObject({ state: { call: { phase: "idle" } } });
     await log.flush();

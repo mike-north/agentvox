@@ -2,18 +2,19 @@
  * `vox stop`: the one supported way to stop a running bridge, for the person at the terminal.
  *
  * It posts to the bridge's own `POST /api/bridge/stop` route and then waits, a bounded time, for
- * the private socket to be definitely absent or refusing connections, so "stopped" means the
- * bridge is gone. An unreachable socket before that acknowledgment, or an inconclusive follow-up
+ * the private socket to be definitely absent or refusing connections and, when the bridge named
+ * its process, for that process to exit, so "stopped" means the bridge is gone and its cleanup
+ * finished. An unreachable socket before that acknowledgment, or an inconclusive follow-up
  * probe, is an error because an older TCP-only bridge may still be running. The bridge, not this
  * command, decides: it refuses while a call is not idle, because stopping would hang up someone's
  * live conversation, unless `--hang-up` says that is meant. Nothing here signals a process by pid
- * or port, and it never falls back to TCP.
+ * or port (the pid is only checked for liveness), and it never falls back to TCP.
  *
  * Like `vox link` it is a human's command with no MCP twin: an agent may run it only with the
  * user's go-ahead.
  *
  * Exit status: 0 when the bridge confirmed a stop; 1 when the command cannot reach or confirm the
- * bridge, it refused, cannot be stopped this way, or is still listening after the wait; 2 for a
+ * bridge, it refused, cannot be stopped this way, or is still running after the wait; 2 for a
  * usage error.
  *
  * @see ../../contracts/src/bridge-stop.ts
@@ -27,9 +28,10 @@ import { sandboxUnreachableMessage } from "./doctor-command.js";
 import { socketFetch } from "./socket-http.js";
 import { bridgeSocketPath } from "@agtvox/contracts";
 import { homedir } from "node:os";
+import { BRIDGE_PROCESS_START_HEADER, isRunning as isProcessRunning } from "./util/process-liveness.js";
 
 /** How long `vox stop` waits for the port to stop answering once the bridge agreed to exit. */
-export const STOP_WAIT_MS = 5_000;
+export const STOP_WAIT_MS = 40_000;
 
 /** How long `vox stop` waits for the bridge's answer; a hang-up closes the live session first. */
 // Before Live's fifteen-second close deadline begins, a stop may wait up to twelve seconds for a
@@ -113,6 +115,8 @@ export interface StopDeps {
   readonly fetchImpl?: typeof fetch;
   /** Whether the selected bridge's socket accepts connections; rejects when the probe cannot tell. */
   readonly isListening?: (port: number) => Promise<boolean>;
+  /** Whether the process that accepted the stop still exists. */
+  readonly isRunning?: (pid: number, identity?: string) => boolean;
   readonly waitMs?: number;
   /** The environment `vox stop` runs in; decides whether a refused connection may be the sandbox's doing. */
   readonly env?: Readonly<Record<string, string | undefined>>;
@@ -236,6 +240,18 @@ export async function stopBridge(port: number, hangUp: boolean, deps: StopDeps =
       return failure(`Agent Vox agreed to stop but is still listening on port ${String(port)} after ${String(waitMs / 1000)} s`);
     }
     await new Promise((resolve) => setTimeout(resolve, Math.min(POLL_MS, remaining)));
+  }
+  // The socket closes before the bridge has finished its cleanup, so a bridge that names its
+  // process is also waited for until that process is gone.
+  const { pid } = answer.data;
+  if (pid !== undefined) {
+    const isRunning = deps.isRunning ?? isProcessRunning;
+    const identity = response.headers.get(BRIDGE_PROCESS_START_HEADER) ?? undefined;
+    while (isRunning(pid, identity)) {
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) return failure(`Agent Vox agreed to stop but has not exited after ${String(waitMs / 1000)} s`);
+      await new Promise((resolve) => setTimeout(resolve, Math.min(POLL_MS, remaining)));
+    }
   }
   const unheard = answer.data.unconfirmed === undefined ? "" : unconfirmedNote(answer.data.unconfirmed);
   return { code: 0, stdout: `Agent Vox stopped (port ${String(port)}).\n`, stderr: unheard };

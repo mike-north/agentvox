@@ -1067,14 +1067,20 @@ const voice = new VoiceClient(
       update({ needsAudioTap });
     },
   },
-  (sdp, clientId, signal) => {
+  async (sdp, clientId, signal) => {
     if (transport.mode === "mailbox") mailboxAttempted = true;
-    return transport.exchange(sdp, clientId, signal).catch((err: unknown) => {
+    try {
+      const answer = await transport.exchange(sdp, clientId, signal);
+      if (transport.mode === "local" && !signal.aborted) {
+        decide({ type: "local-start-acknowledged", state: facts.bridge?.state ?? null });
+      }
+      return answer;
+    } catch (err) {
       if (err instanceof LaptopBusyError) update({ linkRefused: "busy" });
       if (err instanceof LaptopStoppingError) update({ linkRefused: "stopping" });
       if (err instanceof LinkTakenError) update({ linkRefused: "taken" });
       throw err;
-    });
+    }
   },
   transport.clientId,
 );

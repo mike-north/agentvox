@@ -141,11 +141,9 @@ describe("bridge shutdown", () => {
     const answer = await starting;
     await closing;
 
-    expect(answer.body).toMatchObject({
-      type: "rejected",
-      reason: "not-allowed-now",
-      message: "The bridge is stopping.",
-    });
+    // Either wording tells the person to try again; shutdown abandons the pending answer first.
+    expect(answer.body).toMatchObject({ type: "rejected", reason: "not-allowed-now" });
+    expect((answer.body as { message: string }).message).toMatch(/^(The bridge is stopping\.|The connection to Agent Vox dropped while the call was being set up\. Start the call again\.)$/);
     expect(voiceSessionsCreated).toBe(1);
   });
 

@@ -199,7 +199,7 @@ spoken and what the voice model said. Set `VOX_LOG_TRANSCRIPT=off` to keep only 
 
 ## Stopping the bridge
 
-`vox stop` asks the running bridge to exit and waits until its port is closed; it is the only
+`vox stop` asks the running bridge to exit and waits for the process to finish cleanup and exit. It is the only
 supported way to stop it. If a call is up, starting or placed, it refuses and says so, because
 stopping would cut the conversation; `vox stop --hang-up` ends the call first and then stops. For a
 bridge on another port, set `VOX_PORT`. Do not stop the bridge by signalling whatever listens on the

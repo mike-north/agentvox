@@ -38,6 +38,7 @@ export interface BridgeExtras {
   readonly resolveListedSession?: (sessionId: string) => Promise<BoundSession>;
   /** Replaces session creation to exercise voice preparation failures without a network. */
   readonly createSession?: LiveSessionDeps["createSession"];
+  readonly setupReconnectMs?: number;
 }
 
 /** A sideband that accepts everything and drops once the session asks to close. */
@@ -148,6 +149,7 @@ export async function startBridge(port: number, extras: BridgeExtras = {}): Prom
     ...(extras.socketValidationSupported === undefined ? {} : { socketValidationSupported: extras.socketValidationSupported }),
     ...(extras.validateSessionSocket === undefined ? {} : { validateSessionSocket: extras.validateSessionSocket }),
     ...(extras.commands === undefined ? {} : { commands: extras.commands }),
+    ...(extras.setupReconnectMs === undefined ? {} : { setupReconnectMs: extras.setupReconnectMs }),
     ...(extras.listingSocketDir === undefined ? {} : { listingSocketDir: extras.listingSocketDir }),
     ...(extras.resolveListedSession === undefined ? {} : { resolveListedSession: extras.resolveListedSession }),
   });

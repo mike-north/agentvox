@@ -41,7 +41,7 @@ afterEach(async () => {
 });
 
 /** A real bridge and fake phone exchanges, optionally holding the first accepted answer upload. */
-async function fixture(holdAnswer = false) {
+async function fixture(holdAnswer?: "deliver" | "fail") {
   const fake = fakeStore();
   let enter: () => void = () => undefined;
   let release: () => void = () => undefined;
@@ -57,7 +57,7 @@ async function fixture(holdAnswer = false) {
         firstAnswer = false;
         enter();
         await held;
-        throw new Error("synthetic old answer upload failure");
+        if (holdAnswer === "fail") throw new Error("synthetic old answer upload failure");
       }
       return fake.store.putObject(key, body, contentType);
     } }, timings: FAST_MAILBOX_TIMINGS },
@@ -92,6 +92,8 @@ it("bug: release after a successful start is a no-op on the reservation and live
   reservation.release();
   reservation.release();
   expect(reservation.cancellation.aborted).toBe(false);
+  expect(h.server.stateStore.state.call).toMatchObject({ phase: "connecting", media: "phone" });
+  reservation.answerWritten();
   expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "phone" });
 });
 
@@ -105,8 +107,22 @@ it("bug: the mailbox finally path cannot cancel a successfully started phone", a
   expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "phone" });
 });
 
+it("keeps the phone connecting until its sealed SDP answer upload finishes", async () => {
+  const h = await fixture("deliver");
+  const phone = await h.phone();
+  const exchange = phone.exchange("v=0 synthetic", "reservation-phone");
+  try {
+    await h.entered;
+    expect(h.server.stateStore.state.call).toMatchObject({ phase: "connecting", media: "phone" });
+  } finally {
+    h.release();
+    await expect(exchange).resolves.toBe(FAKE_SDP_ANSWER);
+  }
+  expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "phone" });
+});
+
 it("bug: an old answer-upload failure cannot cancel a completed reservation or a later live phone", async () => {
-  const h = await fixture(true);
+  const h = await fixture("fail");
   const first = await h.phone();
   const oldExchange = first.exchange("v=0 first phone", "first-phone");
   void oldExchange.catch(() => undefined);

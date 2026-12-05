@@ -11,14 +11,17 @@
  *
  * Invariants:
  *  - an `ack` means the command was applied: its `rev` is read after the handler resolved, so the
- *    state at that revision reflects it;
+ *    state at that revision reflects it. A call-start ack carries the SDP while the call is
+ *    still connecting; a later state can mark it live once that answer has been written;
  *  - a command is identified by (surface id, command id): a repeat, even while the first is still
- *    running, runs nothing. The original validated name remains authoritative, and its role and
- *    reply-channel restrictions are checked again before a cached answer is returned, so changing
- *    the replayed name cannot move a connection-only result into storage. One bound covers all
- *    surfaces because a POST names its own surface id. Pending outcomes keep their slots until
- *    they settle, and admission evicts the oldest settled outcome when full. If every slot is
- *    pending, a new id gets an uncached `unavailable` rejection and can be retried;
+ *    running, runs nothing. A replay of a successful call start waits for the original write
+ *    and receives a refusal if that write was abandoned. The original validated name remains
+ *    authoritative, and its role and reply-channel restrictions are checked again before a cached
+ *    answer is returned, so changing the replayed name cannot move a connection-only result into
+ *    storage. One bound covers all surfaces because a POST names its own surface id. Pending
+ *    outcomes keep their slots until they settle, and admission evicts the oldest settled outcome
+ *    when full. If every slot is pending, a new id gets an uncached `unavailable` rejection and
+ *    can be retried;
  *  - admitted commands are logged as `surface.command` and, when applied, `surface.ack`, except the
  *    {@link SELF_RECORDING_COMMANDS} (`allow-list.ts`): their handler writes its own bounded
  *    record, so the dispatcher's two lines per run would make the log's size the sender's choice.
@@ -76,9 +79,38 @@ export class CommandRefusal extends Error {
 /** Associates safe diagnostic metadata with a rejection without changing its wire envelope. */
 const refusalCauses = new WeakMap<RejectedEnvelope, PhoneLinkFailureCause>();
 
+/** What a connection can confirm about writing a command answer to its peer. */
+export class CommandResponse {
+  readonly #controller = new AbortController();
+  readonly signal: AbortSignal = this.#controller.signal;
+  #settle: (written: boolean) => void = () => undefined;
+  readonly written = new Promise<boolean>((resolve) => { this.#settle = resolve; });
+  #settled = false;
+
+  finish(): void {
+    if (this.#settled) return;
+    this.#settled = true;
+    this.#settle(true);
+  }
+
+  abort(): void {
+    if (this.#settled) return;
+    this.#settled = true;
+    this.#controller.abort();
+    this.#settle(false);
+  }
+}
+
+/**
+ * The retry guidance for a start whose answer could not be written to any connection of the page
+ * that sent it. The page may still be open (its connection dropped and did not come back in
+ * time), so this names the lost connection rather than claiming the page left.
+ */
+export const PAGE_LOST_SETUP_MESSAGE = "The connection to Agent Vox dropped while the call was being set up. Start the call again.";
+
 /** What each command does, given the sending surface and its validated arguments. */
 export type CommandHandlers = {
-  readonly [N in CommandName]: (surface: SurfaceIdentity, args: CommandArgs<N>) => Promise<CommandResult<N>>;
+  readonly [N in CommandName]: (surface: SurfaceIdentity, args: CommandArgs<N>, response?: CommandResponse) => Promise<CommandResult<N>>;
 };
 
 /** A command as a transport received it: an id, any name, unvalidated arguments. */
@@ -133,9 +165,10 @@ export class CommandDispatcher {
   /**
    * Runs `command` from `surface`, received over `transport`, unless the same command was seen
    * before or every slot is pending. A repeat is authorized as the original command before its
-   * answer is reused. Resolves to the answer for its sender and never rejects.
+   * answer is reused. Only the first dispatch supplies the response lifetime for handlers that
+   * need it. Resolves to the answer for its sender and never rejects.
    */
-  dispatch(surface: SurfaceIdentity, command: IncomingCommand, transport: CommandTransport): Promise<CommandAnswer> {
+  dispatch(surface: SurfaceIdentity, command: IncomingCommand, transport: CommandTransport, response?: CommandResponse): Promise<CommandAnswer> {
     // JSON of a two-string array cannot collide the way joined text could ("a:b" + "c" vs "a" + "b:c").
     const key = JSON.stringify([surface.id, command.id]);
     const known = this.#outcomes.get(key);
@@ -150,15 +183,25 @@ export class CommandDispatcher {
     }
 
     // Reserve the identity before the handler or logging can trigger another dispatch.
+    const run = Promise.resolve().then(() => this.#run(surface, command, transport, response)).finally(() => {
+      outcome.settled = true;
+    });
+    // The original writer needs the SDP immediately. A replay can only use it once the
+    // original connection has written it, even if the replay arrived during that write.
+    const replay = command.name === "call.start" && response !== undefined
+      ? Promise.race([
+        run.then((answer) => answer.type === "rejected" ? answer : response.written.then((written) =>
+          written ? answer : lostSetupAnswer(command.id))),
+        response.written.then((written) => written ? run : lostSetupAnswer(command.id)),
+      ])
+      : run;
     const outcome: RememberedOutcome = {
       name: isCommandName(command.name) ? command.name : null,
-      answer: Promise.resolve().then(() => this.#run(surface, command, transport)).finally(() => {
-        outcome.settled = true;
-      }),
+      answer: replay,
       settled: false,
     };
     this.#outcomes.set(key, outcome);
-    return outcome.answer;
+    return run;
   }
 
   /** Preserves pending identities and gives the oldest settled answer up first when full. */
@@ -175,7 +218,7 @@ export class CommandDispatcher {
     return false;
   }
 
-  async #run(surface: SurfaceIdentity, command: IncomingCommand, transport: CommandTransport): Promise<CommandAnswer> {
+  async #run(surface: SurfaceIdentity, command: IncomingCommand, transport: CommandTransport, response?: CommandResponse): Promise<CommandAnswer> {
     const ids = { surface: surface.id, command: command.id };
     const started = Date.now();
     // The exception to the two lines every command leaves: see SELF_RECORDING_COMMANDS.
@@ -190,7 +233,7 @@ export class CommandDispatcher {
         data: { name: command.name },
       });
     }
-    const answer = await this.#answer(surface, command, transport);
+    const answer = await this.#answer(surface, command, transport, response);
     const durMs = Date.now() - started;
     if (answer.type === "ack") {
       if (!selfRecording) {
@@ -223,12 +266,12 @@ export class CommandDispatcher {
     });
   }
 
-  async #answer(surface: SurfaceIdentity, command: IncomingCommand, transport: CommandTransport): Promise<CommandAnswer> {
+  async #answer(surface: SurfaceIdentity, command: IncomingCommand, transport: CommandTransport, response?: CommandResponse): Promise<CommandAnswer> {
     const { id, name } = command;
     if (!isCommandName(name)) return rejected(id, "unknown-command", `There is no command named "${name}".`);
     const refusal = this.#accessRefusal(surface, id, name, transport);
     if (refusal !== undefined) return refusal;
-    return this.#apply(surface, id, name, command.args);
+    return this.#apply(surface, id, name, command.args, response);
   }
 
   /** Enforces the sender and reply-channel restrictions that also govern cached outcomes. */
@@ -253,6 +296,7 @@ export class CommandDispatcher {
     commandId: string,
     name: N,
     rawArgs: unknown,
+    response?: CommandResponse,
   ): Promise<CommandAnswer> {
     const parsed = ARGS_SCHEMAS[name].safeParse(rawArgs);
     if (!parsed.success) {
@@ -265,7 +309,7 @@ export class CommandDispatcher {
     const handler: CommandHandlers[N] = this.#handlers[name];
     let result: CommandResult<N>;
     try {
-      result = await handler(surface, parsed.data);
+      result = await handler(surface, parsed.data, response);
     } catch (error) {
       if (error instanceof CommandRefusal) {
         const answer = rejected(commandId, error.reason, error.message);
@@ -281,4 +325,14 @@ export class CommandDispatcher {
 
 function rejected(commandId: string, reason: RejectReason, message: string): RejectedEnvelope {
   return { type: "rejected", commandId, reason, message };
+}
+
+/** Retires the old holder's exchange while the replacement keeps the setup. */
+export function supersededSetupAnswer(commandId: string): RejectedEnvelope {
+  return rejected(commandId, "superseded", "Another connection took over this call setup.");
+}
+
+/** The refusal sent to a page whose unwritten SDP answer was abandoned or voided. */
+export function lostSetupAnswer(commandId: string): RejectedEnvelope {
+  return rejected(commandId, "not-allowed-now", PAGE_LOST_SETUP_MESSAGE);
 }

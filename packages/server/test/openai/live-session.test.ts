@@ -6,6 +6,7 @@
  * @see https://developers.openai.com/api/docs/guides/live-delegation
  * @see https://developers.openai.com/api/docs/guides/voice-server-controls?api=live
  */
+import { APIError } from "openai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   DelegationCreatedEvent,
@@ -571,6 +572,63 @@ describe("LiveVoiceSession.create", () => {
       ),
     ).rejects.toThrow("The call couldn't start at OpenAI. Try again.");
     expect(connect).not.toHaveBeenCalled();
+  });
+});
+
+describe("LiveVoiceSession.create retries", () => {
+  const opts = { apiKey: "sk-test", model: "gpt-live-1", voice: "marin", instructions: "hi", sdpOffer: "o" };
+  const provider = (status: number): APIError =>
+    APIError.generate(status, { error: { message: "x" } }, undefined, new Headers());
+  const answer = { session: { id: "live_1" }, transport: { type: "webrtc", sdp: "a" } } as const;
+
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("retries a rate-limited create, telling the caller each time, then opens one session", async () => {
+    const createSession = vi.fn()
+      .mockRejectedValueOnce(provider(429))
+      .mockRejectedValueOnce(provider(429))
+      .mockResolvedValueOnce(answer);
+    const told: unknown[] = [];
+    const created = LiveVoiceSession.create({ ...opts, onCreateRetry: (r) => told.push(r) }, { createSession, connect: () => new FakeSideband() });
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect((await created).sessionId).toBe("live_1");
+    expect(createSession).toHaveBeenCalledTimes(3);
+    expect(told).toEqual([{ attempt: 1, of: 2, delayMs: 1_000 }, { attempt: 2, of: 2, delayMs: 3_000 }]);
+  });
+
+  it("fails with the rate-limit reason once the retries are used up", async () => {
+    const createSession = vi.fn().mockRejectedValue(provider(429));
+    const created = LiveVoiceSession.create(opts, { createSession, connect: () => new FakeSideband() });
+    const outcome = expect(created).rejects.toThrow("OpenAI is limiting requests (429)");
+    await vi.advanceTimersByTimeAsync(4_000);
+    await outcome;
+    expect(createSession).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([500, 503])("never retries a %i, which may follow a session the provider opened", async (status) => {
+    const createSession = vi.fn().mockRejectedValue(provider(status));
+    await expect(LiveVoiceSession.create(opts, { createSession, connect: () => new FakeSideband() })).rejects.toThrow();
+    expect(createSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not retry a 429 that says the quota is spent", async () => {
+    const quota = APIError.generate(429, { error: { code: "insufficient_quota", message: "x" } }, undefined, new Headers());
+    const createSession = vi.fn().mockRejectedValue(quota);
+    await expect(LiveVoiceSession.create(opts, { createSession, connect: () => new FakeSideband() })).rejects.toThrow();
+    expect(createSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops waiting between retries when the call is cancelled", async () => {
+    const createSession = vi.fn().mockRejectedValue(provider(429));
+    const abort = new AbortController();
+    const created = LiveVoiceSession.create(opts, { createSession, connect: () => new FakeSideband() }, abort.signal);
+    const outcome = expect(created).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(10);
+    abort.abort();
+    await vi.advanceTimersByTimeAsync(0);
+    await outcome;
+    expect(createSession).toHaveBeenCalledTimes(1);
   });
 });
 

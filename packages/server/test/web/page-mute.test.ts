@@ -110,6 +110,8 @@ const IDLE: BridgeState = {
 
 const LIVE: BridgeState = { ...IDLE, call: { phase: "live", media: "laptop", placement: null } };
 
+const CONNECTING: BridgeState = { ...IDLE, call: { phase: "connecting", media: "laptop", placement: null } };
+
 const MUTED_CONNECTING: BridgeState = {
   ...IDLE,
   call: { phase: "connecting", media: "laptop", placement: null },
@@ -220,8 +222,10 @@ function bootPage(): {
 it("regression: a terminal mute confirmed during setup disables the microphone when media becomes live", async () => {
   const h = bootPage();
   h.page.onBridgeState(IDLE, 1, "run");
-  await h.page.voice.start();
+  // The bridge's connecting state reaches the page before its answer to the start.
+  const starting = h.page.voice.start();
   h.page.onBridgeState(MUTED_CONNECTING, 2, "run");
+  await starting;
 
   h.channel().message({ type: "session.started" });
 
@@ -254,9 +258,11 @@ it("keeps a reloaded tab open when the other tab's ending arrives before idle", 
 it("keeps a forgotten transcript empty when a bridge caption arrives after the media closes", async () => {
   const h = bootPage();
   h.page.onBridgeState(IDLE, 1, "run");
-  await h.page.voice.start();
+  const starting = h.page.voice.start();
+  h.page.onBridgeState(CONNECTING, 2, "run");
+  await starting;
   h.channel().message({ type: "session.started" });
-  h.page.onBridgeState(LIVE, 2, "run");
+  h.page.onBridgeState(LIVE, 3, "run");
   h.clickForget();
   await vi.waitFor(() => { expect(h.page.voice.state).toBe("closing"); });
   h.channel().message({ type: "session.closed" });

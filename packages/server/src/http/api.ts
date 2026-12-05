@@ -144,7 +144,11 @@ export function registerLocalPost(
 export function disconnectSignal(res: ServerResponse): AbortSignal {
   const controller = new AbortController();
   if (res.destroyed) controller.abort();
-  else res.once("close", () => { if (!res.writableFinished) controller.abort(); });
+  else {
+    const closed = (): void => { if (!res.writableFinished) controller.abort(); };
+    res.once("close", closed);
+    res.once("finish", () => { res.off("close", closed); });
+  }
   return controller.signal;
 }
 

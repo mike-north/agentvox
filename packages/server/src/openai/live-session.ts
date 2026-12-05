@@ -35,7 +35,7 @@ import type {
 } from "openai/resources/live/sideband/sideband";
 import { SidebandWS } from "openai/resources/live/sideband/ws";
 import type { VoiceCommand } from "@agtvox/contracts";
-import { OpenAiCreateError } from "./start-failure.js";
+import { OpenAiCreateError, startFailureStatus } from "./start-failure.js";
 
 /** How long {@link LiveVoiceSession.close} waits for `session.closed` before giving up. */
 export const CLOSE_TIMEOUT_MS = 15_000;
@@ -93,6 +93,24 @@ export interface CreateLiveSessionOptions {
   readonly sdpOffer: string;
   /** See {@link DEFAULT_ACKNOWLEDGEMENT_DELAY_MS}. */
   readonly acknowledgementDelayMs?: number;
+  /**
+   * Told each time a create the provider rate-limited is about to be tried again, so the person
+   * can see why the call is taking longer. Only rate limits are retried: the provider refused
+   * the request before opening a session, so a retry cannot open a second billed one.
+   */
+  readonly onCreateRetry?: (retry: CreateRetry) => void;
+}
+
+/** Waits before each retry of a rate-limited create; its length bounds the retries. */
+export const CREATE_RETRY_DELAYS_MS: readonly number[] = [1_000, 3_000];
+
+/** One retry of a rate-limited create. */
+export interface CreateRetry {
+  /** 1 for the first retry. */
+  readonly attempt: number;
+  /** How many retries are allowed in all. */
+  readonly of: number;
+  readonly delayMs: number;
 }
 
 /**
@@ -295,7 +313,7 @@ export interface LiveSessionDeps {
    * Creates the session. `credentials` are the ones the call is made with: OpenAI's own client was
    * built with them already, and a stand-in uses them to answer as OpenAI would (a refused key).
    */
-  readonly createSession: (params: LiveCreateParams, credentials: LiveCredentials) => PromiseLike<LiveCreateResponse>;
+  readonly createSession: (params: LiveCreateParams, credentials: LiveCredentials, signal?: AbortSignal) => PromiseLike<LiveCreateResponse>;
   readonly connect: (sessionId: string) => SidebandLike;
 }
 
@@ -346,6 +364,7 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
   static async create(
     opts: CreateLiveSessionOptions,
     deps?: LiveSessionDeps,
+    signal?: AbortSignal,
   ): Promise<LiveVoiceSession> {
     const credentials: LiveCredentials = { apiKey: opts.apiKey, projectId: opts.projectId ?? null };
     const resolved = deps ?? openAiDeps(credentials.apiKey, credentials.projectId);
@@ -354,10 +373,19 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
       transport: { type: "webrtc", sdp: opts.sdpOffer },
     };
     let created: LiveCreateResponse;
-    try {
-      created = await resolved.createSession(params, credentials);
-    } catch (err) {
-      throw new OpenAiCreateError(err);
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        created = await resolved.createSession(params, credentials, signal);
+        break;
+      } catch (err) {
+        const delayMs = CREATE_RETRY_DELAYS_MS[attempt];
+        if (delayMs === undefined || startFailureStatus(err) !== 429 || new OpenAiCreateError(err).detail?.code === "insufficient_quota" || signal?.aborted === true) {
+          throw new OpenAiCreateError(err);
+        }
+        opts.onCreateRetry?.({ attempt: attempt + 1, of: CREATE_RETRY_DELAYS_MS.length, delayMs });
+        await abortableDelay(delayMs, signal);
+        if (isAborted(signal)) throw new OpenAiCreateError(err);
+      }
     }
     return new LiveVoiceSession({
       sessionId: created.session.id,
@@ -536,11 +564,27 @@ export function createOpenAiClient(apiKey: string, projectId: string | null): Op
   });
 }
 
+/** Whether `signal` has aborted; a function so a check after an await is not narrowed away. */
+function isAborted(signal?: AbortSignal): boolean {
+  return signal?.aborted === true;
+}
+
+/** Resolves after `ms`, or as soon as `signal` aborts (the caller then sees the abort). */
+function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const done = (): void => { clearTimeout(timer); signal?.removeEventListener("abort", done); resolve(); };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener("abort", done, { once: true });
+  });
+}
+
 /** Production network seams backed by the OpenAI SDK. */
 function openAiDeps(apiKey: string, projectId: string | null): LiveSessionDeps {
   const client = createOpenAiClient(apiKey, projectId);
   return {
-    createSession: (params) => client.live.create(params),
+    // The SDK's own retries are off: it would also retry 5xx and dropped connections, which can follow
+    // a session the provider already opened. Rate limits are retried by `create`, visibly.
+    createSession: (params, _credentials, signal) => client.live.create(params, { maxRetries: 0, signal }),
     connect: (sessionId) => connectSideband(client, sessionId),
   };
 }
