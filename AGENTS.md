@@ -112,7 +112,11 @@ other input: one report, one note to the voice model, the shared spoken line), `
 (`-stale`, `-dropped` and `-dropped-asked`: the user's words quoted back with a trigger phrase
 named, not spoken; Tier B runs the two `-dropped` ones, whose second call follows one the run ends
 as a lost page would, and in `-dropped-asked` the user then asks what their question was), and
-`phone-link`,
+`shell-stop-notice` (`-heard`, `-unheard`, `-capped`: `vox stop` waits for a shell call's
+closing notice to be said, from the twelve-second start allowance up to the thirty-second cap),
+`shell-held-reply` (`-lease`, `-session-end`, `-stop`: a shell reply and end notice the call refuses
+are held for that call and said once it can take them; these scenarios play the shell agent
+through the checkout's `vox`), and `phone-link`,
 which calls through the mailbox against LocalStack, only when
 `VOX_E2E_LOCALSTACK_ENDPOINT` is exported (never AWS, dummy credentials, a bucket of the run's own);
 otherwise it is skipped. A new scenario is one file in

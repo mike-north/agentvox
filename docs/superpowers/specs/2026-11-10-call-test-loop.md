@@ -625,3 +625,26 @@ In this order, each one file: call start with no turn and a hidden token row; th
 with consent only after user speech; `say` held during a pending permission; a trigger phrase in
 `say` refused; stop and hang up; `no-live-call` after hang-up; the notice lines. The phone link
 through LocalStack is above.
+
+## Shell-agent scenarios
+
+A shell-agent scenario plays the agent itself through the checkout's own `vox` (`session start`,
+`listen`, `say`, `session end`, `stop`), run by the runner with the run's bridge home and port and
+no `CLAUDE*` variables (`ScenarioContext.vox`, `e2e/harness/shell-agent.ts`). It binds a shell
+session before placing the call, since a reused bridge refuses a binding while a call is up. The
+scratch Claude Code session still starts and is proved as in every run; it stays idle. The run's
+bridge is given an exit, as `vox start` gives it one, so `vox stop` stops it the way a person does;
+teardown then finds it closed. The stand-in can refuse appends without closing (`refuseAppends`),
+as a socket that is briefly not writable does, and records anything the bridge hands it meanwhile
+as lost. It can also say an append aloud attributed to the append's `event_id`
+(`voiceFragment(..., answering)`), which is how the bridge confirms a notice was said.
+
+- `shell-stop-notice` (`-heard`, `-unheard`, `-capped`): `vox stop --hang-up` with one request taken
+  and one queued. The closing notice said in full past twelve seconds, with a late request refused
+  aloud meanwhile, is waited for; with no speech the hang-up comes after the twelve-second start
+  allowance; with speech that never finishes it comes at the thirty-second cap. The last two print
+  the "may not have heard" note on stderr.
+- `shell-held-reply` (`-lease`, `-session-end`, `-stop`): the call refuses appends when the agent
+  replies. After a delivery lease the queue moves on and a retry is told `held-for-call`; ending
+  the session says the caller has not been told yet; a stop holds off its hang-up. In each, once the
+  call takes appends, it hears the held reply once, keyed to its request, before any notice.
