@@ -13,7 +13,8 @@
  *  - `probe [--session …] <text>` posts one message into the session's inbox and prints any
  *    reply bytes. This is the feasibility probe for the undocumented inbox format.
  *  - `link [--user <name>] [--no-qr]` mints a remote (phone) link through the running bridge and
- *    prints it (`link-command.ts`), with its QR code when stdout is a terminal (`link-qr.ts`). It needs only the bridge on `VOX_PORT`, so it reads no settings file.
+ *    prints it (`link-command.ts`), with its QR code when stdout is a terminal (`link-qr.ts`). It
+ *    needs only the bridge on `VOX_PORT`, so it reads no settings file.
  *  - `stop [--hang-up]` asks the running bridge on `VOX_PORT` to exit and waits for its port to
  *    close (`stop-command.ts`); it refuses while a call is not idle unless `--hang-up` is given.
  *  - `doctor` reports what the running bridge is doing from its state snapshot
@@ -74,7 +75,6 @@ import { parseBridgePort } from "./bridge-port.js";
 import { DOCTOR_HELP, DoctorUsageError, inspectBridge, parseDoctorArgs } from "./doctor-command.js";
 import { STOP_HELP, StopUsageError, parseStopArgs, stopBridge } from "./stop-command.js";
 import { LINK_HELP, LinkUsageError, mintLink, parseLinkArgs } from "./link-command.js";
-import { presentLinkQr } from "./link-qr.js";
 import type { BoundSession } from "./claude/bound-session.js";
 import { createCommandRunner, type RunCommand } from "./claude/run-command.js";
 import { userNameSetting } from "./core/user-name.js";
@@ -522,6 +522,8 @@ async function runLink(argv: readonly string[]): Promise<void> {
   // link text alone. A code that cannot be drawn never fails a link that was minted.
   if (outcome.link !== undefined && !request.noQr && process.stdout.isTTY) {
     try {
+      // Loaded only here: the encoder is a dependency the other commands never need.
+      const { presentLinkQr } = await import("./link-qr.js");
       process.stdout.write(presentLinkQr(outcome.link, { env: process.env }).text);
     } catch (err) {
       process.stderr.write(`vox: could not save the QR code: ${errorMessage(err)}\n`);
