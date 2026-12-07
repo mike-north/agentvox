@@ -1989,6 +1989,25 @@ describe("vox link", () => {
     expect(res.stdout).toContain("type /agentvox:link yourself");
   });
 
+  it("prints no QR code when its output goes to a program, even from an image-capable terminal", async () => {
+    // The code is for a person looking at the terminal; piped output stays the link text alone.
+    const res = await link([], { TERM_PROGRAM: "iTerm.app", KITTY_WINDOW_ID: "1" });
+
+    expect(res.code).toBe(0);
+    expect(res.stdout.split("\n")[0]).toBe(FAKE_LINK);
+    expect(res.stdout).not.toContain("\x1b");
+    expect(res.stdout).not.toContain("QR code");
+    expect(res.stderr).toBe("");
+  });
+
+  it("accepts --no-qr and still prints the link", async () => {
+    const res = await link(["--no-qr"]);
+
+    expect(res.code).toBe(0);
+    expect(res.stdout.split("\n")[0]).toBe(FAKE_LINK);
+    expect(mints).toHaveLength(1);
+  });
+
   it("sends remoteLink.mint as a cli launcher surface, with a fresh surface id on every run", async () => {
     await link([]);
     await link([]);
