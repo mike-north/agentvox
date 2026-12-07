@@ -9,7 +9,7 @@
  * @see https://iterm2.com/documentation-images.html (iTerm2 inline images protocol)
  * @see https://www.w3.org/TR/png-3/ (PNG: signature, chunk layout, CRC, filter type 0)
  */
-import { mkdtempSync, readFileSync, statSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { crc32, inflateSync } from "node:zlib";
@@ -108,6 +108,11 @@ describe("terminalImageProtocol", () => {
     ["an unknown terminal", { TERM: "xterm-256color" }, null],
     ["iTerm2 inside tmux", { TERM_PROGRAM: "iTerm.app", TMUX: "/tmp/tmux-501/default,1,0" }, null],
     ["Kitty inside screen", { KITTY_WINDOW_ID: "3", TERM: "screen-256color" }, null],
+    ["Ghostty inside Zellij", { TERM_PROGRAM: "ghostty", ZELLIJ: "0" }, null],
+    // Regression: markers inherited from a Kitty or iTerm2 shell sent escapes to an editor's
+    // terminal, which swallowed them, so the person saw no code and got no file.
+    ["VS Code launched from Kitty", { TERM_PROGRAM: "vscode", KITTY_WINDOW_ID: "3" }, null],
+    ["VS Code launched from iTerm2", { TERM_PROGRAM: "vscode", LC_TERMINAL: "iTerm2" }, null],
   ])("%s", (_label, env, expected) => {
     expect(terminalImageProtocol(env)).toBe(expected);
   });
@@ -193,6 +198,7 @@ describe("presentLinkQr", () => {
     const shown = presentLinkQr(LINK, { env: { TERM_PROGRAM: "ghostty" }, fileParent: parent });
 
     expect(shown.kind).toBe("inline");
+    expect(readdirSync(parent)).toEqual([]);
     expect(shown.text).toContain("\x1b_Ga=T,f=100");
     expect(shown.text.endsWith("\n")).toBe(true);
   });

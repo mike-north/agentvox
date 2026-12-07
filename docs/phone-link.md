@@ -237,7 +237,7 @@ or screen, `vox link` saves it as a PNG in a new private temporary folder (reada
 you) and prints the path; the image holds the link, so delete it once the call has started.
 Output sent to a pipe or a file is the link text alone, and `--no-qr` leaves the code out.
 `vox session start` without `--json` shows the same code for a phone link when its output is a
-terminal.
+terminal, and takes `--no-qr` too.
 
 These checks recognize ordinary calls; they do not authenticate one process against another
 running as the same user. Deliberately disguised code, for example code that clears the agent

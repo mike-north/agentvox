@@ -35,17 +35,21 @@ export type TerminalImageProtocol = "kitty" | "iterm2";
 /**
  * Which inline image protocol the terminal behind this environment speaks, from the variables the
  * terminals set themselves. Inside tmux or screen the answer is null: they swallow image escapes
- * unless passthrough is configured, which a program cannot see, so the file is the reliable path.
+ * unless passthrough is configured, which a program cannot see, so the file is the reliable path;
+ * Zellij likewise.
  */
 export function terminalImageProtocol(env: NodeJS.ProcessEnv): TerminalImageProtocol | null {
-  if (nonEmpty(env["TMUX"]) || (env["TERM"] ?? "").startsWith("screen")) return null;
-  const program = env["TERM_PROGRAM"] ?? "";
   const term = env["TERM"] ?? "";
-  if (nonEmpty(env["KITTY_WINDOW_ID"]) || term === "xterm-kitty") return "kitty";
-  if (program === "ghostty" || term === "xterm-ghostty") return "kitty";
+  if (nonEmpty(env["TMUX"]) || nonEmpty(env["ZELLIJ"]) || term.startsWith("screen")) return null;
+  const program = env["TERM_PROGRAM"] ?? "";
+  if (program === "ghostty") return "kitty";
+  if (program === "iTerm.app" || program === "WezTerm") return "iterm2";
+  // A terminal that names itself, such as an editor's integrated terminal, is the one drawing,
+  // even when markers inherited from a Kitty or iTerm2 shell that launched it are still set.
+  if (program !== "") return null;
+  if (nonEmpty(env["KITTY_WINDOW_ID"]) || term === "xterm-kitty" || term === "xterm-ghostty") return "kitty";
   // LC_TERMINAL is iTerm2's own marker, and it survives ssh where TERM_PROGRAM does not.
-  if (program === "iTerm.app" || env["LC_TERMINAL"] === "iTerm2") return "iterm2";
-  if (program === "WezTerm") return "iterm2";
+  if (env["LC_TERMINAL"] === "iTerm2") return "iterm2";
   return null;
 }
 
