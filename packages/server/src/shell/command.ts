@@ -15,6 +15,7 @@ import { DEFAULT_LISTEN_TIMEOUT, listenInputSchema, shellEndResultSchema, shellS
 import { parseBridgePort } from "../bridge-port.js";
 import { companionPageUrl } from "../page-url.js";
 import { agentToolEnvironment, PHONE_LINK_REFUSAL } from "../link-command.js";
+import { presentLinkQr } from "../link-qr.js";
 import { bridgeReady, checkDelivery, confirmOutput, listenDeadline, listenRequest, shellPost, writeListenOutput, writeOutput, type ListenRequest, type ListenResult } from "./listen-client.js";
 
 const EXIT = {
@@ -158,6 +159,21 @@ async function lifecyclePost(port: number, action: "start" | "start-result" | "e
   }
 }
 
+/**
+ * The QR code of a phone link for a person reading `vox session start` in a terminal, or nothing:
+ * not for a program reading the output, and not for the local companion page, which a phone
+ * cannot open. A code that cannot be saved never fails the session.
+ */
+function phoneLinkQr(link: string): string {
+  if (!process.stdout.isTTY || new URL(link).protocol !== "https:") return "";
+  try {
+    return presentLinkQr(link, { env: process.env }).text;
+  } catch (err) {
+    process.stderr.write(`vox: could not save the QR code: ${errorMessage(err)}\n`);
+    return "";
+  }
+}
+
 const startupMessage = z.object({ type: z.literal("shell-ready"), sessionId: shellSessionIdSchema });
 const invitation = z.object({ link: z.url().nullable() });
 
@@ -224,7 +240,7 @@ async function startShell(port: number, user: string | null, voice: string | und
     if (!response.ok) return problem(`cannot make shell join link: ${await response.text()}`, EXIT.failed);
     const link = invitation.parse(await response.json()).link ?? companionPageUrl(port, user);
     if (isStopping()) return EXIT.busyOrCancelled;
-    await writeOutput(json ? `${JSON.stringify({ sessionId: id, link })}\n` : `Session: ${id}\nOpen: ${link}\n`, {
+    await writeOutput(json ? `${JSON.stringify({ sessionId: id, link })}\n` : `Session: ${id}\nOpen: ${link}\n${phoneLinkQr(link)}`, {
       ms: 2000,
       signal: stopping.signal,
       onTimeout: () => {

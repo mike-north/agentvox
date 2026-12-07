@@ -12,8 +12,8 @@
  *    the inbox socket and token from its inherited environment when ownership can be checked; `--socket` binds to an inbox directly using any token in the environment.
  *  - `probe [--session …] <text>` posts one message into the session's inbox and prints any
  *    reply bytes. This is the feasibility probe for the undocumented inbox format.
- *  - `link [--user <name>]` mints a remote (phone) link through the running bridge and prints it
- *    (`link-command.ts`). It needs only the bridge on `VOX_PORT`, so it reads no settings file.
+ *  - `link [--user <name>] [--no-qr]` mints a remote (phone) link through the running bridge and
+ *    prints it (`link-command.ts`), with its QR code when stdout is a terminal (`link-qr.ts`). It needs only the bridge on `VOX_PORT`, so it reads no settings file.
  *  - `stop [--hang-up]` asks the running bridge on `VOX_PORT` to exit and waits for its port to
  *    close (`stop-command.ts`); it refuses while a call is not idle unless `--hang-up` is given.
  *  - `doctor` reports what the running bridge is doing from its state snapshot
@@ -74,6 +74,7 @@ import { parseBridgePort } from "./bridge-port.js";
 import { DOCTOR_HELP, DoctorUsageError, inspectBridge, parseDoctorArgs } from "./doctor-command.js";
 import { STOP_HELP, StopUsageError, parseStopArgs, stopBridge } from "./stop-command.js";
 import { LINK_HELP, LinkUsageError, mintLink, parseLinkArgs } from "./link-command.js";
+import { presentLinkQr } from "./link-qr.js";
 import type { BoundSession } from "./claude/bound-session.js";
 import { createCommandRunner, type RunCommand } from "./claude/run-command.js";
 import { userNameSetting } from "./core/user-name.js";
@@ -517,6 +518,15 @@ async function runLink(argv: readonly string[]): Promise<void> {
   process.stdout.write(outcome.stdout);
   process.stderr.write(outcome.stderr);
   process.exitCode = outcome.code;
+  // The QR code is for a person looking at the terminal; a program reading the output gets the
+  // link text alone. A code that cannot be drawn never fails a link that was minted.
+  if (outcome.link !== undefined && !request.noQr && process.stdout.isTTY) {
+    try {
+      process.stdout.write(presentLinkQr(outcome.link, { env: process.env }).text);
+    } catch (err) {
+      process.stderr.write(`vox: could not save the QR code: ${errorMessage(err)}\n`);
+    }
+  }
 }
 
 /** A set `VOX_PORT` that is not a port: say what is wrong and exit 2 (a configuration error), doing nothing else. */

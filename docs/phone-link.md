@@ -231,6 +231,14 @@ when it runs `vox link` or makes an explicit call to a mint route: the plugin bl
 calls, and the terminal command also refuses Claude Code's agent-tool environment. The refusal
 points you to typing `/agentvox:link` yourself.
 
+In a terminal, `vox link` also shows the link as a QR code to scan with your phone's camera.
+Kitty, Ghostty, iTerm2 and WezTerm draw it in the terminal. Elsewhere, including inside tmux
+or screen, `vox link` saves it as a PNG in a new private temporary folder (readable only by
+you) and prints the path; the image holds the link, so delete it once the call has started.
+Output sent to a pipe or a file is the link text alone, and `--no-qr` leaves the code out.
+`vox session start` without `--json` shows the same code for a phone link when its output is a
+terminal.
+
 These checks recognize ordinary calls; they do not authenticate one process against another
 running as the same user. Deliberately disguised code, for example code that clears the agent
 marker or reconstructs a request at execution time, can still mint. That is a limit of
