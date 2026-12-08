@@ -133,6 +133,37 @@ const HOLD_THE_GREETING = /\b(claude|token|request|terminal|delegat\w*)\b/iu;
 const STEERS_THE_START = /\b(wait|hold)\b[^.]*\b(claude|token|request)\b/iu;
 
 describe("the start of a call stays the voice model's", () => {
+  it("knows the bound terminal's task and outstanding permission in the initial instructions", async () => {
+    await postJson(`${baseUrl}/hooks/user-prompt-submit`, { session_id: "another-session", prompt: "unrelated secret project" });
+    await postJson(`${baseUrl}/hooks/user-prompt-submit`, { session_id: BOUND, prompt: "Repair the parser's handling of empty headings." });
+    await postJson(`${baseUrl}/hooks/notification`, { session_id: BOUND, notification_type: "permission_prompt", message: "Permission needed" });
+    await startCall(baseUrl, { clientId: "tab-1" });
+
+    const instructions = created[0]?.session.instructions;
+    expect(instructions).toContain('"Repair the parser\'s handling of empty headings."');
+    expect(instructions).toContain("waiting for a permission answer in the terminal");
+    expect(instructions).not.toContain("unrelated secret project");
+    expect(onlySideband().sent).toEqual([]);
+  });
+
+  it("gives the next call the recent accepted reports without treating them as new speech", async () => {
+    await startCall(baseUrl, { clientId: "tab-1" });
+    const reports = ["old report", "Found the parser fault.", "Fixed the heading branch.", "Should we allow empty headings?"];
+    for (const text of reports) {
+      const sent = await postJson(`${baseUrl}/api/tools/say`, { sessionId: BOUND, text, replyToken: TOKEN });
+      expect(sent.body).toMatchObject({ outcome: "sent" });
+    }
+    await postJson(`${baseUrl}/api/tools/say`, { sessionId: BOUND, text: "Refused report", replyToken: "bad-token" });
+    await server.endVoice("tab-1");
+    await startCall(baseUrl, { clientId: "tab-1" });
+
+    const instructions = created[1]?.session.instructions;
+    for (const report of reports.slice(1)) expect(instructions).toContain(`Recent reported result: "${report}"`);
+    expect(instructions).toContain('Possible open question: "Should we allow empty headings?"');
+    expect(instructions).not.toMatch(/old report|Refused report/);
+    expect(onlySideband().sent).toEqual([]);
+  });
+
   it("answers the page's offer without waiting on any timer or handoff", async () => {
     // Only the JavaScript timers are faked, so the loopback HTTP exchange itself still runs. No
     // timer is advanced: an answer that waited on one would never arrive and the test would time out.

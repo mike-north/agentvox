@@ -1638,10 +1638,14 @@ export class AgentVoxServer {
     if (beforeCreate !== undefined) throw beforeCreate;
     const bound = this.boundSession;
     const createStartedAt = Date.now();
+    // Initial instructions reach both laptop and phone before the caller's first words.
+    const startsNewShellConversation = this.#shell !== null && !movingToPhone && this.#shellDrop?.owner !== clientId;
+    const workBrief = startsNewShellConversation ? null : this.#delegation.workBrief();
     const instructions = buildInstructions({
       userName,
       sessionLabel: this.#shell?.describe().session.label ?? bound?.label ?? "Claude Code",
       cwd: bound?.cwd ?? null,
+      workBrief,
     }, (this.#shell ?? this.#adapter)?.phrases ?? claudePhrasebook);
     const create = new AbortController();
     this.#creatingVoice = create;

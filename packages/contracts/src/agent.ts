@@ -129,7 +129,7 @@ export const agentDescriptionSchema = z.strictObject({
  * emits, so no event names a session. The agent's own event names stay inside its adapter.
  *
  *  - `turn.started`: the agent began a turn; `requestId` is the spoken request it was started
- *    for, or null for a prompt the user typed.
+ *    for, or null for a prompt the user typed. `userPrompt` holds an observed excerpt of typed work.
  *  - `turn.finished`: the turn ended, with the agent's final text. Only this answers the requests
  *    assigned to the turn; a spoken reply never does.
  *  - `tool.used`: the agent used a tool, with a one-line summary. `bySubagent` is true when a
@@ -153,7 +153,7 @@ export const agentDescriptionSchema = z.strictObject({
  * checks the live call's reply token, so no adapter can make the call speak by emitting.
  */
 export type AgentEvent =
-  | { readonly kind: "turn.started"; readonly requestId: string | null }
+  | { readonly kind: "turn.started"; readonly requestId: string | null; readonly userPrompt?: string | undefined }
   | { readonly kind: "turn.finished"; readonly finalText: string }
   | { readonly kind: "tool.used"; readonly toolName: string; readonly summary: string; readonly bySubagent: boolean }
   | { readonly kind: "permission.requested"; readonly id: string; readonly toolName: string; readonly description: string }
@@ -168,7 +168,7 @@ export type AgentEvent =
 
 /** Runtime schema of an {@link AgentEvent}; strict, so a stray callback or session id is refused. */
 export const agentEventSchema = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("turn.started"), requestId: z.string().nullable() }),
+  z.strictObject({ kind: z.literal("turn.started"), requestId: z.string().nullable(), userPrompt: z.string().optional() }),
   z.strictObject({ kind: z.literal("turn.finished"), finalText: z.string() }),
   z.strictObject({ kind: z.literal("tool.used"), toolName: z.string(), summary: z.string(), bySubagent: z.boolean() }),
   z.strictObject({ kind: z.literal("permission.requested"), id: z.string(), toolName: z.string(), description: z.string() }),

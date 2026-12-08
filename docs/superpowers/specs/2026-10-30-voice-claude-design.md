@@ -400,3 +400,18 @@ cap) from the recent user turns, the voice's last words, the current whiteboard,
 delegation still in flight, framed as silent background: the voice opens with a plain greeting
 and never summarizes the recap aloud; the context only shapes its replies once the user speaks.
 Nothing is sent for a first session or after **End conversation**. Persisting a rolling summary across days is a follow-up.
+
+### Addendum (2026-12-08): work at call setup
+
+The initial instructions for a new call include a silent brief of work the bridge has observed in
+the bound session. This includes a phone taking over a laptop call. The brief can quote the latest
+request that reached the terminal, the latest observed tool step, up to three recent accepted
+`say` results, and a possible open question. It records any known permission prompt separately
+from the instructions that can authorize a spoken answer. A trailing question in a report or a
+terminal reply is tentative because the user may have answered it elsewhere.
+
+The work brief fits the same budget as the resumed conversation recap. Quoted text is reference
+material and cannot supply a spoken trigger phrase. A normal greeting still opens the call. The
+brief can answer ordinary questions about the work, and questions that need a fresh check go to
+the terminal. The bridge samples the brief before creating the voice session. Work it missed,
+including activity before binding or during setup, may require a fresh check.

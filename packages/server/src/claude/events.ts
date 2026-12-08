@@ -79,6 +79,8 @@ export type ClaudeEvent =
       readonly kind: "prompt_submitted";
       readonly sessionId: string;
       readonly requestId: string | null;
+      /** A bounded excerpt of a typed prompt, excluding bridge-generated conversation rows. */
+      readonly userPrompt?: string;
     }
   /**
    * A spoken request entered the session as a user turn, as the session's plugin reports after

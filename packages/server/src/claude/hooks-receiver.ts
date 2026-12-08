@@ -50,6 +50,9 @@ export const DEFAULT_PERMISSION_HOLD_MS = 60_000;
 /** Max characters of a command/pattern/query included in a one-line summary. */
 const SUMMARY_MAX_CHARS = 60;
 
+/** Only the start of a typed request can be retained as topic context for a future call. */
+const WORK_PROMPT_MAX_CHARS = 240;
+
 /**
  * Alphabet for permission request ids: a-z without `l` (visually ambiguous with `i`/`1` and
  * easy to mishear when spoken).
@@ -409,7 +412,12 @@ export function registerHookRoutes(router: Router, deps: HookRouteDeps): void {
     observeHandler("user-prompt-submit", deps, (p, sessionId) => {
       const prompt = str(p, "prompt");
       if (prompt === null) return null;
-      return { kind: "prompt_submitted", sessionId, requestId: delegationIdOfPrompt(prompt) };
+      const requestId = delegationIdOfPrompt(prompt);
+      // A relayed request gets its original words from the bridge's own request record.
+      const userPrompt = requestId === null && !/^\s*\[agentvox · /mu.test(prompt)
+        ? truncate(oneLine(maskReplyTokens(prompt), true), WORK_PROMPT_MAX_CHARS)
+        : "";
+      return { kind: "prompt_submitted", sessionId, requestId, ...(userPrompt === "" ? {} : { userPrompt }) };
     }),
     policy,
   );

@@ -12,6 +12,7 @@ import type { MailboxServiceOptions, ReservedPhoneCall } from "../../src/mailbox
 import { FAKE_SDP_ANSWER, startBridge } from "../conformance/bridge-fixture.js";
 import { fakeStore } from "../mailbox/fake-store.js";
 import { FAST_MAILBOX_TIMINGS, openOnPhone } from "../mailbox/fake-phone.js";
+import { postJson, startCall } from "./helpers.js";
 
 /** Observes reservation contracts without exposing bridge-private setup state to production callers. */
 const observed = vi.hoisted((): { options: MailboxServiceOptions[]; reservations: ReservedPhoneCall[] } => ({ options: [], reservations: [] }));
@@ -50,7 +51,12 @@ async function fixture(holdAnswer?: "deliver" | "fail") {
   let firstAnswer = true;
   let failedSetup: () => void = () => undefined;
   const failed = new Promise<void>((resolve) => { failedSetup = resolve; });
-  const { server, port } = await startBridge(0, {
+  const instructions: string[] = [];
+  const bridge = await startBridge(0, {
+    createSession: (params) => {
+      instructions.push(params.session.instructions ?? "");
+      return Promise.resolve({ session: { id: `live_${String(instructions.length)}` }, transport: { type: "webrtc", sdp: FAKE_SDP_ANSWER } });
+    },
     emit: (event) => { if (event.kind === "mailbox.answer-failed") failedSetup(); },
     mailbox: { store: { ...fake.store, async putObject(key, body, contentType) {
       if (holdAnswer && firstAnswer && key.endsWith("/answer")) {
@@ -62,6 +68,7 @@ async function fixture(holdAnswer?: "deliver" | "fail") {
       return fake.store.putObject(key, body, contentType);
     } }, timings: FAST_MAILBOX_TIMINGS },
   });
+  const { server, port } = bridge;
   cleanups.push(async () => { release(); await server.close(); });
   server.bindSession({ sessionId: "reservation-session", socketPath: "/tmp/synthetic-reservation.sock", token: null,
     label: "reservation-project", cwd: "/reservation-project", interrupt: { kind: "none" } });
@@ -79,8 +86,26 @@ async function fixture(holdAnswer?: "deliver" | "fail") {
     if (minted.type !== "ack") throw new Error("test invitation unavailable");
     return openOnPhone(fake, commandResultSchemas["remoteLink.mint"].parse(minted.result).link);
   };
-  return { server, phone, send, entered, release, failed };
+  return { server, phone, send, entered, release, failed, bridge, instructions, baseUrl: `http://127.0.0.1:${String(port)}` };
 }
+
+it("starts the phone with work observed on the laptop, before any phone-side appends", async () => {
+  const h = await fixture();
+  const laptop = await startCall(h.baseUrl, { clientId: "work-brief-laptop" });
+  expect(laptop.body).toMatchObject({ type: "ack" });
+  await postJson(`${h.baseUrl}/hooks/user-prompt-submit`, { session_id: "reservation-session", prompt: "Repair the heading parser." });
+  await postJson(`${h.baseUrl}/hooks/stop`, { session_id: "reservation-session", last_assistant_message: "Should blank headings be accepted?" });
+
+  const phone = await h.phone();
+  expect(await phone.exchange("v=0 synthetic phone offer", "work-brief-phone")).toBe(FAKE_SDP_ANSWER);
+  await vi.waitFor(() => { expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "phone" }); });
+
+  expect(h.instructions).toHaveLength(2);
+  expect(h.instructions[0]).not.toContain("Repair the heading parser.");
+  expect(h.instructions[1]).toContain('"Repair the heading parser."');
+  expect(h.instructions[1]).toContain('Possible open question: "Should blank headings be accepted?"');
+  expect(h.bridge.voiceSends(1)).toEqual([]);
+});
 
 it("bug: release after a successful start is a no-op on the reservation and live phase", async () => {
   const h = await fixture();

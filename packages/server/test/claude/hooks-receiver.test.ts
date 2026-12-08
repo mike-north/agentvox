@@ -280,7 +280,7 @@ describe("UserPromptSubmit", () => {
       prompt: "please run the tests",
     });
     expect(res).toEqual({ status: 200, json: {} });
-    expect(events).toEqual([{ kind: "prompt_submitted", sessionId: BOUND, requestId: null }]);
+    expect(events).toEqual([{ kind: "prompt_submitted", sessionId: BOUND, requestId: null, userPrompt: "please run the tests" }]);
   });
 
   it("ignores a payload without a prompt", async () => {

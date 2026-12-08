@@ -1,5 +1,5 @@
 /**
- * Pure background for a resumed voice session, bounded by both the local character ceiling and
+ * Pure work and conversation background for a new voice session, bounded by the character ceiling and
  * the voice service's shared append budget. The router owns provenance and lifecycle; this
  * formatter describes its observations without inferring task success or promising speech
  * delivery. Only accepted say inputs supply agent-result quotations.
@@ -11,8 +11,8 @@
  * or the pending codeword (`core/triggers.ts` `containsTriggerPhrase`).
  */
 import { estimateSayTokens, SAY_TOKEN_BUDGET } from "@agtvox/contracts";
-import { quotedUserWords, untrustedText } from "../openai/prompt.js";
-import { containsTriggerPhrase } from "./triggers.js";
+import { quotedUserWords, reportedText, untrustedText } from "../openai/prompt.js";
+import { containsCodeword, containsTriggerPhrase } from "./triggers.js";
 import type { UserTurn } from "./turns.js";
 
 /**
@@ -25,6 +25,64 @@ export const RECAP_MAX_CHARS = 1400;
 
 /** Longest a turn or the say line is quoted, in code points, before naming and before any cut to fit. */
 const CONTEXT_MAX_POINTS = 240;
+
+/** How many recent reports can share a brief alongside the request, step and outstanding items. */
+export const WORK_BRIEF_REPORTS = 3;
+
+/** A trailing question is evidence of a possible decision, not evidence the terminal is blocked. */
+export function possibleQuestion(text: string): string | null {
+  const trimmed = text.trimEnd();
+  if (!/[?？]$/u.test(trimmed)) return null;
+  return untrustedText(trimmed.slice(trimmed.lastIndexOf("\n") + 1), CONTEXT_MAX_POINTS) || null;
+}
+
+/** Evidence held for the current binding, sampled before a call can receive audio. */
+export interface WorkBriefSource {
+  /** Latest observed user request that entered the session, regardless of input surface. */
+  readonly task: string | null;
+  /** Latest tool step observed for that work. It establishes neither success nor current activity. */
+  readonly step: string | null;
+  /** Accepted reports in arrival order. A report does not establish that the caller heard it. */
+  readonly reports: readonly string[];
+  /** A question the session may still be waiting on, inferred from its most recent relevant text. */
+  readonly question: string | null;
+  /** Permission waiting at setup, independent of whether the new call can answer it. */
+  readonly permission: "terminal" | "voice" | null;
+  /** The previous or current call's active consent word, which must stay out of the brief. */
+  readonly codeword: string | null;
+}
+
+/** Builds silent work context within the same budget as the conversation recap. */
+export function buildWorkBrief(source: WorkBriefSource): string | null {
+  const heading = "# Work at call setup";
+  const lines = [heading];
+  if (source.permission === "terminal") lines.push("The session was waiting for a permission answer in the terminal at setup.");
+  if (source.permission === "voice") lines.push("A permission prompt was pending at setup. Follow current permission instructions for where it can be answered.");
+
+  // Bound each field before fitting the whole brief so one long excerpt leaves room for other facts.
+  const excerpts = [
+    { label: "Latest user request in the session", raw: source.task, points: 128, format: quotedUserWords },
+    { label: "Possible open question", raw: source.question, points: 100, format: reportedText },
+    ...source.reports.slice(-WORK_BRIEF_REPORTS).reverse().map((raw) => ({
+      label: "Recent reported result", raw, points: 80, format: (text: string, max: number) => sayQuote(text, max, source.codeword),
+    })),
+    { label: "Last observed step", raw: source.step, points: 88, format: reportedText },
+  ];
+  // Shorten excerpts together under pressure, so an expensive quote cannot crowd out all reports.
+  for (const limit of [128, 80, 48, 24, 12, 4]) {
+    const observations = excerpts.flatMap(({ label, raw, points, format }) => {
+      if (raw === null) return [];
+      const quote = format(raw, Math.min(points, limit));
+      if (!quote || (source.codeword !== null && containsCodeword(quote, source.codeword))) return [];
+      return [`${label}: "${quote}"`];
+    });
+    const brief = [...lines, ...observations].join("\n");
+    if (brief.length <= RECAP_MAX_CHARS && estimateSayTokens(brief) <= SAY_TOKEN_BUDGET) {
+      return lines.length + observations.length === 1 ? null : brief;
+    }
+  }
+  return lines.length === 1 ? null : lines.join("\n");
+}
 
 /** Numeric observations during one call gap, not a task record or a store of missed speech. */
 export interface GapFacts {
