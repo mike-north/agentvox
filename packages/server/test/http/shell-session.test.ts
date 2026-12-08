@@ -554,6 +554,40 @@ it("bug: session end over an unwritable sideband never tells the caller", async 
 });
 
 // Issue #268: a stop over an unwritable sideband hung up without the held reply or the closing notice.
+// Found by the call loop's shell-held-reply-stop: the stop reads no transcript, so the held reply
+// it had just spoken was judged unheard after the heard window and appended a second time while
+// the closing notice was waited for.
+it("bug: a graceful stop offers a held shell reply it spoke a second time during the closing notice", async () => {
+  const h = await fixture({ exit: () => undefined });
+  await h.bind();
+  await h.call();
+  const first = await takeRequest(h);
+  await queueRequest(h, "d_queued", "Inspect the build", 1);
+  const reply = { session: SHELL, requestId: first, text: "The release is ready." };
+  h.setVoiceWritable(false);
+  expect((await h.post("/api/tools/say", reply)).body).toMatchObject({ outcome: "reply-unavailable" });
+  const stopping = h.post("/api/bridge/stop", { hangUp: true });
+  await new Promise<void>((resolve) => { setTimeout(resolve, 100); });
+  const restore = shortLease();
+  try {
+    h.setVoiceWritable(true);
+    const stopped = "The bridge is stopping.";
+    await expect.poll(() => replyText(h, stopped)).toHaveLength(1);
+    // Well past the (shortened) heard window, while the notice is still unspoken.
+    await new Promise<void>((resolve) => { setTimeout(resolve, 300); });
+    expect(replyText(h, reply.text)).toHaveLength(1);
+    const notice = replyText(h, stopped)[0];
+    if (notice?.type !== "session.commentary.append" || typeof notice.event_id !== "string") throw new Error("expected closing notice");
+    h.voiceEvent({ event_id: "ev_stop", type: "session.output_transcript.delta", client_event_id: notice.event_id,
+      delta: "I can't take any more requests. The request about Inspect the build was dropped from the queue. The bridge is stopping.",
+      start_ms: 2000, end_ms: 2001 });
+    expect((await stopping).status).toBe(200);
+  } finally {
+    restore();
+  }
+  expect(replyText(h, reply.text)).toHaveLength(1);
+});
+
 it("bug: bridge stop over an unwritable sideband hangs up on a caller it never told", async () => {
   const h = await fixture({ exit: () => undefined });
   await h.bind();

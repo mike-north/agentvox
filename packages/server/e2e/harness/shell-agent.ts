@@ -44,6 +44,9 @@ export interface ShellRequest {
   readonly exchange: readonly { readonly speaker: "user" | "voice"; readonly text: string }[];
 }
 
+/** How soon the agent listens again after `already-listening` (what `vox listen --follow` waits). */
+const ALREADY_LISTENING_RETRY_MS = 250;
+
 /** Text `vox session end` prints when the call could not take the session-end notice yet. */
 export const SESSION_END_HELD_PREFIX = "Shell session ended, but the caller has not been told yet";
 
@@ -76,9 +79,21 @@ export class ShellAgent {
     return new ShellAgent(vox, parsed.sessionId);
   }
 
-  /** Waits up to `timeoutS` for the oldest request (`vox listen --json`); null when none came. */
+  /**
+   * Waits up to `timeoutS` for the oldest request (`vox listen --json`); null when none came. A
+   * request already handed out keeps its delivery lease until it completes or the lease expires,
+   * and a listen meanwhile is told `already-listening`; like `vox listen --follow`, the agent then
+   * listens again shortly, within the same overall wait.
+   */
   async listen(timeoutS: number): Promise<ShellRequest | null> {
-    const out = await this.#vox(["listen", "--session", this.sessionId, "--timeout", String(timeoutS), "--json"], (timeoutS + 15) * 1000);
+    const deadline = Date.now() + timeoutS * 1000;
+    let out: CommandOutcome;
+    for (;;) {
+      const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+      out = await this.#vox(["listen", "--session", this.sessionId, "--timeout", String(left), "--json"], (left + 15) * 1000);
+      if (!(out.code === 6 && out.stderr.includes("already-listening")) || Date.now() >= deadline) break;
+      await new Promise((resolve) => setTimeout(resolve, ALREADY_LISTENING_RETRY_MS));
+    }
     if (out.code === 3) return null;
     if (out.code !== 0) throw new Error(`vox listen exited ${String(out.code)}: ${out.stderr.trim()}`);
     const parsed = listenResultSchema.parse(JSON.parse(out.stdout.trim()));

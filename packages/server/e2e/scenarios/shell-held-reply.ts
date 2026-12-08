@@ -97,7 +97,13 @@ function checkReplyOnce(ctx: ScenarioContext, call: ShellCall): void {
 async function heldReply(ctx: ScenarioContext, call: ShellCall): Promise<void> {
   const before = await refuseAndReply(ctx, call);
   const waitStarted = Date.now();
-  const next = await call.agent.listen(LEASE_MS / 1000 + 15);
+  // A redelivery of A (same id) is handled as an agent does: resend the saved reply, listen again.
+  let next = await call.agent.listen(LEASE_MS / 1000 + 15);
+  while (next?.id === call.taken.id && Date.now() - waitStarted < LEASE_MS + 15_000) {
+    const resent = await call.agent.say(call.taken.id, REPLY_A);
+    ctx.note(`A redelivered after ${String(Date.now() - waitStarted)} ms; resent its saved reply: ${resent.outcome ?? described(resent)}`);
+    next = await call.agent.listen(Math.max(1, Math.ceil((LEASE_MS + 15_000 - (Date.now() - waitStarted)) / 1000)));
+  }
   ctx.check(
     "after a delivery lease of refusals the queue moved on: the agent's next vox listen got B",
     next?.exchange.some((line) => line.speaker === "user" && line.text.includes(REQUEST_B)) === true,

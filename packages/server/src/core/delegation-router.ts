@@ -1732,6 +1732,18 @@ export class DelegationRouter {
   }
 
   /**
+   * Stops following every reply offered so far, without a verdict, for a graceful stop of the
+   * call. While a stop waits for its closing notice the bridge reads none of the model's speech,
+   * so no reply could be judged heard; following them would only offer each a second time over
+   * the notice and then record it unheard at the hang-up.
+   */
+  stopFollowingReplies(): void {
+    if (this.#isClosed()) return;
+    this.#replies.clear();
+    this.#heldReoffers = [];
+  }
+
+  /**
    * The user ended the conversation (as opposed to hanging up): nothing said so far should
    * feed the next session's first delegation, and no reply kept from a dropped call is offered.
    */
