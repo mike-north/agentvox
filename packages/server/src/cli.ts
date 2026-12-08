@@ -12,8 +12,9 @@
  *    the inbox socket and token from its inherited environment when ownership can be checked; `--socket` binds to an inbox directly using any token in the environment.
  *  - `probe [--session …] <text>` posts one message into the session's inbox and prints any
  *    reply bytes. This is the feasibility probe for the undocumented inbox format.
- *  - `link [--user <name>]` mints a remote (phone) link through the running bridge and prints it
- *    (`link-command.ts`). It needs only the bridge on `VOX_PORT`, so it reads no settings file.
+ *  - `link [--user <name>] [--no-qr]` mints a remote (phone) link through the running bridge and
+ *    prints it (`link-command.ts`), with its QR code when stdout is a terminal (`link-qr.ts`). It
+ *    needs only the bridge on `VOX_PORT`, so it reads no settings file.
  *  - `stop [--hang-up]` asks the running bridge on `VOX_PORT` to exit and waits for its port to
  *    close (`stop-command.ts`); it refuses while a call is not idle unless `--hang-up` is given.
  *  - `doctor` reports what the running bridge is doing from its state snapshot
@@ -54,6 +55,7 @@ import {
   userEnvFilePath,
   voiceSettingsFrom,
   type Settings,
+  type UserEnvFile,
 } from "./env-file.js";
 import { AGENTVOX_HOME, ensurePrivateDir } from "./private-files.js";
 import { checkStateDir, PrivateSocketRefusal } from "./private-socket.js";
@@ -310,6 +312,24 @@ function pageUserName(
   return setting.name;
 }
 
+/** Reports a settings read and whether permissions needed attention, without logging values. */
+function reportSettingsRead(emit: EventSink, userEnv: UserEnvFile): void {
+  emit({
+    level: userEnv.permissions === "tightened" || userEnv.permissions === "exposed" ? "warn" : "info",
+    src: "cli",
+    kind: "bridge.env-file",
+    msg:
+      userEnv.file === null
+        ? `.env: none found at ${userEnvFilePath()}; using the shell's environment only`
+        : userEnv.permissions === "tightened"
+          ? `.env: read ${userEnv.file}; other users could read it, so it was narrowed to your account (treat its keys as seen)`
+          : userEnv.permissions === "exposed"
+            ? `.env: read ${userEnv.file} (other users may still be able to read it because permissions could not be narrowed). Restrict access and treat its keys as seen.`
+            : `.env: read ${userEnv.file}`,
+    data: { path: userEnv.file },
+  });
+}
+
 async function runServer(cli: ParsedCli): Promise<void> {
   // The socket's identity rests on this directory. Check it before reading settings or opening
   // logs, which may otherwise narrow its mode and conceal an unsafe pre-existing directory.
@@ -345,7 +365,9 @@ async function runServer(cli: ParsedCli): Promise<void> {
     home: homedir(),
     emit: events.emit,
     run,
-    rereadVoiceSettings: () => rereadVoiceSettings(shell),
+    rereadVoiceSettings: () => rereadVoiceSettings(shell, undefined, (file) => {
+      if (file.permissions === "tightened" || file.permissions === "exposed") reportSettingsRead(events.emit, file);
+    }),
     exit: () => {
       shutdown();
     },
@@ -430,18 +452,7 @@ async function runServer(cli: ParsedCli): Promise<void> {
   if (session !== null) server.bindSession(session, { moduleReported, listingBased: !moduleReported && cli.socket === undefined });
   const url = companionPageUrl(port, userName);
   events.emit({ level: "info", src: "cli", kind: "bridge.page-url", msg: `companion page: ${url}`, data: { url } });
-  events.emit({
-    level: userEnv.tightened ? "warn" : "info",
-    src: "cli",
-    kind: "bridge.env-file",
-    msg:
-      userEnv.file === null
-        ? `.env: none found at ${userEnvFilePath()}; using the shell's environment only`
-        : userEnv.tightened
-          ? `.env: read ${userEnv.file}; other users could read it, so it was narrowed to your account (treat its keys as seen)`
-          : `.env: read ${userEnv.file}`,
-    data: { path: userEnv.file },
-  });
+  reportSettingsRead(events.emit, userEnv);
   events.emit({
     level: "info",
     src: "cli",
@@ -507,6 +518,17 @@ async function runLink(argv: readonly string[]): Promise<void> {
   process.stdout.write(outcome.stdout);
   process.stderr.write(outcome.stderr);
   process.exitCode = outcome.code;
+  // The QR code is for a person looking at the terminal; a program reading the output gets the
+  // link text alone. A code that cannot be drawn never fails a link that was minted.
+  if (outcome.link !== undefined && !request.noQr && process.stdout.isTTY) {
+    try {
+      // Loaded only here: the encoder is a dependency the other commands never need.
+      const { presentLinkQr } = await import("./link-qr.js");
+      process.stdout.write(presentLinkQr(outcome.link, { env: process.env }).text);
+    } catch (err) {
+      process.stderr.write(`vox: could not save the QR code: ${errorMessage(err)}\n`);
+    }
+  }
 }
 
 /** A set `VOX_PORT` that is not a port: say what is wrong and exit 2 (a configuration error), doing nothing else. */

@@ -247,9 +247,8 @@ describe("a reply the call ended on before it was spoken", () => {
     expect((await callStarted()).commentary()).toEqual([]);
   });
 
-  // A hang-up the service never answered timed out, and the socket's close came after the bridge
-  // had stopped waiting: the ending read as a lost connection, shown as a dropped call, and the
-  // reply was kept as if the call had dropped.
+  // A hang-up the service never answered timed out. The completed close wait finalizes that
+  // requested ending, so the socket's later close event is a no-op rather than a dropped call.
   it("is not kept, and no drop is shown, when a hang-up's close times out before the socket closes (bug: read as a lost connection)", async () => {
     const first = await callStarted();
     expect(await claudeSays(REPLY)).toBe("sent");
@@ -258,9 +257,10 @@ describe("a reply the call ended on before it was spoken", () => {
     const ending = server.endVoice();
     await vi.advanceTimersByTimeAsync(CLOSE_TIMEOUT_MS);
     expect(await ending).toBe(true);
+    expect(kinds("voice.ended").map((e) => (e.data as { reason: string }).reason)).toEqual(["close-timeout"]);
     vi.useRealTimers();
     first.lose({ code: 1006, reason: "", unsent: 0 });
-    expect(kinds("voice.ended").map((e) => (e.data as { reason: string }).reason)).toEqual(["disconnected"]);
+    expect(kinds("voice.ended")).toHaveLength(1);
     expect(server.stateStore.state.call.dropped).toBeUndefined();
     expect(kinds("request.reply-kept")).toEqual([]);
     expect((await callStarted()).commentary()).toEqual([]);
@@ -287,9 +287,8 @@ describe("a reply the call ended on before it was spoken", () => {
     await nextCallOffersTheReply();
   });
 
-  // The phone's answer could not be stored, so the bridge ended the call the phone never joined:
-  // counted as a hang-up, the reply sent to it was lost with it.
-  it("is offered on the next call when the call ended because the phone never received its answer (bug: counted as a hang-up)", async () => {
+  it("keeps spoken replies on the laptop when the phone's answer cannot be stored", async () => {
+    const laptop = await callStarted();
     const mint = await postJson(`${baseUrl}${SURFACE_COMMANDS_PATH}`, { surface: LAUNCHER, command: { type: "command", id: "mint-1", name: "remoteLink.mint", args: {} } });
     const link = (mint.body as { result: { link: string } }).result.link;
     const phone = await openOnPhone(fake, link);
@@ -305,24 +304,22 @@ describe("a reply the call ended on before it was spoken", () => {
     });
     const exchange = phone.exchange("v=0 phone-offer", "phone-client-1").catch(() => undefined);
     try {
-      await vi.waitFor(() => {
-        expect(server.stateStore.state.call.phase).toBe("live");
-      });
-      sidebands[0]?.start();
-      expect(await claudeSays(REPLY)).toBe("sent");
+      await vi.waitFor(() => { expect(put).toHaveBeenCalledWith(
+        expect.stringMatching(/\/answer$/u), expect.any(Uint8Array), "application/octet-stream", expect.any(AbortSignal),
+      ); });
       failUpload();
-      await vi.waitFor(() => {
-        expect(kinds("voice.ended")).toHaveLength(1);
-      });
+      await vi.waitFor(() => { expect(kinds("mailbox.answer-failed")).toHaveLength(1); });
+      expect(server.stateStore.state.call).toMatchObject({ phase: "live", media: "laptop" });
+      expect(await claudeSays(REPLY)).toBe("sent");
+      expect(laptop.commentary()).toContain(REPLY);
     } finally {
       failUpload();
       await phone.elapseAnswerWait();
       await exchange;
       put.mockRestore();
     }
-    expect(kinds("call.ended").map((e) => e.data)).toEqual([{ by: "phone-link-failed" }]);
-    expect(kinds("request.reply-kept")).toHaveLength(1);
-    await nextCallOffersTheReply();
+    expect(kinds("call.ended")).toEqual([]);
+    expect(kinds("request.reply-kept")).toEqual([]);
   });
 
   // The bridge began ending the call as lost; a hang-up asked for while it was still ending must

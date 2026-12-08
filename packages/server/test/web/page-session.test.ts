@@ -1,16 +1,16 @@
 /**
  * Tests for the companion page's session decisions: whether a fresh page starts its call, defers
  * to another tab that holds it, takes it over on a reload's handover, closes when the other tab's
- * call ends, ends its own call when the bridge restarted under it, and what leaving the page
- * sends. One case per rule; expected values follow the plan's rules for `PageSession`, which carry
- * today's page behavior (`HANDOVER_MS` of 3 000 ms, the duplicate tab's closing message) plus the
- * new-run rule.
+ * call ends, applies a detailed ending only to the page carrying that call, ends its own call when
+ * the bridge restarted under it, and what leaving the page sends. One case per rule; expected
+ * values follow the plan's rules for `PageSession`, which carry today's page behavior
+ * (`HANDOVER_MS` of 3 000 ms, the duplicate tab's closing message) plus the new-run rule.
  *
  * @see ../../../../docs/plans/2026-11-02-architecture-plan.md (Task 16, `page-session.ts`)
  */
 import { describe, expect, it } from "vitest";
 import type { BridgeState } from "@agtvox/contracts";
-import { PageSession, type PageSessionEffect } from "../../src/web/page-session.js";
+import { HANDOVER_MS, PageSession, type PageSessionEffect } from "../../src/web/page-session.js";
 
 const IDLE: BridgeState = {
   call: { phase: "idle", media: null, placement: null },
@@ -117,6 +117,14 @@ describe("PageSession with no state yet", () => {
 });
 
 describe("PageSession while duplicate", () => {
+  it("keeps a reloaded duplicate open when the old tab's ending broadcast precedes its idle handover", () => {
+    const { session, advance } = localPage();
+    expect(session.handle({ type: "state", rev: nextRev(session), run: "r1", state: LIVE })).toEqual([{ kind: "show-duplicate" }]);
+    advance(1_000);
+    expect(session.handle({ type: "call-ended", by: "page" })).toEqual([]);
+    expect(session.handle({ type: "state", rev: nextRev(session), run: "r1", state: IDLE })).toEqual([{ kind: "leave-duplicate" }]);
+  });
+
   it("leaves duplicate without starting on a handover within the window (a reload)", () => {
     const { session, advance } = localPage();
     session.handle({ type: "state", rev: nextRev(session), run: "r1", state: LIVE });
@@ -128,6 +136,26 @@ describe("PageSession while duplicate", () => {
     const { session, advance } = localPage();
     session.handle({ type: "state", rev: nextRev(session), run: "r1", state: LIVE });
     advance(3_000);
+    expect(session.handle({ type: "state", rev: nextRev(session), run: "r1", state: IDLE })).toEqual([
+      { kind: "leave-duplicate" },
+      { kind: "close-tab", message: CLOSE_MESSAGE },
+    ]);
+  });
+
+  it("keeps Start call available when the other tab's setup is cancelled after the handover window", () => {
+    const { session, advance } = localPage();
+    const connecting: BridgeState = { ...IDLE, call: { phase: "connecting", media: "laptop", placement: null } };
+    expect(session.handle({ type: "state", rev: nextRev(session), run: "r1", state: connecting })).toEqual([{ kind: "show-duplicate" }]);
+    advance(HANDOVER_MS + 1);
+    expect(session.handle({ type: "state", rev: nextRev(session), run: "r1", state: IDLE })).toEqual([{ kind: "leave-duplicate" }]);
+  });
+
+  it("closes after the window if the other tab's connecting call became live", () => {
+    const { session, advance } = localPage();
+    const connecting: BridgeState = { ...LIVE, call: { ...LIVE.call, phase: "connecting" } };
+    session.handle({ type: "state", rev: nextRev(session), run: "r1", state: connecting });
+    session.handle({ type: "state", rev: nextRev(session), run: "r1", state: LIVE });
+    advance(HANDOVER_MS + 1);
     expect(session.handle({ type: "state", rev: nextRev(session), run: "r1", state: IDLE })).toEqual([
       { kind: "leave-duplicate" },
       { kind: "close-tab", message: CLOSE_MESSAGE },
@@ -281,6 +309,26 @@ describe("PageSession with a placement in the first state", () => {
 describe("PageSession and bridge-confirmed call endings", () => {
   const dropped: BridgeState = { ...IDLE, call: { ...IDLE.call, dropped: "connection-lost" } };
 
+  it("returns an ending broadcast only for the page carrying the acknowledged call", () => {
+    const { session } = localPage();
+    session.handle({ type: "state", rev: nextRev(session), run: "r1", state: IDLE });
+    session.handle({ type: "local-call", phase: "live" });
+    session.handle({ type: "state", rev: nextRev(session), run: "r1", state: LIVE });
+    expect(session.handle({ type: "call-ended", by: "terminal" })).toEqual([{ kind: "call-ended", by: "terminal" }]);
+  });
+
+  it("applies a phone handover broadcast after acknowledged laptop media was lost", () => {
+    const { session } = localPage();
+    session.handle({ type: "state", rev: nextRev(session), run: "r1", state: IDLE });
+    session.handle({ type: "local-call", phase: "live" });
+    session.handle({ type: "state", rev: nextRev(session), run: "r1", state: LIVE });
+    session.handle({ type: "media-dropped", reason: "connection-lost" });
+    session.handle({ type: "local-call", phase: "idle" });
+    expect(session.handle({ type: "call-ended", by: "moved-to-phone" })).toEqual([
+      { kind: "call-ended", by: "moved-to-phone" },
+    ]);
+  });
+
   for (const remote of [false, true]) {
     function running(): PageSession {
       const { session } = harness();
@@ -297,10 +345,10 @@ describe("PageSession and bridge-confirmed call endings", () => {
       ]);
     });
 
-    it(`marks an intentional ending before a phone data-channel close can look like a drop (remote=${String(remote)})`, () => {
+    it(`releases laptop media or begins a phone close while the bridge is ending (remote=${String(remote)})`, () => {
       const session = running();
       expect(session.handle({ type: "state", rev: nextRev(session), run: "r1", state: { ...LIVE, call: { ...LIVE.call, phase: "ending" } } })).toEqual([
-        { kind: "end-call" },
+        remote ? { kind: "end-call" } : { kind: "release-call", dropped: null },
       ]);
     });
 
@@ -332,12 +380,24 @@ describe("PageSession and bridge-confirmed call endings", () => {
     expect(session.handle({ type: "state", rev: nextRev(session), run: "r1", state: dropped })).toEqual([]);
   });
 
-  it("releases an acknowledged call that drops before session.started reaches the page", () => {
+  it("keeps preparing a local offer when another tab's connecting call returns to idle", () => {
+    const { session } = localPage();
+    session.handle({ type: "state", rev: nextRev(session), run: "r1", state: IDLE });
+    session.handle({ type: "local-call", phase: "connecting" });
+    const otherSetup: BridgeState = { ...LIVE, call: { ...LIVE.call, phase: "connecting" } };
+    expect(session.handle({ type: "state", rev: nextRev(session), run: "r1", state: otherSetup })).toEqual([]);
+    expect(session.handle({ type: "state", rev: nextRev(session), run: "r1", state: IDLE })).toEqual([]);
+  });
+
+  it.each([false, true])("releases a call that drops before session.started (drop before ack: %s)", (dropBeforeAck) => {
     const { session } = localPage();
     session.handle({ type: "state", rev: nextRev(session), run: "r1", state: IDLE });
     session.handle({ type: "local-call", phase: "connecting" });
     session.handle({ type: "state", rev: nextRev(session), run: "r1", state: LIVE });
-    expect(session.handle({ type: "state", rev: nextRev(session), run: "r1", state: dropped })).toEqual([
+    const receiveDrop = () => session.handle({ type: "state", rev: nextRev(session), run: "r1", state: dropped });
+    const acknowledge = (state: BridgeState) => session.handle({ type: "local-start-acknowledged", state });
+    expect(dropBeforeAck ? receiveDrop() : acknowledge(LIVE)).toEqual([]);
+    expect(dropBeforeAck ? acknowledge(dropped) : receiveDrop()).toEqual([
       { kind: "release-call", dropped: "connection-lost" },
     ]);
   });

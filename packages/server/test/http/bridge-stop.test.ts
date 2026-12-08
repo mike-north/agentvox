@@ -3,12 +3,14 @@
  * a stop while idle is agreed to and exits once the answer is written; a call that is not idle
  * refuses it with its phase unless the caller says `hangUp`, which ends the call first; browsers
  * (any `Origin`) and non-loopback hosts are refused; only POST exists.
+ * An unfinished request on either listener cannot hold an agreed shutdown open.
  *
  * Expected answers are written from the stop contract (`packages/contracts/src/bridge-stop.ts`),
  * not read from program output.
  *
  * @see ../../../contracts/src/bridge-stop.ts
  */
+import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { request } from "node:http";
 import type { Socket } from "node:net";
@@ -62,6 +64,8 @@ let dir: string;
 let exits: number;
 /** When set, OpenAI's session creation waits for it, holding a started call in "connecting". */
 let creationGate: Promise<void> | null;
+/** A held session resolution and its signal that lookup has reached the asynchronous boundary. */
+let resolutionGate: { readonly wait: Promise<void>; readonly entered: () => void } | null;
 const PAGE: SurfaceIdentity = { host: "page", role: "media", id: "stop-page" };
 const BAND: SurfaceIdentity = { host: "claude-code", role: "control", id: "stop-band" };
 let commandCount = 0;
@@ -86,6 +90,7 @@ beforeEach(async () => {
   throwOnClose = false;
   allVoices = [];
   creationGate = null;
+  resolutionGate = null;
   onExit = () => undefined;
   const home = privateHome();
   server = new AgentVoxServer({
@@ -106,8 +111,14 @@ beforeEach(async () => {
       },
     },
     socketValidationSupported: () => Promise.resolve(true),
-    resolveBoundSession: (sessionId) =>
-      Promise.resolve({ sessionId, socketPath: join(dir, "no-socket"), token: null, label: "placed fixture", cwd: dir, interrupt: { kind: "none" } }),
+    resolveBoundSession: async (sessionId) => {
+      const gate = resolutionGate;
+      if (gate !== null) {
+        gate.entered();
+        await gate.wait;
+      }
+      return { sessionId, socketPath: join(dir, "no-socket"), token: null, label: "placed fixture", cwd: dir, interrupt: { kind: "none" } };
+    },
     exit: () => {
       exits += 1;
       onExit();
@@ -174,6 +185,26 @@ function holdCreation(): () => void {
   };
 }
 
+/** Holds the next session lookup after it begins; the returned function releases it. */
+function holdResolution(): { readonly entered: Promise<void>; readonly release: () => void } {
+  let markEntered!: () => void;
+  let releaseWait!: () => void;
+  const entered = new Promise<void>((resolve) => {
+    markEntered = resolve;
+  });
+  const wait = new Promise<void>((resolve) => {
+    releaseWait = resolve;
+  });
+  resolutionGate = { wait, entered: markEntered };
+  return {
+    entered,
+    release: () => {
+      resolutionGate = null;
+      releaseWait();
+    },
+  };
+}
+
 /** Starts a call from the page without waiting for it to finish setting up. */
 function startCallUnawaited(): Promise<{ status: number; body: unknown }> {
   return command(PAGE, "call.start", { sdpOffer: "v=0 offer" });
@@ -182,13 +213,47 @@ function startCallUnawaited(): Promise<{ status: number; body: unknown }> {
 describe("POST /api/bridge/stop", () => {
   it("agrees to stop while idle, and exits after the answer", async () => {
     const answer = await postStop({});
-    expect(answer).toEqual({ status: 200, body: { ok: true, outcome: "stopping" } });
+    expect(answer).toEqual({ status: 200, body: { ok: true, outcome: "stopping", pid: process.pid } });
     expect(await exited()).toBe(1);
+  });
+
+  it.each(["tcp", "socket"])("flushes the stop response and finishes shutdown with an incomplete body on %s", async (listener) => {
+    const target = listener === "tcp"
+      ? { hostname: "127.0.0.1", port: new URL(base).port }
+      : { socketPath: requireSocket(server.socketPath) };
+    const partial = request({
+      ...target,
+      agent: false,
+      path: SURFACE_COMMANDS_PATH,
+      method: "POST",
+      headers: { host: "127.0.0.1", "content-length": "2", expect: "100-continue" },
+    });
+    // Shutdown can reset the connection while the upload is still in progress.
+    partial.on("error", () => undefined);
+    let closing: Promise<void> | undefined;
+    let closed = false;
+    onExit = () => {
+      closing = server.close().then(() => { closed = true; });
+    };
+    try {
+      // Wait for the listener to acknowledge the HTTP request and leave its body incomplete.
+      partial.write("{");
+      await once(partial, "continue", { signal: AbortSignal.timeout(1_000) });
+      expect(await postStop({})).toEqual({ status: 200, body: { ok: true, outcome: "stopping", pid: process.pid } });
+      // Allow one second for the short HTTP drain and the listener close callbacks.
+      await expect.poll(() => closed, { timeout: 1_000 }).toBe(true);
+    } finally {
+      partial.destroy();
+      await closing;
+    }
   });
 
   it("treats an empty body as no options", async () => {
     const res = await stopFetch(STOP(), { method: "POST" });
     expect(res.status).toBe(200);
+    if (process.platform === "linux") {
+      expect(res.headers.get("x-agentvox-process-start")).toMatch(/^\d+$/);
+    }
   });
 
   it("refuses with the phase while a call is live, and stops nothing", async () => {
@@ -208,7 +273,7 @@ describe("POST /api/bridge/stop", () => {
   it("with hangUp ends the call, then agrees to stop", async () => {
     await startCall(base, { clientId: "stop-page" });
     const answer = await postStop({ hangUp: true });
-    expect(answer).toEqual({ status: 200, body: { ok: true, outcome: "stopping" } });
+    expect(answer).toEqual({ status: 200, body: { ok: true, outcome: "stopping", pid: process.pid } });
     expect(await exited()).toBe(1);
     const snapshot = await fetch(`${base}/api/surface/snapshot?host=cli&role=launcher&surfaceId=t`);
     expect(((await snapshot.json()) as { state: { call: { phase: string } } }).state.call.phase).toBe("idle");
@@ -257,7 +322,7 @@ describe("POST /api/bridge/stop", () => {
     const release = holdCreation();
     const started = startCallUnawaited();
     await until(async () => (await phase()) === "connecting", "connecting");
-    expect(await postStop({ hangUp: true })).toEqual({ status: 200, body: { ok: true, outcome: "stopping" } });
+    expect(await postStop({ hangUp: true })).toEqual({ status: 200, body: { ok: true, outcome: "stopping", pid: process.pid } });
     release();
     expect((await started).body).toMatchObject({ type: "rejected", message: "The call was hung up while it was being set up." });
     expect(await phase()).toBe("idle");
@@ -266,7 +331,7 @@ describe("POST /api/bridge/stop", () => {
 
   it("with hangUp ends a placed call, then agrees", async () => {
     await command(BAND, "call.place", { sessionId: "placed-session" });
-    expect(await postStop({ hangUp: true })).toEqual({ status: 200, body: { ok: true, outcome: "stopping" } });
+    expect(await postStop({ hangUp: true })).toEqual({ status: 200, body: { ok: true, outcome: "stopping", pid: process.pid } });
     const snapshot = await fetch(`${base}/api/surface/snapshot?host=cli&role=launcher&surfaceId=t`);
     expect(((await snapshot.json()) as { state: { call: { placement: unknown } } }).state.call.placement).toBeNull();
     expect(await exited()).toBe(1);
@@ -275,7 +340,7 @@ describe("POST /api/bridge/stop", () => {
   // Regression (S4): a call.start that arrived after the stop was agreed and before the process
   // exited came up (live, SDP answered) and the exit then cut it without anyone choosing that.
   it("refuses a call.start and a call.place once the stop was agreed, before the process exits", async () => {
-    expect(await postStop({})).toEqual({ status: 200, body: { ok: true, outcome: "stopping" } });
+    expect(await postStop({})).toEqual({ status: 200, body: { ok: true, outcome: "stopping", pid: process.pid } });
     // The test's exit hook leaves the bridge up, as the real one is for the moments before it exits.
     expect((await startCallUnawaited()).body).toMatchObject({
       type: "rejected",
@@ -290,11 +355,28 @@ describe("POST /api/bridge/stop", () => {
     });
   });
 
+  it("refuses a pending call placement when its session lookup finishes after stop is accepted", async () => {
+    const lookup = holdResolution();
+    const placing = command(BAND, "call.place", { sessionId: "pending-placement-session" });
+    await lookup.entered;
+
+    expect(await postStop({})).toEqual({ status: 200, body: { ok: true, outcome: "stopping", pid: process.pid } });
+    lookup.release();
+
+    expect((await placing).body).toMatchObject({
+      type: "rejected",
+      reason: "not-allowed-now",
+      message: "The bridge is stopping.",
+    });
+    expect(server.boundSession?.sessionId).toBe("stop-session");
+    expect(server.stateStore.state.call.placement).toBeNull();
+  });
+
   // Regression (S4, hang-up path): the flag must be set before the hang-up, so a start that
   // arrives once a `--hang-up` stop was agreed cannot bring up a call the exit then cuts.
   it("refuses a call.start once a hang-up stop was agreed, before the process exits", async () => {
     await startCall(base, { clientId: "stop-page" });
-    expect(await postStop({ hangUp: true })).toEqual({ status: 200, body: { ok: true, outcome: "stopping" } });
+    expect(await postStop({ hangUp: true })).toEqual({ status: 200, body: { ok: true, outcome: "stopping", pid: process.pid } });
     expect((await startCallUnawaited()).body).toMatchObject({
       type: "rejected",
       reason: "not-allowed-now",
@@ -368,7 +450,7 @@ describe("POST /api/bridge/stop", () => {
       req.end("{}");
     });
     expect(answer.status).toBe(200);
-    expect(JSON.parse(answer.text)).toEqual({ ok: true, outcome: "stopping" });
+    expect(JSON.parse(answer.text)).toEqual({ ok: true, outcome: "stopping", pid: process.pid });
     expect(await exited()).toBe(1);
   });
 
@@ -434,11 +516,18 @@ describe("POST /api/bridge/stop", () => {
 });
 
 describe("a bridge built without an exit", () => {
-  it("has no stop route", async () => {
-    const bare = new AgentVoxServer({ run: "bare", home: privateHome(), config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "k", openaiProjectId: "p" }, publicDir: dir });
-    const url = `http://127.0.0.1:${String(await bare.listen())}/api/bridge/stop`;
+  it("leaves the stop route unmounted on the private socket", async () => {
+    const home = privateHome();
+    const bare = new AgentVoxServer({ run: "bare", home, config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "k", openaiProjectId: "p" }, publicDir: dir });
     try {
-      expect((await postJson(url, {}).catch(() => ({ status: 404 }))).status).toBe(404);
+      const fetchFromBare = socketFetch(await bare.listen(), home);
+      const response = await fetchFromBare("http://127.0.0.1/api/bridge/stop", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      });
+      expect(response.status).toBe(404);
+      expect(await response.text()).toBe("not found");
     } finally {
       await bare.close();
     }

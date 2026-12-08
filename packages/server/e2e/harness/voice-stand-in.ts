@@ -87,6 +87,7 @@ type Listener<Args extends readonly unknown[]> = (...args: Args) => void;
 /** The fake sideband: a {@link SidebandLike} whose server events the stand-in emits on cue. */
 export class StandInSideband implements SidebandLike {
   readonly #listeners: { [K in keyof SidebandEvents]: Listener<SidebandEvents[K]>[] } = {
+    open: [],
     event: [],
     error: [],
     close: [],

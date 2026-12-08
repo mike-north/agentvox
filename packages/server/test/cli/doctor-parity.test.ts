@@ -12,7 +12,7 @@
  * @see https://modelcontextprotocol.io/docs/concepts/tools
  */
 import { execFile } from "node:child_process";
-import { mkdirSync, mkdtempSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -247,7 +247,7 @@ describe("doctor on both agent surfaces", () => {
 
   // The bucket lines come from the one inspector, so both surfaces give the same ones.
   describe("the phone link's bucket", () => {
-    it("reports the same bucket lines from vox doctor and the MCP tool, reading only", async () => {
+    it("leaves broadly readable settings unchanged while both surfaces report their permission issue and bucket", async () => {
       const s3 = await startFakeS3();
       s3.answers = {
         versioning: versioningAnswer("Enabled"),
@@ -278,22 +278,30 @@ describe("doctor on both agent surfaces", () => {
         cwd: "/x/proj",
         interrupt: { kind: "none" },
       });
+      const settingsFile = join(home, ".agentvox", ".env");
+      writeFileSync(settingsFile, "VOX_MAILBOX_BUCKET=parity-bucket\nAWS_REGION=us-east-1\n");
+      chmodSync(settingsFile, 0o644);
       const bucketEnv = {
-        VOX_MAILBOX_BUCKET: "parity-bucket",
-        AWS_REGION: "us-east-1",
         AWS_ENDPOINT_URL: s3.endpoint,
         AWS_ACCESS_KEY_ID: "not-real",
         AWS_SECRET_ACCESS_KEY: "not-real",
       };
       try {
         const [cli, mcp] = await Promise.all([cliReport(bucketEnv), mcpReport(bucketEnv)]);
+        const settingsMode = statSync(settingsFile).mode & 0o777;
 
         expect(cli.stdout).toBe(`${mcp}\n`);
-        expect(mcp).toContain("Note: phone link bucket checks use this process's AWS configuration and credentials.");
-        expect(mcp.split("\n").filter((l) => l.startsWith("Phone link bucket"))).toEqual([
-          "Phone link bucket versioning: enabled",
-          'Phone link bucket lifecycle rules: missing remove-expired-delete-markers; apply lifecycle.json so call objects and older versions expire (docs/phone-link.md, "Bucket setup")',
-        ]);
+        for (const output of [cli.stdout, mcp]) {
+          expect(output).toContain(
+            "Note: ~/.agentvox/.env can be read by other users. Restrict access and treat its keys as seen.",
+          );
+          expect(output).toContain("Note: phone link bucket checks use this process's AWS configuration and credentials.");
+          expect(output.split("\n").filter((line) => line.startsWith("Phone link bucket"))).toEqual([
+            "Phone link bucket versioning: enabled",
+            'Phone link bucket lifecycle rules: missing remove-expired-delete-markers; apply lifecycle.json so call objects and older versions expire (docs/phone-link.md, "Bucket setup")',
+          ]);
+        }
+        expect(settingsMode).toBe(0o644);
         expect(s3.requests.length).toBeGreaterThan(0);
         expect(s3.requests.every((r) => r.startsWith("GET "))).toBe(true);
         for (const output of [cli.stdout, mcp]) {

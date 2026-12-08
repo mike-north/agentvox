@@ -158,10 +158,27 @@ async function lifecyclePost(port: number, action: "start" | "start-result" | "e
   }
 }
 
+/**
+ * The QR code of a phone link for a person reading `vox session start` in a terminal, or nothing:
+ * not for a program reading the output, and not for the local companion page, which a phone
+ * cannot open. A code that cannot be saved never fails the session.
+ */
+async function phoneLinkQr(link: string): Promise<string> {
+  if (!process.stdout.isTTY || new URL(link).protocol !== "https:") return "";
+  try {
+    // Loaded only here: the encoder is a dependency the other commands never need.
+    const { presentLinkQr } = await import("../link-qr.js");
+    return presentLinkQr(link, { env: process.env }).text;
+  } catch (err) {
+    process.stderr.write(`vox: could not save the QR code: ${errorMessage(err)}\n`);
+    return "";
+  }
+}
+
 const startupMessage = z.object({ type: z.literal("shell-ready"), sessionId: shellSessionIdSchema });
 const invitation = z.object({ link: z.url().nullable() });
 
-async function startShell(port: number, user: string | null, voice: string | undefined, json: boolean, recoverId?: string): Promise<ExitCode> {
+async function startShell(port: number, user: string | null, voice: string | undefined, json: boolean, noQr: boolean, recoverId?: string): Promise<ExitCode> {
   const id = recoverId ?? randomUUID();
   const stopping = new AbortController();
   const stop = (): void => { stopping.abort(); };
@@ -224,7 +241,7 @@ async function startShell(port: number, user: string | null, voice: string | und
     if (!response.ok) return problem(`cannot make shell join link: ${await response.text()}`, EXIT.failed);
     const link = invitation.parse(await response.json()).link ?? companionPageUrl(port, user);
     if (isStopping()) return EXIT.busyOrCancelled;
-    await writeOutput(json ? `${JSON.stringify({ sessionId: id, link })}\n` : `Session: ${id}\nOpen: ${link}\n`, {
+    await writeOutput(json ? `${JSON.stringify({ sessionId: id, link })}\n` : `Session: ${id}\nOpen: ${link}\n${noQr ? "" : await phoneLinkQr(link)}`, {
       ms: 2000,
       signal: stopping.signal,
       onTimeout: () => {
@@ -266,6 +283,7 @@ export async function runShellCommand(argv: readonly string[]): Promise<ExitCode
         session: { type: "string" }, timeout: { type: "string" }, port: { type: "string" },
         user: { type: "string" }, voice: { type: "string" }, json: { type: "boolean" },
         help: { type: "boolean", short: "h" },
+        ...(action === "start" ? { "no-qr": { type: "boolean" as const } } : {}),
         ...(action === "listen" ? { follow: { type: "boolean" as const }, claim: { type: "string" as const } } : {}),
       },
     });
@@ -273,7 +291,7 @@ export async function runShellCommand(argv: readonly string[]): Promise<ExitCode
   const options = parsed.values;
   if (options.help === true) {
     const usage = action === "listen" ? LISTEN_HELP
-      : action === "start" ? "Usage: vox session start [--user name] [--voice voice] [--port N] [--json] [--session id]\nRetry with the same --session UUID to recover a reused bridge’s start result.\n"
+      : action === "start" ? "Usage: vox session start [--user name] [--voice voice] [--port N] [--json] [--no-qr] [--session id]\nRetry with the same --session UUID to recover a reused bridge’s start result.\nIn a terminal, a phone link is followed by its QR code: drawn inline by Kitty, Ghostty, iTerm2\nand WezTerm, otherwise saved as a private PNG whose path is printed. --no-qr leaves it out.\n"
       : "Usage: vox session end [--session id] [--port N] (VOX_SESSION supplies the session ID)\n";
     const codes = EXIT_HELP[action].map(([code, description]) => `  ${String(code)} ${description}`).join("\n");
     process.stdout.write(`${usage}\nExit codes:\n${codes}\n`);
@@ -287,7 +305,7 @@ export async function runShellCommand(argv: readonly string[]): Promise<ExitCode
     if (action === "start") {
       if (options.user !== undefined && !userNameSchema.safeParse(options.user).success) return problem("invalid --user name");
       if (options.session !== undefined && !shellSessionIdSchema.safeParse(options.session).success) return problem("session must be a UUID");
-      return await startShell(port.port, options.user ?? null, options.voice, options.json === true, options.session);
+      return await startShell(port.port, options.user ?? null, options.voice, options.json === true, options["no-qr"] === true, options.session);
     }
     if (!sessionId) return problem("a session ID is required (--session or VOX_SESSION)");
     if (!shellSessionIdSchema.safeParse(sessionId).success) return problem("session must be a UUID");

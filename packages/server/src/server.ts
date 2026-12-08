@@ -7,7 +7,8 @@
  *
  * The HTTP surface has two listeners on one router: the loopback TCP port and the private socket
  * in `~/.agentvox/run/` (see `private-socket.ts`). Terminal-only routes require the socket; the bridge starts only
- * when both are bound, except on Windows, which has no socket.
+ * when both are bound, except on Windows, which has no socket. Shutdown bounds the drain of active
+ * HTTP connections on both listeners. The surface transport owns closure of upgraded WebSockets.
  *
  * Responsibilities and boundaries:
  *  - Owns connection state (which Claude session is bound, whether voice is up) and publishes the
@@ -28,6 +29,8 @@
  *    enabled, which for a user-scope install is every session of that user).
  *  - Carries one call at a time: call set-ups run one after another, and the latest start
  *    replaces the call before it, so no GPT-Live session is ever left running unowned.
+ *  - Once shutdown begins, accepts neither a new call start nor a placement whose asynchronous
+ *    session choice finishes late, even while listeners remain open to drain existing work.
  *  - A person pressing Call in another session is asked before the existing call ends. A clear
  *    in the bound process instead follows its newly reported conversation without ending the call.
  */
@@ -39,11 +42,12 @@ import { optional } from "./util/optional.js";
 import { errorMessage } from "./util/error-message.js";
 import type { PhoneLinkFailureCause } from "@agtvox/contracts";
 import { describeLinkFailure } from "./mailbox/link-failure.js";
+import { PHONE_SETUP_BUDGET_MS } from "./mailbox/link.js";
 import { sendJson } from "./http/router.js";
 import { bridgeSocketPath, callDropReason, type CallDropReason, type CallEndedBy } from "@agtvox/contracts";
 import { readFile } from "node:fs/promises";
 import { deriveBridgeState } from "./bridge/derive-state.js";
-import { CommandDispatcher, CommandRefusal, type CommandHandlers } from "./bridge/commands.js";
+import { CommandDispatcher, CommandRefusal, PAGE_LOST_SETUP_MESSAGE, type CommandHandlers, type CommandResponse } from "./bridge/commands.js";
 import { ReplyTokens } from "./bridge/reply-token.js";
 import { BridgeStateStore } from "./bridge/state-store.js";
 import type { Server as HttpServer } from "node:http";
@@ -61,7 +65,7 @@ import { focusPage } from "./host/browser-tabs.js";
 import { watchSessionPresence, type WatchPresenceOptions } from "./claude/session-presence.js";
 import { SessionResolutionError } from "./claude/sessions.js";
 import { OpenAiCreateError, startFailureHint } from "./openai/start-failure.js";
-import { redact } from "./observability/redact.js";
+import { providerErrorRedactor, redact } from "./observability/redact.js";
 import type { ServerConfig, VoiceSettings } from "./config.js";
 import { DelegationRouter } from "./core/delegation-router.js";
 import type { SettlementNotice } from "./bridge/agent-adapter.js";
@@ -76,6 +80,7 @@ import type { SayCall } from "./http/api.js";
 import { VoiceUnavailableError, registerApiRoutes } from "./http/api.js";
 import { registerBridgeRoutes } from "./http/bridge-api.js";
 import { registerCommandRoutes } from "./http/commands-api.js";
+import { PendingCallAnswers } from "./http/pending-call-answers.js";
 import { SurfacePolling } from "./http/surface-polling.js";
 import { SayNoticeHandoff } from "./http/say-notice-handoff.js";
 import { SurfaceSocket } from "./http/surface-socket.js";
@@ -176,6 +181,12 @@ export interface AgentVoxServerOptions {
    */
   readonly placementWaitMs?: () => number;
   /**
+   * How long a call start whose page connection dropped waits for that page to reconnect and
+   * replay it; `SETUP_RECONNECT_MS` when omitted (tests shorten it or set 0).
+   * The established-call page-loss grace applies only after the answer is written.
+   */
+  readonly setupReconnectMs?: number;
+  /**
    * The user's home directory: the bridge's private socket is `<home>/.agentvox/run/<port>.sock`.
    * Required rather than defaulted, so no caller, a test above all, binds the real user's socket by
    * leaving it out.
@@ -223,13 +234,27 @@ const MAILBOX_OWNER_PREFIX = "mailbox:";
 const PAGE_GONE_GRACE_MS = 5000;
 
 /**
- * A call set-up that a hang-up cancelled: the session it opened (if any) was closed at once, and
+ * A cancelled call set-up: the session it opened (if any) was closed at once, and
  * the call it was for will not start.
  */
 export class CallSetupCancelledError extends Error {
   constructor(message = "The call was hung up while it was being set up.") {
     super(message);
     this.name = "CallSetupCancelledError";
+  }
+}
+
+/** Maximum provider wait for a voice create, including the complete response body. */
+const VOICE_CREATE_DEADLINE_MS = 20_000;
+
+/** Shutdown gives an outstanding create a shorter chance to return an ID we can close. */
+const SHUTDOWN_VOICE_CREATE_DEADLINE_MS = VOICE_CREATE_DEADLINE_MS / 2;
+
+/** The provider did not complete a voice create within its request budget. */
+class VoiceCreateTimeoutError extends Error {
+  constructor() {
+    super("The voice service took too long to start the call. Try again.");
+    this.name = "VoiceCreateTimeoutError";
   }
 }
 
@@ -248,15 +273,37 @@ export class BridgeStoppingError extends Error {
 }
 
 /** One requested call set-up, from the request until its session opens or it fails. */
+/** Writes a staged phone's SDP answer and waits until the phone confirms its media; aborts with the set-up. */
+type StagedAnswerPublisher = (sdp: string, signal: AbortSignal) => Promise<void>;
+
 interface CallSetup {
   /** The page (or mailbox phone) that asked for the call, which will own it. */
   readonly clientId: string | null;
+  /** The laptop call present when a phone offer was accepted, if one was already live. */
+  readonly reservedLaptop: LiveVoiceSession | null;
   /** The call this setup was authorized to continue by handover. */
   handover: symbol | undefined;
-  /** Set by a hang-up that arrived before the set-up finished. */
-  cancelled: boolean;
+  /** The laptop is closing for this handover and the phone has yet to take ownership. */
+  closingLaptop: boolean;
+  /** Aborts when the set-up is cancelled, which also stops a phone's voice setup that has begun. */
+  readonly voiceSignal: AbortSignal;
+  /**
+   * Whether a transport writes this setup's SDP answer and reports when it did (a surface command
+   * or the mailbox). Such a setup's session stays `connecting` until the answer is written; a
+   * direct start, with no transport to report, is live as soon as its session opens.
+   */
+  readonly hasResponseLifetime: boolean;
+  /**
+   * Tells the transport its pending answer no longer opens a call, because the session it names
+   * closed before the answer was written; a later replay is then refused rather than handed it.
+   */
+  readonly voidAnswer: () => void;
+  /** The session this setup promoted, if its answer is still tied to a response. */
+  promoted?: LiveVoiceSession;
+  /** The first reason the request lost authority to open a call. */
+  cancellation?: CallSetupCancelledError;
   /** Wakes any preparation gate so cancelled storage cannot block the setup queue. */
-  readonly releasePreparation: () => void;
+  readonly releasePreparation: (reason?: Error) => void;
 }
 
 /**
@@ -334,11 +381,10 @@ function muteWithNoCall(): void {
 }
 
 /**
- * Whether a hang-up has cancelled `setup` by now. A function rather than a property read, since a
- * hang-up can cancel it while its set-up awaits OpenAI.
+ * Reads the current cancellation, which can change while awaiting asynchronous work.
  */
-function wasCancelled(setup: CallSetup): boolean {
-  return setup.cancelled;
+function setupCancellation(setup: CallSetup): CallSetupCancelledError | undefined {
+  return setup.cancellation;
 }
 
 /** The peer-report budget shared by every surface that reports while holding no call. */
@@ -359,12 +405,14 @@ export class AgentVoxServer {
   /**
    * Records an event with the ids the bridge has in scope added: the bound session and the live
    * call. Ids the event names itself win (a `say` from another session names that session).
+   * Setup events can supply their own call correlation without inheriting the current call.
    */
-  readonly #emit: EventSink = <K extends EventKind>(event: EmitInput<K>): void => {
-    const ids: CorrelationIds = { ...this.#scopeIds(), ...event.ids };
+  readonly #emit = <K extends EventKind>(event: EmitInput<K>, inheritCall = true): void => {
+    const ids: CorrelationIds = { ...this.#scopeIds(inheritCall), ...event.ids };
     this.#opts.emit?.(Object.keys(ids).length === 0 ? event : { ...event, ids });
   };
   readonly #router = new Router({ emit: this.#emit });
+  readonly #callAnswers: PendingCallAnswers;
   /** Port actually bound, known once {@link listen} resolves; the page's address derives from it. */
   #port: number | null = null;
   /** Surface (the page's id, or a mailbox phone's prefixed id) that owns the live call, when known. */
@@ -425,6 +473,11 @@ export class AgentVoxServer {
   #muted = false;
   #live: LiveVoiceSession | null = null;
   /**
+   * An opened provider session that is still connecting while its transport writes the SDP, and
+   * how to tell that transport the answer is void if the session closes first.
+   */
+  #awaitingAnswer: { readonly live: LiveVoiceSession; readonly voidAnswer: () => void } | null = null;
+  /**
    * The call being wound down, while the router records how it ended (requests and replies it
    * leaves behind): those events belong to that call, though it no longer accepts appends.
    */
@@ -433,16 +486,22 @@ export class AgentVoxServer {
    * Serializes call set-ups even when one fails, so they never overlap.
    */
   readonly #callSetups = new SerialQueue();
+  #creatingVoice: AbortController | null = null;
   /** Call set-ups requested and not yet finished, oldest first; the call is `connecting` while any is not cancelled. */
   readonly #setups: CallSetup[] = [];
   /** How many hang-ups are waiting for the live session to close; the call is `ending` meanwhile. */
   #closing = 0;
   /**
-   * Why the bridge asked each live session to close, kept until that session has ended: its
-   * socket can close after the bridge stops waiting (the close timed out), and that end is still
-   * the one the bridge asked for, never a drop.
+   * Why the bridge asked each live session to close, kept until its finalizer runs. A completed
+   * close wait is an end even when the transport reports closure later, and is still the ending
+   * the bridge asked for, never a drop.
    */
   readonly #closeRequests = new WeakMap<LiveVoiceSession, CloseRequest>();
+  /**
+   * Idempotent per-session cleanup, shared by voice events and the completed close wait so token
+   * retirement and router cleanup do not depend on when the transport reports closure.
+   */
+  readonly #liveFinalizers = new WeakMap<LiveVoiceSession, () => void>();
   /**
    * A call placed from the bound session that no page has started yet (the contracts package's
    * `CallPlacement`); null when none. It belongs to the bound session, so a bind elsewhere
@@ -451,8 +510,9 @@ export class AgentVoxServer {
   #placement: CallPlacement | null = null;
 
   /**
-   * Set once a stop has been agreed to (`POST /api/bridge/stop`) and never cleared: the process is
-   * about to exit, so no new call may start or be placed, since the exit would cut it.
+   * Whether shutdown is being committed, either by an accepted stop or {@link close}. No new call
+   * may start or be placed while true because process exit would cut it. A stop that cannot finish
+   * its required hang-up restores normal operation.
    */
   #stopping = false;
   #shutdownStarted = false;
@@ -514,6 +574,7 @@ export class AgentVoxServer {
         return this.#live?.trySend(command) ?? false;
       },
       hangUp: () => this.#endVoiceForAgent(),
+      onHangUpScheduled: () => { this.#cancelSetups({ phoneOnly: true }); },
       ui: (event) => {
         this.#broadcast(event);
       },
@@ -540,11 +601,17 @@ export class AgentVoxServer {
             // Read at mint time, so a page rebuilt while the bridge runs is picked up.
             pageHtml: () => readFile(join(opts.publicDir, "remote.html")),
             reserveCall: (call, mailboxId) => {
-              const laptop = this.#liveCall() === "laptop" ? this.#live : null;
-              const reserved = this.#reserveVoiceSession({ ...call, clientId: `${MAILBOX_OWNER_PREFIX}${call.clientId}` }, mailboxId);
+              if (this.#delegation.hangUpScheduled) return null;
+              // The mailbox writes its answer once and has no replay to refuse.
+              const reserved = this.#reserveVoiceSession(
+                { ...call, clientId: `${MAILBOX_OWNER_PREFIX}${call.clientId}` },
+                mailboxId,
+                () => undefined,
+                AbortSignal.timeout(PHONE_SETUP_BUDGET_MS),
+              );
               return {
-                handOver: () => reserved.handOver(laptop),
-                answerOffer: async () => (await reserved.start()).sdpAnswer,
+                answerOffer: async (commit, publishStagedAnswer) => (await reserved.start(commit, publishStagedAnswer)).sdpAnswer,
+                answerWritten: reserved.answerWritten,
                 cancellation: reserved.cancellation,
                 release: reserved.release,
               };
@@ -558,7 +625,6 @@ export class AgentVoxServer {
             }),
             dispatch: (surface, command, transport) => this.#dispatcher.dispatch(surface, command, transport),
             stopping: () => this.#stopping,
-            abortCall: () => this.endVoice(null, "phone-link-failed").then(() => undefined),
             onChanged: () => {
               this.#publishStatus();
             },
@@ -579,10 +645,13 @@ export class AgentVoxServer {
       currentRev: () => this.#stateStore.rev,
       emit: this.#emit,
     });
+    const dispatch = this.#dispatcher.dispatch.bind(this.#dispatcher);
+    this.#callAnswers = new PendingCallAnswers(dispatch, opts.setupReconnectMs);
     this.#surfaces = new SurfaceSocket({
       store: this.#stateStore,
-      dispatch: (surface, command, transport) => this.#dispatcher.dispatch(surface, command, transport),
+      dispatch,
       emit: this.#emit,
+      callAnswers: this.#callAnswers,
       onSurfaceSeen: (id) => {
         this.#emit({ level: "info", src: "surface", kind: "page.socket.opened", msg: "surface socket opened", ids: { surface: id }, data: {} });
         this.#pageBack(id);
@@ -682,7 +751,8 @@ export class AgentVoxServer {
     });
     polling.registerSnapshot(this.#router);
     registerCommandRoutes(this.#router, {
-      dispatch: (surface, command, transport) => this.#dispatcher.dispatch(surface, command, transport),
+      callAnswers: this.#callAnswers,
+      dispatch,
       polling,
     });
     if (opts.exit !== undefined) {
@@ -992,7 +1062,7 @@ export class AgentVoxServer {
       const previous = this.#shell;
       // A binding that ended can finish opening its own call or a committed handover.
       // Other starts cannot replace the call that held it.
-      const setups = this.#setups.filter((setup) => !setup.cancelled);
+      const setups = this.#setups.filter((setup) => setup.cancellation === undefined);
       const pinned = setups.find((setup) => setup.handover !== undefined) ?? (this.#live === null ? setups[0] : undefined);
       const call = this.#shellCall ?? pinned?.handover;
       // A reply the bridge holds will still be spoken, so its request is not reported as lost.
@@ -1004,7 +1074,7 @@ export class AgentVoxServer {
       if (call !== undefined) this.#shellEndNotice = { call, notices };
       for (const setup of setups) {
         if (setup === pinned) continue;
-        setup.cancelled = true;
+        setup.cancellation ??= new CallSetupCancelledError();
         setup.releasePreparation();
       }
       this.#shellStartLink = null;
@@ -1173,9 +1243,19 @@ export class AgentVoxServer {
     return true;
   }
 
-  /** Ends `live`, telling every surface and the event log the same `by`. */
+  /** Ends `live`, logging why and notifying surfaces if its answer was written. */
   async #hangUpLive(live: LiveVoiceSession, by: HangUpSource | BridgeHangUpCause): Promise<void> {
-    this.#broadcast({ kind: "call.ended", by });
+    this.#broadcastCallEnding(live, by);
+    this.#recordCallEnding(by);
+    await this.#closeLive(live, by);
+  }
+
+  #broadcastCallEnding(live: LiveVoiceSession, by: CallEndedBy): void {
+    // An unwritten answer has no media holder, and an ending event can close a waiting tab.
+    if (this.#awaitingAnswer?.live !== live) this.#broadcast({ kind: "call.ended", by });
+  }
+
+  #recordCallEnding(by: HangUpSource | BridgeHangUpCause): void {
     this.#emit({
       level: "info",
       src: "bridge",
@@ -1183,7 +1263,19 @@ export class AgentVoxServer {
       msg: HANG_UP_MESSAGES[by],
       data: { by },
     });
-    await this.#closeLive(live, by);
+  }
+
+  /**
+   * `live` is closing before its answer was written: the answer can no longer open a call, so its
+   * transport is told and a page replaying the start is refused instead of given a dead session.
+   * Runs after the close is recorded, so the transport's abandonment finds nothing left to close.
+   */
+  #voidUnwrittenAnswer(live: LiveVoiceSession): void {
+    const awaiting = this.#awaitingAnswer;
+    if (awaiting?.live !== live) return;
+    // The session stays unanswered (and `connecting`) until it has closed; it is voided once.
+    this.#awaitingAnswer = { live, voidAnswer: () => undefined };
+    awaiting.voidAnswer();
   }
 
   /**
@@ -1192,10 +1284,12 @@ export class AgentVoxServer {
    */
   async #closeLive(live: LiveVoiceSession, request: CloseRequest): Promise<void> {
     if (!this.#closeRequests.has(live)) this.#closeRequests.set(live, request);
+    this.#voidUnwrittenAnswer(live);
     this.#closing += 1;
     this.#publishState();
     try {
       await live.close();
+      this.#liveFinalizers.get(live)?.();
     } finally {
       this.#closing -= 1;
       this.#publishState();
@@ -1211,7 +1305,8 @@ export class AgentVoxServer {
   async #endVoiceForAgent(): Promise<void> {
     const live = this.#live;
     if (live === null) return;
-    this.#broadcast({ kind: "call.ended", by: "agent" });
+    this.#cancelSetups();
+    this.#broadcastCallEnding(live, "agent");
     this.#emit({
       level: "info",
       src: "bridge",
@@ -1229,29 +1324,39 @@ export class AgentVoxServer {
   }
 
   /**
-   * Ends the laptop's call because a phone is taking it over: the page is told the call moved,
-   * then the session is closed so the phone's session can start. A no-op unless the laptop holds
-   * the call.
+   * Closes the laptop session once the call is committed to the phone. The move is reported when
+   * the phone takes ownership, since its sideband can still drop while the laptop is closing.
+   *
+   * The laptop's voice model is muted first, so from the commit only the phone's hears the user
+   * (the phone unmutes on the same commit). What the laptop's model still hands off while it
+   * closes was heard before the commit, when the phone's microphone was silent, so it is still
+   * routed: each spoken request reaches the agent once.
    */
   async #moveCallToPhone(): Promise<void> {
     const live = this.#live;
     if (live === null || this.#liveCall() !== "laptop") return;
-    this.#broadcast({ kind: "call.ended", by: "moved-to-phone" });
-    this.#emit({ level: "info", src: "bridge", kind: "call.moved-to-phone", msg: "voice session moving to the phone", data: {} });
+    if (this.#closeRequests.has(live)) {
+      await live.close();
+      return;
+    }
+    this.#mirrorMute(live, true);
     await this.#closeLive(live, "moved-to-phone");
   }
 
   /**
    * The page owning the call lost its last surface socket. A reload or a brief network blip
-   * reconnects within moments, so the call is only hung up after a grace period.
+   * reconnects within moments, so the call is only hung up after a grace period. A start whose
+   * answer is still unwritten is not governed here: its own command response abandons it (see
+   * `abandonResponse`), after the connection's reconnect window.
    */
   #pageGone(clientId: string): void {
-    if (clientId.startsWith(MAILBOX_OWNER_PREFIX)) return;
-    if (this.#live === null || this.#callOwner !== clientId) return;
+    if (this.#shutdownStarted || clientId.startsWith(MAILBOX_OWNER_PREFIX)) return;
+    if (this.#live === null || this.#awaitingAnswer?.live === this.#live || this.#callOwner !== clientId) return;
     this.#clearOwnerGoneTimer();
     this.#ownerGoneTimer = unrefTimer(() => {
       this.#ownerGoneTimer = null;
-      if (this.#live === null || this.#callOwner !== clientId || this.#pagePresent(clientId)) return;
+      // A session already closing has its ending recorded.
+      if (this.#live === null || this.#callOwner !== clientId || this.#pagePresent(clientId) || this.#closeRequests.has(this.#live)) return;
       this.#emit({
         level: "info",
         src: "bridge",
@@ -1262,6 +1367,21 @@ export class AgentVoxServer {
       });
       void this.endVoice(null, "page-lost");
     }, PAGE_GONE_GRACE_MS);
+  }
+
+  #recordLostSetup(clientId: string, providerId?: string): void {
+    const ids = { surface: clientId, ...optional({ call: providerId }) };
+    this.#emit({
+      level: "info",
+      src: "bridge",
+      kind: "call.page-gone",
+      msg: "the page connection starting the call is gone; cancelling setup",
+      ids,
+      data: {},
+    }, false);
+    // Only the departed page owns this setup. Other pages may still be preparing their offers.
+    this.#emit({ level: "info", src: "bridge", kind: "call.ended", msg: "call setup ended because its page was lost",
+      ids, data: { by: "page-lost" } }, false);
   }
 
   /** Whether the page holds a surface socket. */
@@ -1291,89 +1411,164 @@ export class AgentVoxServer {
    * The new call starts unmuted: a mute recorded from the request on is kept and applied when its
    * session opens. A hang-up before the set-up finishes cancels it ({@link CallSetupCancelledError}).
    */
-  createVoiceSession(call: VoiceCallRequest): Promise<{ sdpAnswer: string; sessionId: string }> {
-    if (this.#stopping) return Promise.reject(new BridgeStoppingError());
-    if (this.#shell?.closed === true) return Promise.reject(new CallSetupCancelledError("The shell session ended. Hang up its call before starting another."));
-    return this.#reserveVoiceSession(call).start();
+  async createVoiceSession(call: VoiceCallRequest, response?: CommandResponse): Promise<{ sdpAnswer: string; sessionId: string }> {
+    if (response?.signal.aborted === true) throw new CallSetupCancelledError(PAGE_LOST_SETUP_MESSAGE);
+    if (this.#stopping) throw new BridgeStoppingError();
+    if (this.#shell?.closed === true) throw new CallSetupCancelledError("The shell session ended. Hang up its call before starting another.");
+    const reservation = this.#reserveVoiceSession(call, undefined, response === undefined ? undefined : () => { response.abort(); });
+    if (response === undefined) return reservation.start();
+    // The transport keeps this signal alive until it finishes writing the answer.
+    const cancel = reservation.abandonResponse;
+    response.signal.addEventListener("abort", cancel, { once: true });
+    void response.written.then((written) => {
+      response.signal.removeEventListener("abort", cancel);
+      if (written) reservation.answerWritten();
+    });
+    try {
+      return await reservation.start();
+    } catch (error) {
+      response.signal.removeEventListener("abort", cancel);
+      throw error;
+    }
   }
 
   /**
    * Claims a starting call before any asynchronous preparation. Every caller uses the same
    * setup list, so session choice, published phase and hang-up all see the claim immediately.
    * Releasing only this setup lets failed or expired storage work finish harmlessly later.
-   * A successful start transfers ownership to the live call; later release is a no-op.
+   * A successful start transfers ownership to the live call. Preparation can no longer release it,
+   * but an unanswered command can still close the exact session its setup promoted.
    */
-  #reserveVoiceSession(call: VoiceCallRequest, mailboxId?: string): {
-    readonly start: () => Promise<{ sdpAnswer: string; sessionId: string }>;
+  #reserveVoiceSession(call: VoiceCallRequest, mailboxId?: string, voidAnswer?: () => void, deadline?: AbortSignal): {
+    readonly start: (commit?: (moving: boolean) => void, publishStagedAnswer?: StagedAnswerPublisher) => Promise<{ sdpAnswer: string; sessionId: string }>;
     readonly cancellation: AbortSignal;
-    readonly release: () => void;
-    readonly handOver: (laptop: LiveVoiceSession | null) => Promise<void>;
+    readonly release: (reason?: Error) => void;
+    readonly abandonResponse: () => void;
+    readonly answerWritten: () => void;
   } {
     if (this.#stopping) throw new BridgeStoppingError();
     if (this.#shell?.closed === true) throw new CallSetupCancelledError();
     let ready: () => void = () => undefined;
     const prepared = new Promise<void>((resolve) => { ready = resolve; });
-    const cancellation = new AbortController();
-    const setup: CallSetup = { clientId: call.clientId, handover: undefined, cancelled: false,
-      releasePreparation: () => { cancellation.abort(); ready(); },
+    const controller = new AbortController();
+    const setup: CallSetup = {
+      clientId: call.clientId,
+      reservedLaptop: deadline !== undefined && this.#liveCall() === "laptop" ? this.#live : null,
+      handover: undefined,
+      closingLaptop: false,
+      hasResponseLifetime: voidAnswer !== undefined,
+      voidAnswer: voidAnswer ?? (() => undefined),
+      voiceSignal: controller.signal,
+      releasePreparation: (reason) => { ready(); controller.abort(reason); },
     };
     this.#setups.push(setup);
     // Queue at acceptance, not after storage: later starts keep their existing request order.
     // Release wakes a cancelled setup so failed preparation cannot hold every later call.
     let opened = false;
+    let commit: ((moving: boolean) => void) | undefined;
+    let publishStagedAnswer: StagedAnswerPublisher | undefined;
     const started = this.#callSetups.run(async () => {
       await prepared;
-      const result = await this.#startVoiceSession(call, setup, mailboxId);
+      const result = await this.#startVoiceSession(call, setup, mailboxId, commit, publishStagedAnswer);
       opened = true;
       return result;
     });
     // Preparation claims a starting call but leaves an existing laptop call's mute and
     // placement alone: storage may fail before a hand-over is possible.
     this.#publishState();
+    const expire = (): void => { release(new DOMException("Phone call setup timed out.", "TimeoutError")); };
+    const release = (reason?: Error): void => {
+      deadline?.removeEventListener("abort", expire);
+      // Preparation no longer owns cancellation once its voice start succeeded.
+      if (opened) return;
+      setup.cancellation ??= reason instanceof CallSetupCancelledError ? reason : new CallSetupCancelledError();
+      this.#forgetSetup(setup);
+      setup.releasePreparation(reason);
+      this.#publishState();
+    };
+    deadline?.addEventListener("abort", expire, { once: true });
+    if (deadline?.aborted === true) expire();
     let requested = false;
     return {
-      start: () => {
-        if (wasCancelled(setup)) return Promise.reject(new CallSetupCancelledError());
+      start: async (commitInvitation, publish) => {
+        if (setup.cancellation !== undefined) throw setup.cancellation;
         if (!requested) {
           requested = true;
-          this.#muted = false;
-          // A page starting a call takes up the placement waiting for one, under its id.
-          this.#callId = this.#placement?.status === "waiting" ? this.#placement.id : this.#mintCallId();
-          this.#clearCallNotices();
-          this.#publishStatus();
+          publishStagedAnswer = publish;
+          commit = (moving) => {
+            // Closing the laptop commits the move. Only explicit cancellation may interrupt it.
+            deadline?.removeEventListener("abort", expire);
+            commitInvitation?.(moving);
+          };
+          // A phone takes over a laptop's call state only once it commits (see #openVoiceSession).
+          if (deadline === undefined) {
+            this.#prepareCallState();
+            this.#publishStatus();
+          }
           ready();
         }
-        return started;
-      },
-      handOver: async (laptop) => {
-        if (wasCancelled(setup) || laptop === null || this.#live !== laptop || this.#closeRequests.has(laptop)) {
-          throw new CallSetupCancelledError();
+        if (deadline === undefined) return started;
+        // Expiry must answer and release this reservation even if the preceding create stalls.
+        let abort: () => void = () => undefined;
+        const cancelled = new Promise<never>((_resolve, reject) => {
+          abort = () => { reject(setup.cancellation ?? new CallSetupCancelledError()); };
+          setup.voiceSignal.addEventListener("abort", abort, { once: true });
+        });
+        try {
+          return await Promise.race([started, cancelled]);
+        } finally {
+          setup.voiceSignal.removeEventListener("abort", abort);
         }
-        setup.handover = this.#shellCall;
-        await this.#moveCallToPhone();
       },
-      cancellation: cancellation.signal,
-      release: () => {
-        // Preparation no longer owns cancellation once its voice start succeeded.
-        if (opened) return;
-        setup.cancelled = true;
-        this.#forgetSetup(setup);
-        setup.releasePreparation();
-        this.#publishState();
+      cancellation: controller.signal,
+      release,
+      answerWritten: () => {
+        const live = setup.promoted;
+        if (live === undefined || this.#live !== live || this.#closeRequests.has(live)) return;
+        this.#awaitingAnswer = null;
+        this.#publishStatus();
+      },
+      abandonResponse: () => {
+        const live = setup.promoted;
+        if (live !== undefined) {
+          if (this.#live !== live || this.#closeRequests.has(live)) return;
+          // Shared state reflects the close. There is no media holder to notify, and a
+          // call-ended event could interrupt another page that is still preparing an offer.
+          if (call.clientId !== null) this.#recordLostSetup(call.clientId, live.sessionId);
+          void this.#closeLive(live, "page-lost");
+        } else if (setup.cancellation === undefined) {
+          release(new CallSetupCancelledError(PAGE_LOST_SETUP_MESSAGE));
+          if (call.clientId !== null) this.#recordLostSetup(call.clientId);
+        }
       },
     };
   }
 
+  /** Gives a new call its own mute state, placement and identity. */
+  #prepareCallState(): void {
+    this.#muted = false;
+    // A page starting a call takes up the placement waiting for one, under its id.
+    this.#callId = this.#placement?.status === "waiting" ? this.#placement.id : this.#mintCallId();
+    this.#clearCallNotices();
+  }
+
   /** One call set-up; never runs concurrently with another (see {@link createVoiceSession}). */
-  async #startVoiceSession(call: VoiceCallRequest, setup: CallSetup, mailboxId: string | undefined): Promise<{ sdpAnswer: string; sessionId: string }> {
+  async #startVoiceSession(
+    call: VoiceCallRequest,
+    setup: CallSetup,
+    mailboxId: string | undefined,
+    commit: ((moving: boolean) => void) | undefined,
+    publishStagedAnswer: StagedAnswerPublisher | undefined,
+  ): Promise<{ sdpAnswer: string; sessionId: string }> {
     try {
-      return await this.#openVoiceSession(call, setup);
+      return await this.#openVoiceSession(call, setup, mailboxId !== undefined, commit, publishStagedAnswer);
     } catch (err) {
       const provider = err instanceof OpenAiCreateError ? err : undefined;
       const status = provider?.status ?? null;
       // Read .env again on the next call after OpenAI refuses the key or project.
       if (status === 401 || status === 403) this.#voiceSettingsRefused = true;
-      if (wasCancelled(setup)) throw new CallSetupCancelledError();
+      const cancellation = setupCancellation(setup);
+      if (cancellation !== undefined) throw cancellation;
       if (this.#stopping) throw new BridgeStoppingError();
       if (err instanceof VoiceUnavailableError) throw err;
       const detail = provider?.detail;
@@ -1402,28 +1597,47 @@ export class AgentVoxServer {
     if (index !== -1) this.#setups.splice(index, 1);
   }
 
-  /** Marks every call set-up requested so far cancelled; each closes its session as soon as it opens. */
-  #cancelSetups(): void {
+  /** Marks call set-ups cancelled; each closes its session as soon as it opens. A spoken hang-up stops only phone set-ups, to preserve playout. */
+  #cancelSetups({ phoneOnly = false }: { readonly phoneOnly?: boolean } = {}): void {
     for (const setup of this.#setups) {
-      setup.cancelled = true;
+      if (phoneOnly && setup.clientId?.startsWith(MAILBOX_OWNER_PREFIX) !== true) continue;
+      setup.cancellation ??= new CallSetupCancelledError();
       setup.releasePreparation();
     }
     this.#publishState();
   }
 
-  async #openVoiceSession(call: VoiceCallRequest, setup: CallSetup): Promise<{ sdpAnswer: string; sessionId: string }> {
+  async #openVoiceSession(
+    call: VoiceCallRequest,
+    setup: CallSetup,
+    isPhone: boolean,
+    commit: ((moving: boolean) => void) | undefined,
+    publishStagedAnswer: StagedAnswerPublisher | undefined,
+  ): Promise<{ sdpAnswer: string; sessionId: string }> {
     const { sdpOffer, clientId, userName } = call;
-    if (setup.cancelled) throw new CallSetupCancelledError();
+    if (setup.cancellation !== undefined) throw setup.cancellation;
     // A start that replaces a live call keeps the settings that call holds.
     const missing = this.#live === null ? this.#voiceMissingAfterReread() : this.#voiceMissing();
     const apiKey = this.#voiceSettings.openaiApiKey;
     if (apiKey === null || apiKey === "") throw new VoiceUnavailableError(cantCallMessage(missing));
-    if (this.#live !== null) {
+    const holder = this.#liveCall();
+    const movingToPhone = isPhone && holder === "laptop";
+    if (isPhone && holder === "phone") throw new Error("Another phone holds the call.");
+    if (movingToPhone && setup.reservedLaptop !== null && this.#live !== setup.reservedLaptop) {
+      throw new Error("The laptop call changed while preparing the phone call.");
+    }
+    if (isPhone && !movingToPhone && this.#pendingCall() === setup) {
+      this.#prepareCallState();
+      this.#publishStatus();
+    }
+    if (this.#live !== null && !movingToPhone) {
       this.#emit({ level: "info", src: "bridge", kind: "call.replaced", msg: "closing previous voice session", data: {} });
       await this.#closeLive(this.#live, "replaced");
       this.#live = null;
+      this.#awaitingAnswer = null;
     }
-    if (wasCancelled(setup)) throw new CallSetupCancelledError();
+    const beforeCreate = setupCancellation(setup);
+    if (beforeCreate !== undefined) throw beforeCreate;
     const bound = this.boundSession;
     const createStartedAt = Date.now();
     const instructions = buildInstructions({
@@ -1431,27 +1645,116 @@ export class AgentVoxServer {
       sessionLabel: this.#shell?.describe().session.label ?? bound?.label ?? "Claude Code",
       cwd: bound?.cwd ?? null,
     }, (this.#shell ?? this.#adapter)?.phrases ?? claudePhrasebook);
+    const create = new AbortController();
+    this.#creatingVoice = create;
+    // A phone's set-up ends at its own deadline or a spoken hang-up, even mid-create.
+    const abortCreate = (): void => { create.abort(setup.voiceSignal.reason); };
+    if (isPhone) setup.voiceSignal.addEventListener("abort", abortCreate, { once: true });
+    const cancelDeadline = unrefTimer(() => { create.abort(new VoiceCreateTimeoutError()); }, VOICE_CREATE_DEADLINE_MS);
+    const projectId = this.#voiceSettings.openaiProjectId;
     const live = await LiveVoiceSession.create({
       apiKey,
-      projectId: this.#voiceSettings.openaiProjectId,
+      projectId,
       model: this.#opts.config.liveModel,
       voice: this.#opts.config.voice,
       instructions,
       sdpOffer,
-    }, this.#opts.liveSessionDeps);
-    if (wasCancelled(setup)) {
+      onCreateRetry: (retry) => {
+        this.#emit({
+          level: "warn",
+          src: "voice",
+          kind: "voice.create-retry",
+          msg: `OpenAI is limiting requests (429); trying again in ${String(retry.delayMs / 1000)} s (retry ${String(retry.attempt)} of ${String(retry.of)})`,
+          ids: optional({ surface: clientId }, true),
+          data: { attempt: retry.attempt, of: retry.of, delayMs: retry.delayMs },
+        });
+      },
+    }, this.#opts.liveSessionDeps, create.signal).catch((err: unknown) => {
+      const cause: unknown = create.signal.reason;
+      if (cause instanceof VoiceCreateTimeoutError) throw cause;
+      throw err;
+    }).finally(() => {
+      cancelDeadline();
+      setup.voiceSignal.removeEventListener("abort", abortCreate);
+      this.#creatingVoice = null;
+    });
+    let movedToPhone = false;
+    const outgoingOwner = movingToPhone ? this.#callOwner : null;
+    if (isPhone) {
+      // Conversation the phone's model reports before it owns the call is held, not routed.
+      live.stageConversation();
+      live.on("stagedConversationDropped", (dropped) => {
+        this.#emit({
+          level: "warn",
+          src: "voice",
+          kind: "voice.staged-dropped",
+          msg: `voice session ${live.sessionId}: ${String(dropped.delegations)} delegation(s) and ${String(dropped.transcriptDeltas)} transcript delta(s) held during the phone setup were not delivered`,
+          ids: { call: live.sessionId },
+          data: dropped,
+        });
+      });
+    }
+    if (isPhone && setupCancellation(setup) === undefined) {
+      // The laptop keeps the call until the phone's own media is confirmed; any failure here
+      // leaves the laptop call as it was.
+      try {
+        await live.waitForSideband(setup.voiceSignal);
+        if (publishStagedAnswer === undefined) throw new Error("The phone has no answer channel.");
+        const sideband = new AbortController();
+        const disconnected = (): void => { sideband.abort(new Error("The phone voice session closed before it was ready.")); };
+        live.on("closed", disconnected);
+        live.on("disconnected", disconnected);
+        if (live.finished) disconnected();
+        try {
+          await publishStagedAnswer(live.sdpAnswer, AbortSignal.any([setup.voiceSignal, sideband.signal]));
+        } finally {
+          live.off("closed", disconnected);
+          live.off("disconnected", disconnected);
+        }
+        setup.voiceSignal.throwIfAborted();
+        if (this.#delegation.hangUpScheduled) throw new CallSetupCancelledError();
+        if (!live.sidebandOpen) throw new Error("The phone voice session closed before it was ready.");
+        const laptop = movingToPhone ? this.#live : null;
+        movedToPhone = laptop !== null && !this.#closeRequests.has(laptop);
+        commit?.(movedToPhone);
+        if (laptop !== null) {
+          if (movedToPhone) setup.handover = this.#shellCall;
+          setup.closingLaptop = true;
+          await this.#moveCallToPhone();
+        }
+      } catch (err) {
+        await live.close();
+        throw err;
+      }
+    }
+    const timedOut: unknown = create.signal.reason;
+    const cancellation = setupCancellation(setup) ?? (timedOut instanceof VoiceCreateTimeoutError ? timedOut : undefined);
+    if (cancellation !== undefined) {
       this.#emit({
         level: "info",
         src: "bridge",
         kind: "call.setup-cancelled",
-        msg: `voice session ${live.sessionId} opened after its call was hung up; closing it`,
+        msg: `voice session ${live.sessionId} opened after its call setup was cancelled; closing it`,
         ids: { call: live.sessionId, ...optional({ surface: clientId }, true) },
         data: {},
       });
       await live.close();
-      throw new CallSetupCancelledError();
+      throw cancellation;
     }
+    if (isPhone && !live.sidebandOpen) {
+      if (movedToPhone) {
+        this.#broadcast({ kind: "call.ended", by: "phone-link-failed" });
+        this.#emit({ level: "info", src: "bridge", kind: "call.ended", msg: "phone disconnected during handover", data: { by: "phone-link-failed" } });
+      }
+      await live.close();
+      throw new Error("The phone voice session closed before handover finished.");
+    }
+    const ownsSetupState = this.#pendingCall() === setup;
+    if (movingToPhone && ownsSetupState) this.#prepareCallState();
+    setup.closingLaptop = false;
     this.#live = live;
+    if (setup.hasResponseLifetime) setup.promoted = live;
+    this.#awaitingAnswer = setup.promoted === undefined ? null : { live, voidAnswer: setup.voidAnswer };
     this.#startupUsed = true;
     this.#startupAbandoned = null;
     const continuation = setup.handover ?? (this.#shellDrop?.owner === clientId ? this.#shellDrop.call : undefined);
@@ -1461,12 +1764,12 @@ export class AgentVoxServer {
     if (shellCall !== undefined && continuation === undefined) this.#delegation.endConversation();
     // The call is now the live call: it gets its own reply token, and none from before works.
     this.#replyTokens.begin();
-    if (this.#muted) this.#mirrorMute(live, true);
+    if (this.#muted && (!isPhone || (!movingToPhone && ownsSetupState))) this.#mirrorMute(live, true);
     this.#callOwner = clientId;
     this.#clearOwnerGoneTimer();
-    // The session's 0 ms is (close enough to) now: the SDP exchange just completed.
+    // The provider session's 0 ms is close to now, when it returned its SDP answer.
     this.#delegation.onVoiceStarted(Date.now(), userName, instructions);
-    live.on("started", () => {
+    const onReady = (): void => {
       const sinceCreateMs = Date.now() - createStartedAt;
       this.#emit({
         level: "info",
@@ -1479,9 +1782,13 @@ export class AgentVoxServer {
       this.#delegation.onVoiceReady();
       if (this.#live === live) this.#owedSpeech.flush();
       if (this.#live === live && this.#shell?.closed === true) this.#tellShellSessionEnded(live, shellCall);
-    });
+    };
+    live.on("started", onReady);
     live.on("delegation", (event) => {
-      if (this.#live !== live || this.#closeRequests.has(live) || event.delegation.target !== "client") return;
+      if (this.#live !== live || event.delegation.target !== "client") return;
+      // A laptop closing for a move still hands off what it heard before the commit.
+      const closing = this.#closeRequests.get(live);
+      if (closing !== undefined && closing !== "moved-to-phone") return;
       if (this.#stopping) return;
       if (shellCall !== undefined && this.#shell?.closed === true) {
         const refusal = reportShellNotice(live, shellRefusal(event.delegation.id, "end"));
@@ -1507,33 +1814,29 @@ export class AgentVoxServer {
       lastVoiceActivityAt = Date.now();
       if (!this.#stopping || shellCall === undefined) this.#delegation.onOutputTranscript(event);
     });
+    const redactProviderError = providerErrorRedactor(apiKey, projectId);
     live.on("error", (error) => {
-      const message =
-        error.source === "server"
-          ? `${error.event.error.code}: ${error.event.error.message}${error.event.client_event_id === undefined ? "" : ` (answering ${error.event.client_event_id})`}`
-          : error.error.message;
+      const provider = error.source === "server" ? error.event : null;
+      const errorText = redactProviderError(error.source === "server" ? error.event.error.message : error.error.message);
+      const code = provider === null ? null : redactProviderError(provider.error.code);
+      const clientEventId = provider?.client_event_id === undefined ? null : redactProviderError(provider.client_event_id);
+      const message = code === null ? errorText : `${code}: ${errorText}${clientEventId === null ? "" : ` (answering ${clientEventId})`}`;
       this.#emit({
         level: "error",
         src: "voice",
         kind: "voice.error",
         msg: `voice: ${message}`,
         ids: { call: live.sessionId },
-        data:
-          error.source === "server"
-            ? {
-                source: "server",
-                code: error.event.error.code,
-                message: error.event.error.message,
-                clientEventId: error.event.client_event_id ?? null,
-              }
-            : { source: "client", code: null, message: error.error.message, clientEventId: null },
+        data: { source: provider === null ? "client" : "server", code, message: errorText, clientEventId },
       });
-      // Surfaces get the same redaction the event log applies, so no key shape reaches a page.
       this.#broadcast({ kind: "log", level: "error", message: `voice: ${String(redact(message))}` });
     });
     const ended = (why: string, sideband?: SidebandClose) => {
       if (this.#live !== live) return;
       this.#live = null;
+      this.#voidUnwrittenAnswer(live);
+      this.#awaitingAnswer = null;
+      this.#liveFinalizers.delete(live);
       this.#replyTokens.retire();
       const request = this.#closeRequests.get(live) ?? null;
       this.#closeRequests.delete(live);
@@ -1560,26 +1863,45 @@ export class AgentVoxServer {
             ? { reason: why }
             : {
                 reason: why,
-                sideband: { code: sideband.code, closeReason: boundCloseReason(sideband.reason), unsent: sideband.unsent },
+                sideband: {
+                  code: sideband.code,
+                  closeReason: boundCloseReason(redactProviderError(sideband.reason)),
+                  unsent: sideband.unsent,
+                },
                 msSinceLastVoiceActivity: lastVoiceActivityAt === null ? null : Date.now() - lastVoiceActivityAt,
               },
       });
       this.#publishStatus();
     };
+    this.#liveFinalizers.set(live, () => {
+      ended("close-timeout");
+    });
     live.on("closed", (event) => {
+      const reportedReason: unknown = event.reason;
+      // Only documented closure reasons belong in diagnostics.
+      const reason =
+        reportedReason === "close_requested" || reportedReason === "expired" ||
+        reportedReason === "content" || reportedReason === "remote_hangup" ||
+        reportedReason === "connection_lost"
+          ? reportedReason
+          : "unknown";
       this.#emit({
         level: "info",
         src: "voice",
         kind: "voice.closed",
-        msg: `voice session ${live.sessionId} closed: ${event.reason}`,
+        msg: `voice session ${live.sessionId} closed: ${reason}`,
         ids: { call: live.sessionId },
-        data: { reason: event.reason },
+        data: { reason },
       });
-      ended(event.reason);
+      ended(reason);
     });
     live.on("disconnected", (close) => {
       ended("disconnected", close);
     });
+    if (movedToPhone) {
+      if (outgoingOwner !== null) this.#surfaces.broadcastEvent({ kind: "call.ended", by: "moved-to-phone" }, outgoingOwner);
+      this.#emit({ level: "info", src: "bridge", kind: "call.moved-to-phone", msg: "voice session moved to the phone", data: {} });
+    }
     const createMs = Date.now() - createStartedAt;
     const user = userName === null ? "unnamed" : "named";
     this.#emit({
@@ -1593,6 +1915,8 @@ export class AgentVoxServer {
     this.#emit({ level: "debug", src: "bridge", kind: "call.summary-coverage", msg: "call summary facts recorded", data: {} });
     this.#forgetSetup(setup);
     this.#publishStatus();
+    if (live.providerStarted) onReady();
+    live.promoteConversation();
     return { sdpAnswer: live.sdpAnswer, sessionId: live.sessionId };
   }
 
@@ -1689,13 +2013,18 @@ export class AgentVoxServer {
 
   /**
    * Stops the bridge: its adapter, the commands it started, mailbox, live call, router, surfaces and
-   * listener. Resolves once the listener has closed, every command it started has exited, and the
+   * listeners. Resolves once both listeners have closed, every command it started has exited, and the
    * mailbox's erasures have landed or its short wait has run out, so a caller that exits the
-   * process right after leaves no phone call's state in the bucket and no child running.
+   * process right after leaves no phone call's state in the bucket and no child running. Cancelled
+   * voice setups also finish closing any sessions that OpenAI creates before the caller can exit the
+   * process. New calls are refused synchronously, before any asynchronous shutdown work begins.
    */
   async close(): Promise<void> {
     this.#shutdownStarted = true;
     this.#stopping = true;
+    const create = this.#creatingVoice;
+    const cancelCreateDeadline = create === null ? undefined : unrefTimer(() => { create.abort(); }, SHUTDOWN_VOICE_CREATE_DEADLINE_MS);
+    this.#clearOwnerGoneTimer();
     await this.#settleShellForShutdown();
     this.#owedSpeech.clear();
     clearInterval(this.#reportSweep);
@@ -1709,24 +2038,28 @@ export class AgentVoxServer {
     const stoppingCommands = this.#commands.close();
     // The mailbox erases a phone call's last status as it stops; the process may exit right after.
     const erasing = this.#mailbox?.stop();
-    if (this.#live !== null) {
-      this.#closeRequests.set(this.#live, "bridge-stopping");
-      await this.#live.close();
+    const live = this.#live;
+    if (live !== null) {
+      if (!this.#closeRequests.has(live)) this.#closeRequests.set(live, "bridge-stopping");
+      this.#voidUnwrittenAnswer(live);
     }
+    // A pending answer can be refused while the provider is still creating or closing a session.
+    this.#callAnswers.close();
+    if (live !== null) await this.#closeLive(live, "bridge-stopping");
     // Let the call settle its unheard replies, then end delivery before cancelling its transport:
     // shutdown is never reported as a failed request, and no deadline outlives the listeners.
     this.#delegation.close();
     this.#adapter?.close();
     this.#surfaces.close();
-    // Before the listeners close: `vox stop` reports "stopped" when the port refuses, and that must
-    // mean no command is still running either.
     await stoppingCommands;
     // Stop accepting connections before settling pending shell listens, so a client can tell
     // bridge shutdown from a session ending on a bridge that is still reachable.
     const closingSocket = closeServer(this.#socketHttp);
     this.#shell?.close();
     await Promise.all([closeServer(this.#http), closingSocket]);
-    await erasing;
+    // Refuse pending answers before waiting for OpenAI. The setup queue owns late provider
+    // creation and its close handshake, even after the answer transport has gone away.
+    await Promise.all([erasing, this.#callSetups.run(() => undefined)]).finally(() => { cancelCreateDeadline?.(); });
   }
 
   /**
@@ -1826,7 +2159,7 @@ export class AgentVoxServer {
       }
       if (this.#callOwner !== null && endingLeavesReply(closing)) return "refused";
     }
-    if (this.#shellDrop?.call === call || this.#setups.some((setup) => setup.handover === call && !setup.cancelled)) {
+    if (this.#shellDrop?.call === call || this.#setups.some((setup) => setup.handover === call && setup.cancellation === undefined)) {
       return "refused";
     }
     return "gone";
@@ -1846,7 +2179,7 @@ export class AgentVoxServer {
     }
     // A dropped call can reconnect on its original surface, and a committed handover keeps
     // ownership while its replacement sideband connects.
-    if (this.#shellDrop?.call === origin || this.#setups.some((setup) => setup.handover === origin && !setup.cancelled)) {
+    if (this.#shellDrop?.call === origin || this.#setups.some((setup) => setup.handover === origin && setup.cancellation === undefined)) {
       return "reply-unavailable";
     }
     return "no-live-call";
@@ -1967,6 +2300,11 @@ export class AgentVoxServer {
     return phase === "connecting" || phase === "live" || this.#placement?.status === "waiting";
   }
 
+  /** Identifies the call a person can confirm ending, including one still being placed. */
+  #upOrPlacedCallId(): string | null {
+    return this.#callUpOrPlaced() ? (this.#callId ??= this.#mintCallId()) : null;
+  }
+
   /** Clears the call notices (waiting/lapsed placement and last drop) on an explicit call action. */
   #clearCallNotices(): void {
     this.#dropped = null;
@@ -2015,14 +2353,11 @@ export class AgentVoxServer {
 
   /**
    * The session with this id as it runs now, for an adapter whose session lost its inbox socket
-   * (a resumed session runs in a new process); null when no running session has the id.
+   * (a resumed session runs in a new process). Discovery failures reject so the adapter does not
+   * mistake an unresolved retired conversation for one proven to have no successor.
    */
-  async #lookUpSession(sessionId: string, listingBased: boolean): Promise<BoundSession | null> {
-    try {
-      return await (listingBased ? this.#resolveListedForAction(sessionId) : this.#resolveBoundSession(sessionId));
-    } catch {
-      return null;
-    }
+  async #lookUpSession(sessionId: string, listingBased: boolean): Promise<BoundSession> {
+    return listingBased ? this.#resolveListedForAction(sessionId) : this.#resolveBoundSession(sessionId);
   }
 
   /** The session `sessionId` names now: an injected resolver or its own validated report. */
@@ -2084,38 +2419,53 @@ export class AgentVoxServer {
     return { ...await this.#resolveForSurface(sessionId), listingBased };
   }
 
+  /** Refuses a placement before it can mutate call or binding state once shutdown has begun. */
+  #requirePlacementAllowed(): void {
+    if (this.#stopping) throw new CommandRefusal("not-allowed-now", BRIDGE_STOPPING_REASON);
+  }
+
+  /** Describes the current call so the person can decide whether to end it. */
+  #busyCallResult(call: string): CommandResult<"call.place"> {
+    return {
+      outcome: "busy",
+      call,
+      starting: this.#callPhase() !== "live",
+      media: this.#callMedia(),
+      session: { label: this.boundSession?.label ?? "another session" },
+    };
+  }
+
   /**
    * A person pressed Call in session `sessionId`; see `call.place` in the contracts package. Runs as
-   * one session choice, so nothing else binds between the check and the bind.
+   * one session choice. A page may still start a call during lookup, and a confirmation applies
+   * only to the call the person agreed to end.
    */
   async #placeCall(
     surface: SurfaceIdentity,
     sessionId: string,
     replacing: string | undefined,
   ): Promise<CommandResult<"call.place">> {
-    if (this.#stopping) throw new CommandRefusal("not-allowed-now", BRIDGE_STOPPING_REASON);
+    this.#requirePlacementAllowed();
     // With a call up or placed, the settings it uses stay as they are.
     const missing = this.#callUpOrPlaced() ? this.#voiceMissing() : this.#voiceMissingAfterReread();
     if (missing.length > 0) throw new CommandRefusal("unavailable", cantCallMessage(missing));
     const bound = this.boundSession;
     const boundHere = bound !== null && bound.sessionId === sessionId;
-    const up = this.#callUpOrPlaced();
-    if (up && boundHere) return { outcome: "here" };
-    const callId = up ? (this.#callId ??= this.#mintCallId()) : null;
-    if (callId !== null && replacing !== callId) {
-      const phase = this.#callPhase();
-      return {
-        outcome: "busy",
-        call: callId,
-        starting: phase !== "live",
-        media: this.#callMedia(),
-        session: { label: bound?.label ?? "another session" },
-      };
-    }
+    if (boundHere && this.#callUpOrPlaced()) return { outcome: "here" };
+    const callId = this.#upOrPlacedCallId();
+    if (callId !== null && replacing !== callId) return this.#busyCallResult(callId);
     // Resolve before ending anything, so a session that is gone costs the other call nothing.
     const selection = boundHere ? null : await this.#selectSessionForAction(sessionId);
+    this.#requirePlacementAllowed();
     if (selection !== null && !selection.current()) throw new CommandRefusal("not-allowed-now", "This session changed. Press Call in the session you want.");
-    if (callId !== null) await this.#hangUp(surface);
+    const currentCallId = this.#upOrPlacedCallId();
+    if (currentCallId !== null) {
+      if (currentCallId !== callId) return this.#busyCallResult(currentCallId);
+      await this.#hangUp(surface);
+    }
+    this.#requirePlacementAllowed();
+    const newerCallId = this.#upOrPlacedCallId();
+    if (newerCallId !== null) return this.#busyCallResult(newerCallId);
     if (selection !== null && !selection.current()) throw new CommandRefusal("not-allowed-now", "This session changed. Press Call in the session you want.");
     if (boundHere && this.boundSession?.sessionId !== sessionId) throw new CommandRefusal("not-allowed-now", "This session changed. Press Call in the session you want.");
     if (selection !== null) this.#bindResolvedForSurface(surface, sessionId, selection.session, { listingBased: selection.listingBased, moduleReported: !selection.listingBased });
@@ -2130,7 +2480,8 @@ export class AgentVoxServer {
   async #hangUp(surface: SurfaceIdentity): Promise<void> {
     const idle = this.#callPhase() === "idle";
     const owner = this.#currentOwner();
-    if (!idle && surface.role === "media" && owner !== null && owner !== surface.id) {
+    const ownsLiveCall = this.#live !== null && this.#callOwner === surface.id;
+    if (!idle && surface.role === "media" && owner !== null && owner !== surface.id && !ownsLiveCall) {
       throw new CommandRefusal("not-allowed-now", "Another page holds the call.");
     }
     const hadPlacement = this.#placement !== null || this.#dropped !== null;
@@ -2174,11 +2525,15 @@ export class AgentVoxServer {
 
   /**
    * Where the call is: `connecting` while any set-up not cancelled is pending (including one that
-   * will replace a live call), `ending` while a hang-up waits for the live session to close.
+   * will replace a live call) or its answer is unwritten. Only an answered session can be
+   * `live` or `ending`.
    */
   #callPhase(): CallPhase {
-    if (this.#setups.some((setup) => !setup.cancelled)) return "connecting";
+    const pending = this.#pendingCall();
+    if (pending !== undefined && !this.#keepsLaptopCall(pending)) return "connecting";
+    if (pending?.closingLaptop === true) return "ending";
     if (this.#live === null) return "idle";
+    if (this.#live === this.#awaitingAnswer?.live) return "connecting";
     return this.#closing > 0 ? "ending" : "live";
   }
 
@@ -2193,9 +2548,18 @@ export class AgentVoxServer {
    * owner. Null when nobody does, or the owner did not identify itself.
    */
   #currentOwner(): string | null {
-    const pending = this.#setups.filter((setup) => !setup.cancelled).at(-1);
-    if (pending !== undefined) return pending.clientId;
+    const pending = this.#pendingCall();
+    if (pending !== undefined && !this.#keepsLaptopCall(pending)) return pending.clientId;
     return this.#live === null ? null : this.#callOwner;
+  }
+
+  #pendingCall(): CallSetup | undefined {
+    return this.#setups.findLast((setup) => setup.cancellation === undefined);
+  }
+
+  /** The laptop keeps its microphone and controls until the phone can take over. */
+  #keepsLaptopCall(setup: CallSetup): boolean {
+    return setup.closingLaptop || (setup.clientId?.startsWith(MAILBOX_OWNER_PREFIX) === true && this.#liveCall() === "laptop");
   }
 
   #callMedia(): CallMedia | null {
@@ -2228,16 +2592,16 @@ export class AgentVoxServer {
   /** What each surface command does; see the architecture plan's Task 10 handler table. */
   #commandHandlers(): CommandHandlers {
     return {
-      "call.start": async (surface, { sdpOffer, user }) => {
+      "call.start": async (surface, { sdpOffer, user }, response) => {
         try {
-          const { sdpAnswer } = await this.createVoiceSession({ sdpOffer, clientId: surface.id, userName: user ?? null });
+          const { sdpAnswer } = await this.createVoiceSession({ sdpOffer, clientId: surface.id, userName: user ?? null }, response);
           return { sdpAnswer };
         } catch (err) {
           if (err instanceof VoiceUnavailableError) throw new CommandRefusal("unavailable", err.message);
           if (err instanceof CallSetupCancelledError || err instanceof BridgeStoppingError) {
             throw new CommandRefusal("not-allowed-now", err.message);
           }
-          throw new CommandRefusal("failed", err instanceof OpenAiCreateError ? err.message : "The call couldn't start. Try again.");
+          throw new CommandRefusal("failed", err instanceof OpenAiCreateError || err instanceof VoiceCreateTimeoutError ? err.message : "The call couldn't start. Try again.");
         }
       },
       // The device holding the mic has already acted on its own mute, so while a call is up the
@@ -2399,10 +2763,10 @@ export class AgentVoxServer {
     this.#surfaces.broadcastEvent(event);
   }
 
-  /** The ids every event gets: the bound session's (when known) and the live call's. */
-  #scopeIds(): CorrelationIds {
+  /** The bound session's id and, when inherited, the current call's provider id. */
+  #scopeIds(inheritCall: boolean): CorrelationIds {
     const session = this.#shell?.id ?? this.#adapter?.session.sessionId ?? null;
-    const call = this.#live?.sessionId ?? this.#endingCall;
+    const call = inheritCall ? this.#live?.sessionId ?? this.#endingCall : null;
     return { ...(session === null ? {} : { session }), ...(call === null ? {} : { call }) };
   }
 }
@@ -2419,11 +2783,18 @@ async function olderBridgeAnswers(port: number): Promise<boolean> {
   }
 }
 
-/** Closes a listener, if there is one, and resolves once it has stopped accepting connections. */
+/** Grace period for active HTTP requests, so an unfinished upload cannot hold shutdown open. */
+const HTTP_DRAIN_TIMEOUT_MS = 500;
+
+/** Stops accepting connections and waits for the listener to close after a bounded HTTP drain. */
 function closeServer(server: HttpServer | null): Promise<void> {
   if (!server?.listening) return Promise.resolve();
   return new Promise((resolve) => {
+    const deadline = setTimeout(() => {
+      server.closeAllConnections();
+    }, HTTP_DRAIN_TIMEOUT_MS);
     server.close(() => {
+      clearTimeout(deadline);
       resolve();
     });
   });
@@ -2439,6 +2810,6 @@ export function labelForCwd(cwd: string): string {
  * notice or a late refusal was not confirmed before the call was hung up.
  */
 function stoppingAnswer(told: NoticeOutcome | null): StopBridgeResponse {
-  if (told === null || told.confirmed) return { ok: true, outcome: "stopping" };
-  return { ok: true, outcome: "stopping", unconfirmed: told.unconfirmed };
+  if (told === null || told.confirmed) return { ok: true, outcome: "stopping", pid: process.pid };
+  return { ok: true, outcome: "stopping", pid: process.pid, unconfirmed: told.unconfirmed };
 }

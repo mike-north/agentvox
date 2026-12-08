@@ -139,10 +139,10 @@ browser, S3, OpenAI.
    attempt, and the page sends one offer per attempt.
 4. **Answer.** The laptop's poll sees the object, decrypts, calls OpenAI as it does for a local
    page (`createVoiceSession({ sdpOffer, clientId, userName })` with the owner recorded as the mailbox rather than an
-   event-stream client), signs the call-time URLs, GET `status` and PUT `control`, for
+   event-stream client), signs the call-time URLs, GET `status`, PUT `control` and PUT `media`, for
    `STATUS_URL_TTL_MS` (12 hours, cut to the credential's life like the others, since the phone
    uses them for the whole call), mints a fresh 256-bit call key, seals
-   `{ sdp, call: { key: <call key>, status: <GET url>, control: <PUT url> } }` under the offer's
+   `{ sdp, call: { key: <call key>, status: <GET url>, control: <PUT url>, media: <PUT url> } }` under the offer's
    `replyKey` with AAD `"<id>/claimant-answer/<attempt>"`, wraps it as `{ attempt, to: <clientId>, outcome: { accepted:
 <base64url> } }` sealed under the link key with AAD `"<id>/answer"`, PUTs that to the answer URL,
    and stops polling. It overwrites the offer with an empty object as soon as it has read it:
@@ -152,12 +152,53 @@ browser, S3, OpenAI.
    outer layer and see which phone and attempt it answers; only the phone that sent the offer can
    read the SDP and the call's channel. The link is therefore a credential for joining only: once
    a phone has joined, no other holder of the link has a URL to the call-time objects or a key that
-   opens or forges them. If a laptop page holds a call when the
-   offer arrives, the bridge hands it over first: it tells that page the call moved (the page
-   shows "Call moved to your phone" and drops its media), ends the laptop's GPT-Live session, and
-   then answers the phone, whose new session is briefed with the retained conversation like any
-   new session. If another phone holds the call instead, the laptop answers with
-   `outcome: { refused: "busy" }` and the phone says another phone has this call. A phone that
+   opens or forges them. If a laptop page holds a call when the offer arrives, the bridge opens
+   the phone's GPT-Live session first. Once the phone sideband connects, the bridge publishes the
+   sealed SDP while the laptop still owns the call. The phone acknowledges its media by PUTting
+   `{ mediaReady: true }`, sealed under the call key with AAD `"<id>/media"`, to
+   `calls/<id>/media`, once it has applied the SDP, connected its peer, opened its data channel,
+   heard the provider's start and received a remote audio track. That object is separate from the
+   desired state, so a hang-up the phone states is never overwritten by a late acknowledgement.
+   The bridge looks for it every `MEDIA_POLL_MS` (250 ms), reading the desired state after it on
+   each look; a desired `call: "ended"` always wins and refuses the phone, leaving the laptop's
+   call up. Otherwise the bridge commits the call to the phone: it writes the phone's first
+   `status` at once and starts closing the laptop session. The phone keeps its microphone silent
+   from the moment its media is up until it can open a `status`, polling for one every 250 ms.
+   At the commit the bridge also mutes the laptop's voice model before closing it. Each spoken
+   request therefore reaches the agent once: until the commit only the laptop's voice model hears
+   the user, and from it only the phone's. What the laptop's model hands off while it closes was
+   heard before the commit and is still routed; the phone's requests are held until the phone
+   owns the call, then delivered. Between the laptop's mute and the phone reading the committed
+   status (one status write plus at most one 250 ms poll) neither voice model hears the user; a
+   failed committed write is retried every 250 ms until the phone owns the call, whose own
+   publications then keep trying. Once its acknowledgement lands the phone waits
+   `PHONE_COMMIT_WAIT_MS` (the bridge's whole 30 s setup budget, which began before the
+   acknowledgement could land, plus 10 s to deliver the committed status) instead of its own start
+   deadline: the bridge decides, committing or closing the phone's session by its setup deadline.
+   The phone gives up only on a bridge that is gone, or one whose status writes keep failing for
+   at least 10 s past the commit. Its acknowledgement is never final on the phone's side: a send
+   that fails or loses its response may still have landed, so it is sent again with each status
+   poll rather than ending the attempt, and each send or read is abandoned after 5 s so one
+   stalled request cannot use up the wait. The user is not heard on the phone for that short gap, typically under a
+   second. If the phone still holds its sideband when the close finishes,
+   the bridge gives it call ownership and the outgoing laptop tab leaves “Call moved to your phone”
+   visible. Both sessions can be billed during the 30-second setup budget and up to 15 seconds of
+   local waiting for close. Billing can continue if the provider does not receive a close. Both
+   devices can briefly have media connected. Conversation the
+   phone's voice model produces before it owns the call is held and delivered in order once it
+   does; delegations are never dropped, transcript fragments past 1,024 are, and any drop is
+   logged. The phone's session is briefed with the
+   retained conversation like any new session. A failed write, failed SDP application or expired
+   setup before commit preserves the laptop call. A phone drop during the final laptop close can
+   end both calls, and the laptop sees an ordinary ending. Spoken hang-up cancels existing phone
+   reservations and refuses new ones during playout. The laptop's Hang up button stops local
+   capture immediately and asks the bridge to cancel setup before ending the call. The accepted
+   offer has one 30-second budget for preparation, queueing, voice creation, sideband readiness,
+   answer delivery and phone media acknowledgement, including for a call started from idle.
+   The budget stops at commit. A phone that can still read a failed-start refusal
+   sees an explanation and asks for a fresh link. If another
+   phone holds the call, the laptop answers with `outcome: { refused: "busy" }` and the phone
+   says another phone has this call. A phone that
    reads an answer addressed to another `clientId` knows another holder of the link took it, and
    says "This link is already in use on another phone. Ask for a new link on the laptop." Moving a call back from the phone to the laptop is not supported yet.
 5. **Connect.** The page polls GET `answer` once a second (for up to 60 seconds), decrypts,
@@ -170,7 +211,9 @@ browser, S3, OpenAI.
    **The call-time objects.** While the phone holds the call the mailbox is its surface
    transport, a `stored` one, carrying the shared state and answers through two objects
    overwritten in place, both sealed under the call key from the claimant answer, never the link
-   key. No command is ever read from the bucket.
+   key (the one-time `media` acknowledgement, above, is a third, erased once the bridge stops waiting
+   for it; one still in flight then can land after the erasure, and opens only under that call's
+   key). No command is ever read from the bucket.
    - The bridge rewrites `calls/<id>/status` with `{ run, rev, state, acks }` sealed under AAD
      `"<id>/status"` whenever its state changes and at least every `STATUS_HEARTBEAT_MS`
      (5 seconds), and once more after the call ends. `state` is the shared bridge state as the
@@ -226,9 +269,10 @@ gone.
 
 AES-256-GCM via WebCrypto (available in both the browser and Node 24, so one module serves both).
 Object body = 12-byte random nonce ‖ ciphertext ‖ 16-byte tag. AAD is the UTF-8 string
-`"<mailbox id>/<role>"` with role `routes`, `caller`, `offer`, `answer`, `status` or `control`,
-so an offer cannot be replayed as an answer or across mailboxes. `routes`, `caller`, `offer` and
-`answer` are sealed under the link key; `status` and `control` under the call key. The answer slot may instead
+`"<mailbox id>/<role>"` with role `routes`, `caller`, `offer`, `answer`, `status`, `control` or
+`media`, so an offer cannot be replayed as an answer or across mailboxes. `routes`, `caller`,
+`offer` and `answer` are sealed under the link key; `status`, `control` and `media` under the call
+key. The answer slot may instead
 contain the strict mailbox-wide cancellation variant `{ "cancelled": true }`, sealed with the same
 link key and answer AAD. This variant carries no SDP or claimant fields. The inner layer of an accepted
 answer is sealed under the offer's reply key with AAD `"<mailbox id>/claimant-answer/<attempt>"`,

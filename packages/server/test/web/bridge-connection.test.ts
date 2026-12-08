@@ -359,6 +359,22 @@ describe("BridgeConnection across a bridge restart (review focus 4)", () => {
     expect(s.commands()).toEqual([]);
   });
 
+  it("marks a previously sent call start as a resume and a queued first start as fresh", () => {
+    const h = harness();
+    h.connection.start();
+    const initial = h.greet(0, "r1", 1);
+    const args = { sdpOffer: "v=0 offer" };
+    void h.connection.send("call.start", args);
+    expect(initial.commands()).toEqual([{ type: "command", id: "c1", name: "call.start", args }]);
+    initial.drop();
+    void h.connection.send("call.start", args);
+    h.clock.advance(1_000);
+    expect(h.greet(1, "r1", 2).commands()).toEqual([
+      { type: "command", id: "c1", name: "call.start", args, resume: true },
+      { type: "command", id: "c2", name: "call.start", args },
+    ]);
+  });
+
   it("resends a pending call.setMuted with its original id after a reconnect to the same run", async () => {
     const h = harness();
     h.connection.start();

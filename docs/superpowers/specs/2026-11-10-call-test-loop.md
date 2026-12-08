@@ -245,9 +245,11 @@ PORT)"`, `e''nv`). The ports and the launchers are the kernel rule's too (next);
 - `--session-id <uuid>` so the launcher binds exactly that session, `--model sonnet`, and
   `--permission-mode default`.
 - **A working directory of the run's own**: `<run dir>/session`, a git repository made for the run
-  on the checkout's branch, with one empty commit. It lies outside every project of the user's, so
-  the session's project entry and transcripts belong to the run alone (see below). Claude Code asks
-  whether to trust it; the loop answers yes, which writes only that folder's own project entry.
+  on the fixed `call-loop` branch, with one empty commit. Every checkout under test gives the scratch
+  session the same short, speakable branch name. An answer of `main` fails the branch check. The
+  repository lies outside every project of the user's, so the session's project entry and transcripts
+  belong to the run alone (see below). Claude Code asks whether to trust it; the loop answers yes,
+  which writes only that folder's own project entry.
 - none of the `CLAUDE*` variables of the session that ran the loop or of hc's daemon: the command
   line unsets them inside the terminal. A session started with another's markers (its messaging
   socket, session id, "child session") was not listed as interactive and could not be bound.
