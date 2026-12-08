@@ -1939,7 +1939,7 @@ export const register: Register = (on) => {
           onPress={cancelLink}
         />
         <Text dimColor>{view.phoneLink.face}</Text>
-        <Text> Phone link ready: opening it starts the call</Text>
+        <Text> Phone link ready to open</Text>
       </Box>
     );
     const withHelp = (primary: readonly ReturnType<typeof Box>[]): ReturnType<typeof Box> => {
