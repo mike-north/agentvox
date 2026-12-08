@@ -117,7 +117,7 @@ const IDLE: BridgeState = { ...LIVE, call: { phase: "idle", media: null, placeme
 
 /** A fresh, isolated page carrying one real media-client call behind inert browser boundaries. */
 function bootPage(mailbox?: {
-  readonly fragment: string; readonly routes: string; readonly fetchFn: typeof fetch; readonly rejectSdp?: boolean; readonly iceStalled?: boolean;
+  readonly fragment: string; readonly routes: string; readonly fetchFn: typeof fetch; readonly rejectSdp?: boolean; readonly iceStalled?: boolean; readonly startOnOpen?: boolean;
 }, sendPageCommand?: (name: string, args: unknown) => Promise<unknown>, localFetch?: typeof fetch): {
   commands: { name: string; args: unknown }[];
   /** Every microphone track the page was granted, so a test can read whether it carries sound. */
@@ -180,7 +180,11 @@ function bootPage(mailbox?: {
     },
     document: {
       body: new Element(), documentElement: new Element(), title: "",
-      querySelector: (selector: string) => mailbox !== undefined && selector.includes("voice-mailbox-routes") ? { content: mailbox.routes } : null, createElement: () => new Element(), addEventListener: () => undefined,
+      querySelector: (selector: string) => {
+        if (mailbox !== undefined && selector.includes("voice-mailbox-routes")) return { content: mailbox.routes };
+        if (mailbox?.startOnOpen === true && selector.includes("voice-mailbox-start-on-open")) return { content: "yes" };
+        return null;
+      }, createElement: () => new Element(), addEventListener: () => undefined,
       getElementById: (id: string) => {
         let element = elements.get(id);
         if (element === undefined) { element = new Element(); elements.set(id, element); }
@@ -485,10 +489,8 @@ it.each(["before opening", "while polling"] as const)("a sealed cancellation %s 
     answerReads.push(init ?? {});
     return Promise.resolve(noticeAvailable ? new Response(cancelled.slice()) : new Response(null, { status: 403 }));
   };
-  const h = bootPage({ fragment: new URL(encodeLink("https://fake.s3/page", ticket)).hash, routes, fetchFn });
-  expect(answerReads).toHaveLength(0);
-  expect(h.page.voice.state).toBe("idle");
-  void h.page.voice.start();
+  const h = bootPage({ fragment: new URL(encodeLink("https://fake.s3/page", ticket)).hash, routes, fetchFn, startOnOpen: true });
+  expect(h.page.voice.state).toBe("connecting");
   if (!noticeAvailable) {
     await vi.waitFor(() => { expect(answerReads).toHaveLength(1); });
     expect(h.page.voice.state).toBe("connecting");

@@ -615,11 +615,13 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, opt
       probeSocket: { path: probeSocket.path, connections: () => probeSocket.connections() },
       signal: controller.signal,
       startCall: async (sinceSeq = bridge.events.at(-1)?.seq ?? 0) => {
-        await chrome.waitUntil("the Start call button", "!document.getElementById('start')?.hidden && document.getElementById('start')?.disabled === false");
-        if (bridge.events.some((e) => e.seq > sinceSeq && e.kind === "voice.started")) {
-          throw new Error("A voice session started before pickup.");
+        if (scenario.caller === "companion-page") {
+          await chrome.waitUntil("the Start call button", "!document.getElementById('start')?.hidden && document.getElementById('start')?.disabled === false");
+          if (bridge.events.some((e) => e.seq > sinceSeq && e.kind === "voice.started")) {
+            throw new Error("A voice session started before pickup.");
+          }
+          await chrome.page.click("start");
         }
-        await chrome.page.click("start");
         await waitForEvent(bridge.events, "the voice session ready", (e) => e.seq > sinceSeq && e.kind === "voice.ready", 45_000, controller.signal);
       },
       hangUp: async () => {

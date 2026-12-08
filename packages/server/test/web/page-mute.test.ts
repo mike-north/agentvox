@@ -243,9 +243,9 @@ function pressStart(element: Element | undefined): void {
 
 it("shows the countdown and sends the displayed ring only after pickup", async () => {
   const h = bootPage();
-  const ring = { id: "ring-1", status: "waiting", expiresAt: 220_000 } as const;
+  const ring = { id: "ring-1", status: "waiting", expiresAt: 400_000 } as const;
   h.page.onBridgeState({ ...IDLE, call: { ...IDLE.call, placement: ring } }, 1, "run");
-  expect(h.elements.get("start-hint")?.textContent).toContain("2:00");
+  expect(h.elements.get("start-hint")?.textContent).toContain("5:00");
   const start = h.elements.get("start");
   start?.dispatchEvent(new Event("click"));
   expect(h.acquireMicrophone).not.toHaveBeenCalled();

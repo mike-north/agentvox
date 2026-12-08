@@ -110,7 +110,7 @@ export interface ScenarioContext {
   readonly signal: AbortSignal;
   /**
    * Starts the call from the page in the tab and waits until the bridge reports the voice session
-   * ready. Both the laptop and phone pages wait for the same explicit pickup. Only events after `sinceSeq` count (by default,
+   * ready. The laptop page needs explicit pickup. A person-minted phone link starts on open. Only events after `sinceSeq` count (by default,
    * the last event when it is called), so an earlier call is never taken for this one.
    */
   startCall(sinceSeq?: number): Promise<void>;

@@ -122,6 +122,8 @@ describe("the session-command invitation capability through the real router", ()
     if (result.type !== "ack") throw new Error("The matching session's command must be accepted");
     const minted = commandResultSchemas["remoteLink.mintForSession"].parse(result.result);
     expect(new URL(minted.link).hash.startsWith("#m=")).toBe(true);
+    const page = fake.objects.get(`calls/${minted.id}/index.html`);
+    expect(new TextDecoder().decode(page)).toContain('<meta name="voice-mailbox-start-on-open" content="yes" />');
     expect(server?.stateStore.state.remoteLink).toEqual({ id: minted.id, expiresAt: minted.expiresAt });
     expect(JSON.stringify(server?.stateStore.state).includes(minted.link)).toBe(false);
   });

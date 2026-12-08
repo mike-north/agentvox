@@ -614,7 +614,7 @@ line and runs the rest.
     link's mailbox, `voice.started` names the page `mailbox:<the answered offer's client>`, and
     the answer object was written.
   - Then the branch question runs as in `what-branch`.
-- **Starting the call.** Both pages wait for **Start call**. The loop presses it and fails if a voice session started first.
+- **Starting the call.** The laptop page waits for **Start call**. The loop presses it and fails if a voice session started first. A person-minted phone link starts on open and the loop waits for it without pressing a button.
 
 ## Scenarios after the slice
 

@@ -172,9 +172,9 @@ these invariants serve. Weigh a change against them; only the maintainer changes
 - **Consent comes only from the voice model's trigger phrases.** The user's raw speech is never
   parsed to approve a permission, stop Claude or hang up.
 - **Only `say` text is spoken.** Nothing else Claude produces is read aloud.
-- **Calls start only from a page pickup.** A ring binds a session and offers pickup without opening
-  the microphone or starting the voice service. The laptop and phone companion pages wait for
-  **Start call**. The bridge refuses laptop offers on the terminal socket or without the companion
+- **Call initiation respects the person's choice.** A ring binds a session and offers pickup without opening
+  the microphone or starting the voice service. Rings and shell-session invitations wait for
+  **Start call**. A phone link minted through a human entry point starts on open. The bridge refuses laptop offers on the terminal socket or without the companion
   origin, and a ring pickup must match the current, unexpired ring. The plugin refuses visible Bash
   requests to submit a pickup. Deliberately disguised same-user code can imitate browser traffic or
   drive browser input. That residual is outside the supported pickup path and is not process

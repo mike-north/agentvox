@@ -171,7 +171,7 @@ claude mcp list        # MCP path only: "vox: vox mcp - Connected"
 ## Quick start
 
 In the Claude Code session you want to talk to, press **Call** on the bar above the prompt or run
-`/agentvox:vox`. The companion page opens at <http://127.0.0.1:7331> and shows a two-minute
+`/agentvox:vox`. The companion page opens at <http://127.0.0.1:7331> and shows a five-minute
 countdown. Press **Start call** on the page, allow microphone access, and wait for the greeting.
 If the ring expires, start a new one from your session. Use **End** on the page or **Hang up** on
 the bar to finish.
@@ -197,7 +197,7 @@ runs locally. Agent Vox doesn't use Cloudflare or any other relay or tunnel serv
 
 The phone link needs a way for your phone to reach a bridge that listens only on your laptop's
 loopback address. Instead of a server, Agent Vox uses a private S3 bucket that you own as a
-mailbox. Open the phone link and press **Start call** to connect through it. The audio then flows
+mailbox. A phone link you mint connects when opened. For a shell-session invitation, press **Start call** on the phone. The audio then flows
 directly between the phone and OpenAI. To turn it on:
 
 1. Create a dedicated private bucket, with the IAM policy, lifecycle rules and versioning described

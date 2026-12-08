@@ -220,7 +220,7 @@ export interface AgentVoxServerOptions {
  * How long a ring waits for pickup, including time to reach the page and answer a microphone
  * prompt. The deadline bounds how long the originating session is reserved.
  */
-export const PLACEMENT_WAIT_MS = 120_000;
+export const PLACEMENT_WAIT_MS = 300_000;
 
 /**
  * Call-owner prefix for calls answered through the mailbox. Such a phone has no socket to this
@@ -2661,13 +2661,13 @@ export class AgentVoxServer {
    * capabilities share configuration, busy-call refusal and the mailbox's lifetime rules.
    * The link returns only to the capability's connection, never through bridge state or events.
    */
-  async #mintRemoteLink(user: string | null, current?: () => boolean, signal?: AbortSignal, commit?: InvitationCommit): Promise<{ id: string; link: string; expiresAt: string }> {
+  async #mintRemoteLink(user: string | null, current?: () => boolean, signal?: AbortSignal, commit?: InvitationCommit, startOnOpen = false): Promise<{ id: string; link: string; expiresAt: string }> {
     const mailbox = this.#mailbox;
     if (mailbox === null) throw new CommandRefusal("unavailable", "Remote links are not configured.");
     try {
       const generation = this.#bindingGeneration;
       const stillBound = current ?? (() => this.#bindingGeneration === generation && this.#shell?.closed !== true);
-      const { id, link, expiresAt } = await mailbox.mint(user, stillBound, signal, commit);
+      const { id, link, expiresAt } = await mailbox.mint(user, stillBound, signal, commit, startOnOpen);
       return { id, link, expiresAt };
     } catch (err) {
       if (err instanceof CommandRefusal) throw err;
@@ -2746,7 +2746,7 @@ export class AgentVoxServer {
         }
         return undefined;
       },
-      "remoteLink.mint": (_surface, { user }) => this.#mintRemoteLink(user ?? null),
+      "remoteLink.mint": (_surface, { user }) => this.#mintRemoteLink(user ?? null, undefined, undefined, undefined, true),
       "remoteLink.mintForSession": async (surface, { sessionId }) => {
         const signal = AbortSignal.timeout(15_000);
         const generation = await this.#choosingSession(async () => {
@@ -2778,7 +2778,7 @@ export class AgentVoxServer {
           signal.throwIfAborted();
           if (!current()) throw new CommandRefusal("not-allowed-now", "This session changed. Type /agentvox:link in the session you want.");
           return install();
-        }));
+        }), true);
       },
       "page.focus": async () => ({ focused: await this.focusPage() }),
       "call.reportPeer": (surface, { connection, ice }) => {

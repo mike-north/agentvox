@@ -57,9 +57,14 @@ describe("PageSession on load", () => {
     expect(session.handle({ type: "loaded", remote: true, linkSpent: false })).toEqual([]);
   });
 
+  it("starts on opening an unused person-minted phone link", () => {
+    const { session } = harness();
+    expect(session.handle({ type: "loaded", remote: true, linkSpent: false, startOnOpen: true })).toEqual([{ kind: "start-phone-call" }]);
+  });
+
   it("starts nothing on a remote-link page whose link is spent", () => {
     const { session } = harness();
-    expect(session.handle({ type: "loaded", remote: true, linkSpent: true })).toEqual([]);
+    expect(session.handle({ type: "loaded", remote: true, linkSpent: true, startOnOpen: true })).toEqual([]);
   });
 });
 

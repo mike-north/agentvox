@@ -150,6 +150,7 @@ it("bug: an unused invitation survives the end of its issuing shell generation",
   expect(minted.status).toBe(200);
   const { link } = minted.body as { link: string };
   const phone = await openOnPhone(fake, link);
+  expect(new TextDecoder().decode(fake.objects.get(`calls/${phone.link.id}/index.html`))).not.toContain("voice-mailbox-start-on-open");
   expect(h.server.stateStore.state.remoteLink).toBeTruthy();
   await h.end();
   h.server.bindSession(CLAUDE);

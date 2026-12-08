@@ -14,7 +14,7 @@
  * can mint remote links: opening the remote-link card mints one at once when none of this page's
  * own is pending, so its QR code shows without a second click ({@link RemoteLinkControl}). Opened
  * on a phone from a remote link (`body.mailbox`) it has no bridge to reach: it strips the link
- * from the address bar, waits for Call before exchanging offers, and during the call follows
+ * from the address bar, starts on open when the minting action permits it, and during the call follows
  * the bridge's state and sends its call's commands through the transport's call connection over
  * the same mailbox (state unknown outside a call). The link is one-shot: once an attempt has gone
  * through the mailbox, the page says to ask for a fresh link.
@@ -37,7 +37,7 @@
  */
 import { optional } from "../util/optional.js";
 import type { CallDropReason } from "@agtvox/contracts";
-import { CALLER_META_NAME, ROUTES_META_NAME } from "../mailbox/link.js";
+import { CALLER_META_NAME, ROUTES_META_NAME, START_ON_OPEN_META_NAME } from "../mailbox/link.js";
 import { userNameFromSearch } from "../core/user-name.js";
 import { CallAudioDevices } from "./call-audio-devices.js";
 import { AudioMeter, BAR_COUNT } from "./audio-meter.js";
@@ -672,7 +672,7 @@ function renderRemoteLink(state: BridgeState): void {
   remoteLinkControl.observePending(pending?.id ?? null);
   const shown = pending !== null ? remoteLinkControl.link : null;
   if (shown !== null) {
-    remoteNote.textContent = `Remote link ready until ${new Date(shown.expiresAt).toLocaleTimeString()}. Open it on the phone and press Start call.`;
+    remoteNote.textContent = `Remote link ready until ${new Date(shown.expiresAt).toLocaleTimeString()}. Open it on the phone to connect.`;
   } else if (pending !== null) {
     remoteNote.textContent = "A remote link made before this page loaded is waiting, but only the page that made it can show it. New link replaces it.";
   } else {
@@ -847,6 +847,9 @@ function decide(input: PageSessionInput): void {
 
 function carryOut(effect: PageSessionEffect): void {
   switch (effect.kind) {
+    case "start-phone-call":
+      void voice.start();
+      break;
     case "show-duplicate":
       enterDuplicate();
       break;
@@ -1205,9 +1208,12 @@ window.addEventListener("pagehide", () => {
 /** How long a local page waits for the bridge's first state before the page treats the bridge as unreachable. */
 const FIRST_STATE_WAIT_MS = 3000;
 
-// Both local and remote pages wait for Call. A local page also follows the bridge to show
-// an incoming ring or defer to the tab already carrying a call.
-decide({ type: "loaded", remote: !isLocal, linkSpent: linkSpentOnLoad });
+// The link copy records whether opening is sufficient to start the call. The local page
+// follows the bridge to offer pickup for a ring or defer to the tab carrying a call.
+decide({
+  type: "loaded", remote: !isLocal, linkSpent: linkSpentOnLoad,
+  startOnOpen: transport.mode === "mailbox" && sealedMeta(START_ON_OPEN_META_NAME) === "yes",
+});
 if (isLocal) {
   setTimeout(() => {
     decide({ type: "no-state-yet" });

@@ -11,17 +11,15 @@
  * Rules:
  *  - One tab per call. A page served by the bridge waits for its first bridge state before
  *    starting anything: a call that is not idle there belongs to another tab, so this one defers
- *    (`show-duplicate`); otherwise it starts its call only for a placement the bridge is waiting
- *    on. Opening the page never starts a call by itself, whatever its URL asks for. A call this
+ *    (`show-duplicate`); otherwise it offers pickup for an incoming ring. Opening a local page alone leaves media idle. A call this
  *    page itself started before any state arrived is its own, not another tab's.
- *  - A page opened from a remote link has no bridge to ask: it starts its call on load, unless its
- *    one-shot link is already spent. During its call, mailbox state can end its media but never
+ *  - A page opened from a remote link has no bridge to ask: it starts on load when the invitation explicitly allows it and the one-shot link is usable. During its call, mailbox state can end its media but never
  *    starts another call.
  *  - A deferring tab becomes active when the other tab's setup ends before it goes live.
  *    If the other call went live, an end within the handover window is treated as a reload;
  *    after the window, the tab shows that the call ended elsewhere and closes.
  *  - A ring lets a deferring tab return to its start screen when the other call is gone.
- *    Only the page's own Call control may start capture, on either transport.
+ *    The local page starts capture only from its Start call control.
  *  - A state from a different bridge run means the bridge restarted. The new bridge knows nothing
  *    of this page's call, so a call this page had up ends.
  *  - A confirmed bridge ending applies to this page only while it carries that call. A detailed
@@ -55,7 +53,7 @@ export type LocalCallPhase = "idle" | "connecting" | "live";
 /** Something that happened to the page. */
 export type PageSessionInput =
   /** The page loaded: from a remote link or not, with that link already spent or not. */
-  | { readonly type: "loaded"; readonly remote: boolean; readonly linkSpent: boolean }
+  | { readonly type: "loaded"; readonly remote: boolean; readonly linkSpent: boolean; readonly startOnOpen?: boolean }
   /** A full confirmed snapshot; revisions order state only within its bridge run. */
   | { readonly type: "state"; readonly run: string; readonly rev: number; readonly state: BridgeState }
   /** The wait for a first state ran out (or the bridge could not be asked). */
@@ -77,6 +75,8 @@ export type PageSessionInput =
 
 /** Something the page must do. */
 export type PageSessionEffect =
+  /** A usable invitation requested through a human entry point starts on open. */
+  | { readonly kind: "start-phone-call" }
   /** Another tab holds the call: show that, and start nothing. */
   | { readonly kind: "show-duplicate" }
   /** Stop deferring: this tab is the active one again. */
@@ -147,7 +147,7 @@ export class PageSession {
   handle(input: PageSessionInput): PageSessionEffect[] {
     switch (input.type) {
       case "loaded":
-        return this.#loaded(input.remote);
+        return this.#loaded(input.remote, !input.linkSpent && input.startOnOpen === true);
       case "state":
         return this.#state(input.run, input.rev, input.state);
       case "no-state-yet":
@@ -203,11 +203,11 @@ export class PageSession {
     }
   }
 
-  #loaded(remote: boolean): PageSessionEffect[] {
+  #loaded(remote: boolean, startOnOpen: boolean): PageSessionEffect[] {
     this.#remote = remote;
     if (!remote) return [];
     this.#decided = true;
-    return [];
+    return startOnOpen ? [{ kind: "start-phone-call" }] : [];
   }
 
   /** Whether a snapshot can still speak for the current bridge; callers check before rendering it. */

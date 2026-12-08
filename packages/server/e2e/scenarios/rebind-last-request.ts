@@ -137,7 +137,7 @@ function moveScenario(inA: InA): Scenario {
         await ctx.chrome.navigate(`http://127.0.0.1:${String(ctx.bridge.port)}/`);
         await ctx.chrome.waitUntil("the visible ring countdown", "document.getElementById('start-hint')?.textContent.startsWith('Ringing')");
         const countdown = await ctx.chrome.page.evaluate("document.getElementById('start-hint').textContent");
-        ctx.check("the page shows a pickup countdown", typeof countdown === "string" && /\d:\d\d/u.test(countdown), String(countdown));
+        ctx.check("the page shows a pickup countdown", typeof countdown === "string" && /(?:5:00|4:\d\d)/u.test(countdown), String(countdown));
         const beforePickup = await ctx.snapshot();
         ctx.check("the ring is idle before pickup", JSON.stringify(beforePickup).includes('"phase":"idle"'), "bridge state before pressing Call");
         await ctx.startCall(ended);
