@@ -167,7 +167,7 @@ function inFlightIds(h: Harness): string[] {
 }
 
 function harness(
-  opts: { correlateAppends?: boolean; onStatusChanged?: () => void; now?: (current: number) => number; useFakeClock?: boolean; logTranscript?: boolean; sink?: EventSink; pickCodeword?: (avoid: ReadonlySet<string>) => string; onSendVoice?: (h: Harness) => void; setTimer?: ScheduleTimer } = {},
+  opts: { correlateAppends?: boolean; onStandbyNote?: () => void; onStatusChanged?: () => void; now?: (current: number) => number; useFakeClock?: boolean; logTranscript?: boolean; sink?: EventSink; pickCodeword?: (avoid: ReadonlySet<string>) => string; onSendVoice?: (h: Harness) => void; setTimer?: ScheduleTimer } = {},
 ): Harness {
   heldDecisions.clear();
   const h: Harness = {
@@ -229,6 +229,7 @@ function harness(
   h.agent = agent;
   h.router = new DelegationRouter({ ...unboundAgent,
     agent: () => (h.agentBound ? h.agent : null),
+    onStandbyNote: () => { opts.onStandbyNote?.(); },
     sendVoice: (command) => {
       if (!h.voiceUp) return false;
       h.voice.push(command);
@@ -4181,7 +4182,8 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
     });
 
     it("holds an acknowledged reply across pause despite the previous sentence's tail", () => {
-      const h = harness({ correlateAppends: true });
+      const cue = vi.fn();
+      const h = harness({ correlateAppends: true, onStandbyNote: cue });
       h.router.onOutputTranscript(outputDelta("The earlier sentence", 100, 300));
       h.router.acceptSay(REPLY);
       h.router.onVoiceAppendSettled("vc_1");
@@ -4190,6 +4192,7 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
       h.nowMs += 1_999;
       h.router.onVoiceStandby(true);
       expect(heardWindow?.cancelled).toBe(true);
+      expect(cue).toHaveBeenCalledTimes(1);
       expect(kinds(h, "voice.append-crossed-pause")).toMatchObject([
         { level: "debug", data: { clientEventId: "vc_1", purpose: "say" } },
       ]);

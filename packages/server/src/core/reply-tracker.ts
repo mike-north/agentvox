@@ -483,13 +483,16 @@ export class ReplyTracker {
     }
   }
 
-  /** An offer near the pause boundary may only get inference time after wake. */
-  holdAcrossPause(ids: ReadonlySet<string>): void {
+  /** Waits for wake on offers caught by the pause and reports whether any reply is waiting. */
+  holdAcrossPause(ids: ReadonlySet<string>): boolean {
+    let held = false;
     for (const entry of this.#pending) {
       if (entry.clientEventId === null || !ids.has(entry.clientEventId)) continue;
       entry.waitingForResume = true;
       entry.cancel();
+      held = true;
     }
+    return held;
   }
 
   /** An explicit rejection settles the correlated offer even while inference is paused. */

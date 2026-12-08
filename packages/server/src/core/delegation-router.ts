@@ -1450,7 +1450,7 @@ export class DelegationRouter {
         });
       }
     }
-    this.#replies.holdAcrossPause(crossedPause);
+    if (this.#replies.holdAcrossPause(crossedPause)) this.#deps.onStandbyNote?.();
     this.#commentaryAtPause.clear();
     this.#releasePermissionForStandby("the call entered standby before a voice decision");
   }

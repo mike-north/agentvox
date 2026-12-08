@@ -210,6 +210,18 @@ describe("the surface socket on the assembled bridge", () => {
   /** When set, sessions opened from now on close only once it settles. */
   let sidebandCloseDelay: Promise<void> | undefined;
 
+  it("sends standby status only to a page that opts into it", async () => {
+    await startBridge();
+    const older = await connect(P1);
+    const page = await TestClient.open(`${wsUrl}?standby=1`);
+    clients.push(page);
+    page.hello(P2);
+    expect((await older.next("state")).state.call).not.toHaveProperty("standby");
+    expect((await page.next("state")).state.call.standby).toEqual({
+      enabled: false, paused: false, waitingNotes: 0, savings: null,
+    });
+  });
+
   async function startBridge(beforeCreate?: () => Promise<void>, opts: { setupReconnectMs?: number } = {}): Promise<void> {
     sidebands = [];
     events = [];
