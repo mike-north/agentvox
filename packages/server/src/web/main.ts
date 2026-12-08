@@ -672,7 +672,7 @@ function renderRemoteLink(state: BridgeState): void {
   remoteLinkControl.observePending(pending?.id ?? null);
   const shown = pending !== null ? remoteLinkControl.link : null;
   if (shown !== null) {
-    remoteNote.textContent = `Remote link ready until ${new Date(shown.expiresAt).toLocaleTimeString()}. Open it on the phone and press Call.`;
+    remoteNote.textContent = `Remote link ready until ${new Date(shown.expiresAt).toLocaleTimeString()}. Open it on the phone and press Start call.`;
   } else if (pending !== null) {
     remoteNote.textContent = "A remote link made before this page loaded is waiting, but only the page that made it can show it. New link replaces it.";
   } else {

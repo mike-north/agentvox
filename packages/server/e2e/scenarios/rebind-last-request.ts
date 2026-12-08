@@ -15,8 +15,8 @@
  *    followed and never as undelivered, and B's band carries the plain note (📨), with no warning.
  *
  * Session B is the run's scratch Claude Code session. Call there is what pressing Call in its band
- * sends, a `call.place` naming it, which re-binds the bridge and rings until the page picks up.
- * Session A plays a second session through the
+ * sends, a `call.place` naming it, or the running bridge's ring capability on a host without
+ * the band. Both bind the session and wait for page pickup. Session A plays a second session through the
  * bridge's own routes, as its plugin and hooks would: it attaches and claims the request
  * (`/api/requests/claim`) and, when Claude there takes it up, reports its turn starting
  * (`/hooks/user-prompt-submit`). Its inbox is a socket of the scenario's own, so the bridge sees a
@@ -125,11 +125,15 @@ function moveScenario(inA: InA): Scenario {
 
         // Call in session B re-binds the bridge and rings. Pickup still belongs to the page.
         const ended = ctx.bridge.events.at(-1)?.seq ?? 0;
-        const placed = await post(ctx, "/api/surface/commands", {
-          surface: { host: "claude-code", role: "control", id: "band-session-b" },
-          command: { type: "command", id: "call-in-b", name: "call.place", args: { sessionId: ctx.session.sessionId } },
-        });
-        ctx.check("Call in B was placed", JSON.stringify(placed).includes('"outcome":"placing"'), JSON.stringify(placed));
+        const withoutBand = inA === "taken-up";
+        const placed = withoutBand
+          ? await post(ctx, "/api/tools/ring", { sessionId: ctx.session.sessionId })
+          : await post(ctx, "/api/surface/commands", {
+            surface: { host: "claude-code", role: "control", id: "band-session-b" },
+            command: { type: "command", id: "call-in-b", name: "call.place", args: { sessionId: ctx.session.sessionId } },
+          });
+        const placedJson = JSON.stringify(placed);
+        ctx.check("Call in B rang", placedJson.includes(withoutBand ? '"ok":true' : '"outcome":"placing"'), placedJson);
         await ctx.chrome.navigate(`http://127.0.0.1:${String(ctx.bridge.port)}/`);
         await ctx.chrome.waitUntil("the visible ring countdown", "document.getElementById('start-hint')?.textContent.startsWith('Ringing')");
         const countdown = await ctx.chrome.page.evaluate("document.getElementById('start-hint').textContent");

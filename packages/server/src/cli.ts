@@ -21,6 +21,8 @@
  *    (`doctor-command.ts`), the same report as the MCP `doctor` tool.
  *    It reads no settings file either, but points out a project `.env` that holds settings which
  *    are no longer read.
+ *  - `ring` asks the running bridge to ring the companion page for the invoking session,
+ *    using the same private request and result as the MCP tool.
  *
  * Each command has its own `--help` page.
  *
@@ -60,6 +62,8 @@ import {
 import { AGENTVOX_HOME, ensurePrivateDir } from "./private-files.js";
 import { checkStateDir, PrivateSocketRefusal } from "./private-socket.js";
 import { openBrowser } from "./open-browser.js";
+import { ringInputSchema } from "@agtvox/contracts";
+import { requestRing } from "./ring-command.js";
 import {
   EventLog,
   eventsDirFromEnv,
@@ -104,6 +108,7 @@ Usage:
   vox link [options]                  mint a link for one phone call through the running
                                       bridge and print it (vox link --help)
   vox doctor                          report what the running bridge is doing (vox doctor --help)
+  vox ring                            ring the companion page for this session (vox ring --help)
   vox stop [--hang-up]                stop the running bridge (vox stop --help)
 
 The bridge binds to a running interactive Claude Code session. Usually Call on the band
@@ -159,8 +164,6 @@ interface ParsedCli {
   /** `--user` as given (read once `.env` has been read, which may supply the name instead). */
   readonly user: string | undefined;
   readonly open: boolean;
-  /** Start a pickup window for the exact Claude session bound at launch. */
-  readonly ring: boolean;
   readonly shellId?: string;
 }
 
@@ -182,7 +185,6 @@ function parseCli(argv: readonly string[]): ParsedCli | HelpRequest | "version" 
       voice: { type: "string" },
       user: { type: "string" },
       "no-open": { type: "boolean" },
-      ring: { type: "boolean" },
       "shell-id": { type: "string" },
       version: { type: "boolean", short: "v" },
       help: { type: "boolean", short: "h" },
@@ -209,7 +211,6 @@ function parseCli(argv: readonly string[]): ParsedCli | HelpRequest | "version" 
     voice: values.voice ?? DEFAULT_CONFIG.voice,
     user: values.user,
     open: values["no-open"] !== true,
-    ring: values.ring === true,
     ...optional({ shellId: values["shell-id"] }),
   };
 }
@@ -225,8 +226,11 @@ async function resolveBoundSession(cli: ParsedCli, runCommand?: RunCommand, emit
     if (!(await socketValidationSupported())) return resolveSession(cli.sessionId, { cwd: cli.cwd, ...optional({ runCommand, emit }) });
     const socket = process.env["CLAUDE_CODE_MESSAGING_SOCKET"];
     const token = process.env["CLAUDE_CODE_MESSAGING_TOKEN"];
-    if (cli.ring && (!socket || !token) && cli.sessionId !== undefined) {
-      return resolveSession(cli.sessionId, { cwd: cli.cwd, ...optional({ runCommand, emit }) });
+    if ((!socket || !token) && cli.sessionId !== undefined) {
+      const session = await resolveSession(cli.sessionId, { cwd: cli.cwd, ...optional({ runCommand, emit }) });
+      if (session.sessionId !== cli.sessionId) throw new Error("Can't identify the invoking session.");
+      await validateSessionSocket(session.socketPath, optional({ runCommand }));
+      return session;
     }
     if (!socket || !token || !cli.sessionId) throw new Error("Can't identify this session's inbox. Check the session and try again.");
     await validateSessionSocket(socket, optional({ runCommand }));
@@ -359,6 +363,7 @@ async function runServer(cli: ParsedCli): Promise<void> {
   const commands = createCommandRunner();
   const server = new AgentVoxServer({
     commands,
+    showRingPage: (port) => { openBrowser(companionPageUrl(port, userName)); },
     config: {
       ...DEFAULT_CONFIG,
       port: cli.port,
@@ -426,21 +431,9 @@ async function runServer(cli: ParsedCli): Promise<void> {
   if (cli.shellId !== undefined && !(await server.startShellSession(cli.shellId))) {
     throw new Error("Could not bind the requested startup shell session");
   }
-  if (cli.ring && (session === null || cli.sessionId === undefined || session.sessionId !== cli.sessionId)) {
-    await events.close();
-    throw new Error("Can't identify the invoking session. No ring was started.");
-  }
   const { socketValidationSupported } = await import("./claude/session-report.js");
   const moduleReported = process.env["VOX_SESSION_HANDOFF"] === "1" && await socketValidationSupported() &&
-    (!cli.ring || Boolean(process.env["CLAUDE_CODE_MESSAGING_SOCKET"] && process.env["CLAUDE_CODE_MESSAGING_TOKEN"]));
-  const bind = (): void => {
-    if (session !== null) server.bindSession(session, { moduleReported, listingBased: !moduleReported && cli.socket === undefined });
-  };
-  // A new listener must never briefly look like an ordinary idle page before its ring exists.
-  if (cli.ring) {
-    bind();
-    server.ringStartupSession();
-  }
+    Boolean(process.env["CLAUDE_CODE_MESSAGING_SOCKET"] && process.env["CLAUDE_CODE_MESSAGING_TOKEN"]);
   let port: number;
   try {
     port = await server.listen();
@@ -469,7 +462,7 @@ async function runServer(cli: ParsedCli): Promise<void> {
     msg: `Agent Vox ${version} listening at http://127.0.0.1:${String(port)}/`,
     data: { version, port, socket, pid: process.pid },
   });
-  if (!cli.ring) bind();
+  if (session !== null) server.bindSession(session, { moduleReported, listingBased: !moduleReported && cli.socket === undefined });
   const url = companionPageUrl(port, userName);
   events.emit({ level: "info", src: "cli", kind: "bridge.page-url", msg: `companion page: ${url}`, data: { url } });
   reportSettingsRead(events.emit, userEnv);
@@ -620,6 +613,27 @@ async function runStop(argv: readonly string[]): Promise<void> {
 
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
+  if (argv[0] === "ring") {
+    const args = argv.slice(1);
+    if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
+      process.stdout.write("Usage: vox ring\nRing the companion page for the invoking session. Press Start call on the page to connect.\n");
+      return;
+    }
+    if (!ringInputSchema.safeParse(args.length === 0 ? {} : args).success) {
+      process.stderr.write("vox: ring takes no arguments. See vox ring --help.\n");
+      process.exitCode = 2;
+      return;
+    }
+    const port = parseBridgePort(process.env["VOX_PORT"]);
+    if (!port.ok) {
+      refuseVoxPort(port.message);
+      return;
+    }
+    const result = await requestRing(port.port, process.env["CLAUDE_CODE_SESSION_ID"] ?? null);
+    (result.ok ? process.stdout : process.stderr).write(`${result.message}\n`);
+    process.exitCode = result.ok ? 0 : 1;
+    return;
+  }
   if (argv[0] === "session" || argv[0] === "listen") {
     process.exitCode = await runShellCommand(argv);
     return;

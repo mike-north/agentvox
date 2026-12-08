@@ -36,7 +36,7 @@ import type { EmitInput, EventKind, LoggedEvent } from "../../src/observability/
 import { PageSession, type PageSessionEffect } from "../../src/web/page-session.js";
 import { AgentVoxServer } from "../../src/server.js";
 import { fakeStore, type FakeStore } from "../mailbox/fake-store.js";
-import { postJson } from "./helpers.js";
+import { postJson, postSocketJson, requireSocket } from "./helpers.js";
 import { privateHome } from "../support/private-home.js";
 
 /** A sideband that records what the bridge sent and drops once the session asks to close. */
@@ -1232,6 +1232,43 @@ describe("POST /api/surface/commands: call.place (a person presses Call in a ses
     expect(sidebands).toHaveLength(0);
   });
 
+  it("refuses pickup through the private terminal socket", async () => {
+    const result = await postSocketJson(requireSocket(server.socketPath), SURFACE_COMMANDS_PATH, {
+      surface: P1,
+      command: { type: "command", id: "socket-start", name: "call.start", args: { sdpOffer: "v=0 offer" } },
+    });
+    expect(result.body).toMatchObject({ type: "rejected", reason: "not-allowed-now" });
+    expect(sidebands).toHaveLength(0);
+  });
+
+  it("rings again from the same session after expiry without replacing the bridge", async () => {
+    placementWaitMs = 30;
+    const ring = () => postSocketJson(requireSocket(server.socketPath), "/api/tools/ring", { sessionId: "s-a" });
+    expect((await ring()).body).toMatchObject({ ok: true });
+    const first = state().call.placement?.id;
+    expect(state().session?.id).toBe("s-a");
+    await until(() => state().call.placement?.status === "lapsed", "the ring to expire");
+    expect(state().session).toBeNull();
+    placementWaitMs = 120_000;
+    expect((await ring()).body).toMatchObject({ ok: true });
+    expect(state().call.placement?.status).toBe("waiting");
+    expect(state().call.placement?.id).not.toBe(first);
+    expect(state().session?.id).toBe("s-a");
+    expect(sidebands).toHaveLength(0);
+  });
+
+  it("keeps repeated ring requests on the original deadline and lapses the ring when the binding changes", async () => {
+    const ring = (sessionId: string) => postSocketJson(requireSocket(server.socketPath), "/api/tools/ring", { sessionId });
+    expect((await ring("s-a")).status).toBe(200);
+    const waiting = state().call.placement;
+    expect((await ring("s-a")).status).toBe(200);
+    expect(state().call.placement).toEqual(waiting);
+    expect((await ring("s-b")).status).toBe(409);
+    server.bindSession(boundSessionFor("s-b", "second"));
+    expect(state().call.placement).toMatchObject({ id: waiting?.id, status: "lapsed", sessionId: "s-a" });
+    expect(state().session?.id).toBe("s-b");
+  });
+
   it("with no call anywhere, binds that session and waits for a page to start the call", async () => {
     const result = placeResult(await send(BAND, "call.place", { sessionId: "s-a" }));
     expect(result).toEqual({ outcome: "placing", call: expect.any(String) as string });
@@ -1445,7 +1482,7 @@ describe("POST /api/surface/commands: call.place (a person presses Call in a ses
     placementWaitMs = 30;
     const { call } = placeResult(await send(BAND, "call.place", { sessionId: "s-a" })) as { call: string };
     await until(() => state().call.placement?.status === "lapsed", "the placement to lapse");
-    expect(state().call).toEqual({ phase: "idle", media: null, placement: { id: call, status: "lapsed" }, tokenGeneration: 0 });
+    expect(state().call).toEqual({ phase: "idle", media: null, placement: { id: call, status: "lapsed", sessionId: "s-a" }, tokenGeneration: 0 });
     expect(state().session).toBeNull();
     expect(events.filter((e) => e.kind === "call.placement-lapsed")).toHaveLength(1);
     // A lapsed placement is not a call: another session places at once.

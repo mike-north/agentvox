@@ -353,18 +353,6 @@ describe("start-bridge.sh, a log it cannot make private", () => {
 });
 
 describe("session handoff at startup", () => {
-  it("refuses a band-less ring when a bridge already answers", () => {
-    fakeExecutable("curl", "exit 0");
-    const marker = join(work, "started");
-    const voxBin = fakeExecutable("fake-vox", `touch '${marker}'`);
-    const result = spawnSync("bash", [SCRIPT, "--ring", "session-1", work], {
-      env: { PATH: `${work}:/usr/bin:/bin`, HOME: home, VOX_PORT: "47999", VOX_BIN: voxBin }, encoding: "utf8",
-    });
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain("Agent Vox is already running");
-    expect(existsSync(marker)).toBe(false);
-  });
-
   it("passes the inbox token through the environment rather than process arguments", () => {
     const argsFile = join(work, "handoff-args");
     const envFile = join(work, "handoff-env");

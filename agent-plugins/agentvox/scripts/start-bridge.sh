@@ -3,9 +3,9 @@
 # Claude Code session that asked: usage `start-bridge.sh <session id> [<session cwd>]`. The vox
 # hooks module runs it when Call is pressed (or `/agentvox:vox` run) with no bridge up.
 #
-# In the default mode it only starts the bridge. It sends no command and opens no page: the band then places the
-# call (`call.place`) and raises the page itself, so starting and calling share one path. The
-# bridge receives the session id and folder here and its inbox socket and token through the
+# It only starts the bridge. It sends no command and opens no page: the caller then requests a
+# ring through the band or `vox ring`. The bridge receives the session id and folder here
+# and its inbox socket and token through the
 # inherited session environment. The credential is never placed in a process argument.
 #
 # Starting a bridge requires a private log. An existing log must be a user-owned regular file
@@ -22,15 +22,10 @@
 # from this repo rather than from Claude Code's plugin cache).
 set -euo pipefail
 
-RING=false
-if [ "${1:-}" = "--ring" ]; then
-  RING=true
-  shift
-fi
 SESSION_ID="${1:-}"
 CWD="${2:-${PWD}}"
 if [ -z "${SESSION_ID}" ]; then
-  echo "usage: start-bridge.sh [--ring] <session id> [<session cwd>]" >&2
+  echo "usage: start-bridge.sh <session id> [<session cwd>]" >&2
   exit 2
 fi
 
@@ -92,10 +87,6 @@ healthy() {
 }
 
 if healthy; then
-  if "${RING}"; then
-    echo "vox: Agent Vox is already running. Use the voice band, or stop the bridge once it is idle and try again." >&2
-    exit 1
-  fi
   echo "vox: Agent Vox is already running."
   exit 0
 fi
@@ -125,32 +116,18 @@ chmod 600 "${LOG_FILE}" 2>/dev/null || refuse_log "${LOG_DIR}"
 # Record this start's boundary; another concurrent start can still append within the same slice.
 LOG_OFFSET=$(($(wc -c < "${LOG_FILE}") + 1))
 # Detached from the caller: every stream goes to the log, so nothing holds the caller's pipes.
-if "${RING}"; then
-  START_MODE=(--ring)
-else
-  START_MODE=(--no-open)
-fi
-VOX_SESSION_HANDOFF=1 nohup "${SERVER_CMD[@]}" --port "${PORT}" "${START_MODE[@]}" --session-id "${SESSION_ID}" --cwd "${CWD}" \
+VOX_SESSION_HANDOFF=1 nohup "${SERVER_CMD[@]}" --port "${PORT}" --no-open --session-id "${SESSION_ID}" --cwd "${CWD}" \
   </dev/null >>"${LOG_FILE}" 2>&1 &
 SERVER_PID=$!
 disown || true
 
 # Up to about 15 s for it to answer; a process that has already exited will not, so stop then.
-ready() {
-  if ! "${RING}"; then
-    healthy
-    return
-  fi
-  # If another process won a concurrent startup, its health alone says nothing about our ring.
-  curl -q --noproxy '*' --unix-socket "${SOCKET}" -fsS --max-time 2 -D - -o /dev/null "${BASE}/api/health" 2>/dev/null |
-    tr -d '\r' | grep -ixq "X-Agent-Vox-Bridge-Pid: ${SERVER_PID}"
-}
 for _ in $(seq 1 50); do
-  ready && break
+  healthy && break
   kill -0 "${SERVER_PID}" 2>/dev/null || break
   sleep 0.3
 done
-if ! ready; then
+if ! healthy; then
   cause=$(tail -c "+${LOG_OFFSET}" "${LOG_FILE}" | grep '^vox: ' | tail -n 1 || true)
   if [ -n "${cause}" ]; then
     cause=${cause#vox: }
@@ -166,8 +143,4 @@ if ! ready; then
   tail -n 5 "${LOG_FILE}" >&2 || true
   exit 1
 fi
-if "${RING}"; then
-  echo "vox: Open ${BASE}/ and press Call within two minutes."
-else
-  echo "vox: Agent Vox started (log: ${LOG_FILE})."
-fi
+echo "vox: Agent Vox started (log: ${LOG_FILE})."

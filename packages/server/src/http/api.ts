@@ -155,8 +155,6 @@ export function disconnectSignal(res: ServerResponse): AbortSignal {
 /** Mounts the terminal side's `/api/*` routes (health and `say`); the surface routes mount themselves. */
 export function registerApiRoutes(router: Router, deps: ApiDeps): void {
   router.on("GET", "/api/health", (_req, res) => {
-    // A detached startup can verify that the process answering is the child it launched.
-    res.setHeader("X-Agent-Vox-Bridge-Pid", String(process.pid));
     sendJson(res, 200, { ok: true, ...readPackageIdentity(), run: deps.run });
   });
 

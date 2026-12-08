@@ -486,8 +486,8 @@ for (const surface of SURFACES) {
     await $.session.start(start);
     await clock.settle();
     const ready = await $.ui.mount({ ...BAND, surface });
-    expect((await ready.find({ type: "Text", text: /Phone link open/ }))?.text).toBe(
-      " Phone link open: whoever opens it takes this call",
+    expect((await ready.find({ type: "Text", text: /Phone link ready/ }))?.text).toBe(
+      " Phone link ready: open it and press Start call",
     );
     await ready.unmount();
 

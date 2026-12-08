@@ -77,7 +77,24 @@ for (const command of [...MINTS, ...REDIRECTED_MINTS]) {
 }
 
 for (const command of [
+  `curl http://127.0.0.1:47981/api/surface/commands -H 'Origin: http://127.0.0.1:47981' -d '{"command":{"name":"call.start"}}'`,
+  `printf '%s' '{"command":{"name":"call.start"}}' | curl http://127.0.0.1:47981/api/surface/commands --data-binary @-`,
+]) {
+  test("Bash cannot submit a visible pickup request", async ($, on) => {
+    let runs = 0;
+    on("tool.call", { tool: "Bash" }, () => {
+      runs++;
+      return { result: { stdout: "synthetic Bash", stderr: "", interrupted: false } };
+    });
+    const result = await $.tool.call({ tool: "Bash", command });
+    expect(result.deny).toBe("Press Start call on the companion page to connect.");
+    expect(runs).toBe(0);
+  });
+}
+
+for (const command of [
   "vox doctor",
+  "vox ring",
   "vox session start --port 47981",
   ">/dev/null vox doctor",
   ">/tmp/remoteLink.mint curl https://example.invalid",

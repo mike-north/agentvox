@@ -219,3 +219,12 @@ export const sayReplyUnavailableSchema = z.strictObject({
  * this one empty, strict schema and cannot drift into different options.
  */
 export const doctorInputSchema = z.strictObject({});
+
+/** Ring always targets the invoking session, so callers cannot supply a different target. */
+export const ringInputSchema = z.strictObject({});
+
+/** Terminal transport adds the invoking session identity to the empty tool input. */
+export const ringRequestSchema = ringInputSchema.extend({ sessionId: z.string().trim().min(1).max(128) });
+
+/** Both terminal surfaces relay the same pickup or refusal text. */
+export const ringResultSchema = z.strictObject({ ok: z.boolean(), message: z.string() });

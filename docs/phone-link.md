@@ -245,14 +245,14 @@ marker or reconstructs a request at execution time, can still mint. That is a li
 same-user processes, not a supported way to get a link. Text from a file or page remains
 untrusted; these checks do not promise that every possible executable disguise can be detected.
 
-Open the link, or scan the local page's QR code, on the phone and the call starts there. Each
+Open the link, or scan the local page's QR code, on the phone, then press **Start call**. Each
 link works once and normally expires 15 minutes after it is minted; signing credentials can
 shorten that window, so the command prints its actual expiry. Mint another for the next call.
 The phone page tries a link once: after that attempt, whether it connected, failed or was hung
-up while connecting, **Start** stays disabled and the page asks for a fresh link.
+up while connecting, **Start call** stays disabled and the page asks for a fresh link.
 
-An unused phone link has its own line in both desktop and terminal bands: **Phone link open:
-whoever opens it takes this call**. It remains visible while you have a laptop call, while idle,
+An unused phone link has its own line in both desktop and terminal bands: **Phone link ready:
+open it and press Start call**. It remains visible while you have a laptop call, while idle,
 and after you close the QR window. Closing that window only hides the QR code. Use **Cancel link**
 on desktop, or **❌** in the terminal (explained in Help), to disable the displayed link. Cancellation
 does not end a call. Once a phone consumes the link, the pending line disappears and the existing

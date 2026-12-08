@@ -172,11 +172,18 @@ these invariants serve. Weigh a change against them; only the maintainer changes
 - **Consent comes only from the voice model's trigger phrases.** The user's raw speech is never
   parsed to approve a permission, stop Claude or hang up.
 - **Only `say` text is spoken.** Nothing else Claude produces is read aloud.
+- **Calls start only from a page pickup.** A ring binds a session and offers pickup without opening
+  the microphone or starting the voice service. The laptop and phone companion pages wait for
+  **Start call**. The bridge refuses laptop offers on the terminal socket or without the companion
+  origin, and a ring pickup must match the current, unexpired ring. The plugin refuses visible Bash
+  requests to submit a pickup. Deliberately disguised same-user code can imitate browser traffic or
+  drive browser input. That residual is outside the supported pickup path and is not process
+  authentication.
 - **MCP and CLI have parity (MUST).** Every capability the agent can use is available both as an
   MCP tool (`vox mcp`) and as a `vox` subcommand, with the same inputs, validation (one shared
   schema, `tools.ts` in `@agtvox/contracts`), limits and results. A change to one surface lands on
   the other in the same change, with tests on both. Parity covers the capabilities the agent uses
-  (today `say`, `listen` and `doctor`), not surface infrastructure such as `vox start`, `vox probe`,
+  (today `say`, `listen`, `ring` and `doctor`), not surface infrastructure such as `vox start`, `vox probe`,
   `vox link`, `vox stop` and `vox watch`, which have no MCP twin. `doctor` is one inspector
   (`doctor-command.ts`) behind both surfaces, with one no-argument schema in `tools.ts`.
   `vox link` is a terminal command for people. `/agentvox:link` mints only for an engine-attested

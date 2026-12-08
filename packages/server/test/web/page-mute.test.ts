@@ -71,7 +71,8 @@ beforeAll(async () => {
             contents: `/** The page's socket edge answers SDP locally and opens no connection. */
               export class BridgeConnection {
                 start() {} stop() {}
-                send(name) {
+                send(name, args) {
+                  if (name === "call.start") pageOffers.push(args);
                   const result = name === "call.start" ? { sdpAnswer: "v=0 answer" }
                     : name === "remoteLink.mint" ? { id: "qr-link", link: "https://fake.s3/page#m=key", expiresAt: "2099-01-01T00:00:00.000Z" }
                     : undefined;
@@ -125,11 +126,13 @@ function bootPage(): {
   readonly close: () => void;
   readonly elements: ReadonlyMap<string, Element>;
   readonly acquireMicrophone: () => Promise<unknown>;
+  readonly offers: readonly unknown[];
   readonly page: Page;
   readonly track: { enabled: boolean };
 } {
   const close = vi.fn();
   const elements = new Map<string, Element>();
+  const offers: unknown[] = [];
   const channels: Channel[] = [];
   const track = Object.assign(new EventTarget(), {
     enabled: true,
@@ -161,6 +164,7 @@ function bootPage(): {
   const module: { exports: unknown } = { exports: {} };
   runInNewContext(bundle, {
     module,
+    pageOffers: offers,
     crypto,
     URL,
     URLSearchParams,
@@ -218,6 +222,7 @@ function bootPage(): {
     close,
     elements,
     acquireMicrophone,
+    offers,
     clickForget: () => { elements.get("forget")?.dispatchEvent(new Event("click")); },
     track,
     channel: () => {
@@ -228,7 +233,15 @@ function bootPage(): {
   };
 }
 
-it("shows the pickup countdown and disables Call on expiry without opening the microphone", () => {
+/** Lets the page's click handler see the same trusted flag a physical press would carry. */
+function pressStart(element: Element | undefined): void {
+  if (element === undefined) throw new Error("Start call is missing");
+  const click = new Event("click");
+  Object.defineProperty(click, "isTrusted", { value: true });
+  element.dispatchEvent(click);
+}
+
+it("shows the countdown and sends the displayed ring only after pickup", async () => {
   const h = bootPage();
   const ring = { id: "ring-1", status: "waiting", expiresAt: 220_000 } as const;
   h.page.onBridgeState({ ...IDLE, call: { ...IDLE.call, placement: ring } }, 1, "run");
@@ -236,10 +249,22 @@ it("shows the pickup countdown and disables Call on expiry without opening the m
   const start = h.elements.get("start");
   start?.dispatchEvent(new Event("click"));
   expect(h.acquireMicrophone).not.toHaveBeenCalled();
+  pressStart(start);
+  await vi.waitFor(() => { expect(h.offers).toEqual([{ sdpOffer: "v=0 offer", ring: ring.id }]); });
+});
+
+it("blocks a trusted-equivalent press after expiry", () => {
+  const h = bootPage();
+  const ring = { id: "ring-1", status: "waiting", expiresAt: 220_000 } as const;
+  h.page.onBridgeState({ ...IDLE, call: { ...IDLE.call, placement: ring } }, 1, "run");
+  const start = h.elements.get("start");
   h.page.onBridgeState({ ...IDLE, call: { ...IDLE.call, placement: { id: ring.id, status: "lapsed" } } }, 2, "run");
   expect(h.elements.get("notice-title")?.textContent).toBe("Ring expired");
   expect(h.elements.get("notice")?.hidden).toBe(false);
   expect(start?.disabled).toBe(true);
+  pressStart(start);
+  expect(h.acquireMicrophone).not.toHaveBeenCalled();
+  expect(h.offers).toEqual([]);
 });
 
 it("regression: a terminal mute confirmed during setup disables the microphone when media becomes live", async () => {

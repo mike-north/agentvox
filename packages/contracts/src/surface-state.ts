@@ -28,6 +28,8 @@ export interface CallPlacement {
   readonly status: "waiting" | "lapsed";
   /** Bridge deadline in Unix milliseconds, included on snapshots for the companion page. */
   readonly expiresAt?: number;
+  /** Session to notify after its ring releases the binding. */
+  readonly sessionId?: string;
 }
 
 /** Why a call ended unexpectedly, without service payloads or transcript text. @public */
@@ -186,7 +188,12 @@ export const bridgeStateSchema = z.strictObject({
   call: z.strictObject({
     phase: z.enum(["idle", "connecting", "live", "ending"]),
     media: z.enum(["laptop", "phone"]).nullable(),
-    placement: z.strictObject({ id: z.string(), status: z.enum(["waiting", "lapsed"]), expiresAt: z.number().int().positive().exactOptional() }).nullable(),
+    placement: z.strictObject({
+      id: z.string(),
+      status: z.enum(["waiting", "lapsed"]),
+      expiresAt: z.number().int().positive().exactOptional(),
+      sessionId: z.string().exactOptional(),
+    }).refine((ring) => ring.sessionId === undefined || ring.status === "lapsed").nullable(),
     dropped: z.enum(["connection-lost", "expired", "unknown"]).exactOptional(),
     tokenGeneration: z.number().int().min(0).exactOptional(),
   }),

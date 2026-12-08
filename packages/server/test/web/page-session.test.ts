@@ -52,7 +52,7 @@ function nextRev(session: PageSession): number {
 const CLOSE_MESSAGE = "The call ended in the other tab. You can close this tab.";
 
 describe("PageSession on load", () => {
-  it("starts a remote-link page's call at once", () => {
+  it("waits for pickup when an unused phone link opens", () => {
     const { session } = harness();
     expect(session.handle({ type: "loaded", remote: true, linkSpent: false })).toEqual([]);
   });

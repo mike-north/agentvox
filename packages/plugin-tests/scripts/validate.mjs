@@ -126,7 +126,7 @@ else {
   const voice = readFileSync(voicePath, "utf8");
   if (/^disable-model-invocation:\s*true\s*$/m.test(frontmatter(voicePath)))
     fail("commands/vox.md must be model-invocable");
-  if (!voice.includes("start-bridge.sh\" --ring") || !voice.includes("CLAUDE_CODE_SESSION_ID"))
+  if (!voice.includes("vox ring") || !voice.includes("CLAUDE_CODE_SESSION_ID"))
     fail("commands/vox.md must ring for the invoking session without the band");
 }
 // The phone-link file can reach the model, even with its invocation intent declared. It is

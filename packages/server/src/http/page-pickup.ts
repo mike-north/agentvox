@@ -15,5 +15,5 @@ export function isPickupOrigin(req: IncomingMessage): boolean {
 
 /** This refusal precedes answer reservation or any provider request. */
 export function pickupRequired(id: string): RejectedEnvelope {
-  return { type: "rejected", commandId: id, reason: "not-allowed-now", message: "Press Call on the companion page to start." };
+  return { type: "rejected", commandId: id, reason: "not-allowed-now", message: "Press Start call on the companion page to start." };
 }

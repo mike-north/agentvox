@@ -3,4 +3,4 @@
 "@agtvox/plugin": minor
 ---
 
-`/agentvox:vox` can ring from sessions without the voice band. Press Call on the companion page to connect, including when opening a phone link. An unanswered ring expires after two minutes.
+`/agentvox:vox`, `vox ring`, and the `ring` tool can ring the companion page for the current session. Press **Start call** to connect, including when opening a phone link. An unanswered ring expires after two minutes and you can ring again.

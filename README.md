@@ -176,8 +176,9 @@ countdown. Press **Start call** on the page, allow microphone access, and wait f
 If the ring expires, start a new one from your session. Use **End** on the page or **Hang up** on
 the bar to finish.
 
-In a session without the bar, `/agentvox:vox` can start a fresh bridge for that session. If a
-bridge is already running, the command reports it and leaves it in place.
+In a session without the bar, `/agentvox:vox` can ring from the current session. If the ring
+expires, run it again. `vox ring` and the `ring` tool request pickup through the running bridge.
+A call or another session's pending ring must finish before you can ring.
 
 Without the plugin, start Claude Code, then run `vox start` in another terminal in the same
 directory (or `vox start --session <name|id|pid>`). It binds to that session and opens the page.
@@ -214,7 +215,7 @@ directly between the phone and OpenAI. To turn it on:
 
 Then type `/agentvox:link` in Claude Code, press **New link** on the companion page, or run
 `vox link` in your terminal. You get a link and QR code good for one call, which normally expires
-in about 15 minutes. Treat the link like a password until you've used it: whoever opens it first
+in about 15 minutes. Treat the link like a password until you've used it: whoever picks up first
 joins your call.
 
 ## Configure it

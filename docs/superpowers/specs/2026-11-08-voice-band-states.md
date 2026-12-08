@@ -44,7 +44,7 @@ with fewer words (its captions are on hover and in help).
 | Ready: no call, no Agent Vox running, or another session bound with no call | `📞 Begin voice call` … (no help)                                                 |
 | Starting Agent Vox (after a press)                                          | ⣾ Starting Agent Vox… … ℹ️                                                        |
 | Asking the bridge to place the call                                         | ⣾ Calling… … ℹ️                                                                   |
-| Ringing, waiting for pickup on the page                                     | 🛑 ⣾ Ringing… press Call on the page … 🗣️ ℹ️                                      |
+| Ringing, waiting for pickup on the page                                     | 🛑 ⣾ Ringing… press Start call on the page … 🗣️ ℹ️                                |
 | The page is connecting                                                      | 🛑 ⣾ Connecting… … 🗣️ ℹ️                                                          |
 | Live here                                                                   | 🛑 **On a call** (bold green) … 🗣️ 🎙️ ℹ️                                          |
 | Live here, muted                                                            | 🛑 **On a call · muted** … 🗣️ 🔇 (bordered) ℹ️                                    |

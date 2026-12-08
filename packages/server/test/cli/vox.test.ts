@@ -235,9 +235,9 @@ describe("shell session CLI", () => {
       .toMatchObject({ code: 2, stdout: "", stderr: expect.stringContaining("--reply-token exceeds 64 characters") as unknown });
   });
 
-  it("bug: top-level help omits the MCP listen and doctor tools", async () => {
+  it("lists the full MCP tool set in top-level help", async () => {
     const help = (await run(["--help"])).stdout;
-    expect(help).toContain("run the stdio MCP server for `say`, `listen`, and `doctor`");
+    expect(help).toContain("run the stdio MCP server for `say`, `listen`, `doctor`, and `ring`");
     expect(help).toContain("voice-shell-session skill");
     expect(help).toContain("npx skills add mike-north/agentvox");
   });
@@ -1026,6 +1026,14 @@ beforeEach(async () => {
   snapshotAnswer = snapshotOf(bridgeState());
   snapshotQueries = [];
   const router = new Router();
+  router.on("POST", "/api/tools/ring", async (_req, res, ctx) => {
+    const body = await ctx.json();
+    if (ctx.listener === "socket" && JSON.stringify(body) === '{"sessionId":"ring-session"}') {
+      sendJson(res, 200, { ok: true, message: "Ringing. Press Start call." });
+    } else {
+      sendJson(res, 409, { ok: false, message: "Wrong session or transport." });
+    }
+  });
   router.on("GET", "/api/surface/snapshot", (_req, res, ctx) => {
     snapshotQueries.push(ctx.url.searchParams);
     if (snapshotAnswer === null) sendJson(res, 404, { error: "not found" });
@@ -2731,7 +2739,7 @@ describe("vox node subcommands, reached through a PATH symlink", () => {
     try {
       expect(client.getServerVersion()).toEqual({ name: "vox", version: readPackageVersion() });
       const { tools } = await client.listTools();
-      expect(tools.map((t) => t.name)).toEqual(["say", "listen", "doctor"]);
+      expect(tools.map((t) => t.name)).toEqual(["say", "listen", "doctor", "ring"]);
     } finally {
       await client.close();
     }
@@ -3795,6 +3803,21 @@ describe("vox stop", () => {
   });
 });
 
+describe("vox ring", () => {
+  it("requests a pickup window through the private socket for the invoking session", async () => {
+    const result = await run(["ring"], {
+      command: installFixture({ built: true }),
+      env: { ...NODE_SUBCOMMAND_ENV, HOME: TEST_HOME, VOX_PORT: String(port), CLAUDE_CODE_SESSION_ID: "ring-session" },
+    });
+    expect(result).toMatchObject({ code: 0, stdout: "Ringing. Press Start call.\n", stderr: "" });
+  });
+
+  it("refuses a session override", async () => {
+    const result = await run(["ring", "--session", "elsewhere"], { command: installFixture({ built: true }), env: NODE_SUBCOMMAND_ENV });
+    expect(result).toMatchObject({ code: 2, stdout: "", stderr: "vox: ring takes no arguments. See vox ring --help.\n" });
+  });
+});
+
 describe("direct inbox credentials", () => {
   it.each([["--token", "fake-private-token"], ["--token=fake-private-token"]])("refuses %j without echoing its value", async (...args: string[]) => {
     const result = await run(["start", ...args, "--port", String(await freePort())], {
@@ -3805,12 +3828,12 @@ describe("direct inbox credentials", () => {
     expect(result.stderr).not.toContain("fake-private-token");
     expect(result.stdout).not.toContain("fake-private-token");
   });
-  it.each([false, true])("starts and binds a direct socket while its token stays in the environment (ring=%s)", async (ring) => {
+  it("starts and binds a direct socket while its token stays in the environment", async () => {
     const bridgePort = await freePort();
     const home = privateHome();
     const dir = mkdtempSync(join(tmpdir(), "vox-direct-start-"));
     const inbox = join(dir, "inbox.sock");
-    const child = own(spawn(installFixture({ built: true }), ["start", "--port", String(bridgePort), "--no-open", "--socket", inbox, "--session-id", "session-1", "--cwd", dir, ...(ring ? ["--ring"] : [])], {
+    const child = own(spawn(installFixture({ built: true }), ["start", "--port", String(bridgePort), "--no-open", "--socket", inbox, "--session-id", "session-1", "--cwd", dir], {
       cwd: SCRATCH_CWD, env: { ...NODE_SUBCOMMAND_ENV, HOME: home, CLAUDE_CODE_MESSAGING_TOKEN: "fake-private-token" },
     }));
     let stdout = ""; let stderr = "";
@@ -3824,17 +3847,6 @@ describe("direct inbox credentials", () => {
       expect(stdout).toContain("session.bound");
       expect(stdout).not.toContain("fake-private-token");
       expect(stderr).not.toContain("fake-private-token");
-      if (ring) {
-        const health = await fetch(`http://127.0.0.1:${String(bridgePort)}/api/health`);
-        expect(health.headers.get("x-agent-vox-bridge-pid")).toBe(String(child.pid));
-        const snapshot = await fetch(`http://127.0.0.1:${String(bridgePort)}/api/surface/snapshot?host=page&role=media&surfaceId=pick-up`);
-        expect(await snapshot.json()).toMatchObject({
-          state: {
-            session: { id: "session-1" },
-            call: { phase: "idle", placement: { status: "waiting", expiresAt: expect.any(Number) as number } },
-          },
-        });
-      }
     } finally {
       child.kill("SIGTERM"); await exited;
       rmSync(dir, { recursive: true, force: true });

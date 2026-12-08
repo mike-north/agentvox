@@ -333,6 +333,7 @@ describe("bridgeStateSchema", () => {
     const at = (placement: unknown) => ({ ...LIVE_STATE, call: { phase: "idle", media: null, placement } });
     expect(bridgeStateSchema.parse(at({ id: "call-1", status: "waiting" })).call.placement).toEqual({ id: "call-1", status: "waiting" });
     expect(bridgeStateSchema.parse(at({ id: "call-1", status: "lapsed" })).call.placement).toEqual({ id: "call-1", status: "lapsed" });
+    expect(bridgeStateSchema.parse(at({ id: "call-1", status: "lapsed", sessionId: "s-2" })).call.placement?.sessionId).toBe("s-2");
     expect(bridgeStateSchema.safeParse(at({ id: "call-1", status: "started" })).success).toBe(false);
     expect(bridgeStateSchema.safeParse(at({ id: "call-1", status: "waiting", sessionId: "s-2" })).success).toBe(false);
     const { placement: _placement, ...withoutPlacement } = LIVE_STATE.call;
