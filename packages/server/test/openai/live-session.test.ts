@@ -130,7 +130,7 @@ describe("event fan-out", () => {
     expect(session.trySend(command)).toBe(false);
     expect(sideband.sent).toEqual([]);
     sideband.isOpen = true;
-    expect(session.trySend(command)).toBe("vc_1");
+    expect(session.tryAppend(command)).toBe("vc_1");
     sideband.failSend = true;
     expect(session.trySend(command)).toBe(false);
     sideband.failSend = false;

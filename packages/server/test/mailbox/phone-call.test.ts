@@ -100,7 +100,7 @@ async function phoneOnCall(legacyOffer = false): Promise<{ phone: FakePhone; lin
   connection = conn;
   conn.start();
   await vi.waitFor(() => {
-    expect(followed.states.at(-1)?.state.call).toEqual({ phase: "live", media: "phone", placement: null });
+    expect(followed.states.at(-1)?.state.call).toMatchObject({ phase: "live", media: "phone", placement: null });
   });
   return { phone, link, followed, conn };
 }
@@ -111,6 +111,13 @@ describe("a phone's call through the mailbox", () => {
     dropCall("connection_lost");
     await vi.waitFor(() => { expect(followed.states.at(-1)?.state.call).toMatchObject({ phase: "idle", dropped: "connection-lost" }); });
     expect(server.stateStore.state.call.dropped).toBe("connection-lost");
+  });
+
+  it("shares standby savings with a phone that can display them", async () => {
+    const { followed } = await phoneOnCall();
+    expect(followed.states.at(-1)?.state.call.standby).toEqual({
+      enabled: false, paused: false, waitingNotes: 0, savings: { mode: "estimated", milliseconds: 0, usd: 0 },
+    });
   });
 
   it("bug: a phone pressing mute after its call ended on the laptop ends the sync, with no retry and the cue off", async () => {
