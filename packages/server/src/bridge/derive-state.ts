@@ -8,6 +8,9 @@
  *  - `muted` is reported only while a call is up (connecting or live): a mute pressed before the
  *    session opened counts, a mute left over from a finished call does not;
  *  - `call.placement` and `features.voice` carry ids, a status and setting names, never a value;
+ *  - `call.inference` is reported only while the call is live, `active` until the voice session
+ *    reports a pause, so an ended or replaced call never leaves a surface showing standby;
+ *  - `call.phoneHandover` is reported only while the laptop holds a live call;
  *  - `remoteLink` carries the pending link's id and expiry and nothing else, whatever the caller's
  *    record holds, since the link's fragment is its key. Hiding it from roles that may not see it
  *    is the transports' job.
@@ -17,10 +20,12 @@
 import type {
   BridgeState,
   CallDropReason,
+  CallInference,
   CallMedia,
   CallPhase,
   CallPlacement,
   DeliveryState,
+  PhoneHandover,
   EndedDelivery,
   MovedFrom,
   VoiceSetting,
@@ -44,6 +49,13 @@ export interface BridgeStateInput {
   readonly dropped?: CallDropReason;
   /** How many reply tokens this run has minted: the live call's token's public number. */
   readonly tokenGeneration: number;
+  /**
+   * The voice session's last reported inference state; null before it reports one. Published only
+   * while the call is live, so a value left from an ended call never reaches a surface.
+   */
+  readonly inference: CallInference | null;
+  /** A move of the laptop's call to a phone that has started and not finished; null otherwise. */
+  readonly phoneHandover: PhoneHandover | null;
   /** The bridge's record of the call's mute, which may outlive the call. */
   readonly muted: boolean;
   readonly requests: readonly { readonly id: string; readonly delivery: DeliveryState }[];
@@ -67,6 +79,10 @@ export function deriveBridgeState(input: BridgeStateInput): BridgeState {
     call: {
       ...(input.dropped === undefined ? {} : { dropped: input.dropped }),
       tokenGeneration: input.tokenGeneration,
+      ...(input.callPhase === "live" ? { inference: input.inference ?? "active" } : {}),
+      ...(input.callPhase === "live" && input.callMedia === "laptop" && input.phoneHandover !== null
+        ? { phoneHandover: input.phoneHandover }
+        : {}),
       phase: input.callPhase,
       media: input.callMedia,
       placement: input.placement === null ? null : { id: input.placement.id, status: input.placement.status },

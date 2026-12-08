@@ -3,6 +3,8 @@ dist
 .stage
 pnpm-lock.yaml
 coverage
+.stryker-tmp
+**/reports/mutation
 scratch
 .superpowers/
 .nx/

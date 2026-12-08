@@ -45,8 +45,9 @@
  * the key that travels in the link fragment, the offer's reply key, or the call key), so the bucket
  * never sees plaintext.
  */
+import { unrefTimer, type CancelTimer } from "../util/timers.js";
 import { describeMailboxFailure } from "./link-failure.js";
-import { visibleState } from "../http/surface-visibility.js";
+import { visibleState, type StateExtensions } from "../http/surface-visibility.js";
 import type { CommandTransport } from "../bridge/allow-list.js";
 import type { CommandAnswer, IncomingCommand } from "../bridge/commands.js";
 import type { StateChange } from "../bridge/state-store.js";
@@ -157,18 +158,13 @@ export interface MailboxServiceOptions {
    * ordinary Call/bind guard and hang-up own the reservation just like any voice setup.
    * No voice session opens until its `answerOffer` is called after storage preparation.
    */
-  readonly reserveCall: (call: PhoneCallRequest) => ReservedPhoneCall;
+  readonly reserveCall: (call: PhoneCallRequest, mailboxId: string) => ReservedPhoneCall;
   /**
    * Who holds the live call. A laptop call is handed to the phone whose offer arrives
-   * ({@link handOver}); a call a phone already holds is never taken over, so minting is refused
+   * ({@link ReservedPhoneCall.handOver}); a call a phone already holds is never taken over, so minting is refused
    * and a second phone is answered busy.
    */
   readonly liveCall: () => LiveCall;
-  /**
-   * Ends the laptop's call so a phone can take it over, telling the laptop page the call moved.
-   * Resolves once the laptop's session is closed.
-   */
-  readonly handOver: () => Promise<void>;
   /**
    * Whether the bridge has agreed to stop and takes no new call. An offer that arrives then is
    * refused (`stopping`) without touching the laptop's call: handing it over would tell the laptop
@@ -197,6 +193,9 @@ export interface MailboxServiceOptions {
   /** Poll and heartbeat intervals; each defaults to its exported constant. */
   readonly timings?: Partial<MailboxTimings>;
 }
+
+/** Runs the binding and invitation install together after preparation finishes. */
+export type InvitationCommit = (install: (bind?: () => void) => MintedLink) => Promise<MintedLink>;
 
 /** A freshly minted pairing link and when its presigned URLs stop working. */
 export interface MintedLink {
@@ -229,10 +228,12 @@ export type PhoneCallRequest = VoiceCallRequest & { readonly clientId: string };
  * @internal
  */
 export interface ReservedPhoneCall {
+  /** Moves the laptop call this invitation reserved, when one is still up. */
+  readonly handOver: () => Promise<void>;
   /** Opens this reserved call, yielding its SDP answer; refuses after cancellation. */
   readonly answerOffer: () => Promise<string>;
-  /** Whether a hang-up or release invalidated this offer's still-pending work. */
-  readonly isCancelled: () => boolean;
+  /** Aborts when a hang-up or release invalidates this offer's still-pending work. */
+  readonly cancellation: AbortSignal;
   /** Cancels unfinished setup without waiting for storage; a successful start makes it a no-op. */
   readonly release: () => void;
 }
@@ -283,11 +284,12 @@ function controlKey(id: string): string {
 
 /** One minted mailbox while it waits for an offer; discarded once answered, expired or replaced. */
 interface PendingMailbox {
+  readonly current: () => boolean;
   readonly id: string;
   readonly key: Uint8Array;
   readonly expiresAt: string;
   poll: ReturnType<typeof setInterval> | undefined;
-  expiry: ReturnType<typeof setTimeout> | undefined;
+  expiry: CancelTimer | undefined;
   /** True while a tick is reading or answering, so slow storage never overlaps ticks. */
   inFlight: boolean;
   /** Set once the mailbox stops waiting; late tick results are then discarded. */
@@ -303,8 +305,8 @@ interface PendingMailbox {
  * what the bridge last applied of the phone's desired state.
  */
 interface RemoteCall {
-  /** Whether the phone opted into the drop-state extension in its offer. */
-  readonly callDrop: boolean;
+  /** The state extensions the phone opted into in its offer. */
+  readonly extensions: StateExtensions;
   readonly id: string;
   /** The call key this call's objects are sealed under; only the accepted phone has it. */
   readonly callKey: Uint8Array;
@@ -376,6 +378,21 @@ function isSilenced(remote: RemoteCall): boolean {
 /** What a call is the moment the phone's offer is answered, before the phone has stated anything. */
 const ANSWERED_CALL: DesiredState = { seq: 0, muted: false, call: "up", microphoneLost: false };
 
+/** Stops waiting on store stages that cannot take a signal, including SDK credential resolution. */
+async function abortable<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (signal === undefined) return work;
+  let abort = (): void => undefined;
+  try {
+    return await Promise.race([work, new Promise<never>((_resolve, reject) => {
+      abort = (): void => { reject(signal.reason instanceof Error ? signal.reason : new Error("Invitation preparation was cancelled")); };
+      if (signal.aborted) abort();
+      else signal.addEventListener("abort", abort, { once: true });
+    })]);
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
+}
+
 /**
  * Mints disposable mailbox links and answers the single sealed offer each one receives.
  * At most one mailbox is pending at a time; minting again replaces it.
@@ -386,7 +403,7 @@ export class MailboxService {
   readonly #timings: MailboxTimings;
   #pending: PendingMailbox | null = null;
   /** Accepted offers preparing their channel or opening their voice session: already starting calls. */
-  readonly #preparing = new Set<ReservedPhoneCall>();
+  readonly #preparing = new Map<ReservedPhoneCall, (() => boolean) | null>();
   /**
    * The mailbox whose accepted voice call is still current, even while its answer upload
    * waits. Retirement clears this identity so an old upload cannot reinstall its channel
@@ -414,62 +431,84 @@ export class MailboxService {
    * Creates a new mailbox, replacing any pending one, and starts polling it for an offer. When
    * `userName` is given (the minting page's user), the page copy carries it sealed, so the phone's
    * call addresses the same person. Rejects with {@link MailboxBusyError} while a phone holds the call, and with an Error when the AWS
-   * credential has already expired (the presigned URLs would be dead on arrival).
+   * credential has already expired (the presigned URLs would be dead on arrival). A binding
+   * transaction keeps the prior invitation until its synchronous commit can install the new one.
    */
-  async mint(userName: string | null = null): Promise<MintedLink> {
+  async mint(userName: string | null = null, current: () => boolean = () => true, signal?: AbortSignal, commit?: InvitationCommit): Promise<MintedLink> {
     if (this.#opts.liveCall() === "phone") throw new MailboxBusyError();
-    const generation = ++this.#generation;
-    this.#close(this.#pending);
+    signal?.throwIfAborted();
+    if (this.#opts.stopping()) throw new Error("The bridge is stopping.");
+    const generation = commit === undefined ? ++this.#generation : this.#generation;
+    if (commit === undefined) this.#close(this.#pending);
 
-    const { store } = this.#opts;
-    const ttlMs = await this.#effectiveTtl();
-    const id = newMailboxId();
-    const key = newKey();
-    const ticket = { v: LINK_VERSION, id, key } as const;
-    // The offer and answer URLs come first: this mailbox's copy of the page carries them sealed
-    // inside it, which keeps the link itself short. The call-time URLs are not among them: they go
-    // only to the phone whose offer is accepted.
-    const [offerPutUrl, answerGetUrl] = await Promise.all([
-      store.presign("PUT", offerKey(id), ttlMs, "application/octet-stream"),
-      store.presign("GET", answerKey(id), ttlMs),
-    ]);
-    const sealedRoutes = await sealRoutes(ticket, { offerPutUrl, answerGetUrl });
-    const withRoutes = embedRoutes(new TextDecoder().decode(await this.#opts.pageHtml()), sealedRoutes);
-    const page = userName === null ? withRoutes : embedCaller(withRoutes, await sealCaller(ticket, userName));
-    const pageVersion = await store.putObject(pageKey(id), new TextEncoder().encode(page), "text/html; charset=utf-8");
-    // On a versioned bucket the page's link names the exact version just written, so a later write
-    // to the key cannot swap the page under the link. An unversioned bucket gives no version to
-    // name, and the link is minted unpinned.
-    const pageUrl = await store.presign("GET", pageKey(id), ttlMs, undefined, pageVersion ?? undefined);
-    if (generation !== this.#generation) {
-      throw new Error("Mailbox mint was superseded by a newer mint");
-    }
-
-    const link = encodeLink(pageUrl, ticket);
-    const expiresAt = new Date(this.#now() + ttlMs).toISOString();
-    const pending: PendingMailbox = {
-      id,
-      key,
-      expiresAt,
-      poll: undefined,
-      expiry: undefined,
-      inFlight: false,
-      closed: false,
-      warnedRead: false,
-      warnedOffer: false,
+    const prepare = async () => {
+      const { store } = this.#opts;
+      const ttlMs = await this.#effectiveTtl();
+      signal?.throwIfAborted();
+      const id = newMailboxId();
+      const key = newKey();
+      const ticket = { v: LINK_VERSION, id, key } as const;
+      // The offer and answer URLs come first: this mailbox's copy of the page carries them sealed
+      // inside it, which keeps the link itself short. The call-time URLs are not among them: they go
+      // only to the phone whose offer is accepted.
+      const [offerPutUrl, answerGetUrl] = await Promise.all([
+        store.presign("PUT", offerKey(id), ttlMs, "application/octet-stream"),
+        store.presign("GET", answerKey(id), ttlMs),
+      ]);
+      signal?.throwIfAborted();
+      const sealedRoutes = await sealRoutes(ticket, { offerPutUrl, answerGetUrl });
+      const withRoutes = embedRoutes(new TextDecoder().decode(await this.#opts.pageHtml()), sealedRoutes);
+      const page = userName === null ? withRoutes : embedCaller(withRoutes, await sealCaller(ticket, userName));
+      signal?.throwIfAborted();
+      const pageVersion = await store.putObject(pageKey(id), new TextEncoder().encode(page), "text/html; charset=utf-8", signal);
+      signal?.throwIfAborted();
+      // On a versioned bucket the page's link names the exact version just written, so a later write
+      // to the key cannot swap the page under the link. An unversioned bucket gives no version to
+      // name, and the link is minted unpinned.
+      const pageUrl = await store.presign("GET", pageKey(id), ttlMs, undefined, pageVersion ?? undefined);
+      return { id, key, ticket, pageUrl, ttlMs };
     };
-    pending.poll = setInterval(() => void this.#tick(pending), this.#timings.offerPollMs);
-    pending.poll.unref();
-    // One poll past the URLs' expiry: an offer PUT in their last second lands after the final
-    // in-TTL tick, and the phone would otherwise wait a minute for an answer that never comes.
-    pending.expiry = setTimeout(() => {
-      this.#emit({ level: "info", kind: "mailbox.expired", msg: "expired without an offer", ids: { mailbox: id }, data: {} });
-      this.#close(pending);
-    }, ttlMs + this.#timings.offerPollMs);
-    pending.expiry.unref();
-    this.#pending = pending;
-    this.#changed();
-    return { id, link, expiresAt };
+    const { id, key, ticket, pageUrl, ttlMs } = await abortable(prepare(), signal);
+    const install = (bind?: () => void): MintedLink => {
+      if (generation !== this.#generation) {
+        throw new Error("Mailbox mint was superseded by a newer mint");
+      }
+
+      signal?.throwIfAborted();
+      if (this.#opts.stopping()) throw new Error("The bridge is stopping.");
+      if (this.#opts.liveCall() === "phone") throw new MailboxBusyError();
+      const link = encodeLink(pageUrl, ticket);
+      const expiresAt = new Date(this.#now() + ttlMs).toISOString();
+      const pending: PendingMailbox = {
+        current,
+        id,
+        key,
+        expiresAt,
+        poll: undefined,
+        expiry: undefined,
+        inFlight: false,
+        closed: false,
+        warnedRead: false,
+        warnedOffer: false,
+      };
+      bind?.();
+      if (commit !== undefined) this.#generation += 1;
+      if (!current()) throw new Error("The binding changed while minting its invitation");
+      this.#close(this.#pending, false);
+      pending.poll = setInterval(() => void this.#tick(pending), this.#timings.offerPollMs);
+      pending.poll.unref();
+      // One poll past the URLs' expiry: an offer PUT in their last second lands after the final
+      // in-TTL tick, and the phone would otherwise wait a minute for an answer that never comes.
+      pending.expiry = unrefTimer(() => {
+        this.#emit({ level: "info", kind: "mailbox.expired", msg: "expired without an offer", ids: { mailbox: id }, data: {} });
+        this.#close(pending);
+      }, ttlMs + this.#timings.offerPollMs);
+      this.#pending = pending;
+      if (bind !== undefined) this.retireInvalidInvitation();
+      this.#changed();
+      return { id, link, expiresAt };
+    };
+    return commit === undefined ? install() : abortable(commit(install), signal);
   }
 
   /**
@@ -545,7 +584,7 @@ export class MailboxService {
    */
   stop(): Promise<void> {
     this.#stopped = true;
-    for (const preparation of this.#preparing) preparation.release();
+    for (const reservation of this.#preparing.keys()) reservation.release();
     this.#preparing.clear();
     this.#answeredMailboxId = null;
     this.#generation++;
@@ -573,11 +612,11 @@ export class MailboxService {
    * under the call key sent to its phone. Skipped when the call already ended or the service
    * stopped while the answer was being delivered.
    */
-  #startRemote(p: PendingMailbox, callDrop: boolean, callKey: Uint8Array): void {
+  #startRemote(p: PendingMailbox, extensions: StateExtensions, callKey: Uint8Array): void {
     if (this.#stopped || this.#answeredMailboxId !== p.id) return;
     this.#endRemote();
     const remote: RemoteCall = {
-      callDrop,
+      extensions,
       id: p.id,
       callKey,
       surface: { host: "phone", role: "remote-media", id: p.id },
@@ -697,7 +736,7 @@ export class MailboxService {
         // publication owns the ending; a live dirty pass must not capture one early.
         if (change === null) return;
         const body = await sealMailboxState(remote.callKey, remote.id, {
-          ...change, state: visibleState(change.state, "remote-media", { callDrop: remote.callDrop }), acks: remote.acks,
+          ...change, state: visibleState(change.state, "remote-media", remote.extensions), acks: remote.acks,
         });
         if (isSilenced(remote)) return;
         try {
@@ -814,9 +853,10 @@ export class MailboxService {
    * Presigns the call-time objects' URLs for the call mailbox `p` is answering and mints the call
    * key that seals them: the channel only the accepted phone receives.
    */
-  async #callRoutes(p: PendingMailbox): Promise<CallRoutes> {
+  async #callRoutes(p: PendingMailbox, signal: AbortSignal): Promise<CallRoutes> {
     const { store } = this.#opts;
     const ttlMs = await this.#statusTtl();
+    signal.throwIfAborted();
     const [statusGetUrl, controlPutUrl] = await Promise.all([
       store.presign("GET", statusKey(p.id), ttlMs),
       store.presign("PUT", controlKey(p.id), ttlMs, "application/octet-stream"),
@@ -931,32 +971,45 @@ export class MailboxService {
     const call: PhoneCallRequest = { sdpOffer: offer.sdp, clientId: offer.clientId, userName: offer.user ?? null };
     const replyKey = fromBase64Url(offer.replyKey);
     let reservation: ReservedPhoneCall | null = null;
-    let expiry: ReturnType<typeof setTimeout> | undefined;
+    let clearExpiry: (() => void) | undefined;
     try {
+      if (!p.current()) return;
       if (this.#opts.stopping()) {
         await this.#refuseStopping(p, offer);
         return;
       }
       // Cancelled preparations may still await storage, but no longer own the starting call.
-      if ([...this.#preparing].some((preparation) => !preparation.isCancelled()) || this.#opts.liveCall() === "phone") {
+      if ([...this.#preparing.keys()].some((preparation) => !preparation.cancellation.aborted) || this.#opts.liveCall() === "phone") {
         await this.#refuseBusy(p, offer);
         return;
       }
       // Acceptance already owns the bound session. Reserving synchronously lets the shared
       // Call/bind guard protect it while storage yields, without opening a billed voice session.
-      reservation = this.#opts.reserveCall(call);
-      this.#preparing.add(reservation);
-      expiry = setTimeout(reservation.release, Math.max(0, Date.parse(p.expiresAt) + this.#timings.offerPollMs - this.#now()));
-      expiry.unref();
+      reservation = this.#opts.reserveCall(call, p.id);
+      const { release, cancellation } = reservation;
+      const cancelExpiry = unrefTimer(release, Math.max(0, Date.parse(p.expiresAt) + this.#timings.offerPollMs - this.#now()));
+      const disarm = (): void => {
+        cancelExpiry();
+        cancellation.removeEventListener("abort", disarm);
+      };
+      clearExpiry = disarm;
+      cancellation.addEventListener("abort", disarm, { once: true });
+      this.#preparing.set(reservation, p.current);
+      cancellation.throwIfAborted();
       // Storage must still succeed before an existing laptop call is handed over.
-      const routes = await this.#callRoutes(p);
-      if (reservation.isCancelled()) throw new Error("The phone call was cancelled while preparing its channel.");
+      const routes = await abortable(this.#callRoutes(p, cancellation), cancellation);
       // Again after the presign: a `--hang-up` stop agreed meanwhile is still ending the laptop's
       // call, and handing that call over would tell the laptop page it moved to this phone.
       if (this.#opts.stopping()) {
         await this.#refuseStopping(p, offer);
         return;
       }
+      if (!p.current()) throw new Error("The binding changed while preparing the phone call.");
+      reservation.cancellation.throwIfAborted();
+      // Storage is ready. From here the reservation may move the existing call and must finish
+      // that continuation even if the issuing session ends during the close.
+      this.#preparing.set(reservation, null);
+      disarm();
       if (this.#opts.liveCall() === "laptop") {
         this.#emit({
           level: "info",
@@ -965,7 +1018,7 @@ export class MailboxService {
           ids: { mailbox: p.id },
           data: {},
         });
-        await this.#opts.handOver();
+        await reservation.handOver();
       }
       // Checked again after the hand-over: a phone may have taken the call meanwhile. A laptop
       // session still closing is fine, since opening the phone's session replaces it.
@@ -973,8 +1026,7 @@ export class MailboxService {
         await this.#refuseBusy(p, offer);
         return;
       }
-      if (reservation.isCancelled()) throw new Error("The phone call was cancelled while preparing its channel.");
-      clearTimeout(expiry);
+      reservation.cancellation.throwIfAborted();
       const answerSdp = await reservation.answerOffer();
       this.#preparing.delete(reservation);
       // The session is up from here on, whether or not the phone ever receives the answer.
@@ -1006,7 +1058,7 @@ export class MailboxService {
         ids: { mailbox: p.id, surface: call.clientId },
         data: {},
       });
-      this.#startRemote(p, offer.callDrop === true, routes.callKey);
+      this.#startRemote(p, { callDrop: offer.callDrop === true, inference: offer.inference === true }, routes.callKey);
     } catch (err) {
       // A stop agreed while this offer was being answered rejects the session: tell the phone why
       // rather than leaving it to wait out its answer timeout.
@@ -1023,7 +1075,7 @@ export class MailboxService {
         data: { error, cause },
       });
     } finally {
-      clearTimeout(expiry);
+      clearExpiry?.();
       if (reservation !== null) {
         this.#preparing.delete(reservation);
         reservation.release();
@@ -1081,19 +1133,30 @@ export class MailboxService {
     await this.#opts.store.putObject(answerKey(p.id), body, "application/octet-stream");
   }
 
+  /** Retires invitations and releases uncommitted offers whose issuing binding ended. */
+  retireInvalidInvitation(): void {
+    if (this.#pending !== null && !this.#pending.current()) this.#close(this.#pending);
+    for (const [reservation, current] of this.#preparing) {
+      if (current !== null && !current()) {
+        this.#preparing.delete(reservation);
+        reservation.release();
+      }
+    }
+  }
+
   /**
    * Stops a mailbox's timers and, if it is the pending one, clears it and notifies `onChanged` so
    * the UI never keeps showing a link nothing polls any more (e.g. when a re-mint then fails).
    * Idempotent.
    */
-  #close(p: PendingMailbox | null): void {
+  #close(p: PendingMailbox | null, notify = true): void {
     if (!p) return;
     p.closed = true;
     clearInterval(p.poll);
-    clearTimeout(p.expiry);
+    p.expiry?.();
     if (this.#pending === p) {
       this.#pending = null;
-      this.#changed();
+      if (notify) this.#changed();
     }
   }
 

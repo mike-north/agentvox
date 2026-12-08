@@ -58,6 +58,23 @@ export type CallPhase = "idle" | "connecting" | "live" | "ending";
 export type CallMedia = "laptop" | "phone";
 
 /**
+ * Whether the live voice session is running inference: `active` while the voice model listens and
+ * answers, `standby` while GPT-Live has paused it after a quiet spell. The call and its audio stay
+ * up in standby; the user's speech wakes it. Only a live call has one.
+ */
+export const CALL_INFERENCE_STATES = ["active", "standby"] as const;
+export type CallInference = (typeof CALL_INFERENCE_STATES)[number];
+
+/**
+ * A move of the laptop's call to a phone that has started and not finished: `pending` from the
+ * moment a phone reserves the call until the phone confirms its own voice session is ready, or
+ * the set-up deadline passes. The laptop's call stays live throughout, so for that span both
+ * devices may briefly hold a session.
+ */
+export const PHONE_HANDOVER_STATES = ["pending"] as const;
+export type PhoneHandover = (typeof PHONE_HANDOVER_STATES)[number];
+
+/**
  * How a spoken request ended: the agent replied (`answered`), it never reached the session
  * (`undelivered`), or the session took it up and then went away before its turn ended, so it may
  * not have finished (`unfinished`). Only `lastEnded` reports these; a request in flight is never
@@ -147,6 +164,18 @@ export interface BridgeState {
      * older clients validate a strict state; absent from older bridges.
      */
     readonly tokenGeneration?: number;
+    /**
+     * Whether the live call's voice model is running or in standby ({@link CallInference}); absent
+     * when no call is live. A live call reads `active` until its voice session reports a pause, so
+     * `active` is the default, not a confirmation from the session. Sent only to a client that asks for it, since older clients validate a
+     * strict state; absent from older bridges.
+     */
+    readonly inference?: CallInference;
+    /**
+     * Set while the laptop's call is being moved to a phone ({@link PhoneHandover}); absent
+     * otherwise. Sent only to a client that asks for it; absent from older bridges.
+     */
+    readonly phoneHandover?: PhoneHandover;
   };
   /** Whether the call's microphone is muted; false whenever no call is up. */
   readonly muted: boolean;
@@ -187,6 +216,8 @@ export const bridgeStateSchema = z.strictObject({
     placement: z.strictObject({ id: z.string(), status: z.enum(["waiting", "lapsed"]) }).nullable(),
     dropped: z.enum(["connection-lost", "expired", "unknown"]).exactOptional(),
     tokenGeneration: z.number().int().min(0).exactOptional(),
+    inference: z.enum(CALL_INFERENCE_STATES).exactOptional(),
+    phoneHandover: z.enum(PHONE_HANDOVER_STATES).exactOptional(),
   }),
   muted: z.boolean(),
   session: z

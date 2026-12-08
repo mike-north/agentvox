@@ -505,7 +505,7 @@ describe("LiveVoiceSession.create", () => {
         },
         { createSession: () => Promise.reject(new Error("400 invalid sdp")), connect },
       ),
-    ).rejects.toThrow("400 invalid sdp");
+    ).rejects.toThrow("The call couldn't start at OpenAI. Try again.");
     expect(connect).not.toHaveBeenCalled();
   });
 });

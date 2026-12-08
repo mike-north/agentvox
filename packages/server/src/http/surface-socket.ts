@@ -42,7 +42,7 @@ import type { CommandDispatcher } from "../bridge/commands.js";
 import type { BridgeStateStore, StateChange } from "../bridge/state-store.js";
 import type { EventSink } from "../observability/events.js";
 import type { Router } from "./router.js";
-import { visibleState } from "./surface-visibility.js";
+import { visibleState, type StateExtensions } from "./surface-visibility.js";
 
 /** Where surfaces open their WebSocket. The other surface routes live under this prefix. */
 export const SURFACE_SOCKET_PATH = "/api/surface";
@@ -84,8 +84,8 @@ export interface SurfaceSocketDeps {
 /** One surface's connection. */
 interface Connection {
   readonly ws: WebSocket;
-  /** Whether this client can validate the call-drop state extension. */
-  readonly dropSignal: boolean;
+  /** The state extensions this client can validate, from its upgrade URL's query. */
+  readonly extensions: StateExtensions;
   /** Who it is, once it said `hello`; null until then. */
   surface: SurfaceIdentity | null;
   helloTimer: ReturnType<typeof setTimeout> | null;
@@ -122,7 +122,7 @@ export class SurfaceSocket {
   register(router: Router): void {
     router.onUpgrade(SURFACE_SOCKET_PATH, (req, socket, head) => {
       this.#wss.handleUpgrade(req, socket, head, (ws) => {
-        this.#accept(ws, new URL(req.url ?? "/", "http://localhost").searchParams.get("callDrop") === "1");
+        this.#accept(ws, socketExtensions(new URL(req.url ?? "/", "http://localhost").searchParams));
       });
     });
   }
@@ -152,8 +152,8 @@ export class SurfaceSocket {
     this.#wss.close();
   }
 
-  #accept(ws: WebSocket, dropSignal: boolean): void {
-    const conn: Connection = { ws, dropSignal, surface: null, helloTimer: null, missedPongs: 0 };
+  #accept(ws: WebSocket, extensions: StateExtensions): void {
+    const conn: Connection = { ws, extensions, surface: null, helloTimer: null, missedPongs: 0 };
     this.#connections.add(conn);
     conn.helloTimer = setTimeout(() => {
       this.#closeConnection(conn, SOCKET_CLOSE.noHello, "no hello in time");
@@ -258,7 +258,7 @@ export class SurfaceSocket {
   }
 
   #sendState(conn: Connection, role: SurfaceRole, change: { run: string; rev: number; state: BridgeState }): void {
-    const envelope: StateEnvelope = { type: "state", run: change.run, rev: change.rev, state: visibleState(change.state, role, { callDrop: conn.dropSignal }) };
+    const envelope: StateEnvelope = { type: "state", run: change.run, rev: change.rev, state: visibleState(change.state, role, conn.extensions) };
     this.#send(conn, envelope);
   }
 
@@ -289,4 +289,16 @@ function rawText(data: RawData): string {
   if (Array.isArray(data)) return Buffer.concat(data).toString("utf8");
   if (data instanceof ArrayBuffer) return Buffer.from(data).toString("utf8");
   return data.toString("utf8");
+}
+
+/**
+ * The state extensions a client asks for in its upgrade URL, one `<name>=1` query parameter each
+ * (`callDrop`, `inference`, `phoneHandover`). Anything else leaves that extension off.
+ */
+export function socketExtensions(query: URLSearchParams): StateExtensions {
+  return {
+    callDrop: query.get("callDrop") === "1",
+    inference: query.get("inference") === "1",
+    phoneHandover: query.get("phoneHandover") === "1",
+  };
 }

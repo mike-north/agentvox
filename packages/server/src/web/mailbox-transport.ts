@@ -21,6 +21,7 @@
  * instead retires the whole mailbox, before claimant/attempt selection. Answer reads bypass caches
  * so an already-polling phone can observe this terminal disposition promptly.
  */
+import { optional } from "../util/optional.js";
 import { newKey, open, seal, toBase64Url } from "../mailbox/crypto.js";
 import {
   ANSWER_SCHEMA,
@@ -192,7 +193,7 @@ export function mailboxExchange(
     // A fresh key per attempt: only this attempt's offer carries it, so only this page can open
     // the SDP answer, whoever else holds the link.
     const replyKey = newKey();
-    const base = { callDrop: true, attempt: attemptsSent + 1, sdp, clientId, replyKey: toBase64Url(replyKey) };
+    const base = { callDrop: true, inference: true, attempt: attemptsSent + 1, sdp, clientId, replyKey: toBase64Url(replyKey) };
     const offer = await seal(link.key, offerAad(link.id), JSON.stringify(userName === null ? base : { ...base, user: userName }));
     signal.throwIfAborted();
     // Checked after the seal so two attempts started together cannot both send an offer.
@@ -352,7 +353,7 @@ function callConnection(call: Promise<CallRoutes | null>, follower: BridgeFollow
     };
   });
   const connection = Promise.race([call, abandoned]).then((channel) =>
-    channel === null ? null : new MailboxConnection({ call: channel, ...follower, ...(fetchFn === undefined ? {} : { fetchFn }) }),
+    channel === null ? null : new MailboxConnection({ call: channel, ...follower, ...optional({ fetchFn }) }),
   );
   return {
     start: () => {

@@ -19,7 +19,9 @@
     <!-- The call: visualiser (or a start button), optional transcript, pipeline, controls. -->
     <main id="call" class="call">
       <section class="stage" aria-label="Call">
-        <div id="viz" class="viz" data-mode="quiet" aria-hidden="true">
+        <!-- data-inference dims the rings while the voice model is in standby; data-activity marks
+             a permission question or a move to the phone. -->
+        <div id="viz" class="viz" data-mode="quiet" data-inference="none" data-activity="none" aria-hidden="true">
           <!-- Back to front: the model's rings (faded unless it speaks), the thinking wheel, then
                the microphone's bars. -->
           <svg id="rings" class="rings" viewBox="-50 -50 100 100">
@@ -155,6 +157,12 @@
           <button id="remote-new" type="button" class="pill">New link</button>
         </div>
       </aside>
+
+      <!-- Debug facts about the call, collapsed unless the viewer opened it before. -->
+      <details id="call-details" class="call-details">
+        <summary>details</summary>
+        <dl id="call-details-list" class="call-details-list"></dl>
+      </details>
     </main>
 
     <!-- Replaces the call when there is nothing left to do here. -->

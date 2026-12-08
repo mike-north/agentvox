@@ -5,7 +5,7 @@
  * Users run `npx skills add mike-north/agentvox`. That CLI ignores the plugin manifests: it walks
  * the repository for `SKILL.md` files, `.claude/skills/` included, and hides those whose
  * frontmatter has `metadata.internal: true` unless `INSTALL_INTERNAL_SKILLS=1`. A user must be
- * offered the user plugin's `voice-etiquette` and `vox-feedback`, and none of the contributor skills.
+ * offered the user plugin's `voice-etiquette`, `voice-shell-session` and `vox-feedback` only.
  *
  * Each run lists (`add <path> --list`) the repository root as a local path in a throwaway working
  * directory and `HOME`, with telemetry off; the CLI installs nothing in that mode.
@@ -25,7 +25,7 @@ const REPO = resolve(import.meta.dirname, "..");
 const SKILLS_BIN = createRequire(import.meta.url).resolve("skills/bin/cli.mjs");
 
 /** The published workflows are discoverable; contributor workflows remain internal. */
-const USER_SKILLS = ["voice-etiquette", "vox-feedback"];
+const USER_SKILLS = ["voice-etiquette", "voice-shell-session", "vox-feedback"];
 const CONTRIBUTOR_SKILLS = [
   "add-changeset",
   "preview-companion-page",

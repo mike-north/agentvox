@@ -34,6 +34,7 @@ let fake: FakeStore;
 let server: AgentVoxServer;
 let baseUrl: string;
 let dropCall: (reason: string) => void;
+let voiceEvent: (event: unknown) => void;
 let events: EmitInput<EventKind>[];
 let connection: MailboxConnection | null;
 
@@ -50,6 +51,7 @@ beforeEach(async () => {
   });
   server = started.server;
   dropCall = started.dropCall;
+  voiceEvent = started.voiceEvent;
   baseUrl = `http://127.0.0.1:${String(started.port)}`;
 });
 
@@ -94,12 +96,32 @@ async function phoneOnCall(legacyOffer = false): Promise<{ phone: FakePhone; lin
   connection = conn;
   conn.start();
   await vi.waitFor(() => {
-    expect(followed.states.at(-1)?.state.call).toEqual({ phase: "live", media: "phone", placement: null });
+    // A current phone asks for the call's inference state; an older one's strict shape lacks it.
+    expect(followed.states.at(-1)?.state.call).toEqual({ phase: "live", media: "phone", placement: null, ...(legacyOffer ? {} : { inference: "active" }) });
   });
   return { phone, link, followed, conn };
 }
 
 describe("a phone's call through the mailbox", () => {
+  it("tells the phone carrying the call when GPT-Live puts it in standby and wakes it", async () => {
+    const { followed } = await phoneOnCall();
+    voiceEvent({ type: "session.paused", event_id: "p1" });
+    await vi.waitFor(() => { expect(followed.states.at(-1)?.state.call.inference).toBe("standby"); });
+    voiceEvent({ type: "session.resumed", event_id: "r1" });
+    await vi.waitFor(() => { expect(followed.states.at(-1)?.state.call.inference).toBe("active"); });
+    // A move to a phone is the laptop's to show; the phone is never sent it.
+    expect(followed.states.some(({ state }) => Object.hasOwn(state.call, "phoneHandover"))).toBe(false);
+  });
+
+  it("keeps standby from a strict older phone, which would reject the field", async () => {
+    const { followed } = await phoneOnCall(true);
+    voiceEvent({ type: "session.paused", event_id: "p1" });
+    await vi.waitFor(() => { expect(server.stateStore.state.call.inference).toBe("standby"); });
+    const rev = server.stateStore.rev;
+    await vi.waitFor(() => { expect(followed.states.at(-1)?.rev).toBe(rev); });
+    expect(followed.states.at(-1)?.state.call).toEqual({ phase: "live", media: "phone", placement: null });
+  });
+
   it("sends the phone a persistent drop reason in its final mailbox state", async () => {
     const { followed } = await phoneOnCall();
     dropCall("connection_lost");

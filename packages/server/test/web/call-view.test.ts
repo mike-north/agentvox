@@ -561,6 +561,13 @@ describe("deriveCallView requestDelivery", () => {
     expect(viewWith(["taken-up"]).requestDelivery).toEqual({ tone: "working", text: "Claude is working" });
   });
 
+  it("bug: shell transport handoff appears as Claude working", () => {
+    const session = HEALTHY_STATE.session;
+    if (session === null) throw new Error("expected a bound session");
+    expect(viewWith(["taken-up"], null, { session: { ...session, agent: "shell" } }).requestDelivery)
+      .toEqual({ tone: "pending", text: "Waiting for the shell reply" });
+  });
+
   it("describes the oldest request and counts the later ones", () => {
     expect(viewWith(["taken-up", "queued"]).requestDelivery).toEqual({
       tone: "working",
@@ -703,5 +710,134 @@ describe("the page states a failed microphone move in words", () => {
   it("keeps the muted look on a microphone with a problem", () => {
     const view = deriveCallView({ ...live, muted: true, microphoneProblem: "kept-previous" });
     expect(view.nodes[0]).toMatchObject({ state: "warning", muted: true });
+  });
+});
+
+/**
+ * What the call is doing, on the visualiser and the status line. Expected values follow the call
+ * state brief: standby reads "Standby · speak to wake" with dimmed rings; awake with nothing
+ * pending reads as today; a request in flight turns the reel; a permission question names that
+ * Claude is asking; a pending move to the phone reads "Moving to your phone…" on the laptop page
+ * that carries the call, and nowhere else.
+ */
+describe("deriveCallView call state", () => {
+  /** A live local call whose bridge state's call and other fields are patched. */
+  function liveWith(call: Partial<BridgeState["call"]>, patch: Partial<BridgeState> = {}, facts: Partial<CallFacts> = {}): CallFacts {
+    const state: BridgeState = { ...HEALTHY_STATE, ...patch, call: { ...HEALTHY_STATE.call, ...call } };
+    return { ...LIVE_LOCAL, bridge: { stream: "open", state }, ...facts };
+  }
+  const PERMISSION = { id: "p-1", toolName: "Bash", description: "rm -rf build" };
+
+  it("shows standby when the voice model is paused", () => {
+    const view = deriveCallView(liveWith({ inference: "standby" }));
+    expect(view.inference).toBe("standby");
+    expect(view.activity).toBe("listening");
+    expect(view.status).toEqual({ text: "Standby · speak to wake", tone: "standby" });
+  });
+
+  it("is back to listening once the voice model resumes", () => {
+    const view = deriveCallView(liveWith({ inference: "active" }));
+    expect(view.inference).toBe("active");
+    expect(view.status).toEqual({ text: "Listening", tone: "hearing" });
+  });
+
+  it("reads as today when an older bridge reports no inference", () => {
+    const view = deriveCallView(LIVE_LOCAL);
+    expect(view.inference).toBeNull();
+    expect(view.activity).toBe("listening");
+    expect(view.status).toEqual({ text: "Listening", tone: "hearing" });
+  });
+
+  it("says it is hearing the user who speaks to wake it", () => {
+    expect(deriveCallView(liveWith({ inference: "standby" }, {}, { speaking: "user" })).status).toEqual({ text: "Hearing you", tone: "hearing" });
+  });
+
+  it("keeps muted, a reconnect and a pipeline fault ahead of standby, since each explains the silence better", () => {
+    expect(deriveCallView(liveWith({ inference: "standby" }, {}, { muted: true })).status).toEqual({ text: "Muted", tone: "muted" });
+    expect(deriveCallView(liveWith({ inference: "standby" }, {}, { peer: "unstable" })).status.text).toBe("Reconnecting");
+    const lost = liveWith({ inference: "standby" }, { session: { ...SESSION, reachable: false } });
+    expect(deriveCallView(lost).status).toEqual({ text: "Claude session: agentvox, disconnected", tone: "problem" });
+  });
+
+  it("never shows standby for a call this page does not carry", () => {
+    for (const voice of ["idle", "connecting", "closing"] as const) {
+      const view = deriveCallView(liveWith({ inference: "standby" }, {}, { voice }));
+      expect(view.inference).toBeNull();
+      expect(view.activity).toBeNull();
+      expect(view.status.text).not.toContain("Standby");
+    }
+  });
+
+  it("does not claim standby from a stale state while the laptop is unreachable", () => {
+    const state: BridgeState = { ...HEALTHY_STATE, call: { ...HEALTHY_STATE.call, inference: "standby" } };
+    for (const stream of ["lost", "waiting"] as const) {
+      const view = deriveCallView({ ...LIVE_LOCAL, bridge: { stream, state } });
+      expect(view.inference).toBeNull();
+      expect(view.status.text).not.toContain("Standby");
+    }
+  });
+
+  it("shows standby on the phone that carries the call too", () => {
+    const view = deriveCallView(liveWith({ media: "phone", inference: "standby" }, {}, { mode: "remote" }));
+    expect(view.status).toEqual({ text: "Standby · speak to wake", tone: "standby" });
+  });
+
+  it("marks Claude working while a spoken request is in flight, and counts the queue on the delivery line", () => {
+    const view = deriveCallView(liveWith({}, {
+      agent: { requests: [{ id: "r-1", delivery: "taken-up" }, { id: "r-2", delivery: "queued" }, { id: "r-3", delivery: "queued" }], lastEnded: null },
+    }));
+    expect(view.activity).toBe("working");
+    expect(view.claudeWorking).toBe(true);
+    expect(view.requestDelivery).toEqual({ tone: "working", text: "Claude is working · 2 more queued" });
+    expect(view.status).toEqual({ text: "Listening", tone: "hearing" });
+  });
+
+  it("does not show the phone's call state on a laptop page whose media has not yet closed after a move (review: standby not tied to this page's call)", () => {
+    const moved = liveWith({ media: "phone", inference: "standby" }, { permission: PERMISSION });
+    const view = deriveCallView(moved);
+    expect(view.inference).toBeNull();
+    expect(view.activity).toBe("listening");
+    expect(view.status).toEqual({ text: "Listening", tone: "hearing" });
+    // Nor a laptop call's state on the phone copy.
+    const phone = deriveCallView(liveWith({ media: "laptop", inference: "standby" }, {}, { mode: "remote" }));
+    expect(phone.inference).toBeNull();
+  });
+
+  it("shows standby and Claude working together: the voice model sleeps while Claude works", () => {
+    const view = deriveCallView(liveWith({ inference: "standby" }, { agent: { requests: [{ id: "r-1", delivery: "taken-up" }], lastEnded: null } }));
+    expect(view.inference).toBe("standby");
+    expect(view.activity).toBe("working");
+    expect(view.claudeWorking).toBe(true);
+    expect(view.status.text).toBe("Standby · speak to wake");
+  });
+
+  it("names a permission question without its command, ahead of work and standby", () => {
+    const view = deriveCallView(liveWith({ inference: "standby" }, { permission: PERMISSION, agent: { requests: [{ id: "r-1", delivery: "taken-up" }], lastEnded: null } }));
+    expect(view.activity).toBe("permission");
+    expect(view.status).toEqual({ text: "Claude is asking permission", tone: "attention" });
+    expect(JSON.stringify(view)).not.toContain("rm -rf");
+    expect(view.claudeWorking).toBe(false);
+  });
+
+  it("shows the move to the phone on the laptop page that carries the call", () => {
+    const view = deriveCallView(liveWith({ phoneHandover: "pending" }, { permission: PERMISSION }));
+    expect(view.activity).toBe("moving");
+    expect(view.status).toEqual({ text: "Moving to your phone…", tone: "pending" });
+  });
+
+  it("shows no move on a laptop tab that does not carry the call, or on the phone", () => {
+    for (const voice of ["idle", "connecting"] as const) {
+      const view = deriveCallView(liveWith({ phoneHandover: "pending" }, {}, { voice }));
+      expect(view.activity).toBeNull();
+      expect(view.status.text).not.toContain("phone");
+    }
+    expect(deriveCallView(liveWith({ phoneHandover: "pending" }, {}, { mode: "remote" })).activity).toBe("listening");
+    // Once the phone holds the call there is nothing left to move.
+    expect(deriveCallView(liveWith({ media: "phone", phoneHandover: "pending" })).activity).toBe("listening");
+  });
+
+  it("lets the model's own voice win over every call state", () => {
+    const view = deriveCallView(liveWith({ phoneHandover: "pending", inference: "standby" }, { permission: PERMISSION }, { speaking: "assistant" }));
+    expect(view.status).toEqual({ text: "Replying", tone: "replying" });
   });
 });

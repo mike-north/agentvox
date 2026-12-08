@@ -107,7 +107,7 @@ describe("mailbox transport: cases of its own", () => {
     await harness.startCall();
     const second = await openOnPhone(harness.fake, harness.call().link);
     await expect(second.exchange("v=0 second-offer\r\n", "phone-client-2")).rejects.toBeInstanceOf(LinkTakenError);
-    expect(harness.server().stateStore.state.call).toEqual({ phase: "live", media: "phone", placement: null, tokenGeneration: 1 });
+    expect(harness.server().stateStore.state.call).toEqual({ phase: "live", media: "phone", placement: null, tokenGeneration: 1, inference: "active" });
   });
 
   it("accepts one attempt per link: the phone cannot send a second offer, and the bridge reads no other", async () => {
@@ -135,6 +135,9 @@ describe("mailbox transport: cases of its own", () => {
     const bandState = await band.next("state");
     expect(Object.hasOwn(phoneState.state, "remoteLink")).toBe(false);
     expect(Object.hasOwn(bandState.state, "remoteLink")).toBe(true);
-    expect(phoneState.state.call).toEqual(bandState.state.call);
+    // The phone asked for the call's inference state and the band did not; otherwise the call is the same.
+    const { inference, ...phoneCall } = phoneState.state.call;
+    expect(inference).toBe("active");
+    expect(phoneCall).toEqual(bandState.state.call);
   });
 });

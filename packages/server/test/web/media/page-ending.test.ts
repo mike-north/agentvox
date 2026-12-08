@@ -141,7 +141,7 @@ function bootPage(mailbox?: { readonly fragment: string; readonly routes: string
     module, pageCommands: commands, crypto, URL, URLSearchParams, AbortController, DOMException,
     TextEncoder, TextDecoder, Uint8Array, Request, atob, btoa,
     history: { replaceState: () => undefined },
-    HTMLElement: Element, HTMLButtonElement: Element, HTMLAudioElement: Element,
+    HTMLElement: Element, HTMLButtonElement: Element, HTMLAudioElement: Element, HTMLDetailsElement: Element,
     SVGSVGElement: Element, SVGPathElement: Element, RTCPeerConnection: Peer,
     document: {
       body: new Element(), documentElement: new Element(), title: "",

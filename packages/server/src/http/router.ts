@@ -28,6 +28,7 @@
  * and every request's context names the listener it arrived on, so a policy can depend on the
  * transport without a second route table. Every route answers on both listeners.
  */
+import { errorMessage } from "../util/error-message.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import { createServer } from "node:http";
@@ -335,7 +336,7 @@ export class Router {
       }
       sendText(res, 404, "not found");
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
+      const message = errorMessage(err);
       if (!res.headersSent) sendJson(res, 500, { error: message });
       else res.end();
     }

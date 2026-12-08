@@ -15,6 +15,7 @@
  *
  * @see ../../contracts/src/bridge-stop.ts
  */
+import { errorMessage } from "./util/error-message.js";
 import { connect } from "node:net";
 import { parseArgs } from "node:util";
 import { BRIDGE_STOP_PATH, stopBridgeResponseSchema, type StopBlockingPhase } from "@agtvox/contracts";
@@ -28,7 +29,8 @@ import { homedir } from "node:os";
 export const STOP_WAIT_MS = 5_000;
 
 /** How long `vox stop` waits for the bridge's answer; a hang-up closes the live session first. */
-const STOP_REQUEST_TIMEOUT_MS = 20_000;
+// A shell notice can use twelve seconds before Live's fifteen-second close deadline begins.
+const STOP_REQUEST_TIMEOUT_MS = 30_000;
 
 /** How often the wait looks at the port. */
 const POLL_MS = 50;
@@ -84,7 +86,7 @@ export function parseStopArgs(argv: readonly string[]): StopRequest {
       const option = /'([^']+)'/.exec((err as Error).message)?.[1] ?? "";
       throw new StopUsageError(`stop: unknown option ${option}`);
     }
-    throw new StopUsageError(`stop: ${err instanceof Error ? err.message : String(err)}`);
+    throw new StopUsageError(`stop: ${errorMessage(err)}`);
   }
   if (parsed.values.help === true) return { help: true };
   if (parsed.positionals.length > 0) throw new StopUsageError(`stop: unexpected argument: ${parsed.positionals.join(" ")}`);
@@ -161,7 +163,7 @@ export async function stopBridge(port: number, hangUp: boolean, deps: StopDeps =
       return { code: 0, stdout: `Agent Vox is not running on port ${String(port)}; nothing to stop.\n`, stderr: "" };
     }
     if (err instanceof DOMException && err.name === "TimeoutError") return failure("Agent Vox did not answer in time");
-    return failure(`Agent Vox request failed: ${err instanceof Error ? err.message : String(err)}`);
+    return failure(`Agent Vox request failed: ${errorMessage(err)}`);
   }
   if (response.status === 404) {
     return failure(

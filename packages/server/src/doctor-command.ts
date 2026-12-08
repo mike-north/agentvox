@@ -49,6 +49,7 @@
  * @see ../../../docs/superpowers/specs/2026-11-02-architecture-design.md ("Transports")
  * @see ../../../docs/plans/2026-11-02-architecture-plan.md (Task 22)
  */
+import { errorMessage } from "./util/error-message.js";
 import { randomUUID } from "node:crypto";
 import { accessSync, constants as fsConstants, existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -131,7 +132,7 @@ export function parseDoctorArgs(argv: readonly string[]): DoctorRequest {
       const option = /'([^']+)'/.exec((err as Error).message)?.[1] ?? "";
       throw new DoctorUsageError(`doctor: unknown option ${option}`);
     }
-    throw new DoctorUsageError(`doctor: ${err instanceof Error ? err.message : String(err)}`);
+    throw new DoctorUsageError(`doctor: ${errorMessage(err)}`);
   }
   if (parsed.values.help === true) return { help: true };
   if (parsed.positionals.length > 0) throw new DoctorUsageError(`doctor: unexpected argument: ${parsed.positionals.join(" ")}`);
@@ -419,12 +420,25 @@ export async function inspectBridge(
     );
   }
   const { snapshot, raw } = polled;
+  let shellLine: string | null = null;
+  if (snapshot.state.session?.agent === "shell") {
+    try {
+      const response = await fetchImpl(`http://127.0.0.1:${String(port)}/api/shell/status`, { signal: AbortSignal.timeout(DOCTOR_TIMEOUT_MS) });
+      const rawStatus: unknown = await response.json();
+      const status = z.object({ shell: z.object({ id: z.string(), waiting: z.boolean(), queued: z.number().int() }).nullable() }).safeParse(rawStatus);
+      if (response.ok && status.success && status.data.shell !== null) {
+        const shell = status.data.shell;
+        shellLine = `Shell: id ${shell.id}, listen ${shell.waiting ? "waiting" : "not waiting"}, ${String(shell.queued)} queued`;
+      } else shellLine = "Shell: status unavailable";
+    } catch { shellLine = "Shell: status unavailable"; }
+  }
   const bucket = snapshot.state.features.remoteLinks ? await bucketLines(env, location.home, readBucketSettings) : [];
   const signing = snapshot.state.features.remoteLinks ? [await phoneLinkSigningLine(fetchImpl)] : [];
   return {
     ok: true,
     report: [
       formatReport(port, snapshot, bridgeIdentity, unknownFieldNames(raw), nameNotUsed, socketAnswer),
+      ...(shellLine === null ? [] : [shellLine]),
       ...signing,
       ...bucket,
       ...configLines(location, snapshot.state.features.voice?.missing ?? []),
@@ -462,7 +476,7 @@ async function pollSnapshot(port: number, fetchImpl: typeof fetch): Promise<Poll
   } catch (err) {
     if (err instanceof DOMException && err.name === "TimeoutError") return failure("Agent Vox did not answer in time");
     if (isConnectionFailure(err)) return { ...failure(bridgeNotRunningMessage(port)), connectionFailed: true };
-    return failure(`Agent Vox request failed: ${err instanceof Error ? err.message : String(err)}`);
+    return failure(`Agent Vox request failed: ${errorMessage(err)}`);
   }
   if (response.status === 404) {
     return failure(
