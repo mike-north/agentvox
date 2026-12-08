@@ -73,7 +73,7 @@ function describeStop(out: CommandOutcome): string {
 async function run(ctx: ScenarioContext, model: Model): Promise<void> {
   const call = await shellCallWithTwoRequests(ctx);
   const { standIn } = call;
-  const stopping = ctx.vox(["stop", "--hang-up"], 120_000);
+  const stopping = ctx.stopBridge(true);
   const notice = await appendHolding(standIn, STOP_OPENING, 20_000);
   const speech = spokenPart(notice.command);
   ctx.note(`closing notice appended: ${JSON.stringify(speech)}`);

@@ -149,7 +149,7 @@ async function sessionEnd(ctx: ScenarioContext, call: ShellCall): Promise<void> 
 
 async function stop(ctx: ScenarioContext, call: ShellCall): Promise<void> {
   const before = await refuseAndReply(ctx, call);
-  const stopping = ctx.vox(["stop", "--hang-up"], 120_000);
+  const stopping = ctx.stopBridge(true);
   await pause(3000);
   const ended = ctx.bridge.events.some((e) => e.kind === "call.ended");
   ctx.check("while the call refused, the stop held off its hang-up", !ended, `call ${ended ? "ended" : "still up"} 3 s into the stop`);

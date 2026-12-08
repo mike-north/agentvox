@@ -141,10 +141,15 @@ export interface ScenarioContext {
    * Runs the checkout's `vox` with `args` against the run's bridge, as a shell agent or a person
    * at a terminal would: the run's port and bridge home, and no Claude Code markers in its
    * environment. Answers with the exit status and both outputs whatever the status. A scenario
-   * that plays a shell agent uses it through `shell-agent.ts`; `vox stop` through it stops the
-   * run's bridge, which the runner's teardown then finds closed.
+   * that plays a shell agent uses it through `shell-agent.ts`. Not for `vox stop`: the bridge runs
+   * in the runner's process, so use {@link stopBridge}.
    */
   readonly vox: (args: readonly string[], timeoutMs?: number) => Promise<CommandOutcome>;
+  /**
+   * Stops the run's bridge as `vox stop` does (`--hang-up` when `hangUp`), with the checkout's own
+   * stop command (`bridge-stop.ts`). The runner's teardown then finds the bridge closed.
+   */
+  readonly stopBridge: (hangUp: boolean) => Promise<CommandOutcome>;
 }
 
 /** One scenario: a file in `e2e/scenarios/` default-exports one of these, or an array of variants. */

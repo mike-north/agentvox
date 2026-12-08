@@ -1,6 +1,6 @@
 /**
  * The call loop's shell-agent pieces, checked without a call: the scripted agent drives a real
- * run bridge through the checkout's `vox`, `vox stop` through it exits that bridge (which the
+ * run bridge through the checkout's `vox`, the checkout's stop command exits that bridge (which the
  * runner's own close then finds closed), `vox say`'s printed lines read back into outcomes, a
  * command's failing exit is evidence rather than an exception, and the stand-in's refusing
  * sideband looks not open to the bridge without having closed.
@@ -12,6 +12,7 @@ import { resolve } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { SAY_OUTCOMES, SAY_RESULT_TEXT } from "@agtvox/contracts";
 import { startBridge } from "../../e2e/harness/bridge.js";
+import { stopRunBridge } from "../../e2e/harness/bridge-stop.js";
 import { makeBridgeHome, removeBridgeHome } from "../../e2e/harness/bridge-home.js";
 import { runVoxFor, sayOutcomeOf, ShellAgent } from "../../e2e/harness/shell-agent.js";
 import { execOutcome, freePort } from "../../e2e/harness/system.js";
@@ -31,7 +32,7 @@ async function runBridge() {
   homes.push(home);
   const port = await freePort();
   const bridge = await startBridge({ checkout: CHECKOUT, port, eventsDir: scratchDir("agentvox-e2e-events-"), home, liveSessionDeps: new VoiceStandIn().deps });
-  return { bridge, vox: runVoxFor(CHECKOUT, home, port, { ...process.env, CLAUDECODE: "1" }) };
+  return { bridge, home, vox: runVoxFor(CHECKOUT, home, port, { ...process.env, CLAUDECODE: "1" }) };
 }
 
 describe("the scripted shell agent", () => {
@@ -48,14 +49,15 @@ describe("the scripted shell agent", () => {
     }
   }, 60_000);
 
-  it("stops the run's bridge with vox stop, as a person does, and the runner's close then finds it closed", async () => {
-    const { bridge, vox } = await runBridge();
+  it("stops the run's bridge with the checkout's stop command, as a person does, and the runner's close then finds it closed", async () => {
+    const { bridge, home } = await runBridge();
     expect(bridge.exitedOnStop).toBe(false);
-    const stopped = await vox(["stop"], 30_000);
+    const stopped = await stopRunBridge(CHECKOUT, bridge, home, false);
     expect(stopped.code).toBe(0);
     expect(stopped.stdout).toContain("Agent Vox stopped");
     expect(stopped.stderr).toBe("");
     expect(bridge.exitedOnStop).toBe(true);
+    expect(bridge.closed).toBe(true);
     await expect(bridge.close()).resolves.toBeUndefined();
   }, 60_000);
 });

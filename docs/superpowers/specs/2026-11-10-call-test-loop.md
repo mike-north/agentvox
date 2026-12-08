@@ -629,15 +629,19 @@ through LocalStack is above.
 ## Shell-agent scenarios
 
 A shell-agent scenario plays the agent itself through the checkout's own `vox` (`session start`,
-`listen`, `say`, `session end`, `stop`), run by the runner with the run's bridge home and port and
-no `CLAUDE*` variables (`ScenarioContext.vox`, `e2e/harness/shell-agent.ts`). It binds a shell
-session before placing the call, since a reused bridge refuses a binding while a call is up. The
-scratch Claude Code session still starts and is proved as in every run; it stays idle. The run's
-bridge is given an exit, as `vox start` gives it one, so `vox stop` stops it the way a person does;
-teardown then finds it closed. The stand-in can refuse appends without closing (`refuseAppends`),
-as a socket that is briefly not writable does, and records anything the bridge hands it meanwhile
-as lost. It can also say an append aloud attributed to the append's `event_id`
-(`voiceFragment(..., answering)`), which is how the bridge confirms a notice was said.
+`listen`, `say`, `session end`), run by the runner with the run's bridge home and port and no
+`CLAUDE*` variables (`ScenarioContext.vox`, `e2e/harness/shell-agent.ts`). It binds a shell session
+before placing the call, since a reused bridge refuses a binding while a call is up. The scratch
+Claude Code session still starts and is proved as in every run; it stays idle. The run's bridge is
+given an exit, as `vox start` gives it one, so its stop route is mounted. Because the bridge runs in
+the runner's process, which the shipped `vox stop` would wait to see exit, a scenario stops it with
+the checkout's own stop command run in-process (`ScenarioContext.stopBridge`,
+`e2e/harness/bridge-stop.ts`), whose request, answer, output and exit status are the real ones; only
+the bridge's liveness is read from the bridge object. Teardown then finds it closed. The stand-in
+can refuse appends without closing (`refuseAppends`), as a socket that is briefly not writable does,
+and records anything the bridge hands it meanwhile as lost. It can also say an append aloud
+attributed to the append's `event_id` (`voiceFragment(..., answering)`), which is how the bridge
+confirms a notice was said.
 
 - `shell-stop-notice` (`-heard`, `-unheard`, `-capped`): `vox stop --hang-up` with one request taken
   and one queued. The closing notice said in full past twelve seconds, with a late request refused

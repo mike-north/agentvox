@@ -73,6 +73,7 @@ import { classifySessionFailure } from "./harness/session-api-errors.js";
 import { settleScenarioFiles } from "./harness/scenario-evidence.js";
 import { ScratchSession, stopTerminal } from "./harness/scratch-session.js";
 import { runVoxFor } from "./harness/shell-agent.js";
+import { stopRunBridge } from "./harness/bridge-stop.js";
 import { countingListener, countingSocket, exec, freePort, invocationDir, isRunning, killRunningCommands, processGroupMembers, scratchCommitArgs, synthesizeSpeech, type CountingListener, type CountingSocket } from "./harness/system.js";
 import { VoiceStandIn } from "./harness/voice-stand-in.js";
 
@@ -673,6 +674,7 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, opt
         notes.push(line);
       },
       vox: runVoxFor(checkout, bridgeHome, port),
+      stopBridge: (hangUp) => stopRunBridge(checkout, bridge, bridgeHome, hangUp),
     };
     const cap = tier === "B" ? Math.min(scenario.timeoutMs, TIER_B_CALL_CAP_MS + 60_000) : scenario.timeoutMs;
     // The cap ends the call through the bridge (as the terminal's hang-up does) and on the page.

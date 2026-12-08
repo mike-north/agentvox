@@ -10,9 +10,9 @@
  * exercise another branch's bridge without stacking on it. Types come from this checkout; the
  * seam's shape is shared by every branch that has the `liveSessionDeps` option.
  *
- * The bridge is given an exit, as `vox start` gives it one, so `vox stop` works against it: a
- * scenario that stops the bridge the way a person does sees the bridge close, and the runner's
- * own teardown then finds it closed already. The exit closes the bridge; it never ends the run.
+ * The bridge is given an exit, as `vox start` gives it one, so its stop route is mounted and a
+ * scenario can stop it the way a person does (`bridge-stop.ts`); the runner's own teardown then
+ * finds it closed already. The exit closes the bridge; it never ends the run.
  *
  * A phone-link run also hands the bridge a mailbox: the run's LocalStack bucket in `config.mailbox`
  * and a store aimed at LocalStack through the `mailboxStore` seam (`localstack.ts`), so the bridge
@@ -69,6 +69,8 @@ export interface RunningBridge {
    * `vox stop` sends) told it to, rather than the runner closing it.
    */
   readonly exitedOnStop: boolean;
+  /** Whether the bridge has finished closing (its listeners shut and its event log flushed). */
+  readonly closed: boolean;
 }
 
 /** Imports one module of the checkout's server source. */
@@ -177,10 +179,12 @@ export async function startBridge(opts: StartBridgeOptions): Promise<RunningBrid
   };
   let closing: Promise<void> | null = null;
   let exitedOnStop = false;
+  let closed = false;
   const close = (): Promise<void> =>
     (closing ??= (async () => {
       await server.close();
       await events.close();
+      closed = true;
     })());
   // An older checkout's options may lack `exit`; it then mounts no stop route, as before.
   const server = new Server({
@@ -210,6 +214,9 @@ export async function startBridge(opts: StartBridgeOptions): Promise<RunningBrid
     close,
     get exitedOnStop() {
       return exitedOnStop;
+    },
+    get closed() {
+      return closed;
     },
   };
 }
