@@ -38,6 +38,9 @@ export interface BridgeExtras {
   readonly resolveListedSession?: (sessionId: string) => Promise<BoundSession>;
   /** Replaces session creation to exercise voice preparation failures without a network. */
   readonly createSession?: LiveSessionDeps["createSession"];
+  /** Leaves the specified sideband connecting until the test opens or disconnects it. */
+  readonly connectingSideband?: number;
+  readonly setupReconnectMs?: number;
 }
 
 /** A sideband that accepts everything and drops once the session asks to close. */
@@ -47,17 +50,21 @@ class FakeSideband implements SidebandLike {
   /** While true, a `session.close` is remembered rather than acted on, holding a hang-up in "ending". */
   held = false;
   #closeRequested = false;
-  readonly #onClose: (() => void)[] = [];
+  readonly sent: ConnectClientEvent[] = [];
+  readonly #onOpen: (() => void)[] = [];
+  readonly #onClose: ((close: SidebandEvents["close"][0]) => void)[] = [];
   readonly #onEvent: ((event: unknown) => void)[] = [];
 
   on<K extends keyof SidebandEvents>(event: K, listener: (...args: SidebandEvents[K]) => void): void {
-    // Only the close channel matters here; TypeScript cannot narrow K across the generic index.
+    // TypeScript cannot narrow K and the listener together across the generic index.
     const l: unknown = listener;
-    if (event === "close") this.#onClose.push(l as () => void);
+    if (event === "open") this.#onOpen.push(l as () => void);
+    if (event === "close") this.#onClose.push(l as (close: SidebandEvents["close"][0]) => void);
     if (event === "event") this.#onEvent.push(l as (event: unknown) => void);
   }
 
   send(event: ConnectClientEvent): void {
+    this.sent.push(event);
     if (event.type !== "session.close") return;
     if (this.held) this.#closeRequested = true;
     else this.close();
@@ -69,18 +76,28 @@ class FakeSideband implements SidebandLike {
     if (this.#closeRequested) this.close();
   }
 
+  event(event: unknown): void {
+    for (const listener of this.#onEvent) listener(event);
+  }
+
   /** Ends from the service side, without a person asking for it. */
   drop(reason: string): void {
-    for (const listener of this.#onEvent) listener({ type: "session.closed", reason });
+    this.event({ type: "session.closed", reason });
+  }
+
+  open(): void {
+    this.isOpen = true;
+    for (const listener of this.#onOpen.splice(0)) listener();
   }
 
   close(): void {
-    for (const l of this.#onClose.splice(0)) l();
+    this.isOpen = false;
+    for (const l of this.#onClose.splice(0)) l({ code: 1006, reason: "", unsent: 0 });
   }
 }
 
 /** OpenAI's network, answered locally. */
-function fakeOpenAi(sidebands: FakeSideband[]): LiveSessionDeps {
+function fakeOpenAi(sidebands: FakeSideband[], connectingSideband: number | undefined): LiveSessionDeps {
   let created = 0;
   return {
     createSession: () => {
@@ -89,6 +106,7 @@ function fakeOpenAi(sidebands: FakeSideband[]): LiveSessionDeps {
     },
     connect: () => {
       const sideband = new FakeSideband();
+      sideband.isOpen = sidebands.length + 1 !== connectingSideband;
       sidebands.push(sideband);
       return sideband;
     },
@@ -102,6 +120,15 @@ export const FAKE_SDP_ANSWER = "v=0 answer";
 export interface StartedBridge {
   readonly server: AgentVoxServer;
   readonly port: number;
+  /** How many sidebands the voice service has attached. */
+  readonly sidebandCount: () => number;
+  readonly openSideband: () => void;
+  readonly disconnectSideband: () => void;
+  /** Delivers a scripted service event to the latest call. */
+  readonly voiceEvent: (event: unknown, sideband?: number) => void;
+  readonly setVoiceWritable: (writable: boolean) => void;
+  /** Appends handed to a voice transport by zero-based index, defaulting to the latest. */
+  readonly voiceSends: (sideband?: number) => readonly ConnectClientEvent[];
   /** Ends the latest call from the service side, as the model's network would. */
   readonly dropCall: (reason: string) => void;
   /**
@@ -127,7 +154,7 @@ export async function startBridge(port: number, extras: BridgeExtras = {}): Prom
     },
     publicDir,
     home: privateHome(),
-    liveSessionDeps: { ...fakeOpenAi(sidebands), ...(extras.createSession === undefined ? {} : { createSession: extras.createSession }) },
+    liveSessionDeps: { ...fakeOpenAi(sidebands, extras.connectingSideband), ...(extras.createSession === undefined ? {} : { createSession: extras.createSession }) },
     presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
     ...(mailbox === undefined ? {} : { mailboxStore: mailbox.store }),
     ...(mailbox?.timings === undefined ? {} : { mailboxTimings: mailbox.timings }),
@@ -137,12 +164,23 @@ export async function startBridge(port: number, extras: BridgeExtras = {}): Prom
     ...(extras.socketValidationSupported === undefined ? {} : { socketValidationSupported: extras.socketValidationSupported }),
     ...(extras.validateSessionSocket === undefined ? {} : { validateSessionSocket: extras.validateSessionSocket }),
     ...(extras.commands === undefined ? {} : { commands: extras.commands }),
+    ...(extras.setupReconnectMs === undefined ? {} : { setupReconnectMs: extras.setupReconnectMs }),
     ...(extras.listingSocketDir === undefined ? {} : { listingSocketDir: extras.listingSocketDir }),
     ...(extras.resolveListedSession === undefined ? {} : { resolveListedSession: extras.resolveListedSession }),
   });
   return {
     server,
     port: await server.listen(),
+    sidebandCount: () => sidebands.length,
+    openSideband: () => { sidebands.at(-1)?.open(); },
+    disconnectSideband: () => { sidebands.at(-1)?.close(); },
+    voiceEvent: (event, sideband = -1) => sidebands.at(sideband)?.event(event),
+    setVoiceWritable: (writable) => {
+      const sideband = sidebands.at(-1);
+      if (sideband === undefined) throw new Error("no call transport");
+      sideband.isOpen = writable;
+    },
+    voiceSends: (sideband = -1) => sidebands.at(sideband)?.sent ?? [],
     dropCall: (reason) => sidebands.at(-1)?.drop(reason),
     holdClose: () => {
       const sideband = sidebands.at(-1);

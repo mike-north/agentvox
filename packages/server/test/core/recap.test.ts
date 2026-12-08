@@ -1,15 +1,19 @@
 /**
  * Resume background must distinguish observed lifecycle facts from task outcomes and only
- * quote agent results supplied through say. Its bounded context never promises later playback.
+ * quote agent results supplied through say. Its bounded context fits one voice-service append and
+ * never promises later playback.
  * @see ../../../../docs/product-principles.md (principles 4 and 6)
+ * @see ../../../../docs/superpowers/specs/2026-10-30-voice-claude-design.md (session continuity)
  */
+import { claudePhrasebook } from "../../src/claude/phrasebook.js";
 import { describe, expect, it } from "vitest";
+import { estimateSayTokens, SAY_TOKEN_BUDGET } from "@agtvox/contracts";
 import { RECAP_MAX_CHARS, buildRecap, type RecapSource } from "../../src/core/recap.js";
 import { containsTriggerPhrase } from "../../src/core/triggers.js";
 
 /** A complete empty observation, with each test supplying only the facts it establishes. */
 function source(overrides: Partial<RecapSource> = {}): RecapSource {
-  return { turns: [], openTurn: false, waiting: 0, takenUp: 0, sayText: null, gap: null, codeword: null, ...overrides };
+  return { agentName: claudePhrasebook.name, turns: [], openTurn: false, waiting: 0, takenUp: 0, sayText: null, gap: null, codeword: null, ...overrides };
 }
 
 describe("buildRecap", () => {
@@ -61,6 +65,23 @@ describe("buildRecap", () => {
     expect(text).toContain("request 19");
     expect(text).not.toContain("request 0 ");
     expect(text).toContain("…");
+  });
+
+  it("keeps CJK context from exceeding the voice append token budget while retaining gap facts and newest context", () => {
+    const turns = ["以前の依頼", "途中の依頼", "最新の依頼"].map((label, i) => ({
+      startMs: i,
+      endMs: i + 1,
+      text: `${label}${"字".repeat(240)}`,
+    }));
+    const text = buildRecap(source({
+      turns,
+      gap: { turnsEnded: 2, requestsEnded: 2, notTakenUp: 1, trackingLost: 1 },
+    })) ?? "";
+
+    expect(estimateSayTokens(text)).toBeLessThanOrEqual(SAY_TOKEN_BUDGET);
+    expect(text).toContain("During the call gap: 2 turns ended; 2 requests had their turns end");
+    expect(text).toContain("User context: 最新の依頼");
+    expect(text).not.toContain("Earlier user context: 以前の依頼");
   });
 
   it("ignores blank context and normalizes speech whitespace", () => {

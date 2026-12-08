@@ -13,6 +13,9 @@
  * watching a conversation held elsewhere) extend the speaker's turn only while that speaker
  * also made the most recent turn overall.
  *
+ * Forgetting the conversation clears all retained turns and discards both kinds of fragment
+ * until the current session ends, so trailing speech cannot repopulate the transcript.
+ *
  * This module is DOM-free so the grouping rules can be unit tested.
  *
  * @see https://developers.openai.com/api/docs/guides/live-conversations#transcript-deltas
@@ -53,14 +56,17 @@ export interface TranscriptChange {
 export class TranscriptLog {
   readonly #turns: MutableTurn[] = [];
   #nextId = 1;
+  /** The forgotten session may still deliver fragments while it closes. */
+  #forgotten = false;
 
   /** All retained turns, oldest first. */
   turns(): readonly TranscriptTurn[] {
     return this.#turns.map(freeze);
   }
 
-  /** Applies a timed transcript fragment (text carries its own spacing). */
-  addDelta(role: TranscriptRole, delta: string, startMs: number, endMs: number): TranscriptChange {
+  /** Applies a timed transcript fragment with its own spacing, or returns null if forgotten. */
+  addDelta(role: TranscriptRole, delta: string, startMs: number, endMs: number): TranscriptChange | null {
+    if (this.#forgotten) return null;
     const current = this.#latest(role);
     const continues = current?.endMs != null && startMs - current.endMs <= TURN_GAP_MS;
     if (continues) {
@@ -71,8 +77,9 @@ export class TranscriptLog {
     return this.#start(role, delta, startMs, endMs);
   }
 
-  /** Applies untimed text from a server caption event. */
-  addText(role: TranscriptRole, text: string): TranscriptChange {
+  /** Applies untimed text from a server caption event, or returns null if forgotten. */
+  addText(role: TranscriptRole, text: string): TranscriptChange | null {
+    if (this.#forgotten) return null;
     const last = this.#turns.at(-1);
     if (last?.role === role) {
       last.text += text;
@@ -81,11 +88,18 @@ export class TranscriptLog {
     return this.#start(role, text, null, null);
   }
 
+  /** Erases the conversation and ignores its remaining fragments until {@link endSession}. */
+  forgetCurrentSession(): void {
+    this.#turns.length = 0;
+    this.#forgotten = true;
+  }
+
   /**
    * Marks the end of the current session's timeline: the next session's fragments restart at
-   * 0 ms, so they must never be glued onto a turn from this one.
+   * 0 ms and can be recorded again without extending any retained timed turn from this one.
    */
   endSession(): void {
+    this.#forgotten = false;
     for (const turn of this.#turns) turn.endMs = null;
   }
 

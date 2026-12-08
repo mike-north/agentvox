@@ -15,13 +15,15 @@
  * @see https://nodejs.org/api/process.html#event-disconnect
  */
 import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { isRunning, readProcess } from "../../src/util/process-liveness.js";
 import { own, ownPidFile, reapOwnedChildren, stopUnownedBridges } from "./owned-children.js";
 
 const VITEST = join(dirname(createRequire(import.meta.url).resolve("vitest/package.json")), "vitest.mjs");
@@ -29,6 +31,18 @@ const FIXTURE_CONFIG = fileURLToPath(new URL("../fixtures/owned-children/vitest.
 
 /** How long a stopped process is given to go before it counts as having outlived the run. */
 const GONE_WITHIN_MS = 5_000;
+
+const deniedStatPath = vi.hoisted(() => ({ value: "" }));
+vi.mock(import("node:fs"), async (importOriginal) => {
+  const fs = await importOriginal();
+  return {
+    ...fs,
+    readFileSync: ((...args: Parameters<typeof fs.readFileSync>) => {
+      if (deniedStatPath.value !== "" && args[0] === deniedStatPath.value) throw Object.assign(new Error("uninspectable process"), { code: "EACCES" });
+      return fs.readFileSync(...args);
+    }) as typeof fs.readFileSync,
+  };
+});
 
 /** A port the OS reports free right now. */
 async function freePort(): Promise<number> {
@@ -38,16 +52,6 @@ async function freePort(): Promise<number> {
   await new Promise<void>((resolve) => probe.close(() => { resolve(); }));
   if (address === null || typeof address === "string") throw new Error("no port");
   return address.port;
-}
-
-/** Whether a process with this id exists. */
-function exists(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 /**
@@ -66,9 +70,42 @@ function processesMarked(marker: string): number[] {
 /** Resolves once none of `pids` is running, or after `ms`; resolves to the ones still running. */
 async function stillRunningAfter(pids: readonly number[], ms: number): Promise<number[]> {
   const deadline = Date.now() + ms;
-  while (pids.some(exists) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
-  return pids.filter(exists);
+  while (pids.some((pid) => isRunning(pid)) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+  return pids.filter((pid) => isRunning(pid));
 }
+
+it.skipIf(process.platform !== "linux")("bug: procfs denial hides a live owned-process survivor", async () => {
+  deniedStatPath.value = `/proc/${String(process.pid)}/stat`;
+  try {
+    expect(await stillRunningAfter([process.pid], 0)).toEqual([process.pid]);
+  } finally {
+    deniedStatPath.value = "";
+  }
+});
+
+it.skipIf(process.platform !== "linux")("recognizes an exited child while its parent delays reaping", async () => {
+  const release = join(mkdtempSync(join(tmpdir(), "vox-reap-")), "release");
+  const parent = own(spawn(process.execPath, ["-e", `
+    const { existsSync } = require("node:fs");
+    const { spawn } = require("node:child_process");
+    const child = spawn(process.execPath, ["-e", ""]);
+    process.stdout.write(String(child.pid));
+    const gate = new Int32Array(new SharedArrayBuffer(4));
+    const deadline = performance.now() + 10_000;
+    while (!existsSync(process.argv[1]) && performance.now() < deadline) Atomics.wait(gate, 0, 0, 20);
+  `, release], { stdio: ["ignore", "pipe", "inherit"] }));
+  const exited = once(parent, "close");
+  try {
+    const [stdout] = await once(parent.stdout, "data") as [Buffer];
+    const pid = Number(stdout.toString());
+    await expect.poll(() => readProcess(pid)?.state, { timeout: 3000 }).toBe("Z");
+    expect(process.kill(pid, 0)).toBe(true);
+    expect(isRunning(pid)).toBe(false);
+  } finally {
+    writeFileSync(release, "");
+    await exited;
+  }
+});
 
 /** How the fixture's run is ended once its bridge serves. */
 type Ending = { kind: "timeout" } | { kind: "signal"; signal: NodeJS.Signals };
@@ -115,7 +152,7 @@ async function survivorsOf(ending: Ending): Promise<{ bridge: number[]; marked: 
     // the bridge re-checked by its marker so a reused pid is never signalled.
     if (run.exitCode === null && run.signalCode === null) run.kill("SIGKILL");
     for (const pid of processesMarked(marker)) process.kill(pid, "SIGKILL");
-    if (pids !== undefined && exists(pids.worker)) process.kill(pids.worker, "SIGKILL");
+    if (pids !== undefined && isRunning(pids.worker)) process.kill(pids.worker, "SIGKILL");
   }
 }
 

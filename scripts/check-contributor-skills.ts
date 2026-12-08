@@ -36,6 +36,7 @@
  * @see https://github.com/vercel-labs/skills (the `skills` CLI: skill discovery, `metadata.internal`,
  *   `INSTALL_INTERNAL_SKILLS`; the `metadata?.internal === true` test in its `dist/cli.mjs`)
  */
+import { errorMessage } from "../packages/server/src/util/error-message.ts";
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -108,7 +109,7 @@ function manifestName(path: string): { name: unknown } | { error: string } {
     const manifest: unknown = JSON.parse(readFileSync(path, "utf8"));
     return { name: typeof manifest === "object" && manifest !== null ? (manifest as Record<string, unknown>)["name"] : undefined };
   } catch (err) {
-    return { error: err instanceof Error ? err.message : String(err) };
+    return { error: errorMessage(err) };
   }
 }
 

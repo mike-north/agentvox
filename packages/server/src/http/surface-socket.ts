@@ -10,8 +10,17 @@
  *  - after `hello` it gets the full `state`, and again after every change of the state store;
  *  - each `command` goes to the dispatcher as a `connection` transport, and its `ack` or
  *    `rejected` goes to this connection only, so a command's result (an SDP answer, a minted link)
- *    never reaches another surface;
- *  - `event`s go to every greeted connection;
+ *    never reaches another surface. A call start's answer has one holder at a time, the
+ *    connection it is written to: the first to send it, then any later connection of the same
+ *    surface that replays the same command id, which takes the answer over. A holder that closes
+ *    before the answer is written leaves it waiting five seconds for such a replay;
+ *    after that the answer is abandoned, which cancels the setup and closes its voice session.
+ *    HTTP and WebSocket share this window, and the replay can arrive over either transport.
+ *    A takeover discards the old HTTP response if it is still open and prevents later answer
+ *    writes to the old WebSocket. A frame already handed to that socket may still arrive there.
+ *    Only the current holder’s write completion can establish the call;
+ *  - `event`s go to every greeted connection after the transport redacts secret shapes from their
+ *    free-form text;
  *  - a frame that is not JSON or not an envelope closes it `4003`, an oversized one `1009`
  *    (enforced by `ws` itself). Either way only that connection closes;
  *  - a heartbeat frame every `heartbeatMs` lets the surface judge the link's health, and a
@@ -41,7 +50,9 @@ import { z } from "zod";
 import type { CommandDispatcher } from "../bridge/commands.js";
 import type { BridgeStateStore, StateChange } from "../bridge/state-store.js";
 import type { EventSink } from "../observability/events.js";
+import { redact } from "../observability/redact.js";
 import type { Router } from "./router.js";
+import { PendingCallAnswers, type CallAnswerConnection } from "./pending-call-answers.js";
 import { visibleState } from "./surface-visibility.js";
 
 /** Where surfaces open their WebSocket. The other surface routes live under this prefix. */
@@ -79,13 +90,17 @@ export interface SurfaceSocketDeps {
   readonly onSurfaceSeen?: (id: string) => void;
   /** A surface id lost its last open connection. */
   readonly onSurfaceGone?: (id: string) => void;
+  readonly callAnswers?: PendingCallAnswers;
 }
 
 /** One surface's connection. */
 interface Connection {
   readonly ws: WebSocket;
+  readonly closed: AbortController;
+  readonly callAnswer: CallAnswerConnection;
   /** Whether this client can validate the call-drop state extension. */
   readonly dropSignal: boolean;
+  readonly standby: boolean;
   /** Who it is, once it said `hello`; null until then. */
   surface: SurfaceIdentity | null;
   helloTimer: ReturnType<typeof setTimeout> | null;
@@ -101,9 +116,11 @@ export class SurfaceSocket {
   readonly #surfaces = new Map<string, number>();
   readonly #heartbeat: ReturnType<typeof setInterval>;
   readonly #unsubscribe: () => void;
+  readonly #callAnswers: PendingCallAnswers;
 
   constructor(deps: SurfaceSocketDeps) {
     this.#deps = deps;
+    this.#callAnswers = deps.callAnswers ?? new PendingCallAnswers(deps.dispatch);
     this.#heartbeatMs = deps.heartbeatMs ?? DEFAULT_SURFACE_HEARTBEAT_MS;
     this.#wss = new WebSocketServer({
       noServer: true,
@@ -122,15 +139,17 @@ export class SurfaceSocket {
   register(router: Router): void {
     router.onUpgrade(SURFACE_SOCKET_PATH, (req, socket, head) => {
       this.#wss.handleUpgrade(req, socket, head, (ws) => {
-        this.#accept(ws, new URL(req.url ?? "/", "http://localhost").searchParams.get("callDrop") === "1");
+        const capabilities = new URL(req.url ?? "/", "http://localhost").searchParams;
+        this.#accept(ws, capabilities.get("callDrop") === "1", capabilities.get("standby") === "1");
       });
     });
   }
 
-  /** Sends `event` to every greeted connection. */
-  broadcastEvent(event: SurfaceEventBody): void {
+  /** Sends a redacted `event` to a named surface or to every greeted connection. */
+  broadcastEvent(event: SurfaceEventBody, recipient?: string): void {
+    const redactedEvent = redact(event) as SurfaceEventBody;
     for (const conn of this.#connections) {
-      if (conn.surface !== null) this.#send(conn, { type: "event", event });
+      if (conn.surface !== null && (recipient === undefined || conn.surface.id === recipient)) this.#send(conn, { type: "event", event: redactedEvent });
     }
   }
 
@@ -143,6 +162,7 @@ export class SurfaceSocket {
   close(): void {
     clearInterval(this.#heartbeat);
     this.#unsubscribe();
+    this.#callAnswers.close();
     for (const conn of this.#connections) {
       conn.ws.close(CLOSE_GOING_AWAY, "bridge stopping");
       setTimeout(() => {
@@ -152,8 +172,19 @@ export class SurfaceSocket {
     this.#wss.close();
   }
 
-  #accept(ws: WebSocket, dropSignal: boolean): void {
-    const conn: Connection = { ws, dropSignal, surface: null, helloTimer: null, missedPongs: 0 };
+  #accept(ws: WebSocket, dropSignal: boolean, standby: boolean): void {
+    const closed = new AbortController();
+    const callAnswer: CallAnswerConnection = {
+      closed: closed.signal,
+      write: (answer, complete) => {
+        if (ws.readyState !== ws.OPEN) {
+          complete(false);
+          return;
+        }
+        ws.send(JSON.stringify(answer), { binary: false }, (error) => { complete(!error); });
+      },
+    };
+    const conn: Connection = { ws, closed, callAnswer, dropSignal, standby, surface: null, helloTimer: null, missedPongs: 0 };
     this.#connections.add(conn);
     conn.helloTimer = setTimeout(() => {
       this.#closeConnection(conn, SOCKET_CLOSE.noHello, "no hello in time");
@@ -205,10 +236,14 @@ export class SurfaceSocket {
       this.#closeConnection(conn, SOCKET_CLOSE.noHello, "hello must come first");
       return;
     }
-    const { id, name, args } = envelope.data;
-    void this.#deps.dispatch(surface, { id, name, args }, "connection").then((answer) => {
-      this.#send(conn, answer);
-    });
+    const { id, name, args, resume } = envelope.data;
+    if (name !== "call.start") {
+      void this.#deps.dispatch(surface, { id, name, args }, "connection").then((answer) => {
+        this.#send(conn, answer);
+      });
+      return;
+    }
+    this.#callAnswers.hold(surface, { id, name, args }, conn.callAnswer, resume);
   }
 
   #greet(conn: Connection, surface: SurfaceIdentity): void {
@@ -242,6 +277,7 @@ export class SurfaceSocket {
       ids: { surface: surface.id },
       data: { code },
     });
+    conn.closed.abort();
     const open = (this.#surfaces.get(surface.id) ?? 1) - 1;
     if (open > 0) {
       this.#surfaces.set(surface.id, open);
@@ -258,7 +294,7 @@ export class SurfaceSocket {
   }
 
   #sendState(conn: Connection, role: SurfaceRole, change: { run: string; rev: number; state: BridgeState }): void {
-    const envelope: StateEnvelope = { type: "state", run: change.run, rev: change.rev, state: visibleState(change.state, role, { callDrop: conn.dropSignal }) };
+    const envelope: StateEnvelope = { type: "state", run: change.run, rev: change.rev, state: visibleState(change.state, role, { callDrop: conn.dropSignal, standby: conn.standby }) };
     this.#send(conn, envelope);
   }
 

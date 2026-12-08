@@ -71,9 +71,12 @@ export class PeerReportLimiter {
    */
   admit(key: string, surfaceId: string, states: string): PeerReportVerdict {
     const budget = this.#budgetFor(key);
-    if (budget.last.get(surfaceId) === states) return { outcome: "repeat", firstOverLimit: false };
+    const repeat = budget.last.get(surfaceId) === states;
     budget.last.delete(surfaceId);
     budget.last.set(surfaceId, states);
+    if (repeat) {
+      return { outcome: "repeat", firstOverLimit: false };
+    }
     if (budget.last.size > PEER_REPORT_SURFACES_REMEMBERED) {
       const oldest = budget.last.keys().next();
       if (oldest.done !== true) budget.last.delete(oldest.value);

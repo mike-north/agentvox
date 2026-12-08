@@ -19,6 +19,7 @@ import {
   resolveTransport,
   surfaceSocketUrl,
   type BridgeLink,
+  type LocalBridgeLink,
 } from "../../src/web/transport.js";
 
 const VALID_HASH = `#${
@@ -45,7 +46,7 @@ describe("mirrored route constants", () => {
 
 /** A bridge connection that records each command and answers it with `answer`. */
 function fakeBridge(answer: (name: CommandName, args: unknown) => Promise<unknown>): {
-  bridge: BridgeLink;
+  bridge: LocalBridgeLink;
   sent: { name: CommandName; args: unknown }[];
 } {
   const sent: { name: CommandName; args: unknown }[] = [];
@@ -54,7 +55,7 @@ function fakeBridge(answer: (name: CommandName, args: unknown) => Promise<unknow
     return answer(name, args);
   };
   // The fake answers every command name alike, which the generic signature cannot express.
-  const bridge = { start: () => undefined, stop: () => undefined, send: send as BridgeLink["send"] };
+  const bridge = { canSend: true, start: () => undefined, stop: () => undefined, send: send as BridgeLink["send"] };
   return { bridge, sent };
 }
 
@@ -90,6 +91,17 @@ describe("localTransport", () => {
     await expect(localTransport("tab-1", null, bridge).exchange("v=0", "tab-1", new AbortController().signal)).rejects.toThrow(
       "voice is off",
     );
+  });
+
+  it("retires a superseded exchange without hanging up the replacement on local cleanup", async () => {
+    const { bridge, sent } = fakeBridge(() => Promise.resolve({
+      ok: false, reason: "superseded", message: "Another connection took over this call setup.",
+    }));
+    const controller = new AbortController();
+    const exchange = localTransport("tab-1", null, bridge).exchange("v=0", "tab-1", controller.signal);
+    await expect(exchange).rejects.toThrow("Another connection took over this call setup.");
+    controller.abort();
+    expect(sent.map((command) => command.name)).toEqual(["call.start"]);
   });
 
   it("abandons an aborted exchange: rejects with the abort, ignores the late answer, and hangs up the set-up", async () => {
@@ -130,14 +142,14 @@ describe("the page's surface", () => {
 });
 
 /** A bridge factory for loads that must never reach for a bridge, or whose bridge is not under test. */
-function connectNothing(): BridgeLink {
+function connectNothing(): LocalBridgeLink {
   return fakeBridge(() => Promise.resolve({ ok: true, rev: 0, result: undefined })).bridge;
 }
 
 describe("resolveTransport", () => {
   it("connects the local page to the bridge as itself, and a remote link's page not at all", () => {
     const surfaces: unknown[] = [];
-    const connect = (surface: unknown): BridgeLink => {
+    const connect = (surface: unknown): LocalBridgeLink => {
       surfaces.push(surface);
       return connectNothing();
     };

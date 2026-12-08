@@ -3,7 +3,8 @@
  * and the only place that knows how Claude Code is reached and how it reports back.
  *
  * Responsible for:
- *  - Delivery. A spoken request is wrapped in its envelope (`envelope.ts`) here and nowhere else,
+ *  - Delivery policy and voice wording belong to this adapter; the router applies the resulting
+ *    dispositions to its ledger. Delivery: A spoken request is wrapped in its envelope (`envelope.ts`) here and nowhere else,
  *    then offered to the session's own plugin (`request-handoff.ts`). A listing-bound session may
  *    instead use its inbox (`inbox.ts`) when no plugin polls. A self-reported session uses only
  *    its plugin so a changed session id is checked at submission. An offer can be withdrawn until
@@ -42,6 +43,9 @@
  * @see ../../../../docs/superpowers/specs/2026-11-02-idle-session-delivery.md (the claim leg)
  * @see https://code.claude.com/docs/en/hooks
  */
+import { nativeTimer, unrefTimer, type CancelTimer } from "../util/timers.js";
+import { truncate } from "../util/text.js";
+import { optional } from "../util/optional.js";
 import { randomUUID } from "node:crypto";
 import { resolve as resolvePath } from "node:path";
 import type {
@@ -56,7 +60,7 @@ import type {
   SayOutcome,
   SpokenRequest,
 } from "@agtvox/contracts";
-import type { AgentAdapter, AgentEventSource } from "../bridge/agent-adapter.js";
+import { Listeners, type AgentAdapter, type AgentEventSource } from "../bridge/agent-adapter.js";
 import type { SayCall } from "../http/api.js";
 import type { EmitInput, EventKind, EventSink } from "../observability/events.js";
 import type { BoundSession, InterruptCapability } from "./bound-session.js";
@@ -64,6 +68,8 @@ import { renderActSignal, renderContextRow, renderDelegationEnvelope } from "./e
 import type { ClaudeEvent } from "./events.js";
 import { postToSession, type PostResult } from "./inbox.js";
 import { sendEscape } from "./interrupt.js";
+import { claudeDeliveryPolicy } from "./delivery-policy.js";
+import { claudePhrasebook } from "./phrasebook.js";
 import { RequestHandoff } from "./request-handoff.js";
 import { watchSessionPresence } from "./session-presence.js";
 
@@ -113,36 +119,6 @@ export interface ClaudeCodeAdapterDeps {
   readonly requestInScope?: () => string | null;
 }
 
-/** A listener registry that calls each listener in turn and contains a throwing one. */
-class Listeners implements AgentEventSource {
-  readonly #listeners = new Set<(event: AgentEvent) => void>();
-
-  subscribe(listener: (event: AgentEvent) => void): () => void {
-    // Wrapped so subscribing the same function twice yields two independent subscriptions.
-    const entry = (event: AgentEvent): void => {
-      listener(event);
-    };
-    this.#listeners.add(entry);
-    return () => {
-      this.#listeners.delete(entry);
-    };
-  }
-
-  emit(event: AgentEvent): void {
-    for (const listener of [...this.#listeners]) {
-      try {
-        listener(event);
-      } catch {
-        // A listener owns its own error reporting; the others and the adapter carry on.
-      }
-    }
-  }
-
-  clear(): void {
-    this.#listeners.clear();
-  }
-}
-
 /** A row addressed to one session, with an identity unique across bindings. */
 export interface ContextRow {
   readonly id: string;
@@ -154,7 +130,7 @@ interface PendingRow {
   readonly sessionId: string;
   readonly row: ContextRow;
   readonly resolve: (stored: boolean) => void;
-  readonly timer: ReturnType<typeof setTimeout>;
+  readonly cancelTimer: CancelTimer;
   claimed: boolean;
 }
 
@@ -186,8 +162,8 @@ export class ContextHandoff {
   offer(sessionId: string, id: string, text: string): Promise<boolean> {
     if (this.#pending.has(id) || !this.isCompatible(sessionId)) return Promise.resolve(false);
     return new Promise((resolve) => {
-      const timer = setTimeout(() => { this.#settle(id, false); }, this.#timeoutMs);
-      this.#pending.set(id, { sessionId, row: { id, text }, resolve, timer, claimed: false });
+      const cancelTimer = nativeTimer(() => { this.#settle(id, false); }, this.#timeoutMs);
+      this.#pending.set(id, { sessionId, row: { id, text }, resolve, cancelTimer, claimed: false });
     });
   }
 
@@ -226,7 +202,7 @@ export class ContextHandoff {
   #settle(id: string, stored: boolean): void {
     const pending = this.#pending.get(id);
     if (pending === undefined) return;
-    clearTimeout(pending.timer);
+    pending.cancelTimer();
     this.#pending.delete(id);
     pending.resolve(stored);
   }
@@ -239,7 +215,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   #context = new ContextHandoff();
   /** Acknowledged rows for this binding, so the plugin can verify them before submitting. */
   readonly #storedContext = new Map<number, ContextRow>();
-  readonly #listeners = new Listeners();
+  readonly #listeners = new Listeners<AgentEvent>();
   /** The bound session, with its id adopted from the first hook when binding did not know it. */
   #session: BoundSession;
   #reachable = true;
@@ -254,7 +230,11 @@ export class ClaudeCodeAdapter implements AgentAdapter {
    * Held PermissionRequest responses by permission id, each answerable once, with the call key of
    * the tool call each is for.
    */
-  readonly #holds = new Map<string, { readonly resolve: (decision: PermissionDecision) => void; readonly callKey: string }>();
+  readonly #holds = new Map<string, {
+    readonly resolve: (decision: PermissionDecision) => void;
+    readonly callKey: string;
+    readonly sessionId: string;
+  }>();
   /** Tool keys stay in memory only, to associate a terminal outcome with its permission. */
   readonly #terminalPermissions = new Map<string, string>();
   /** Stops watching the inbox socket the session is reached through now. */
@@ -269,18 +249,18 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   /** A bound hook or socket loss heard during lookup requires another lookup after it settles. */
   #followAgain = false;
   /** The plugin is the authority for delivery after a session has reported itself. */
-  deliveryRequiresTimelyClaim: boolean;
+  #claimRequired: boolean;
   #confirmed = true;
   /** Invalidates asynchronous adoption whenever a newer report or retirement arrives. */
   #sessionGeneration = 0;
   #confirmationRequested: number | null = null;
   readonly #offers = new Map<string, { request: DelegatedRequest; claimedBy: string | null; claimGeneration: number | null; mismatch: boolean; reoffered: boolean }>();
   /** Plain messages need a confirmed submission before their caller can say they were queued. */
-  readonly #messages = new Map<string, { resolve: () => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
+  readonly #messages = new Map<string, { resolve: () => void; reject: (error: Error) => void; cancelTimer: CancelTimer }>();
 
   constructor(deps: ClaudeCodeAdapterDeps) {
     this.#deps = deps;
-    this.deliveryRequiresTimelyClaim = deps.moduleReported === true;
+    this.#claimRequired = deps.moduleReported === true;
     this.#session = deps.session;
     this.#handoff = deps.handoff ?? new RequestHandoff({ now: () => this.#now() });
     this.#stopPresence = this.#watchPresence(deps.session.socketPath);
@@ -309,6 +289,21 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       capabilities: { interrupt: session.interrupt.kind !== "none", permissionsByVoice: true },
     };
   }
+
+  readonly phrases = claudePhrasebook;
+  readonly deliveryPolicy = claudeDeliveryPolicy({
+    claimRequired: () => this.#claimRequired,
+    withdraw: (id) => this.withdraw(id),
+    pending: () => new Set([...this.#offeredAt.keys(), ...this.#offers.keys()]),
+    retire: (id) => {
+      const withdrawn = this.#handoff.withdraw(id) || this.#offers.get(id)?.mismatch === true;
+      this.#offers.delete(id);
+      this.#offeredAt.delete(id);
+      return withdrawn;
+    },
+  });
+  readonly context = (sequence: number, exchange: readonly ExchangeLine[]): Promise<boolean> =>
+    this.postContext(sequence, exchange);
 
   // ---------------------------------------------------------------- the bridge asks
 
@@ -349,8 +344,8 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         : renderActSignal(request.id, request.context.first, request.context.last, this.#deps.userName(), this.#deps.replyToken?.() ?? null),
       ...(canSignal ? { context: { rows, fallback } } : {}),
     };
-    if (sessionId !== null && (this.deliveryRequiresTimelyClaim || pluginAttached)) {
-      if (this.deliveryRequiresTimelyClaim) this.#offers.set(request.id, { request, claimedBy: null, claimGeneration: null, mismatch: false, reoffered: false });
+    if (sessionId !== null && (this.#claimRequired || pluginAttached)) {
+      if (this.#claimRequired) this.#offers.set(request.id, { request, claimedBy: null, claimGeneration: null, mismatch: false, reoffered: false });
       this.#handoff.offer(envelope);
       this.#offeredAt.set(request.id, this.#now());
       const waiting = this.#handoff.pendingCount;
@@ -377,12 +372,11 @@ export class ClaudeCodeAdapter implements AgentAdapter {
 
   async postMessage(text: string): Promise<void> {
     if (this.#closed) throw new Error("the Claude Code adapter is closed");
-    if (this.deliveryRequiresTimelyClaim) {
+    if (this.#claimRequired) {
       const id = `message-${randomUUID()}`;
       return new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(() => { this.#finishMessage(id, "The stop message was not confirmed in time."); }, 10_000);
-        timer.unref();
-        this.#messages.set(id, { resolve, reject, timer });
+        const cancelTimer = unrefTimer(() => { this.#finishMessage(id, "The stop message was not confirmed in time."); }, 10_000);
+        this.#messages.set(id, { resolve, reject, cancelTimer });
         this.#handoff.offer({ id, text });
       });
     }
@@ -437,11 +431,11 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     this.#stopPresence();
     this.#listeners.clear();
     for (const id of this.#messages.keys()) this.#finishMessage(id, "The session closed before the message was confirmed.");
+    this.#offers.clear();
+    this.#offeredAt.clear();
     this.#handoff.clear();
     this.#context.close();
     this.#storedContext.clear();
-    this.#offeredAt.clear();
-    this.#offers.clear();
     for (const id of [...this.#holds.keys()]) this.answerPermission(id, { behavior: "passthrough" });
     this.#terminalPermissions.clear();
   }
@@ -467,8 +461,13 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     this.#confirmationRequested = null;
     this.#invalidateContext();
     for (const id of this.#messages.keys()) this.#finishMessage(id, "The session changed before the message was confirmed.");
+    // The successor's hooks cannot settle permission records from the retired conversation.
+    if (this.#session.sessionId !== session.sessionId) {
+      for (const id of this.#holds.keys()) this.#releaseHold(id);
+      this.#terminalPermissions.clear();
+    }
     this.#session = session;
-    this.deliveryRequiresTimelyClaim = true;
+    this.#claimRequired = true;
     this.#confirmed = true;
     this.#socketReachable = true;
     this.#activitySeen = false;
@@ -519,7 +518,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     const message = this.#messages.get(id);
     if (message === undefined) return;
     this.#messages.delete(id);
-    clearTimeout(message.timer);
+    message.cancelTimer();
     this.#handoff.withdraw(id);
     if (error === null) message.resolve();
     else message.reject(new Error(error));
@@ -589,9 +588,17 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     return matches;
   }
 
-  /** Translates a normalized hook event from the bound session; any other session's is ignored. */
+  /** Translates current-session hooks and settles withdrawals for previously accepted holds. */
   acceptHookEvent(event: ClaudeEvent): void {
-    if (this.#closed || !this.#confirmed || event.sessionId !== this.#session.sessionId) return;
+    if (this.#closed) return;
+    // A withdrawal settles an already accepted hold, even after its session stops being current.
+    if (event.kind === "permission_withdrawn") {
+      if (this.#holds.get(event.requestId)?.sessionId !== event.sessionId) return;
+      this.#holds.delete(event.requestId);
+      this.#publish({ kind: "permission.withdrawn", id: event.requestId });
+      return;
+    }
+    if (!this.#confirmed || event.sessionId !== this.#session.sessionId) return;
     switch (event.kind) {
       case "stop":
         // Nothing asked in the turn still waits for an answer once it is over.
@@ -616,17 +623,13 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         // Held before it is announced, so a listener may answer it while it is being emitted.
         this.#terminalPermissions.set(event.requestId, event.callKey);
         this.#emit({ level: "debug", src: "hooks", kind: "permission.observed", msg: "session permission observed", ids: { permission: event.requestId }, data: {} });
-        this.#holds.set(event.requestId, { resolve: event.resolve, callKey: event.callKey });
+        this.#holds.set(event.requestId, { resolve: event.resolve, callKey: event.callKey, sessionId: event.sessionId });
         this.#publish({
           kind: "permission.requested",
           id: event.requestId,
           toolName: event.toolName,
           description: event.description,
         });
-        return;
-      case "permission_withdrawn":
-        if (!this.#holds.delete(event.requestId)) return;
-        this.#publish({ kind: "permission.withdrawn", id: event.requestId });
         return;
       case "notification":
         this.#onNotification(event.notificationType, event.message);
@@ -746,7 +749,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       src: "bridge",
       kind: "agent.notification",
       msg: `notification ${type}: ${truncate(message, 120)}`,
-      ids: request === null ? {} : { request },
+      ids: optional({ request }, true),
       data: { type },
     });
     if (type === IDLE_NOTIFICATION) this.#publish({ kind: "agent.idle", reason: message });
@@ -885,7 +888,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       src: "inbox",
       kind: "inbox.post.done",
       msg: `${session.socketPath} accepted ${ids === null ? "message" : "request"} (${String(bytes)} bytes) in ${String(totalMs)} ms, connected in ${String(connectMs)} ms (${String(replyBytes)} reply bytes)`,
-      ...(ids === null ? {} : { ids }),
+      ...optional({ ids }, true),
       data: { what: ids === null ? "message" : "request", bytes, connectMs, totalMs, replyBytes },
     });
   }
@@ -925,7 +928,7 @@ export function sayReceivedEvent(call: SayCall, outcome: SayOutcome, request: st
       src: "tool",
       kind: "tool.say.received",
       msg: `say from session ${call.sessionId ?? "(none)"} ignored: not the bound session`,
-      ...(call.sessionId === null ? {} : { ids: { session: call.sessionId } }),
+      ...optional({ ids: call.sessionId === null ? undefined : { session: call.sessionId } }),
       data: { chars: call.text.length, outcome },
     };
   }
@@ -935,13 +938,8 @@ export function sayReceivedEvent(call: SayCall, outcome: SayOutcome, request: st
     kind: "tool.say.received",
     msg: `say received (${String(call.text.length)} chars)`,
     ids: {
-      ...(request === null ? {} : { request }),
-      ...(call.sessionId === null ? {} : { session: call.sessionId }),
+      ...optional({ request, session: call.sessionId }, true),
     },
     data: { chars: call.text.length, outcome },
   };
-}
-
-function truncate(text: string, max: number): string {
-  return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
 }

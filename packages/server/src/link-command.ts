@@ -11,7 +11,8 @@
  * the CLI refuses Claude Code's inherited agent-tool marker, and the plugin refuses explicit
  * Bash mint calls. Deliberately disguised same-user code can evade those checks; they are not
  * process authentication or a supported programmatic mint path. The CLI writes the link to
- * stdout; its caller controls where that output goes. The separate user-typed
+ * stdout; its caller controls where that output goes. When that is a terminal, the CLI also draws
+ * the link's QR code there (`link-qr.ts`); this module only hands it the link. The separate user-typed
  * `/agentvox:link` deliberately prints an invitation into the session's conversation, with disclosure
  * of history, remote-viewer and model exposure. Refusals and errors never contain a partial link.
  *
@@ -21,6 +22,8 @@
  * @see ../../../docs/phone-link.md
  * @see ../../../docs/superpowers/specs/2026-11-02-architecture-design.md ("Commands", "Transports")
  */
+import { optional } from "./util/optional.js";
+import { errorMessage } from "./util/error-message.js";
 import { randomUUID } from "node:crypto";
 import { parseArgs } from "node:util";
 import {
@@ -42,6 +45,13 @@ import { socketFetch } from "./socket-http.js";
  */
 const LINK_TIMEOUT_MS = 20_000;
 
+/** Claude tool children inherit this marker. */
+export function agentToolEnvironment(env: NodeJS.ProcessEnv): boolean {
+  return Boolean(env["CLAUDECODE"]);
+}
+
+export const PHONE_LINK_REFUSAL = "phone links must be requested by typing /agentvox:link yourself in the session.";
+
 /** `vox link --help`. */
 export const LINK_HELP = `Usage:
   vox link [options]
@@ -62,7 +72,14 @@ limit of same-user processes, not a supported route.
 Options:
   --user <name>     name the voice agent calls you on the phone (or set VOX_USER_NAME);
                     without it, "the user"
+  --no-qr           print only the link, with no QR code
   --help, -h        this help
+
+When the output is a terminal, a QR code of the link follows it, to scan with your phone's
+camera: drawn in the terminal by Kitty, Ghostty, iTerm2 and WezTerm (not inside tmux or
+screen), otherwise saved as an image in a private temporary folder whose path is printed.
+The image holds the link, so delete it once the call has started. Output to a pipe or a file
+is the link text alone.
 
 Exit status: 0 when the link was printed; 1 when no bridge is running on the port or the
 bridge did not mint a link, with the reason on stderr; 2 for a usage error.
@@ -84,6 +101,8 @@ export type LinkRequest =
   | {
       readonly help: false;
       readonly user: string | null;
+      /** Whether the person asked for the link alone, with no QR code (`--no-qr`). */
+      readonly noQr: boolean;
       /** Why a configured name was left out, for stderr; absent when nothing was left out. */
       readonly warning?: string;
     };
@@ -101,7 +120,7 @@ export function parseLinkArgs(argv: readonly string[], env: NodeJS.ProcessEnv): 
       args: [...argv],
       allowPositionals: true,
       strict: true,
-      options: { user: { type: "string" }, help: { type: "boolean", short: "h" } },
+      options: { user: { type: "string" }, "no-qr": { type: "boolean" }, help: { type: "boolean", short: "h" } },
     });
   } catch (err) {
     const code = (err as { code?: unknown }).code;
@@ -109,27 +128,30 @@ export function parseLinkArgs(argv: readonly string[], env: NodeJS.ProcessEnv): 
       const option = /'([^']+)'/.exec((err as Error).message)?.[1] ?? "";
       throw new LinkUsageError(`link: unknown option ${option}`);
     }
-    throw new LinkUsageError(`link: ${err instanceof Error ? err.message : String(err)}`);
+    throw new LinkUsageError(`link: ${errorMessage(err)}`);
   }
   const { values, positionals } = parsed;
   if (values.help === true) return { help: true };
   if (positionals.length > 0) throw new LinkUsageError(`link: unexpected argument: ${positionals.join(" ")}`);
+  const noQr = values["no-qr"] === true;
   if (values.user === undefined) {
     const setting = userNameSetting(env["VOX_USER_NAME"], "VOX_USER_NAME");
-    return { help: false, user: setting.name, ...(setting.notUsed === null ? {} : { warning: setting.notUsed }) };
+    return { help: false, user: setting.name, noQr, ...optional({ warning: setting.notUsed }, true) };
   }
-  if (values.user.trim() === "") return { help: false, user: null };
+  if (values.user.trim() === "") return { help: false, user: null, noQr };
   // The contract's own wording: what was found, and what a name may hold.
   const name = userNameSchema.safeParse(values.user);
   if (!name.success) {
     throw new LinkUsageError(`invalid --user: ${name.error.issues[0]?.message ?? "not a usable name"}`);
   }
-  return { help: false, user: name.data };
+  return { help: false, user: name.data, noQr };
 }
 
 /** What `vox link` ends with: the text for each stream and the exit status. */
 export interface LinkOutcome {
   readonly code: 0 | 1;
+  /** The minted link when there is one, for a caller that also draws its QR code. */
+  readonly link?: string;
   readonly stdout: string;
   readonly stderr: string;
 }
@@ -144,7 +166,7 @@ function failure(message: string): LinkOutcome {
  */
 export async function mintLink(port: number, user: string | null, fetchImpl: typeof fetch = socketFetch(port)): Promise<LinkOutcome> {
   const surface: SurfaceIdentity = { host: "cli", role: "launcher", id: `link-${randomUUID()}` };
-  const args: CommandArgs<"remoteLink.mint"> = user === null ? {} : { user };
+  const args: CommandArgs<"remoteLink.mint"> = optional({ user }, true);
   const command: CommandEnvelope = { type: "command", id: "mint", name: "remoteLink.mint", args };
   let response: Response;
   try {
@@ -157,7 +179,7 @@ export async function mintLink(port: number, user: string | null, fetchImpl: typ
   } catch (err) {
     if (err instanceof DOMException && err.name === "TimeoutError") return failure("Agent Vox did not answer in time");
     if (isConnectionFailure(err)) return failure(bridgeNotRunningMessage(port));
-    return failure(`Agent Vox request failed: ${err instanceof Error ? err.message : String(err)}`);
+    return failure(`Agent Vox request failed: ${errorMessage(err)}`);
   }
   if (response.status === 404) {
     return failure(
@@ -178,6 +200,7 @@ export async function mintLink(port: number, user: string | null, fetchImpl: typ
   const { link, expiresAt } = minted.data;
   return {
     code: 0,
+    link,
     stdout:
       `${link}\n` +
       `Good for one call; expires at ${expiresAt}.\n` +

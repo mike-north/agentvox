@@ -12,7 +12,7 @@
  */
 import type { BridgeState, SurfaceIdentity } from "@agtvox/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { MICROPHONE_NOTE_PHRASES } from "../../src/core/microphone-notes.js";
+import { SurfaceSocket } from "../../src/http/surface-socket.js";
 import { fromBase64Url, open, toBase64Url } from "../../src/mailbox/crypto.js";
 import { OFFER_SCHEMA, offerAad } from "../../src/mailbox/link.js";
 import type { EmitInput, EventKind } from "../../src/observability/events.js";
@@ -34,6 +34,7 @@ let fake: FakeStore;
 let server: AgentVoxServer;
 let baseUrl: string;
 let dropCall: (reason: string) => void;
+let voiceEvent: (event: unknown) => void;
 let events: EmitInput<EventKind>[];
 let connection: MailboxConnection | null;
 
@@ -50,6 +51,7 @@ beforeEach(async () => {
   });
   server = started.server;
   dropCall = started.dropCall;
+  voiceEvent = started.voiceEvent;
   baseUrl = `http://127.0.0.1:${String(started.port)}`;
 });
 
@@ -70,9 +72,9 @@ async function mint(commandId = "mint-1"): Promise<string> {
   return body.result.link;
 }
 
-/** How many lost-microphone notes the bridge handed the voice model, per its event log. */
-function lossNotesSent(): number {
-  return events.filter((e) => e.kind === "voice.command.sent" && e.msg.includes(MICROPHONE_NOTE_PHRASES.lost)).length;
+/** How many microphone losses the phone reported to the bridge. */
+function lossReports(): number {
+  return events.filter((e) => e.kind === "call.microphone" && e.msg === "microphone lost").length;
 }
 
 /** What the phone's call connection has reported. */
@@ -85,7 +87,11 @@ interface Followed {
 async function phoneOnCall(legacyOffer = false): Promise<{ phone: FakePhone; link: string; followed: Followed; conn: MailboxConnection }> {
   const link = await mint();
   const phone = await openOnPhone(fake, link, legacyOffer);
+  const takingOver = server.stateStore.state.call.media === "laptop";
   expect(await phone.exchange(PHONE_SDP, "phone-client-1")).toBe(FAKE_SDP_ANSWER);
+  if (takingOver) {
+    voiceEvent({ type: "session.started", event_id: "phone-media-started", session: { id: "live_2" } });
+  }
   const followed: Followed = { states: [], links: [] };
   const conn = phone.connect({
     onState: (state, rev) => followed.states.push({ state, rev }),
@@ -231,10 +237,10 @@ describe("a phone's call through the mailbox", () => {
     expect(server.stateStore.state.call.phase).toBe("idle");
   });
 
-  it("speaks a microphone the phone lost, once, through its desired state", async () => {
+  it("records a microphone the phone lost, once, through its desired state", async () => {
     const { conn, phone } = await phoneOnCall();
     expect((await conn.send("call.reportMicrophone", { lost: true })).ok).toBe(true);
-    expect(lossNotesSent()).toBe(1);
+    expect(lossReports()).toBe(1);
     expect(events).toContainEqual(
       expect.objectContaining({
         kind: "surface.command",
@@ -254,7 +260,7 @@ describe("a phone's call through the mailbox", () => {
       body: JSON.stringify({ surface: impostor, command: { type: "command", id: "mic-1", name: "call.reportMicrophone", args: { lost: true } } }),
     });
     expect(await res.json()).toMatchObject({ type: "rejected", reason: "not-allowed-now" });
-    expect(lossNotesSent()).toBe(0);
+    expect(lossReports()).toBe(0);
   });
 
   // A phone left over from an earlier link is still a `remote-media` surface, but it is not the
@@ -379,7 +385,7 @@ it("fails the real cancellation command honestly when storage rejects its notice
 
 
 /** A laptop page watching the bridge's surface socket; resolves with the first `call.ended` it is sent. */
-async function watchForCallEnded(): Promise<() => Promise<unknown>> {
+async function watchForCallEnded(id = "laptop-watcher"): Promise<() => Promise<unknown>> {
   const ws = new WebSocket(`${baseUrl.replace("http", "ws")}/api/surface`);
   const ended = new Promise<unknown>((resolve) => {
     ws.addEventListener("message", (message) => {
@@ -397,7 +403,7 @@ async function watchForCallEnded(): Promise<() => Promise<unknown>> {
       resolve();
     });
   });
-  ws.send(JSON.stringify({ type: "hello", protocol: 1, surface: { host: "page", role: "media", id: "laptop-watcher" } }));
+  ws.send(JSON.stringify({ type: "hello", protocol: 1, surface: { host: "page", role: "media", id } }));
   await greeted;
   afterWatch.push(() => {
     ws.close();
@@ -418,7 +424,7 @@ it("regression: a hang-up from the phone tells laptop pages it was the phone, no
 });
 
 it("a laptop call taken over by a phone is told to the laptop page as moved to the phone, with no hang-up logged", async () => {
-  const ended = await watchForCallEnded();
+  const ended = await watchForCallEnded("laptop");
   const res = await fetch(`${baseUrl}/api/surface/commands`, {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ surface: { host: "page", role: "media", id: "laptop" }, command: { type: "command", id: "start-laptop", name: "call.start", args: { sdpOffer: "v=0 offer" } } }),
@@ -430,20 +436,24 @@ it("a laptop call taken over by a phone is told to the laptop page as moved to t
   expect(events.filter((e) => e.kind === "call.ended")).toEqual([]);
 });
 
-it("regression: ending a phone call whose answer could not be stored is the bridge's doing, not the terminal's", async () => {
-  const ended = await watchForCallEnded();
+it("reports an undeliverable phone answer as a setup failure without announcing a call ending", async () => {
   const link = await mint();
   const phone = await openOnPhone(fake, link);
   const realPut = fake.store.putObject.bind(fake.store);
   const put = vi.spyOn(fake.store, "putObject").mockImplementation((key, body, contentType) =>
     key.endsWith("/answer") ? Promise.reject(new Error("bucket unavailable")) : realPut(key, body, contentType),
   );
+  const broadcast = vi.spyOn(SurfaceSocket.prototype, "broadcastEvent");
   const exchange = phone.exchange(PHONE_SDP, "phone-client-1").catch(() => undefined);
-  const ending = await ended();
+  await vi.waitFor(() => {
+    expect(events).toContainEqual(expect.objectContaining({ kind: "mailbox.answer-failed" }));
+  });
   await phone.elapseAnswerWait();
   await exchange;
-  expect(ending).toEqual({ kind: "call.ended", by: "phone-link-failed" });
-  expect(events.filter((e) => e.kind === "call.ended").map((e) => e.data)).toEqual([{ by: "phone-link-failed" }]);
+  expect(server.stateStore.state.call.phase).toBe("idle");
+  expect(events.filter((e) => e.kind === "call.ended")).toEqual([]);
+  expect(broadcast).not.toHaveBeenCalledWith(expect.objectContaining({ kind: "call.ended" }));
+  broadcast.mockRestore();
   put.mockRestore();
 });
 

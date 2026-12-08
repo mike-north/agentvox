@@ -14,7 +14,9 @@
  * link key. A real holder has no presigned URL to them at all, so this fake is more capable than
  * any real one, and the bridge must still neither tell it the call's state nor act on its writes.
  */
-import { CONTROL_POLL_MS, ENDED_STATUS_KEPT_MS, OFFER_POLL_MS, STATUS_HEARTBEAT_MS, type MailboxTimings } from "../../src/mailbox/mailbox.js";
+import { CONTROL_POLL_MS, ENDED_STATUS_KEPT_MS, MEDIA_POLL_MS,
+  COMMIT_RETRY_MS, OFFER_POLL_MS, STATUS_HEARTBEAT_MS, type MailboxTimings } from "../../src/mailbox/mailbox.js";
+import { sealMediaReady } from "../../src/mailbox/call-objects.js";
 import { open, seal } from "../../src/mailbox/crypto.js";
 import {
   OFFER_SCHEMA,
@@ -39,13 +41,10 @@ export const FAST_MAILBOX_TIMINGS: MailboxTimings = {
   offerPollMs: OFFER_POLL_MS / TIME_SCALE,
   statusHeartbeatMs: STATUS_HEARTBEAT_MS / TIME_SCALE,
   controlPollMs: CONTROL_POLL_MS / TIME_SCALE,
+  mediaPollMs: MEDIA_POLL_MS / TIME_SCALE,
+  commitRetryMs: COMMIT_RETRY_MS / TIME_SCALE,
   endedStatusKeptMs: ENDED_STATUS_KEPT_MS / TIME_SCALE,
 };
-
-/** The fake phone's clock, running {@link TIME_SCALE} times faster, so staleness keeps pace too. */
-function fastNow(): number {
-  return Date.now() * TIME_SCALE;
-}
 
 /**
  * An exchange's poll cadence and answer budget are independent clocks. Polls yield to real I/O;
@@ -118,6 +117,8 @@ export interface FakePhone {
   readonly link: MailboxLink;
   /** Trades `sdp` for the bridge's answer through the mailbox, as `clientId`; rejects as the page would. */
   readonly exchange: (sdp: string, clientId: string) => Promise<string>;
+  /** Writes the phone's media acknowledgement for its accepted call, as the page does once its media is up. */
+  readonly acknowledgeMedia: () => Promise<void>;
   /** Spends the pending exchange's answer budget after its upload; no real-time wait. */
   readonly elapseAnswerWait: () => Promise<void>;
   /** The call channel the accepted answer gave this phone; null until an exchange is accepted. */
@@ -136,11 +137,12 @@ function holderChannel(link: MailboxLink): CallRoutes {
     callKey: link.key,
     statusGetUrl: `https://fake.s3/calls/${link.id}/status`,
     controlPutUrl: `https://fake.s3/calls/${link.id}/control`,
+    mediaPutUrl: `https://fake.s3/calls/${link.id}/media`,
   };
 }
 
 /** Opens `mintedLink` (the page URL with its `#m=` fragment) on a fake phone over `fake`. */
-export async function openOnPhone(fake: FakeStore, mintedLink: string, legacyOffer = false): Promise<FakePhone> {
+export async function openOnPhone(fake: FakeStore, mintedLink: string, legacyOffer = false, autoAcknowledge = true): Promise<FakePhone> {
   const ticket = decodeLink(new URL(mintedLink).hash);
   if (ticket === null) throw new Error("not a remote link");
   const routes = sealedMeta(fake, ticket, ROUTES_META_NAME);
@@ -162,12 +164,19 @@ export async function openOnPhone(fake: FakeStore, mintedLink: string, legacyOff
   const clock = exchangeClock();
   const sdpExchange = mailboxExchange(link, null, fetchFn, clock.timers);
   let call: CallRoutes | null = null;
+  const acknowledgeMedia = async (): Promise<void> => {
+    if (call === null) throw new Error("The phone has no answer.");
+    const body = await sealMediaReady(call.callKey, call.id);
+    await fetchStore(call.mediaPutUrl, { method: "PUT", body: body.slice() });
+  };
   return {
     link,
+    acknowledgeMedia,
     elapseAnswerWait: clock.elapseAnswerWait,
     exchange: async (sdp, clientId) => {
       const accepted = await sdpExchange(sdp, clientId, new AbortController().signal);
       call = accepted.call;
+      if (autoAcknowledge) await acknowledgeMedia();
       return accepted.sdp;
     },
     call: () => call,
@@ -176,7 +185,6 @@ export async function openOnPhone(fake: FakeStore, mintedLink: string, legacyOff
         call: call ?? holderChannel(link),
         ...follower,
         fetchFn,
-        now: fastNow,
         setTimer: (fn, ms) => {
           const handle = setTimeout(fn, ms / TIME_SCALE);
           return () => {

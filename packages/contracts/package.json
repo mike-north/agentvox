@@ -25,6 +25,7 @@
     "check:lint-ts": "eslint .",
     "fix": "eslint . --fix",
     "test": "bash ../../scripts/test-sandboxed.sh vitest run",
+    "mutate": "bash ../../scripts/test-sandboxed.sh bash ../../scripts/mutation-report.sh",
     "clean": "rm -rf dist node_modules"
   },
   "dependencies": {

@@ -10,7 +10,8 @@ import { estimateSayTokens, SAY_TOKEN_BUDGET, SAY_TOKEN_LIMIT } from "@agtvox/co
 import { containsTriggerPhrase } from "../../src/core/triggers.js";
 import { voiceAddressee, type Addressee } from "../../src/core/user-name.js";
 import {
-  buildInstructions,
+  buildInstructions as buildAgentInstructions,
+  type InstructionContext,
   MAX_ACTION_DESCRIPTION_CHARS,
   MAX_QUOTED_USER_CHARS,
   MAX_TOOL_NAME_CHARS,
@@ -28,9 +29,15 @@ import {
   untrustedText,
 } from "../../src/openai/prompt.js";
 import { HANG_UP_PHRASE, SPOKEN_TRIGGER_PHRASE_NAMES, STOP_PHRASE, TRIGGER_PHRASE_NAMES, approvalPhrase, denialPhrase } from "../../src/openai/trigger-phrases.js";
-import { HANDOVER_NOTE_PHRASES } from "../../src/core/handover-notes.js";
-import { MICROPHONE_NOTE_PHRASES } from "../../src/core/microphone-notes.js";
+import { claudePhrasebook } from "../../src/claude/phrasebook.js";
+import { ShellAgentAdapter } from "../../src/shell/adapter.js";
+import { HANDOVER_NOTE_PHRASES } from "../../src/claude/handover-notes.js";
 import { FORMER_BUILT_IN_USER_NAME } from "../support/former-user-name.js";
+
+const shellPhrases = new ShellAgentAdapter("prompt-test").phrases;
+function buildInstructions(ctx: InstructionContext, phrases = claudePhrasebook): string {
+  return buildAgentInstructions(ctx, phrases);
+}
 
 const CTX = {
   userName: "Ada",
@@ -110,6 +117,45 @@ describe("reportedText", () => {
 
 describe("buildInstructions", () => {
   const text = buildInstructions(CTX);
+
+  it("bug: shell permission approvals are delegated and a caller named Claude is rewritten", () => {
+    const instructions = buildInstructions({ userName: "Claude", sessionLabel: "Claude's project", cwd: null }, shellPhrases);
+    expect(instructions).toContain('speaking with "Claude" out loud');
+    expect(instructions).toContain("answering a permission prompt");
+    expect(instructions).not.toContain("once I've finished what I'm on");
+    expect(instructions).not.toContain("must be relayed");
+    expect(instructions).toContain("Claude's project");
+  });
+
+  it("bug: shell instructions assume a phone caller can see and type in the terminal", () => {
+    const instructions = buildInstructions({ userName: "Robin", sessionLabel: "Shell agent", cwd: null }, shellPhrases);
+    expect(instructions).toContain("only point to the terminal when the caller can access it");
+    expect(instructions).not.toContain("can also see and type into");
+    expect(instructions).not.toContain("say the detail is on screen");
+  });
+
+  it("bug: a shell agent has no context channel, so its prompt keeps self-answered words for the next request", () => {
+    const instructions = buildInstructions({ userName: null, sessionLabel: "Shell agent", cwd: null }, shellPhrases);
+    expect(instructions).toContain("it goes along only with the next request you hand over");
+    expect(instructions).not.toContain("Settled conversation can reach the terminal as context");
+  });
+
+  it("bug: the shell prompt acknowledges unconfirmed handoff with On it", () => {
+    const instructions = buildInstructions({ userName: null, sessionLabel: "Shell agent", cwd: null }, shellPhrases);
+    expect(instructions).toContain("Wait for a queue or transport note before acknowledging the hand-over.");
+    expect(instructions).toContain("A transport handoff does not prove that the agent received the request or started work.");
+    expect(instructions).not.toContain("On it.");
+    expect(instructions).not.toContain("Generating <|SpawnThinking|> passes the request to the terminal.");
+  });
+
+  it("describes a shell session without claiming host interrupt support", () => {
+    const instructions = buildInstructions({ userName: null, sessionLabel: "Shell agent", cwd: null }, shellPhrases);
+    expect(instructions).toContain("the shell agent");
+    expect(instructions).toContain("cannot be interrupted through this call");
+    expect(instructions).toContain("permission prompts cannot be answered through this call");
+    expect(instructions).not.toContain("Claude Code");
+    expect(instructions).not.toContain("Stopping the shell agent now");
+  });
 
   it.each([
     "Personality & tone",
@@ -468,40 +514,6 @@ describe("buildInstructions", () => {
     });
   });
 
-  // The user may not be looking at the screen when the call's microphone is lost, so the bridge's
-  // note asks for one spoken line; the instructions name the note and the line by the shared phrases.
-  describe("a lost microphone", () => {
-    const section = text.slice(text.indexOf("# A lost microphone"), text.indexOf("# Stop rule"));
-
-    it("has its own section, before the stop rule", () => {
-      expect(text.indexOf("# A lost microphone")).toBeGreaterThan(-1);
-      expect(text.indexOf("# A lost microphone")).toBeLessThan(text.indexOf("# Stop rule"));
-    });
-
-    it("names the note and the line by the phrases the bridge builds the note from", () => {
-      expect(section).toContain(`Commentary that begins "${MICROPHONE_NOTE_PHRASES.lost}" means "Ada"'s microphone stopped working`);
-      expect(section).toContain(`Say exactly "${MICROPHONE_NOTE_PHRASES.spokenLine}" once, plainly, and nothing more about it`);
-    });
-
-    // The voice finishes the sentence in progress first, so the line never cuts off
-    // a reply; the note carries the same phrase, so neither side can drop or reword it alone.
-    it("finishes the sentence in progress before saying it", () => {
-      expect(section).toContain(
-        "since none can be heard. If you are in the middle of a sentence, finish that sentence first, then say it. Never say it again",
-      );
-      expect(section).toContain(MICROPHONE_NOTE_PHRASES.finishSentence);
-    });
-
-    it("says it once, asks nothing, and never says it unprompted", () => {
-      expect(section).toContain("ask nothing and wait for no answer, since none can be heard");
-      expect(section).toContain("Never say it again unless another such note arrives, and never at any other time.");
-    });
-
-    it("names the user only as the call does", () => {
-      const unnamed = buildInstructions({ ...CTX, userName: null });
-      expect(unnamed).toContain(`means the user's microphone stopped working`);
-    });
-  });
 
   // Regression: asked on a live call whether its words were held back, the voice model said "I
   // send each turn as it comes in. There's no batching or holding back", while a request waited
@@ -542,9 +554,10 @@ describe("buildInstructions", () => {
       expect(section).toMatch(/Once a note says it has started, say you are on it now\./);
     });
 
-    it("never says it has words it answered itself and has not handed over", () => {
-      expect(section).toMatch(/without generating <\|SpawnThinking\|>, does not reach the terminal then/);
-      expect(section).toMatch(/goes along only with the next request you hand over\. Never say you have it in hand before then\./);
+    it("allows settled conversation to reach the terminal before a hand-over without requesting work", () => {
+      expect(section).not.toContain("only with the next request");
+      expect(section).toContain("Settled conversation can reach the terminal as context even without a hand-over.");
+      expect(section).toContain("Only a hand-over signals a request for work, and its note confirms the request's status.");
     });
 
     it("says it does not know, and never describes how it probably works", () => {

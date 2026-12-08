@@ -6,6 +6,8 @@ import { execFile, type ChildProcess } from "node:child_process";
 import { createServer, connect } from "node:net";
 import { promisify } from "node:util";
 import { LIVE_BRIDGE_PORT } from "./bridge.js";
+import { childEnv } from "./child-env.js";
+export { isRunning } from "../../src/util/process-liveness.js";
 
 const run = promisify(execFile);
 
@@ -23,17 +25,18 @@ const killedByRun = new WeakSet<ChildProcess>();
  * Runs `file` with `args` and returns its stdout; rejects with its stderr on a non-zero exit.
  * A command still running after `timeoutMs` is killed and the rejection names it, so a hung
  * child fails the step that awaits it. Each command counts as running (for
- * {@link killRunningCommands}) until it exits.
+ * {@link killRunningCommands}) until it exits. Git repository context is removed even when
+ * a caller supplies its own environment.
  */
 export async function exec(
   file: string,
   args: readonly string[],
   opts: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number } = {},
 ): Promise<string> {
-  const { timeoutMs = EXEC_TIMEOUT_MS, ...rest } = opts;
+  const { timeoutMs = EXEC_TIMEOUT_MS, env, ...rest } = opts;
   const what = `${file} ${args.slice(0, 2).join(" ")}`;
   if (refusing !== null) throw new Error(`${what} was not started: ${refusing}`);
-  const pending = run(file, [...args], { ...rest, maxBuffer: 16 * 1024 * 1024, timeout: timeoutMs, killSignal: "SIGKILL" });
+  const pending = run(file, [...args], { ...rest, env: childEnv(env), maxBuffer: 16 * 1024 * 1024, timeout: timeoutMs, killSignal: "SIGKILL" });
   const child = pending.child;
   running.set(child, what);
   try {
@@ -82,17 +85,6 @@ export function invocationDir(env: NodeJS.ProcessEnv, cwd: string): string {
 /** The scratch repository's empty commit records the identity supplied by the caller. */
 export function scratchCommitArgs(author: string): string[] {
   return ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "commit", "--author", author, "--quiet", "--allow-empty", "-m", "call loop session"];
-}
-
-/** Whether a positive process ID is still running (one owned by another user counts as running). */
-export function isRunning(pid: number): boolean {
-  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code === "EPERM";
-  }
 }
 
 /**

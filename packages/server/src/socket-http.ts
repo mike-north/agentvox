@@ -6,7 +6,7 @@
  * `node:http` with `socketPath`. The URL host stays `127.0.0.1`, so the bridge's `Host` guard
  * treats a socket request like any other; no `Origin` is sent, since the socket refuses one.
  *
- * Every outcome is a value, never a rejection, so a caller can word each one: nothing at the
+ * Every diagnostic outcome is a value, never a rejection, so a caller can word each one: nothing at the
  * path, nothing listening behind it, no answer in time, or the answer itself.
  */
 import { request } from "node:http";
@@ -20,10 +20,13 @@ export function socketFetch(port: number, home = homedir()): typeof fetch {
     const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
     const headers = new Headers(init?.headers);
     headers.set("host", "127.0.0.1");
+    const fail = (error: Error): void => { reject(new TypeError("fetch failed", { cause: error })); };
+    let connected = false;
+    const lost = (error: Error): void => { reject(new TypeError("bridge response lost", { cause: error })); };
     const req = request({ socketPath, path: `${url.pathname}${url.search}`, method: init?.method ?? "GET", headers: Object.fromEntries(headers) }, (res) => {
       const chunks: Buffer[] = [];
       res.on("data", (chunk: Buffer) => { chunks.push(chunk); });
-      res.on("error", reject);
+      res.on("error", lost);
       res.on("end", () => {
         const status = res.statusCode ?? 500;
         const responseHeaders = new Headers();
@@ -34,7 +37,11 @@ export function socketFetch(port: number, home = homedir()): typeof fetch {
         resolve(new Response(body, { status, headers: responseHeaders }));
       });
     });
-    req.on("error", (err) => { reject(new TypeError("fetch failed", { cause: err })); });
+    req.on("socket", (socket) => {
+      if (!socket.connecting) connected = true;
+      else socket.once("connect", () => { connected = true; });
+    });
+    req.on("error", (error) => { if (connected) lost(error); else fail(error); });
     const signal = init?.signal;
     if (signal !== undefined && signal !== null) {
       const abort = (): void => { req.destroy(); reject(signal.reason instanceof Error ? signal.reason : new Error("request aborted")); };
@@ -63,34 +70,56 @@ export type SocketAnswer =
   /** Any other failure, with the system's wording. */
   | { readonly kind: "failed"; readonly message: string };
 
-/** GETs `path` from the bridge on the socket at `socketPath`, waiting at most `timeoutMs`. */
+/** The health payload is small metadata. Bound buffering even when the local peer is faulty. */
+const MAX_HEALTH_RESPONSE_BYTES = 64 * 1024;
+
+/** GETs a diagnostic response within `timeoutMs`, buffering at most 64 KiB of body data. */
 export function getOverSocket(socketPath: string, path: string, timeoutMs: number): Promise<SocketAnswer> {
   return new Promise((resolve) => {
-    const req = request({ socketPath, path, method: "GET", headers: { host: "127.0.0.1" }, timeout: timeoutMs }, (res) => {
+    let settled = false;
+    const settle = (answer: SocketAnswer): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadline);
+      resolve(answer);
+    };
+
+    const req = request({ socketPath, path, method: "GET", headers: { host: "127.0.0.1" } }, (res) => {
       const chunks: Buffer[] = [];
-      res.on("data", (c: Buffer) => chunks.push(c));
+      let bytes = 0;
+      res.on("data", (chunk: Buffer) => {
+        if (settled) return;
+        bytes += chunk.length;
+        if (bytes > MAX_HEALTH_RESPONSE_BYTES) {
+          settle({ kind: "failed", message: `Health response exceeds ${String(MAX_HEALTH_RESPONSE_BYTES)} bytes` });
+          req.destroy();
+          return;
+        }
+        chunks.push(chunk);
+      });
       res.on("end", () => {
+        if (settled) return;
         let body: unknown = null;
         try {
-          body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
+          body = JSON.parse(Buffer.concat(chunks, bytes).toString("utf8")) as unknown;
         } catch {
           body = null;
         }
-        resolve({ kind: "answered", status: res.statusCode ?? 0, body });
+        settle({ kind: "answered", status: res.statusCode ?? 0, body });
       });
       res.on("error", (err) => {
-        resolve({ kind: "failed", message: err.message });
+        settle({ kind: "failed", message: err.message });
       });
     });
-    req.on("timeout", () => {
+    const deadline = setTimeout(() => {
+      settle({ kind: "timeout" });
       req.destroy();
-      resolve({ kind: "timeout" });
-    });
+    }, timeoutMs);
     req.on("error", (err: NodeJS.ErrnoException) => {
-      if (err.code === "ENOENT") resolve({ kind: "absent" });
-      else if (err.code === "ECONNREFUSED") resolve({ kind: "refused" });
-      else if (err.code === "EACCES" || err.code === "EPERM") resolve({ kind: "denied" });
-      else resolve({ kind: "failed", message: err.message });
+      if (err.code === "ENOENT") settle({ kind: "absent" });
+      else if (err.code === "ECONNREFUSED") settle({ kind: "refused" });
+      else if (err.code === "EACCES" || err.code === "EPERM") settle({ kind: "denied" });
+      else settle({ kind: "failed", message: err.message });
     });
     req.end();
   });

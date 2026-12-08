@@ -4,7 +4,7 @@
  * inspector, so the lines are tested through it. The warning names the file and the setting names,
  * never a value.
  */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -98,11 +98,17 @@ describe("doctor configuration lines", () => {
     expect(await report()).not.toContain("Note: ");
   });
 
-  it("warns when the user's file is readable by others", async () => {
-    writeFileSync(join(home, ".agentvox", ".env"), "OPENAI_API_KEY=sk-fake\n", { mode: 0o644 });
-    expect(await report()).toContain(
-      "Note: ~/.agentvox/.env can be read by other users; the bridge narrows it to your account when it starts",
-    );
+  it.each(["regular", "linked"])("warns about readable %s settings without promising startup will fix them", async (kind) => {
+    const file = join(home, ".agentvox", ".env");
+    const target = kind === "linked" ? join(root, "dotfiles.env") : file;
+    writeFileSync(target, "OPENAI_API_KEY=sk-fake\n");
+    chmodSync(target, 0o644);
+    if (kind === "linked") symlinkSync(target, file);
+
+    const text = await report();
+    expect(text).toContain("Note: ~/.agentvox/.env can be read by other users. Restrict access and treat its keys as seen.");
+    expect(text).not.toContain("sk-fake");
+    expect(statSync(target).mode & 0o777).toBe(0o644);
   });
 
   // Regression: with no bridge running (the usual state after an upgrade moved the keys), doctor

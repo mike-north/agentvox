@@ -37,9 +37,9 @@ export class VoiceUnavailableError extends Error {
 }
 
 /**
- * A `say` tool call (MCP server or shell command): the text to speak and the Claude Code session
- * asking. Its own type, not an agent or hook event, so the only way to speak is the server's `say`
- * path, which checks the call's reply token.
+ * A `say` tool call (MCP server or shell command): the text to speak and the asking agent session.
+ * Claude Code replies carry a call reply token. Shell replies carry the session and request IDs,
+ * and the bridge routes them to the call that delegated the request.
  */
 export interface SayCall {
   /** The asking session, null when the caller could not identify it. */
@@ -51,6 +51,8 @@ export interface SayCall {
    * logged or forwarded.
    */
   readonly replyToken?: string;
+  readonly requestId?: string;
+  readonly shellSessionId?: string;
 }
 
 /** Everything the API needs from the rest of the server. */
@@ -59,7 +61,7 @@ export interface ApiDeps {
    * Takes a `say` call from Claude's tool (MCP server or shell command) and reports what became
    * of it; the outcome is the tool's answer, so the caller learns when it was not spoken.
    */
-  readonly say: (call: SayCall) => SayOutcome;
+  readonly say: (call: SayCall, listener: RequestContext["listener"], signal: AbortSignal) => SayOutcome | Promise<SayOutcome>;
   /**
    * The live call's reply token and its call-start row for `sessionId`, which must be the bound
    * session's exact id while a call is live; anything else answers both null.
@@ -138,6 +140,18 @@ export function registerLocalPost(
   });
 }
 
+/** Signals a client that disconnected before its response could be written. */
+export function disconnectSignal(res: ServerResponse): AbortSignal {
+  const controller = new AbortController();
+  if (res.destroyed) controller.abort();
+  else {
+    const closed = (): void => { if (!res.writableFinished) controller.abort(); };
+    res.once("close", closed);
+    res.once("finish", () => { res.off("close", closed); });
+  }
+  return controller.signal;
+}
+
 /** Mounts the terminal side's `/api/*` routes (health and `say`); the surface routes mount themselves. */
 export function registerApiRoutes(router: Router, deps: ApiDeps): void {
   router.on("GET", "/api/health", (_req, res) => {
@@ -147,16 +161,18 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
   registerLocalPost(router, "/api/tools/say", async (res, ctx) => {
     const parsed = await parseBody(sayRequestSchema, res, ctx, readToolCall);
     if (!parsed.ok) return;
-    const { sessionId, text, replyToken } = parsed.value;
-    const outcome = deps.say({
-      sessionId: sessionId ?? null,
+    const { sessionId, session, text, replyToken, requestId } = parsed.value;
+    const outcome = await deps.say({
+      sessionId: session ?? sessionId ?? null,
+      ...(session === undefined ? {} : { shellSessionId: session }),
+      ...(requestId === undefined ? {} : { requestId }),
       text,
       ...(replyToken === undefined ? {} : { replyToken }),
-    });
-    // A refusal for the token is a 403 whose error is the outcome's text: a client too old to know
-    // the outcome reads any 200 as sent, but shows a rejection's body.
-    if (outcome === "reply-token-refused") {
-      sendJson(res, 403, { ok: false, outcome, error: SAY_RESULT_TEXT[outcome] });
+    }, ctx.listener, disconnectSignal(res));
+    if (res.destroyed) return;
+    // Older clients read an unknown 200 outcome as sent, but show a rejection's body.
+    if (outcome === "reply-token-refused" || outcome === "reply-unavailable") {
+      sendJson(res, outcome === "reply-token-refused" ? 403 : 503, { ok: false, outcome, error: SAY_RESULT_TEXT[outcome] });
       return;
     }
     sendJson(res, 200, { ok: true, outcome });

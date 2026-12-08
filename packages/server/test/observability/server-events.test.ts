@@ -13,6 +13,7 @@ import { createServer, type Server as NetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ConnectClientEvent, ConnectServerEvent } from "openai/resources/live/sideband/sideband";
+import type { LiveCreateParams } from "openai/resources/live/live";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import type { EmitInput, EventKind } from "../../src/observability/events.js";
@@ -61,9 +62,10 @@ let socketPath: string;
 let server: AgentVoxServer;
 let sideband: FakeSideband;
 let events: EmitInput<EventKind>[];
+let requestedSessions: LiveCreateParams["session"][];
 
 /** Builds the bridge under test; `logTranscript: false` is the `VOX_LOG_TRANSCRIPT=off` policy. */
-function makeServer(opts: { logTranscript?: boolean } = {}): AgentVoxServer {
+function makeServer(opts: { logTranscript?: boolean; standbyEnabled?: boolean } = {}): AgentVoxServer {
   return new AgentVoxServer({
     validateSessionSocket: () => Promise.resolve(process.pid),
     mintReplyToken: () => TEST_REPLY_TOKEN,
@@ -74,6 +76,7 @@ function makeServer(opts: { logTranscript?: boolean } = {}): AgentVoxServer {
       openaiApiKey: "sk-test-not-real",
       openaiProjectId: "p",
       ...(opts.logTranscript === undefined ? {} : { logTranscript: opts.logTranscript }),
+      standbyEnabled: opts.standbyEnabled ?? false,
     },
     publicDir: dir,
     home: privateHome(),
@@ -83,7 +86,10 @@ function makeServer(opts: { logTranscript?: boolean } = {}): AgentVoxServer {
     },
     presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) } },
     liveSessionDeps: {
-      createSession: () => Promise.resolve({ session: { id: "live_1" }, transport: { type: "webrtc", sdp: "v=0 answer" } }),
+      createSession: ({ session }) => {
+        requestedSessions.push(session);
+        return Promise.resolve({ session: { id: "live_1" }, transport: { type: "webrtc", sdp: "v=0 answer" } });
+      },
       connect: () => sideband,
     },
   });
@@ -100,6 +106,7 @@ beforeEach(async () => {
   });
   await new Promise<void>((ready) => inbox.listen(socketPath, ready));
   events = [];
+  requestedSessions = [];
   sideband = new FakeSideband();
   server = makeServer();
 });
@@ -294,6 +301,27 @@ describe("the hops that were silent", () => {
     ]);
   });
 
+  it("keeps standby off by default", async () => {
+    await server.createVoiceSession({ sdpOffer: "v=0 offer", clientId: "tab-1", userName: null });
+    expect(requestedSessions).toHaveLength(1);
+    expect(requestedSessions[0]).not.toHaveProperty("idle_timeout_s");
+    expect(requestedSessions[0]).not.toHaveProperty("wake_policy");
+  });
+
+  it("opts in with 60 seconds and signals a held terminal reply to the page until resume", async () => {
+    await server.close();
+    server = makeServer({ standbyEnabled: true });
+    bindFixture();
+    const url = await baseUrl();
+    await server.createVoiceSession({ sdpOffer: "v=0 offer", clientId: "tab-1", userName: null });
+    expect(requestedSessions[0]).toMatchObject({ wake_policy: { type: "speech" }, idle_timeout_s: 60 });
+    sideband.emit({ type: "session.paused", event_id: "pause" });
+    expect(await postJson(`${url}/api/tools/say`, { replyToken: TEST_REPLY_TOKEN, text: "The work is ready.", sessionId: SESSION_ID })).toBe(200);
+    expect(server.stateStore.state.call.standby).toMatchObject({ paused: true, waitingNotes: 1 });
+    sideband.emit({ type: "session.resumed", event_id: "resume" });
+    expect(server.stateStore.state.call.standby).toMatchObject({ paused: false, waitingNotes: 0 });
+  });
+
   it("does not carry a standby reply into a replacement when the old socket closes late", async () => {
     bindFixture();
     const url = await baseUrl();
@@ -317,7 +345,9 @@ describe("the hops that were silent", () => {
       old.disconnect();
       await vi.advanceTimersByTimeAsync(30_000);
       expect(events.filter((event) => event.kind === "voice.ended")).toHaveLength(1);
-      expect(events.filter((event) => event.kind === "voice.closed")).toHaveLength(0);
+      expect(events.filter((event) => event.kind === "voice.closed")).toMatchObject([
+        { data: { reason: "close_requested" } },
+      ]);
       expect(events.filter((event) => event.kind === "request.reply-unheard").map((event) => event.data)).toEqual([
         { why: "call-ended", reoffered: false },
       ]);

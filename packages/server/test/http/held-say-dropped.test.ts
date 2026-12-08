@@ -23,6 +23,7 @@ import { SURFACE_COMMANDS_PATH } from "../../src/http/commands-api.js";
 import type { SidebandEvents, SidebandLike } from "../../src/openai/live-session.js";
 import { DROPPED_REPLY_PHRASES } from "../../src/openai/prompt.js";
 import { AgentVoxServer } from "../../src/server.js";
+import { socketFetch } from "../../src/socket-http.js";
 import { privateHome } from "../support/private-home.js";
 import { postJson, startCall, TEST_REPLY_TOKEN } from "./helpers.js";
 
@@ -73,6 +74,7 @@ let dir: string;
 let inbox: NetServer;
 let server: AgentVoxServer;
 let baseUrl: string;
+let home: string;
 let sidebands: ScriptedSideband[];
 
 beforeEach(async () => {
@@ -90,7 +92,7 @@ beforeEach(async () => {
     mintReplyToken: () => TEST_REPLY_TOKEN,
     config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "test-key-not-real", openaiProjectId: "p" },
     publicDir: dir,
-    home: privateHome(),
+    home: (home = privateHome()),
     presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) } },
     liveSessionDeps: {
       createSession: () => Promise.resolve({ session: { id: "live_1" }, transport: { type: "webrtc", sdp: "v=0 answer" } }),
@@ -148,10 +150,14 @@ async function heldBehindQuestion(): Promise<ScriptedSideband> {
   return first;
 }
 
-/** The notices the bridge holds for the bound session, collected once as its plugin's poll does. */
+/**
+ * The notices the bridge holds for the bound session, collected once as its plugin's poll does:
+ * over the private socket, the only listener that hands notices out.
+ */
 async function notices(): Promise<unknown> {
   const query = new URLSearchParams({ host: "claude-code", role: "control", surfaceId: "notice-band" });
-  const res = await fetch(`${baseUrl}/api/surface/snapshot?${query.toString()}`, { headers: { "x-agentvox-session-id": BOUND_SESSION } });
+  const get = socketFetch(Number(new URL(baseUrl).port), home);
+  const res = await get(`${baseUrl}/api/surface/snapshot?${query.toString()}`, { headers: { "x-agentvox-session-id": BOUND_SESSION } });
   return ((await res.json()) as Record<string, unknown>)["notices"];
 }
 

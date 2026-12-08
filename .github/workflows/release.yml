@@ -4,8 +4,8 @@
 # only the final publish job can mint an npm OIDC token:
 #   select-mode - decides what main needs: "version" (pending changesets), "publish" (versions in
 #                 package.json not yet on npm), or "none".
-#   version     - runs `pnpm version-packages` (changeset version, then the plugin version sync)
-#                 and opens or updates the "Version Packages" pull request.
+#   version     - runs `pnpm version-packages` to enforce the 0.x policy before applying changesets
+#                 and syncing plugin metadata, then opens or updates the "Version Packages" pull request.
 #   pack        - builds and packs the tarballs to publish.
 #   publish     - publishes those tarballs to npm, tags the release and creates GitHub releases.
 #
@@ -102,7 +102,7 @@ jobs:
       - name: Create GitHub App token
         id: app-token
         if: vars.RELEASE_APP_CLIENT_ID != ''
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}

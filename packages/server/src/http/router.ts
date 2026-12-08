@@ -5,6 +5,8 @@
  * helpers, and a static-file handler. No middleware chain; the request-wide policies are applied
  * at the entry points so no route can omit them:
  *
+ *  - the request target must be a parseable origin-form target; an invalid or unsupported target
+ *    is answered with 400 before any route or upgrade handler runs,
  *  - the {@link isAllowedHost} check (DNS rebinding): the bridge answers only to `127.0.0.1`,
  *  - the {@link isBridgeOrigin} check, which refuses any request a browser page sends from an
  *    origin other than the bridge's own (cross-site request forgery), whatever its method or body
@@ -23,11 +25,16 @@
  *    handler ever sees an oversized body or has to decide what to say about one. The cap does not
  *    apply to upgrades: a WebSocket carries frames, which its own server bounds.
  *
+ * Static HTML carries a framing policy so browsers display it only as a top-level document.
+ * This keeps another page from disguising companion controls, including the one that creates a
+ * phone link.
+ *
  * One router serves every listener the bridge has: its TCP port and its private socket
  * ({@link Listener}). Each listener gets its own `node:http` server from {@link Router.createServer},
  * and every request's context names the listener it arrived on, so a policy can depend on the
  * transport without a second route table. Every route answers on both listeners.
  */
+import { errorMessage } from "../util/error-message.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import { createServer } from "node:http";
@@ -80,6 +87,28 @@ const MIME: Record<string, string> = {
  * a page the user trusts as "localhost" must not be able to speak to the bridge as a peer.
  */
 const BRIDGE_HOST = "127.0.0.1";
+
+/**
+ * The synthetic origin used only to resolve an origin-form request target into a {@link URL}.
+ * Request routing depends on the path and query, never on this authority.
+ */
+const REQUEST_TARGET_BASE = "http://localhost";
+
+/**
+ * Parses the origin-form request target the bridge supports. Other request-target forms and
+ * network-path references are outside the router's contract; parse failures are client errors,
+ * not exceptions that may escape a server entry point.
+ */
+function parseRequestTarget(target: string | undefined): URL | null {
+  const requestTarget = target ?? "/";
+  if (!requestTarget.startsWith("/") || requestTarget.startsWith("//")) return null;
+  try {
+    const url = new URL(requestTarget, REQUEST_TARGET_BASE);
+    return url.origin === REQUEST_TARGET_BASE ? url : null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Largest request body the bridge reads. Every legitimate body is small: hook payloads carry a
@@ -266,7 +295,11 @@ export class Router {
     socket.on("error", () => {
       socket.destroy();
     });
-    const url = new URL(req.url ?? "/", "http://localhost");
+    const url = parseRequestTarget(req.url);
+    if (url === null) {
+      refuseUpgrade(socket, 400, "Bad Request", { error: "invalid request target" });
+      return;
+    }
     const method = (req.method ?? "GET").toUpperCase();
     const refusal = this.#refusal(req, method, url.pathname, listener);
     if (refusal !== null) {
@@ -287,7 +320,11 @@ export class Router {
   }
 
   async #dispatch(req: IncomingMessage, res: ServerResponse, listener: Listener): Promise<void> {
-    const url = new URL(req.url ?? "/", "http://localhost");
+    const url = parseRequestTarget(req.url);
+    if (url === null) {
+      sendJson(res, 400, { error: "invalid request target" });
+      return;
+    }
     const method = (req.method ?? "GET").toUpperCase();
     const refusal = this.#refusal(req, method, url.pathname, listener);
     if (refusal !== null) {
@@ -335,7 +372,7 @@ export class Router {
       }
       sendText(res, 404, "not found");
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
+      const message = errorMessage(err);
       if (!res.headersSent) sendJson(res, 500, { error: message });
       else res.end();
     }
@@ -357,7 +394,11 @@ export class Router {
       const info = await stat(file);
       if (!info.isFile()) throw new Error("not a file");
       const body = await readFile(file);
-      res.writeHead(200, { "content-type": MIME[extname(file)] ?? "application/octet-stream", "content-length": body.byteLength });
+      const extension = extname(file);
+      if (extension === ".html") {
+        res.setHeader("Content-Security-Policy", "frame-ancestors 'none'");
+      }
+      res.writeHead(200, { "content-type": MIME[extension] ?? "application/octet-stream", "content-length": body.byteLength });
       res.end(body);
     } catch {
       sendText(res, 404, "not found");

@@ -142,7 +142,9 @@ export interface SpokenSentence {
 export interface TrackedReply {
   /** The spoken request it answers, or null for an unattributed reply. */
   readonly requestId: string | null;
-  /** The text Claude passed to `say`. */
+  /** The author named when the reply needs additional voice framing. */
+  readonly agent?: string;
+  /** The text passed to `say`. */
   readonly text: string;
   /** Whether this is the reply offered a second time; a re-offer is never re-offered again. */
   readonly reoffer: boolean;

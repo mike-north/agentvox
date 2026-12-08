@@ -14,6 +14,7 @@
  * @see https://developers.openai.com/api/docs/models/gpt-live-1.1 (GPT-Live model identifier)
  * @see https://platform.openai.com/docs/guides/error-codes (401 for a refused key, 403 for access)
  */
+import { request, ServerResponse } from "node:http";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -25,11 +26,13 @@ import { APIError } from "openai";
 import type { ConnectClientEvent } from "openai/resources/live/sideband/sideband";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONFIG } from "../../src/config.js";
-import { MICROPHONE_LOST_NOTE } from "../../src/core/microphone-notes.js";
 import { rereadVoiceSettings } from "../../src/env-file.js";
 import { SURFACE_COMMANDS_PATH } from "../../src/http/commands-api.js";
+import { SurfaceSocket } from "../../src/http/surface-socket.js";
 import type { LiveSessionDeps, SidebandClose, SidebandEvents, SidebandLike } from "../../src/openai/live-session.js";
-import type { EmitInput, EventKind } from "../../src/observability/events.js";
+import { summarizeCall } from "../../src/observability/call-summary.js";
+import type { EmitInput, EventKind, LoggedEvent } from "../../src/observability/events.js";
+import { PageSession, type PageSessionEffect } from "../../src/web/page-session.js";
 import { AgentVoxServer } from "../../src/server.js";
 import { fakeStore, type FakeStore } from "../mailbox/fake-store.js";
 import { postJson } from "./helpers.js";
@@ -43,6 +46,7 @@ class FakeSideband implements SidebandLike {
   readonly #messages: ((event: unknown) => void)[] = [];
   readonly sent: ConnectClientEvent[] = [];
   open = true;
+  holdClose = false;
 
   constructor(private readonly failMute: boolean) {}
 
@@ -56,7 +60,7 @@ class FakeSideband implements SidebandLike {
   send(event: ConnectClientEvent): void {
     if (this.failMute && event.type === "session.input_audio.mute") throw new Error("sideband is not open");
     this.sent.push(event);
-    if (event.type === "session.close") this.close();
+    if (event.type === "session.close" && !this.holdClose) this.close();
   }
 
   /** Delivers `session.started` from the service, as the sideband does once the session is up. */
@@ -101,12 +105,13 @@ let creationGate: Promise<void> | null;
 let createCount: number;
 /** Model identifiers sent to OpenAI for session creation. */
 let requestedModels: (string | undefined)[];
-let requestedStandby: { wakePolicy: unknown; idleTimeout: unknown }[];
 /** When true, new sidebands throw on a mute. */
 let failMute: boolean;
 let nextCommandId: number;
 /** Every event the bridge emitted, in order. */
 let events: EmitInput<EventKind>[];
+/** Runs synchronously on each event the bridge emits, so a test can act at an exact point. */
+let onEvent: ((event: EmitInput<EventKind>) => void) | null = null;
 /** What the injected session resolver does for an id; defaults to "no such session". */
 let resolveBound: (sessionId: string) => Promise<BoundSession>;
 /** How long a placed call waits for a page before it lapses; long, unless a test shortens it. */
@@ -127,12 +132,11 @@ function boundSessionFor(sessionId: string, label = "new-proj"): BoundSession {
   };
 }
 
-beforeEach(async () => {
+async function startBridge(setupReconnectMs: number): Promise<void> {
   sidebands = [];
   creationGate = null;
   createCount = 0;
   requestedModels = [];
-  requestedStandby = [];
   failMute = false;
   nextCommandId = 0;
   events = [];
@@ -141,7 +145,6 @@ beforeEach(async () => {
   const deps: LiveSessionDeps = {
     createSession: async (params) => {
       requestedModels.push(params.session.model);
-      requestedStandby.push({ wakePolicy: params.session.wake_policy, idleTimeout: params.session.idle_timeout_s });
       createCount += 1;
       const id = `live_${String(createCount)}`;
       if (creationGate !== null) await creationGate;
@@ -166,16 +169,21 @@ beforeEach(async () => {
     liveSessionDeps: deps,
     emit: (event) => {
       events.push(event);
+      onEvent?.(event);
     },
     socketValidationSupported: () => Promise.resolve(true),
     resolveBoundSession: (sessionId) => resolveBound(sessionId),
     placementWaitMs: () => placementWaitMs,
+    setupReconnectMs,
     presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
   });
   baseUrl = `http://127.0.0.1:${String(await server.listen())}`;
-});
+}
+
+beforeEach(() => startBridge(250));
 
 afterEach(async () => {
+  onEvent = null;
   await server.close();
 });
 
@@ -185,8 +193,9 @@ function send(
   name: string,
   args: unknown = {},
   id = `c${String(++nextCommandId)}`,
+  resume?: true,
 ): Promise<{ status: number; body: unknown }> {
-  return postJson(`${baseUrl}${SURFACE_COMMANDS_PATH}`, { surface, command: { type: "command", id, name, args } });
+  return postJson(`${baseUrl}${SURFACE_COMMANDS_PATH}`, { surface, command: { type: "command", id, name, args, resume } });
 }
 
 /** A promise the test resolves, and a gate OpenAI's session creation waits on. */
@@ -219,6 +228,13 @@ function mutesSent(sideband: FakeSideband | undefined): number {
 }
 
 describe("POST /api/surface/commands", () => {
+  it("rejects unknown command arguments without echoing caller-supplied keys", async () => {
+    const answer = await send(P1, "call.setMuted", { muted: true, source: "toolbar" });
+
+    expect(answer.body).toMatchObject({ type: "rejected", reason: "invalid-args" });
+    expect(answer.body).toHaveProperty("message", "Unexpected command argument keys.");
+  });
+
   it("regression: a silent drop stays visible after the bridge returns to idle", async () => {
     await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     sidebands[0]?.drop("connection_lost");
@@ -380,6 +396,16 @@ describe("POST /api/surface/commands", () => {
     });
   }
 
+  it("ends a call using an unknown reason when the service does not provide a string", async () => {
+    expect((await send(P1, "call.start", { sdpOffer: "v=0 offer" })).body).toMatchObject({ type: "ack" });
+    sidebands[0]?.receive({ type: "session.closed", reason: null });
+    expect(state().call).toMatchObject({ phase: "idle", dropped: "unknown" });
+    expect(events).toContainEqual(expect.objectContaining({
+      kind: "voice.closed",
+      data: { reason: "unknown" },
+    }));
+  });
+
   it("a person's hang-up produces no drop warning even if the sideband disconnects", async () => {
     await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     await send(BAND, "call.hangUp");
@@ -395,7 +421,7 @@ describe("POST /api/surface/commands", () => {
       expect((await send(P1, "call.start", { sdpOffer: "v=0 first-offer" })).body).toMatchObject({ type: "ack" });
       // The fake service answers session.close by disconnecting, without session.closed.
       expect((await send(P2, "call.start", { sdpOffer: "v=0 second-offer" })).body).toMatchObject({ type: "ack" });
-      expect(state().call).toEqual({ phase: "live", media: "laptop", placement: null, tokenGeneration: 2 });
+      expect(state().call).toMatchObject({ phase: "live", media: "laptop", placement: null, tokenGeneration: 2 });
       expect(drops).toEqual([]);
       expect(events.filter((event) => event.kind === "call.replaced")).toHaveLength(1);
     } finally {
@@ -440,8 +466,8 @@ describe("POST /api/surface/commands", () => {
   it("starts a call: an ack carrying the SDP answer, and the bridge shows the call", async () => {
     const res = await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ type: "ack", commandId: "c1", rev: server.stateStore.rev, result: { sdpAnswer: "v=0 answer" } });
-    expect(state().call).toEqual({ phase: "live", media: "laptop", placement: null, tokenGeneration: 1 });
+    expect(res.body).toEqual({ type: "ack", commandId: "c1", rev: server.stateStore.rev - 1, result: { sdpAnswer: "v=0 answer" } });
+    expect(state().call).toMatchObject({ phase: "live", media: "laptop", placement: null, tokenGeneration: 1 });
   });
 
   it("mutes the live call once, even when the same command is posted twice", async () => {
@@ -461,6 +487,349 @@ describe("POST /api/surface/commands", () => {
     expect(res.body).toMatchObject({ type: "rejected", reason: "not-allowed-now" });
     expect(state().call.phase).toBe("live");
     expect(sidebands[0]?.open).toBe(true);
+  });
+
+  function disconnectingStart(surface: SurfaceIdentity, id: string): () => Promise<void> {
+    const body = JSON.stringify({
+      surface, command: { type: "command", id, name: "call.start", args: { sdpOffer: "v=0 offer" } },
+    });
+    const req = request(`${baseUrl}${SURFACE_COMMANDS_PATH}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body) },
+      agent: false,
+    });
+    // Destroying an unanswered request can emit ECONNRESET.
+    req.on("error", () => undefined);
+    const closed = new Promise<void>((resolve) => { req.once("close", resolve); });
+    req.end(body);
+    return () => {
+      req.destroy();
+      return closed;
+    };
+  }
+
+  const offer = { sdpOffer: "v=0 offer" };
+  const lostConnection = "The connection to Agent Vox dropped while the call was being set up. Start the call again.";
+
+  it("delivers an HTTP answer to a same-page repost inside the reconnect window", async () => {
+    await server.close();
+    await startBridge(5_000);
+    const release = holdCreation();
+    const disconnect = disconnectingStart(P1, "resume");
+    const responseEvents = vi.spyOn(ServerResponse.prototype, "emit");
+    try {
+      await until(() => createCount === 1, "the HTTP set-up to reach OpenAI");
+      await disconnect();
+      await until(() => responseEvents.mock.calls.some(([event]) => event === "close"), "the bridge to see the HTTP response close");
+      const repost = send(P1, "call.start", offer, "resume", true);
+      release();
+      expect((await repost).body).toMatchObject({ type: "ack", commandId: "resume", result: { sdpAnswer: "v=0 answer" } });
+      expect(state().call.phase).toBe("live");
+      expect(createCount).toBe(1);
+      expect(sidebands[0]?.open).toBe(true);
+    } finally {
+      responseEvents.mockRestore();
+      await disconnect();
+      release();
+    }
+  });
+
+  it.each([250, 0])("expires a disconnected HTTP start with a %i ms reconnect window", async (window) => {
+    if (window === 0) {
+      await server.close();
+      await startBridge(0);
+    }
+    const release = holdCreation();
+    const disconnect = disconnectingStart(P1, "abandoned");
+    const responseEvents = vi.spyOn(ServerResponse.prototype, "emit");
+    try {
+      await until(() => createCount === 1, "the HTTP set-up to reach OpenAI");
+      expect(state().call.phase).toBe("connecting");
+      await disconnect();
+      await until(() => responseEvents.mock.calls.some(([event]) => event === "close"), "the bridge to see the HTTP response close");
+      expect(state().call.phase).toBe(window === 0 ? "idle" : "connecting");
+      await until(() => state().call.phase === "idle", "the disconnected start to expire");
+      expect(sidebands).toHaveLength(0);
+      release();
+      await until(() => sidebands[0]?.open === false, "the abandoned session to close");
+      expect((await send(P1, "call.start", offer, "abandoned", true)).body).toEqual({
+        type: "rejected", commandId: "abandoned", reason: "not-allowed-now", message: lostConnection,
+      });
+      expect(createCount).toBe(1);
+      expect(state().call.phase).toBe("idle");
+    } finally {
+      responseEvents.mockRestore();
+      await disconnect();
+      release();
+    }
+  });
+
+  it("keeps HTTP starts with matching command IDs separate across pages", async () => {
+    const release = holdCreation();
+    const disconnect = disconnectingStart(P1, "shared");
+    try {
+      await until(() => createCount === 1, "the first HTTP set-up to reach OpenAI");
+      await disconnect();
+      const other = send(P2, "call.start", offer, "shared");
+      await until(() => events.some((event) => event.kind === "surface.command" && event.ids?.surface === P2.id), "the other page to send its start");
+      release();
+      expect((await other).body).toMatchObject({ type: "ack", commandId: "shared", result: { sdpAnswer: "v=0 answer" } });
+      expect(createCount).toBe(2);
+      expect(sidebands.map((sideband) => sideband.open)).toEqual([false, true]);
+      expect((await send(P1, "call.start", offer, "shared", true)).body).toEqual({
+        type: "rejected", commandId: "shared", reason: "not-allowed-now", message: lostConnection,
+      });
+    } finally {
+      await disconnect();
+      release();
+    }
+  });
+
+  it("settles a still-open HTTP request when a same-page repost takes over", async () => {
+    const release = holdCreation();
+    try {
+      const original = send(P1, "call.start", offer, "takeover");
+      await until(() => createCount === 1, "the first HTTP set-up to reach OpenAI");
+      const repost = send(P1, "call.start", offer, "takeover", true);
+      expect((await original).body).toEqual({
+        type: "rejected", commandId: "takeover", reason: "not-allowed-now", message: lostConnection,
+      });
+      release();
+      expect((await repost).body).toMatchObject({ type: "ack", result: { sdpAnswer: "v=0 answer" } });
+      expect(createCount).toBe(1);
+    } finally {
+      release();
+    }
+  });
+
+  it("settles a pending HTTP request during shutdown even if provider creation is gated", async () => {
+    const release = holdCreation();
+    let shutdown: Promise<void> | undefined;
+    try {
+      const pending = send(P1, "call.start", offer, "stopping");
+      await until(() => createCount === 1, "the HTTP set-up to reach OpenAI");
+      shutdown = server.close();
+      expect((await pending).body).toEqual({
+        type: "rejected", commandId: "stopping", reason: "not-allowed-now", message: lostConnection,
+      });
+      expect(sidebands).toHaveLength(0);
+    } finally {
+      release();
+    }
+    await shutdown;
+    expect(sidebands[0]?.sent).toContainEqual(expect.objectContaining({ type: "session.close" }));
+    expect(sidebands[0]?.open).toBe(false);
+  });
+
+  it("refuses a pending replacement during shutdown while the previous session is still closing", async () => {
+    await send(P1, "call.start", offer);
+    const previous = sidebands[0];
+    if (previous === undefined) throw new Error("missing previous session");
+    previous.holdClose = true;
+    let shutdown: Promise<void> | undefined;
+    const pending = send(P2, "call.start", offer, "stopping-replacement");
+    try {
+      await until(() => previous.sent.some((event) => event.type === "session.close"), "replacement to start closing the previous session");
+      shutdown = server.close();
+      expect((await pending).body).toEqual({
+        type: "rejected", commandId: "stopping-replacement", reason: "not-allowed-now", message: lostConnection,
+      });
+      expect(previous.open).toBe(true);
+      expect(createCount).toBe(1);
+    } finally {
+      previous.close();
+      await shutdown;
+    }
+  });
+
+  it("settles shutdown and an HTTP request with the SDP write still held", async () => {
+    let holdResponse!: (response: ServerResponse) => void;
+    const atWrite = new Promise<ServerResponse>((resolve) => { holdResponse = resolve; });
+    const end = vi.spyOn(ServerResponse.prototype, "end").mockImplementationOnce(function (this: ServerResponse) {
+      holdResponse(this);
+      return this;
+    });
+    const pending = send(P1, "call.start", offer, "held-on-shutdown").catch((error: unknown) => error);
+    const response = await atWrite;
+    try {
+      expect(response.writableFinished).toBe(false);
+      const shutdown = server.close();
+      let settled = false;
+      void shutdown.then(() => { settled = true; });
+      await until(() => settled, "shutdown with the response write still held");
+      expect(await pending).toBeInstanceOf(Error);
+      expect(response.destroyed).toBe(true);
+      expect(response.writableFinished).toBe(false);
+      expect(sidebands[0]?.open).toBe(false);
+    } finally {
+      end.mockRestore();
+      response.destroy();
+    }
+  });
+
+  it("does not mark the previous call's summary page-lost when its replacement expires", async () => {
+    await send(P1, "call.start", offer);
+    const previous = sidebands[0];
+    if (previous === undefined) throw new Error("missing previous session");
+    previous.holdClose = true;
+    const disconnect = disconnectingStart(P2, "lost-replacement");
+    try {
+      await until(() => previous.sent.some((event) => event.type === "session.close"), "replacement to start closing the previous session");
+      await disconnect();
+      await until(() => events.some((event) => event.kind === "call.ended" && event.ids?.surface === P2.id), "the replacement to expire");
+      expect(createCount).toBe(1);
+      expect(previous.open).toBe(true);
+      expect.soft(events.filter((event) => event.kind === "call.ended" || event.kind === "call.page-gone"))
+        .toMatchObject([{ ids: { surface: P2.id } }, { ids: { surface: P2.id } }]);
+      expect.soft(events.filter((event) => event.kind === "call.ended" || event.kind === "call.page-gone")
+        .map((event) => event.ids?.call)).toEqual([undefined, undefined]);
+      previous.close();
+      const run = server.stateStore.run;
+      const logged: LoggedEvent[] = events.map(({ ids, ...event }, seq) => ({
+        ...event, ...ids, v: 1, run, seq, ts: "2026-01-01T00:00:00.000Z",
+      }));
+      expect(summarizeCall(logged, run, "live_1").drop).toEqual({ dropped: false, reason: null });
+    } finally {
+      previous.close();
+      await disconnect();
+    }
+  });
+
+  it.each(["abandon", "pagehide", "replace", "deliver"] as const)("handles a promoted HTTP answer held before the write (%s)", async (scenario) => {
+    const replace = scenario === "replace";
+    let now = 0;
+    const waiting = new PageSession({ now: () => now });
+    waiting.handle({ type: "loaded", remote: false, linkSpent: false });
+    const effects: PageSessionEffect[] = [];
+    const phases: BridgeState["call"]["phase"][] = [];
+    const unsubscribe = server.stateStore.subscribe(({ state, rev, run }) => {
+      phases.push(state.call.phase);
+      effects.push(...waiting.handle({ type: "state", state, rev, run }));
+    });
+    let holdResponse!: (response: ServerResponse) => void;
+    const atWrite = new Promise<ServerResponse>((resolve) => { holdResponse = resolve; });
+    let finishResponse: (() => void) | undefined;
+    const end = vi.spyOn(ServerResponse.prototype, "end").mockImplementationOnce(function (this: ServerResponse, ...args) {
+      finishResponse = () => { this.end(...args); };
+      holdResponse(this);
+      return this;
+    });
+    const broadcast = vi.spyOn(SurfaceSocket.prototype, "broadcastEvent");
+    const controller = new AbortController();
+    const start = fetch(`${baseUrl}${SURFACE_COMMANDS_PATH}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", connection: "close" },
+      body: JSON.stringify({
+        surface: P1,
+        command: { type: "command", id: "unfinished", name: "call.start", args: { sdpOffer: "v=0 offer" } },
+      }),
+      signal: controller.signal,
+    });
+    const result = start.catch((error: unknown) => error);
+    try {
+      const response = await atWrite;
+      end.mockRestore();
+      expect(response.writableFinished).toBe(false);
+      expect.soft(state().call.phase).toBe("connecting");
+      expect.soft(effects).toEqual([{ kind: "show-duplicate" }]);
+      now = 4_000;
+      if (scenario === "deliver") {
+        // Hold the actual JSON body and headers, then let Node finish the original response.
+        finishResponse?.();
+        const delivered = await result;
+        expect(delivered).toBeInstanceOf(Response);
+        if (!(delivered instanceof Response)) throw new Error("the held response failed");
+        expect(await delivered.json()).toMatchObject({ type: "ack", result: { sdpAnswer: "v=0 answer" } });
+        await until(() => state().call.phase === "live", "the written answer to establish the call");
+        await send(P1, "call.hangUp");
+        expect(effects).toEqual([
+          { kind: "show-duplicate" }, { kind: "leave-duplicate" },
+          { kind: "close-tab", message: "The call ended in the other tab. You can close this tab." },
+        ]);
+        return;
+      }
+      const closed = new Promise<void>((resolve) => { response.once("close", resolve); });
+      if (replace) {
+        const replacement = await postJson(`${baseUrl}${SURFACE_COMMANDS_PATH}`, {
+          surface: P1,
+          command: { type: "command", id: "replacement", name: "call.start", args: { sdpOffer: "v=0 replacement" } },
+        }, { connection: "close" });
+        expect(replacement.body).toMatchObject({ type: "ack" });
+        expect(sidebands[0]?.open).toBe(false);
+      }
+      if (scenario === "pagehide") {
+        // The departing page attempts a keepalive hang-up before the answer socket closes.
+        expect((await send(P1, "call.hangUp")).body).toMatchObject({ type: "ack" });
+        expect.soft(broadcast).not.toHaveBeenCalledWith({ kind: "call.ended", by: "page" });
+      }
+      if (scenario === "abandon") {
+        controller.abort();
+        expect(await result).toMatchObject({ name: "AbortError" });
+      } else {
+        expect(await result).toBeInstanceOf(Error);
+      }
+      await closed;
+      if (replace) {
+        expect(state().call.phase).toBe("live");
+        expect(sidebands[1]?.open).toBe(true);
+      } else {
+        await until(() => state().call.phase === "idle", "the promoted call to end");
+        expect(sidebands[0]?.open).toBe(false);
+        expect.soft(phases).not.toContain("live");
+        expect.soft(effects).toEqual([{ kind: "show-duplicate" }, { kind: "leave-duplicate" }]);
+      }
+      expect.soft((await send(P1, "call.start", { sdpOffer: "v=0 offer" }, "unfinished")).body).toEqual({
+        type: "rejected",
+        commandId: "unfinished",
+        reason: "not-allowed-now",
+        message: "The connection to Agent Vox dropped while the call was being set up. Start the call again.",
+      });
+      expect(createCount).toBe(replace ? 2 : 1);
+      expect(state().call.phase).toBe(replace ? "live" : "idle");
+      expect(broadcast).not.toHaveBeenCalledWith({ kind: "call.ended", by: "page-lost" });
+    } finally {
+      unsubscribe();
+      end.mockRestore();
+      broadcast.mockRestore();
+      controller.abort();
+    }
+  });
+
+  it("refuses the original HTTP start when the terminal hangs up before its SDP write", async () => {
+    // The hang-up lands after the session opened and before the request is answered: the bridge
+    // voids the answer, and the request must still get one rather than hang open.
+    onEvent = (event) => {
+      if (event.kind === "surface.ack" && event.ids?.command === "voided") void server.endVoice();
+    };
+    const res = await send(P1, "call.start", { sdpOffer: "v=0 offer" }, "voided");
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ type: "rejected", commandId: "voided", reason: "not-allowed-now", message: lostConnection });
+    expect((await send(P2, "call.start", offer, "replacement")).body).toMatchObject({ type: "ack" });
+    expect((await send(P1, "call.start", offer, "voided")).body).toEqual(res.body);
+    expect(state().call.phase).toBe("live");
+    expect(sidebands.map((sideband) => sideband.open)).toEqual([false, true]);
+  });
+
+  it("does not establish a call when the router finishes a fallback response after an SDP write throws", async () => {
+    const writeHead = vi.spyOn(ServerResponse.prototype, "writeHead").mockImplementationOnce(() => {
+      throw new Error("synthetic SDP write failure");
+    });
+    const phases: BridgeState["call"]["phase"][] = [];
+    const unsubscribe = server.stateStore.subscribe(({ state }) => { phases.push(state.call.phase); });
+    const offer = { sdpOffer: "v=0 offer" };
+    try {
+      expect((await send(P1, "call.start", offer, "failed-write")).status).toBe(500);
+      await until(() => state().call.phase === "idle", "the failed answer write to close its call");
+      expect(phases).not.toContain("live");
+      expect(sidebands[0]?.open).toBe(false);
+      expect((await send(P1, "call.start", offer, "failed-write")).body).toMatchObject({
+        type: "rejected", reason: "not-allowed-now",
+      });
+      expect(createCount).toBe(1);
+    } finally {
+      unsubscribe();
+      writeHead.mockRestore();
+    }
   });
 
   it("lets the latest start win while an earlier set-up is still pending", async () => {
@@ -499,7 +868,7 @@ describe("POST /api/surface/commands", () => {
     release();
     expect((await start).body).toMatchObject({ type: "rejected", reason: "not-allowed-now" });
     expect(sidebands[0]?.open).toBe(false);
-    expect(state().call).toEqual({ phase: "idle", media: null, placement: null, tokenGeneration: 0 });
+    expect(state().call).toMatchObject({ phase: "idle", media: null, placement: null, tokenGeneration: 0 });
     const again = await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     expect(again.body).toMatchObject({ type: "ack", result: { sdpAnswer: "v=0 answer" } });
     expect(state().call.phase).toBe("live");
@@ -552,6 +921,29 @@ describe("POST /api/surface/commands", () => {
     });
     expect(res.status).toBe(400);
     expect(res.body).toMatchObject({ error: expect.any(String) as unknown });
+  });
+
+  it("regression: an oversized command name is rejected before dispatch instead of being retained", async () => {
+    const oversizedName = "x".repeat(129);
+    const oversized = await send(BAND, oversizedName, {}, "oversized");
+    expect(oversized.status).toBe(400);
+    expect(oversized.body).toMatchObject({ error: expect.any(String) as unknown });
+    const error = (oversized.body as { error: string }).error;
+    expect(error.length).toBeLessThanOrEqual(512);
+    expect(error).toContain("<=128");
+    expect(error).not.toContain(oversizedName);
+    expect(events.filter((event) => event.kind === "surface.command" || event.kind === "surface.rejected")).toEqual([]);
+
+    const ordinary = await send(BAND, "call.unknown", {}, "ordinary");
+    expect(ordinary).toEqual({
+      status: 200,
+      body: {
+        type: "rejected",
+        commandId: "ordinary",
+        reason: "unknown-command",
+        message: 'There is no command named "call.unknown".',
+      },
+    });
   });
 
   it("answers 400 to a body that is not JSON", async () => {
@@ -678,7 +1070,7 @@ describe("the bridge state the server publishes", () => {
     expect(server.stateStore.rev).toBe(1);
     expect(state()).toEqual({
       tcp: "listening",
-      call: { phase: "idle", media: null, placement: null, tokenGeneration: 0 },
+      call: { phase: "idle", media: null, placement: null, tokenGeneration: 0, standby: { enabled: false, paused: false, waitingNotes: 0, savings: null } },
       muted: false,
       session: null,
       agent: { requests: [], lastEnded: null, movedFrom: null },
@@ -691,7 +1083,7 @@ describe("the bridge state the server publishes", () => {
   it("returns to idle when the call ends", async () => {
     await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     await send(P1, "call.hangUp");
-    expect(state().call).toEqual({ phase: "idle", media: null, placement: null, tokenGeneration: 1 });
+    expect(state().call).toMatchObject({ phase: "idle", media: null, placement: null, tokenGeneration: 1 });
   });
 });
 
@@ -826,7 +1218,7 @@ describe("POST /api/surface/commands: call.place (a person presses Call in a ses
     expect(result).toEqual({ outcome: "placing", call: expect.any(String) as string });
     const { call } = result as { call: string };
     expect(state().session?.id).toBe("s-a");
-    expect(state().call).toEqual({ phase: "idle", media: null, placement: { id: call, status: "waiting" }, tokenGeneration: 0 });
+    expect(state().call).toMatchObject({ phase: "idle", media: null, placement: { id: call, status: "waiting" }, tokenGeneration: 0 });
     expect(events.filter((e) => e.kind === "call.placed")).toHaveLength(1);
   });
 
@@ -839,7 +1231,7 @@ describe("POST /api/surface/commands: call.place (a person presses Call in a ses
   it("ends the placement when a page starts the call, keeping its call id", async () => {
     const { call } = placeResult(await send(BAND, "call.place", { sessionId: "s-a" })) as { call: string };
     await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
-    expect(state().call).toEqual({ phase: "live", media: "laptop", placement: null, tokenGeneration: 1 });
+    expect(state().call).toMatchObject({ phase: "live", media: "laptop", placement: null, tokenGeneration: 1 });
     // Pressed again from another session, the busy answer names the same call.
     const busy = placeResult(await send(BAND, "call.place", { sessionId: "s-b" }));
     expect(busy).toEqual({ outcome: "busy", call, starting: false, media: "laptop", session: { label: "proj-s-a" } });
@@ -906,6 +1298,70 @@ describe("POST /api/surface/commands: call.place (a person presses Call in a ses
     expect(state().call.placement?.status).toBe("waiting");
   });
 
+  it("regression: confirmation cannot hang up a replacement call that starts during session lookup", async () => {
+    expect(placeResult(await send(BAND, "call.place", { sessionId: "s-a" }))).toMatchObject({ outcome: "placing" });
+    expect((await send(P1, "call.start", { sdpOffer: "v=0 first-offer" })).body).toMatchObject({ type: "ack" });
+    const target = { sessionId: "s-b" };
+    const { call: first } = placeResult(await send(BAND, "call.place", target)) as { call: string };
+
+    let releaseLookup: () => void = () => undefined;
+    const lookupGate = new Promise<void>((resolve) => { releaseLookup = resolve; });
+    const lookup = vi.fn(async (id: string) => {
+      await lookupGate;
+      return boundSessionFor(id, `proj-${id}`);
+    });
+    resolveBound = lookup;
+    const confirmation = send(BAND, "call.place", { ...target, replacing: first });
+    try {
+      await until(() => lookup.mock.calls.length > 0, "the confirmed switch to reach session lookup");
+      expect((await send(P2, "call.start", { sdpOffer: "v=0 replacement-offer" })).body).toMatchObject({ type: "ack" });
+      expect(state().call.phase).toBe("live");
+      expect(sidebands[0]?.open).toBe(false);
+    } finally {
+      releaseLookup();
+    }
+
+    const result = placeResult(await confirmation);
+    expect(result).toEqual({
+      outcome: "busy",
+      call: expect.any(String) as string,
+      starting: false,
+      media: "laptop",
+      session: { label: "proj-s-a" },
+    });
+    expect((result as { call: string }).call).not.toBe(first);
+    expect(sidebands[1]?.open).toBe(true);
+    expect(placeResult(await send(BAND, "call.place", target))).toEqual(result);
+  });
+
+  it("leaves a newer call on its original session when it starts during a confirmed hang-up", async () => {
+    await liveCallOn("s-a", "proj-s-a");
+    resolveBound = (id) => Promise.resolve(boundSessionFor(id, "proj-s-b"));
+    const target = { sessionId: "s-b" };
+    const { call: first } = placeResult(await send(BAND, "call.place", target)) as { call: string };
+    const original = sidebands[0];
+    if (original === undefined) throw new Error("the original call must have a sideband");
+    original.holdClose = true;
+    const confirmation = send(BAND, "call.place", { ...target, replacing: first });
+    let starting: ReturnType<typeof send> | undefined;
+    try {
+      await until(() => original.sent.some((event) => event.type === "session.close"), "hang-up to reach the sideband");
+      starting = send(P2, "call.start", { sdpOffer: "v=0 replacement-offer" });
+      await until(() => state().call.phase === "connecting", "the replacement to start");
+    } finally {
+      original.close();
+    }
+
+    const [confirmed, started] = await Promise.all([confirmation, starting]);
+    const result = placeResult(confirmed);
+    expect(result).toMatchObject({ outcome: "busy", session: { label: "proj-s-a" } });
+    expect((result as { call: string }).call).not.toBe(first);
+    expect(started.body).toMatchObject({ type: "ack" });
+    expect(server.boundSession?.sessionId).toBe("s-a");
+    expect(state().call.placement).toBeNull();
+    expect(sidebands[1]?.open).toBe(true);
+  });
+
   it("places at once when the call the yes named has already ended and nothing replaced it", async () => {
     await liveCallOn("s-a", "proj-s-a");
     const { call } = placeResult(await send(BAND, "call.place", { sessionId: "s-b" })) as { call: string };
@@ -947,7 +1403,7 @@ describe("POST /api/surface/commands: call.place (a person presses Call in a ses
     placementWaitMs = 30;
     const { call } = placeResult(await send(BAND, "call.place", { sessionId: "s-a" })) as { call: string };
     await until(() => state().call.placement?.status === "lapsed", "the placement to lapse");
-    expect(state().call).toEqual({ phase: "idle", media: null, placement: { id: call, status: "lapsed" }, tokenGeneration: 0 });
+    expect(state().call).toMatchObject({ phase: "idle", media: null, placement: { id: call, status: "lapsed" }, tokenGeneration: 0 });
     expect(events.filter((e) => e.kind === "call.placement-lapsed")).toHaveLength(1);
     // A lapsed placement is not a call: another session places at once.
     expect(placeResult(await send(BAND, "call.place", { sessionId: "s-b" }))).toMatchObject({ outcome: "placing" });
@@ -958,7 +1414,7 @@ describe("POST /api/surface/commands: call.place (a person presses Call in a ses
     placeResult(await send(BAND, "call.place", { sessionId: "s-a" }));
     await until(() => state().call.placement?.status === "lapsed", "the placement to lapse");
     await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
-    expect(state().call).toEqual({ phase: "live", media: "laptop", placement: null, tokenGeneration: 1 });
+    expect(state().call).toMatchObject({ phase: "live", media: "laptop", placement: null, tokenGeneration: 1 });
   });
 
   // Drives the placement timer by hand, so the result can't depend on scheduling: Hang up must
@@ -1166,11 +1622,11 @@ describe("a start OpenAI refused over the key or project reads .env again on the
   let envFile: string;
   /** The key and project of every session OpenAI was asked to create, in order. */
   let createdWith: { apiKey: string; projectId: string | null }[];
-  /** When true, OpenAI answers the next start 429 (rate limited), whatever the settings. */
+  /** When true, OpenAI answers the next start 503 (unavailable), whatever the settings. */
   let limitNext: boolean;
 
   /** OpenAI's own error for a refused start, as its client throws it; its text holds no key. */
-  function refusal(status: 401 | 403 | 429): APIError {
+  function refusal(status: 401 | 403 | 503): APIError {
     return APIError.generate(status, { error: { message: `refused (${String(status)})` } }, undefined, new Headers());
   }
 
@@ -1188,7 +1644,7 @@ describe("a start OpenAI refused over the key or project reads .env again on the
         createdWith.push({ apiKey: credentials.apiKey, projectId: credentials.projectId });
         if (limitNext) {
           limitNext = false;
-          return Promise.reject(refusal(429));
+          return Promise.reject(refusal(503));
         }
         if (credentials.apiKey !== RIGHT_KEY) return Promise.reject(refusal(401));
         if (credentials.projectId !== RIGHT_PROJECT) return Promise.reject(refusal(403));
@@ -1293,7 +1749,7 @@ describe("a start OpenAI refused over the key or project reads .env again on the
     expect(rereads()).toEqual([]);
   });
 
-  it("a refusal that is not about the settings (429) reads nothing again", async () => {
+  it("a refusal that is not about the settings (503) reads nothing again", async () => {
     await startBridge(`OPENAI_API_KEY=${RIGHT_KEY}\nOPENAI_PROJECT_ID=${RIGHT_PROJECT}\n`);
     limitNext = true;
     expect(await callFrom("s-a")).toMatchObject({ type: "rejected" });
@@ -1304,96 +1760,45 @@ describe("a start OpenAI refused over the key or project reads .env again on the
   });
 });
 
-// The device holding the call's microphone reports it lost so the user, who may not be looking at
-// the screen, hears it once. Expected appends follow the decision: one commentary per loss, also
-// on a muted call, and only from the call's own microphone holder.
+// Reports describe the device's state without asking for spoken output.
 describe("call.reportMicrophone", () => {
-  /** The spoken notes about a lost microphone that reached the voice model. */
-  function lossNotes(sideband: FakeSideband | undefined): unknown[] {
-    return (sideband?.sent ?? []).filter(
-      (e) => e.type === "session.commentary.append" && (e as { content?: unknown }).content === MICROPHONE_LOST_NOTE,
-    );
+  function speechAppends(sideband: FakeSideband | undefined): unknown[] {
+    return (sideband?.sent ?? []).filter((event) => event.type === "session.commentary.append");
   }
 
-  it.each([true, false])("requests speech standby and discards a held mic warning when recovery precedes resume: %s", async (recoveredFirst) => {
-    await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
-    expect(requestedStandby).toEqual([{ wakePolicy: { type: "speech" }, idleTimeout: 15 }]);
-    const sideband = sidebands[0];
-    if (sideband === undefined) throw new Error("no sideband");
-    sideband.start();
-    sideband.receive({ type: "session.paused", event_id: "pause-1" });
-    expect((await send(P1, "call.reportMicrophone", { lost: true })).body).toMatchObject({ type: "ack" });
-    expect(lossNotes(sideband)).toEqual([]);
-    expect(events.find((event) => event.kind === "voice.append-while-paused")).toMatchObject({
-      ids: { call: "live_1" },
-      data: { purpose: "microphone-lost", sent: false },
-    });
-    if (recoveredFirst) await send(P1, "call.reportMicrophone", { lost: false });
-    sideband.receive({ type: "session.resumed", event_id: "resume-1" });
-    if (!recoveredFirst) await send(P1, "call.reportMicrophone", { lost: false });
-    expect(lossNotes(sideband)).toEqual([]);
-    expect(events.filter((event) => event.kind === "voice.microphone-warning-discarded")).toMatchObject([{
-      ids: { call: "live_1" },
-      data: { reason: recoveredFirst ? "microphone-recovered" : "call-resumed" },
-    }]);
-  });
-
-  it("speaks a lost microphone once, even while the call is muted", async () => {
+  it.each([false, true])("accepts loss, duplicate and recovery without speech (paused: %s)", async (paused) => {
     await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     await send(P1, "call.setMuted", { muted: true });
-    const res = await send(P1, "call.reportMicrophone", { lost: true });
-    expect(res.body).toMatchObject({ type: "ack" });
-    expect(state().muted).toBe(true);
-    expect(lossNotes(sidebands[0])).toHaveLength(1);
-    expect(lossNotes(sidebands[0])[0]).toMatchObject({ type: "session.commentary.append", delegation_id: null });
-    await send(P1, "call.reportMicrophone", { lost: true });
-    expect(lossNotes(sidebands[0])).toHaveLength(1);
-  });
-
-  // Regression: the page goes live on its own data channel, which can happen before
-  // the bridge's sideband accepts appends; a loss reported then must still be spoken, once.
-  it("speaks a loss reported before the sideband accepts appends, once the session starts", async () => {
-    await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     const sideband = sidebands[0];
     if (sideband === undefined) throw new Error("no sideband");
-    sideband.isOpen = false;
-    expect((await send(P1, "call.reportMicrophone", { lost: true })).body).toMatchObject({ type: "ack" });
-    expect(lossNotes(sideband)).toHaveLength(0);
-    sideband.isOpen = true;
     sideband.start();
-    expect(lossNotes(sideband)).toHaveLength(1);
-    sideband.start();
-    expect(lossNotes(sideband)).toHaveLength(1);
-  });
-
-  it("speaks a second loss after the microphone came back", async () => {
-    await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
-    await send(P1, "call.reportMicrophone", { lost: true });
-    expect((await send(P1, "call.reportMicrophone", { lost: false })).body).toMatchObject({ type: "ack" });
-    expect(lossNotes(sidebands[0])).toHaveLength(1);
-    await send(P1, "call.reportMicrophone", { lost: true });
-    expect(lossNotes(sidebands[0])).toHaveLength(2);
+    if (paused) sideband.receive({ type: "session.paused", event_id: "pause-1" });
+    for (const lost of [true, true, false, true]) {
+      expect((await send(P1, "call.reportMicrophone", { lost })).body).toMatchObject({ type: "ack" });
+    }
+    if (paused) sideband.receive({ type: "session.resumed", event_id: "resume-1" });
+    expect(speechAppends(sideband)).toEqual([]);
   });
 
   it("refuses a report from a page that does not hold the call, and says nothing", async () => {
     await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     const res = await send(P2, "call.reportMicrophone", { lost: true });
     expect(res.body).toMatchObject({ type: "rejected", reason: "not-allowed-now" });
-    expect(lossNotes(sidebands[0])).toHaveLength(0);
+    expect(speechAppends(sidebands[0])).toHaveLength(0);
   });
 
   it("refuses the band, which holds no microphone", async () => {
     await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     const res = await send(BAND, "call.reportMicrophone", { lost: true });
     expect(res.body).toMatchObject({ type: "rejected", reason: "not-allowed" });
-    expect(lossNotes(sidebands[0])).toHaveLength(0);
+    expect(speechAppends(sidebands[0])).toHaveLength(0);
   });
 
   it("refuses a phone surface while the call is on the laptop", async () => {
     await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     const res = await send(PHONE, "call.reportMicrophone", { lost: true });
     expect(res.body).toMatchObject({ type: "rejected", reason: "not-allowed-now" });
-    expect(lossNotes(sidebands[0])).toHaveLength(0);
+    expect(speechAppends(sidebands[0])).toHaveLength(0);
   });
 
   it("acks a report with no call up, changing nothing", async () => {
@@ -1407,6 +1812,6 @@ describe("call.reportMicrophone", () => {
     await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     const res = await send(P1, "call.reportMicrophone", { lost: "yes" });
     expect(res.body).toMatchObject({ type: "rejected", reason: "invalid-args" });
-    expect(lossNotes(sidebands[0])).toHaveLength(0);
+    expect(speechAppends(sidebands[0])).toHaveLength(0);
   });
 });

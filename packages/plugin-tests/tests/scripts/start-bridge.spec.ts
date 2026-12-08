@@ -1,7 +1,7 @@
 /**
  * Contract tests for `start-bridge.sh`, the script that starts the bridge when Call is pressed
- * with none running: which port it health-checks and starts the bridge on, and who can read the
- * log it writes.
+ * with none running: which port it health-checks and starts the bridge on, which log paths it
+ * accepts, and who can read the log it writes.
  *
  * The script runs for real against a throwaway HOME. A stand-in `curl` records the health-check
  * URL and reports no bridge, and a stand-in server command (`VOX_BIN`) records its arguments and
@@ -9,7 +9,7 @@
  *
  * @see https://curl.se/docs/manpage.html
  */
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import {
@@ -315,6 +315,40 @@ describe("start-bridge.sh, a log it cannot make private", () => {
     expect(res.stderr).toContain(REFUSAL(log));
     expect(modeOf(target)).toBe(0o644);
     expect(readFileSync(target, "utf8")).toBe("not ours\n");
+  });
+
+  it("refuses a FIFO at server.log without stalling or starting the bridge", async () => {
+    const dir = join(home, ".agentvox");
+    mkdirSync(dir, { mode: 0o700 });
+    const log = join(dir, "server.log");
+    execFileSync("mkfifo", [log]);
+    const marker = join(work, "started");
+    fakeExecutable("curl", "exit 22");
+    const voxBin = fakeExecutable("fake-vox", `touch '${marker}'`);
+    const child = spawn("bash", [SCRIPT, "session-1", work], {
+      env: { PATH: `${work}:/usr/bin:/bin`, HOME: home, VOX_PORT: "47999", VOX_BIN: voxBin },
+      detached: true,
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    let stderr = "";
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr += chunk; });
+    const closed = new Promise<number | null>((resolve, reject) => {
+      child.once("error", reject);
+      child.once("close", resolve);
+    });
+    // An append can block in a subshell, so the deadline covers the whole process group.
+    const pid = child.pid;
+    const deadline = setTimeout(() => {
+      if (pid !== undefined) process.kill(-pid, "SIGKILL");
+    }, 2_000);
+
+    try {
+      expect(await closed, "launcher stalled with a FIFO at server.log").toBe(1);
+      expect(stderr).toContain(REFUSAL(log));
+      expect(existsSync(marker)).toBe(false);
+    } finally {
+      clearTimeout(deadline);
+    }
   });
 });
 

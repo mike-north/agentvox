@@ -20,7 +20,8 @@
  * stays as short as the QR code needs.
  *
  * The call set-up slots are sealed in two layers. The phone's offer and the bridge's answer are
- * sealed under the link key, which every holder of the link has; the answer's secret part is
+ * sealed under the link key, which every holder of the link has. The bridge accepts only nonblank
+ * SDP offers and preserves their bytes, including the final CRLF. The answer's secret part is
  * sealed again under a reply key that only the offer carried (AAD role `claimant-answer`, bound to
  * the mailbox and the attempt), so only the phone that asked can read it. That part holds the SDP,
  * later a reconnect claim, and the call's own channel ({@link CallRoutes}): the presigned URLs of
@@ -55,6 +56,21 @@ export const LINK_VERSION = 4;
  */
 export const ATTEMPTS_PER_LINK = 1;
 
+/**
+ * How long, from accepting a phone's offer, the bridge takes to commit the call to that phone or
+ * close the phone's voice session: preparation, queueing and voice setup, within the phone's
+ * 60-second answer wait. A phone whose media the bridge has seen waits at least this long for the
+ * commit, so it never gives up on a call the bridge can still move to it.
+ */
+export const PHONE_SETUP_BUDGET_MS = 30_000;
+
+/**
+ * How long a phone that has acknowledged its media waits for the bridge's commit before it gives
+ * up: the whole setup budget, which began before the acknowledgement could land, plus time for the
+ * committed status to be written (retried) and read. Only a bridge that is gone outlasts it.
+ */
+export const PHONE_COMMIT_WAIT_MS = PHONE_SETUP_BUDGET_MS + 10_000;
+
 /** `name` of the `<meta>` tag in a minted page copy that carries the sealed {@link MailboxRoutes}. */
 export const ROUTES_META_NAME = "voice-mailbox-routes";
 
@@ -88,13 +104,13 @@ export type MailboxLink = LinkTicket & MailboxRoutes;
 /**
  * The channel of one answered call, which only the phone whose offer was accepted holds: it
  * arrives inside the claimant answer, sealed under that offer's reply key. The bridge mints a
- * fresh call key per answered call; it seals both call-time objects (see `call-objects.ts`), so
- * neither opens, nor is either accepted, under the link key.
+ * fresh call key per answered call; it seals every call-time object (see `call-objects.ts`), so
+ * none opens, nor is any accepted, under the link key.
  */
 export interface CallRoutes {
-  /** The mailbox the call was set up through; scopes the AAD of both call-time objects. */
+  /** The mailbox the call was set up through; scopes the AAD of every call-time object. */
   readonly id: string;
-  /** AES-256 key (`KEY_BYTES` bytes) that seals the bridge's status and the phone's desired state. */
+  /** AES-256 key (`KEY_BYTES` bytes) that seals the bridge's status and the phone's desired state and media acknowledgement. */
   readonly callKey: Uint8Array;
   /**
    * Presigned HTTPS URL the phone GETs the bridge's sealed `{ run, rev, state, acks }` from while
@@ -103,6 +119,11 @@ export interface CallRoutes {
   readonly statusGetUrl: string;
   /** Presigned HTTPS URL the phone PUTs its sealed desired state `{ seq, muted, call }` to during the call. */
   readonly controlPutUrl: string;
+  /**
+   * Presigned HTTPS URL the phone PUTs its sealed media acknowledgement to, once, when the call's
+   * media is up (see `call-objects.ts`).
+   */
+  readonly mediaPutUrl: string;
 }
 
 function isHttpsUrl(value: string): boolean {
@@ -254,6 +275,15 @@ export function controlAad(id: string): string {
 }
 
 /**
+ * AAD binding a sealed body to the media role of mailbox `id`: the phone's one-time statement that
+ * its media is up. A distinct role keeps it from being read as desired state (or desired state as
+ * it). Media bodies are sealed under the call key, not the link key.
+ */
+export function mediaAad(id: string): string {
+  return `${id}/media`;
+}
+
+/**
  * A client id as the page sends it (a UUID). The id reaches the laptop's log and becomes the call
  * owner, so only URL-safe characters are accepted: no control characters, spaces or newlines to
  * forge log lines.
@@ -288,8 +318,10 @@ const sealedTextSchema = z.string().regex(BASE64URL);
 export const OFFER_SCHEMA = z.object({
   /** Opts into drop state; older bridges ignore this additive offer field. */
   callDrop: z.literal(true).optional(),
+  /** Opts into standby status on the phone. */
+  standby: z.literal(true).optional(),
   attempt: z.number().int().positive(),
-  sdp: z.string().min(1),
+  sdp: z.string().refine((value) => value.trim().length > 0, "sdp must not be blank"),
   clientId: clientIdSchema,
   user: userNameSchema.optional(),
   replyKey: keyTextSchema,
@@ -315,7 +347,7 @@ export const ANSWER_SCHEMA = z.union([
   z.strictObject({
     attempt: z.number().int().positive(),
     to: clientIdSchema,
-    outcome: z.union([z.strictObject({ accepted: sealedTextSchema }), z.strictObject({ refused: z.enum(["busy", "stopping"]) })]),
+    outcome: z.union([z.strictObject({ accepted: sealedTextSchema }), z.strictObject({ refused: z.enum(["busy", "stopping", "start-failed"]) })]),
   }),
 ]);
 
@@ -324,9 +356,9 @@ export type MailboxAnswer = z.infer<typeof ANSWER_SCHEMA>;
 
 /**
  * Wire shape of the call's channel inside the claimant answer ({@link CallRoutes}): the call key
- * as base64url, and the status GET and control PUT URLs under their short names.
+ * as base64url, and the status GET, control PUT and media PUT URLs under their short names.
  */
-const callChannelSchema = z.strictObject({ key: keyTextSchema, status: httpsUrlSchema, control: httpsUrlSchema });
+const callChannelSchema = z.strictObject({ key: keyTextSchema, status: httpsUrlSchema, control: httpsUrlSchema, media: httpsUrlSchema });
 
 /**
  * Plaintext of the inner layer of an accepted answer, sealed under the offer's reply key: the SDP
@@ -344,12 +376,18 @@ export type ClaimantAnswer = z.infer<typeof CLAIMANT_ANSWER_SCHEMA>;
 
 /** The call's channel as it travels in a {@link ClaimantAnswer}. */
 export function callChannelOf(routes: CallRoutes): ClaimantAnswer["call"] {
-  return { key: toBase64Url(routes.callKey), status: routes.statusGetUrl, control: routes.controlPutUrl };
+  return { key: toBase64Url(routes.callKey), status: routes.statusGetUrl, control: routes.controlPutUrl, media: routes.mediaPutUrl };
 }
 
 /** The {@link CallRoutes} of mailbox `id` that a claimant answer carries. */
 export function callRoutesOf(id: string, answer: ClaimantAnswer): CallRoutes {
-  return { id, callKey: fromBase64Url(answer.call.key), statusGetUrl: answer.call.status, controlPutUrl: answer.call.control };
+  return {
+    id,
+    callKey: fromBase64Url(answer.call.key),
+    statusGetUrl: answer.call.status,
+    controlPutUrl: answer.call.control,
+    mediaPutUrl: answer.call.media,
+  };
 }
 
 /**

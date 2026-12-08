@@ -5,6 +5,8 @@
  * a session whose plugin is polling gets the request through `/api/requests/claim` and nothing on
  * its inbox socket; a session with no plugin polling gets it on the inbox socket and nothing to
  * claim. Either way the request's UserPromptSubmit confirms it and its Stop ends the delegation.
+ * Claimed delivery remains under observation across retirement until lifecycle evidence proves
+ * loss or makes the request eligible for a successor conversation.
  *
  * Design: docs/superpowers/specs/2026-11-02-idle-session-delivery.md.
  *
@@ -17,12 +19,27 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ConnectClientEvent, ConnectServerEvent } from "openai/resources/live/sideband/sideband";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type * as claudeAdapter from "../src/claude/adapter.js";
 import { DEFAULT_CONFIG } from "../src/config.js";
 import type { LiveSessionDeps, SidebandEvents, SidebandLike } from "../src/openai/live-session.js";
 import { AgentVoxServer } from "../src/server.js";
 import { postJson, postSocketJson, requireSocket, startCall, TEST_REPLY_TOKEN } from "./http/helpers.js";
 import type { BridgeState, SpokenRequest } from "@agtvox/contracts";
 import { privateHome } from "./support/private-home.js";
+
+const adapters: claudeAdapter.ClaudeCodeAdapter[] = [];
+vi.mock("../src/claude/adapter.js", async (importOriginal) => {
+  const original = await importOriginal<typeof claudeAdapter>();
+  return {
+    ...original,
+    ClaudeCodeAdapter: class extends original.ClaudeCodeAdapter {
+      constructor(...args: ConstructorParameters<typeof original.ClaudeCodeAdapter>) {
+        super(...args);
+        adapters.push(this);
+      }
+    },
+  };
+});
 
 const SESSION_ID = "sess-delivery";
 
@@ -50,8 +67,9 @@ class ScriptedSideband implements SidebandLike {
     for (const l of this.#onClose.splice(0)) l();
   }
 
-  emit(event: ConnectServerEvent): void {
-    for (const l of this.#onEvent) l(event);
+  /** The SDK parses JSON before delivering an event, without validating nested fields. */
+  emit(event: unknown): void {
+    for (const l of this.#onEvent) l(event as ConnectServerEvent);
   }
 }
 
@@ -94,6 +112,7 @@ async function listenInbox(path: string, lines: string[]): Promise<Server> {
 let server: AgentVoxServer;
 let baseUrl: string;
 let sideband: ScriptedSideband;
+let sessionInstructions: string | undefined;
 /** Lower bound for this call's epoch, captured before its asynchronous setup begins. */
 let callStartedAt: number;
 let inbox: Server;
@@ -101,19 +120,26 @@ let inbox: Server;
 let inboxLines: string[];
 /** Every event the bridge recorded, by kind. */
 let eventKinds: string[];
+/** Test-controlled socket presence lets lifecycle cases observe discovery without wall-clock waits. */
+let presenceSocketExists: (path: string) => Promise<boolean>;
 
 beforeEach(async () => {
   sideband = new ScriptedSideband();
+  adapters.length = 0;
+  sessionInstructions = undefined;
   inboxLines = [];
   eventKinds = [];
   inboxBehavior = "hang-up";
   onInboxLine = null;
   inboxPostsFinished = 0;
+  presenceSocketExists = () => Promise.resolve(true);
   const socketPath = join(mkdtempSync(join(tmpdir(), "vox-inbox-")), "s.sock");
   inbox = await listenInbox(socketPath, inboxLines);
   const deps: LiveSessionDeps = {
-    createSession: () =>
-      Promise.resolve({ session: { id: "live_1" }, transport: { type: "webrtc", sdp: "v=0 answer" } }),
+    createSession: (params) => {
+      sessionInstructions = params.session.instructions ?? undefined;
+      return Promise.resolve({ session: { id: "live_1" }, transport: { type: "webrtc", sdp: "v=0 answer" } });
+    },
     connect: () => sideband,
   };
   server = new AgentVoxServer({
@@ -129,6 +155,10 @@ beforeEach(async () => {
     publicDir: mkdtempSync(join(tmpdir(), "agentvox-public-")),
     home: privateHome(),
     liveSessionDeps: deps,
+    presence: {
+      probe: { processAlive: () => true, socketExists: (path) => presenceSocketExists(path) },
+      intervalMs: 20,
+    },
     emit: (event) => {
       eventKinds.push(event.kind);
     },
@@ -226,6 +256,31 @@ async function runTurn(prompt: string): Promise<void> {
 }
 
 describe("spoken-request delivery through the assembled bridge", () => {
+  it.each([
+    ["omitted", {}],
+    ["explicit", { type: "delegation" }],
+  ] as const)("regression: a client delegation with %s object type reaches the request router", async (_form, objectType) => {
+    expect(await claim()).toBeNull();
+    const start = Date.now() - callStartedAt + 100;
+    sideband.emit({
+      type: "session.input_transcript.delta",
+      event_id: "in_branch",
+      delta: "what branch are we on?",
+      start_ms: start,
+      end_ms: start + 500,
+    });
+    sideband.emit({
+      type: "session.delegation.created",
+      event_id: "ev_branch",
+      offset_ms: start + 600,
+      delegation: { id: "d_branch", target: "client", ...objectType },
+    });
+
+    const request = await eventually(async () => (await claim()) ?? undefined);
+    expect(request.id).toBe("d_branch");
+    expect(request.text).toContain('"what branch are we on?"');
+  });
+
   it("hands the request to a polling plugin, not the inbox socket, and ends the delegation at its Stop", async () => {
     expect(await claim()).toBeNull(); // the plugin's first poll attaches it
 
@@ -338,7 +393,7 @@ describe("spoken-request delivery through the assembled bridge", () => {
     expect(stopped.status).toBe(200);
     expect(state().agent.requests.map((r) => r.id)).toEqual(["d_late"]);
 
-    const delivered = await postJson(`${baseUrl}/api/requests/delivered`, {
+    const delivered = await postSocketJson(requireSocket(server.socketPath), "/api/requests/delivered", {
       sessionId: SESSION_ID,
       requestId: "d_late",
     });
@@ -453,6 +508,74 @@ describe("re-binding replaces the bound session's adapter", () => {
     server.bindSession({ sessionId, socketPath: newSocketPath, token: null, label: "rebound", cwd, interrupt: { kind: "none" } });
   }
 
+  it.each([
+    {
+      claimed: false, outcome: "request.undelivered", status: "withdrawn",
+      type: "session.commentary.append",
+      content: "Agent Vox was re-attached to a Claude Code session, so it no longer follows the request in progress; it may not have run. Tell the user and offer to send it again.",
+    },
+    {
+      claimed: true, outcome: "request.stopped-following", status: "handed-over",
+      type: "session.thinking.append",
+      content: "Background only, nothing to say now. Agent Vox has stopped following this request. Claude already has it waiting in its session and picks it up there after its current work; its result appears only in that session's terminal, not on this call. Mention it only if the user asks about it.",
+    },
+  ])("asks the previous adapter to classify a pending request as $status", async ({ claimed, outcome, status, type, content }) => {
+    const previous = adapters[0];
+    if (previous === undefined) throw new Error("Expected the bound adapter");
+    const classify = vi.spyOn(previous.deliveryPolicy, "onRebind");
+    const retire = vi.spyOn(previous, "stopFollowing");
+    expect(await claim()).toBeNull();
+    const id = "d_rebound";
+    speakAndDelegate(id, "run the tests");
+    if (claimed) {
+      expect((await eventually(async () => (await claim()) ?? undefined)).id).toBe(id);
+    } else {
+      await eventually(() => state().agent.requests.some((request) => request.id === id) || undefined);
+    }
+    const wasDelivered = state().agent.requests[0]?.delivery === "delivered";
+    const from = sideband.sent.length;
+
+    rebind();
+
+    expect(classify).toHaveBeenCalledExactlyOnceWith(id, wasDelivered);
+    expect(retire).not.toHaveBeenCalled();
+    expect(eventKinds).toContain(outcome);
+    expect(state().agent.requests).toEqual([]);
+    expect(state().agent.lastEnded).toBeNull();
+    expect(state().agent.movedFrom).toEqual({ label: "delivery-test", request: id, status });
+    expect(sideband.sent.slice(from)).toContainEqual(expect.objectContaining({
+      type, delegation_id: id, content,
+    }));
+  });
+
+  it("uses the bound adapter's distinctive delivery wording for instructions and handover", async () => {
+    rebind();
+    const adapter = adapters.at(-1);
+    if (adapter === undefined) throw new Error("Expected the rebound adapter");
+    const original = adapter.phrases;
+    const wording = "The request is in the violet dispatch queue.";
+    Object.assign(adapter, {
+      phrases: {
+        ...original,
+        instructions: (user: Parameters<typeof original.instructions>[0]) => ({
+          ...original.instructions(user), deliveryStatus: wording,
+        }),
+        handover: () => ({ text: wording, queued: true }),
+      },
+    });
+
+    sideband.close();
+    await eventually(() => state().call.phase === "idle" || undefined);
+    sideband = new ScriptedSideband();
+    callStartedAt = Date.now();
+    const call = await startCall(baseUrl, { clientId: "tab-1" });
+    expect(call.body).toMatchObject({ type: "ack" });
+    expect(sessionInstructions).toContain(wording);
+    speakAndDelegate("d_violet", "run the tests");
+    await eventually(() => sideband.sent.find((event) => event.type === "session.thinking.append"
+      && "content" in event && event.content === wording));
+  });
+
   it("releases the old session's held permission to its terminal, and ignores its later hooks, claims and reports", async () => {
     // Held for a spoken verdict: a call is up, so the hook response stays open.
     const held = postJson(`${baseUrl}/hooks/permission-request`, {
@@ -468,7 +591,7 @@ describe("re-binding replaces the bound session's adapter", () => {
     expect(await held).toEqual({ status: 200, body: {} });
     expect(state().permission).toBeNull();
     expect(await postSocketJson(requireSocket(server.socketPath), "/api/requests/claim", { sessionId: SESSION_ID })).toEqual({ status: 200, body: { request: null } });
-    expect((await postJson(`${baseUrl}/api/requests/delivered`, { sessionId: SESSION_ID, requestId: "d_x" })).status).toBe(409);
+    expect((await postSocketJson(requireSocket(server.socketPath), "/api/requests/delivered", { sessionId: SESSION_ID, requestId: "d_x" })).status).toBe(409);
     expect(await postJson(`${baseUrl}/hooks/stop`, { session_id: SESSION_ID, last_assistant_message: "old" })).toEqual({ status: 200, body: {} });
     expect(state().session).toMatchObject({ label: "rebound", cwd: null, id: NEW_SESSION });
     expect(state().session?.activitySeen).toBe(false);
@@ -800,6 +923,40 @@ describe("a module-reported session clears while a call is live", () => {
     expect(moved.id).toBe(old.id);
     expect(inboxLines).toEqual([]);
     expect((await postSocketJson(socket, "/api/requests/delivered", { sessionId: NEW_ID, requestId: moved.id })).status).toBe(200);
+  });
+  it("does not treat failed discovery during retirement as proof that a claimed request was lost", async () => {
+    const path = await prepareModule();
+    speakAndDelegate("d_discovery_failed", "check the build");
+    const old = await eventually(async () => (await claimAs(SESSION_ID)) ?? undefined);
+    expect(old.id).toBe("d_discovery_failed");
+
+    const socket = requireSocket(server.socketPath);
+    expect((await postSocketJson(socket, "/api/session-retirement", { sessionId: SESSION_ID, socketPath: path, sequence: ++reportSequence })).status).toBe(200);
+    let oldSocketPresent = true;
+    let observedMissingSocket: (() => void) | undefined;
+    const missingSocketObserved = new Promise<void>((resolve) => { observedMissingSocket = resolve; });
+    presenceSocketExists = (candidate) => {
+      const exists = candidate !== path || oldSocketPresent;
+      if (!exists) observedMissingSocket?.();
+      return Promise.resolve(exists);
+    };
+    await new Promise<void>((resolve) => { inbox.close(() => { resolve(); }); });
+    oldSocketPresent = false;
+    await missingSocketObserved;
+    await new Promise<void>((resolve) => { setImmediate(resolve); });
+
+    expect(eventKinds).not.toContain("request.session-gone");
+    expect(eventKinds).not.toContain("request.undelivered");
+    expect(state().agent.requests).toEqual([{ id: old.id, delivery: "delivered" }]);
+
+    inbox = await listenInbox(path, inboxLines);
+    oldSocketPresent = true;
+    await report(NEW_ID, path);
+    expect((await postSocketJson(socket, "/api/requests/dropped", { sessionId: SESSION_ID, requestId: old.id, reason: "session-changed" })).status).toBe(200);
+    const moved = await eventually(async () => (await claimAs(NEW_ID)) ?? undefined);
+    expect(moved.id).toBe(old.id);
+    expect(eventKinds).toContain("request.reoffered");
+    expect(eventKinds).not.toContain("request.undelivered");
   });
   it("follows the new report without retirement and accepts a late mismatch from the old claim", async () => {
     const path = await prepareModule();

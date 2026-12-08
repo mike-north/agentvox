@@ -6,6 +6,7 @@
  * `/api/page/focus`, `/api/bind`) are retired: surfaces use the surface contract (the socket, the
  * snapshot and `/api/surface/commands`), so they answer 404 here.
  */
+import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -264,12 +265,12 @@ describe("registerApiRoutes mounted on its own, without the router's request-wid
     const handler = mountedHandlers().get("POST /api/tools/say");
     if (handler === undefined) throw new Error("say route not registered");
     let status = 0;
-    const res = {
+    const res = Object.assign(new EventEmitter(), {
       writeHead: (code: number) => {
         status = code;
       },
       end: () => undefined,
-    };
+    });
     const req = { headers: origin === undefined ? {} : { origin }, socket: { localPort } };
     const ctx = { contentType: "application/json", text: () => Promise.resolve("{}"), json: () => Promise.resolve({ text: "hi" }) };
     await handler(req as never, res as never, ctx as never);

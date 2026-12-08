@@ -22,8 +22,9 @@
  * Mute lives on the page, which holds the microphone and is authoritative for it. On the laptop,
  * {@link MuteControl} acts on the mic at once in both directions, syncs the press to the bridge in
  * the background until it is recorded (the button shows a syncing cue meanwhile), never reverts
- * it, and applies a mute set from another surface that arrives in the bridge's state. The phone
- * does the same over its call connection, where the sync lasts about one mailbox poll.
+ * it, and applies a mute set from another surface that arrives in the bridge's state. A confirmed
+ * mute received during media setup silences the captured track before the session starts. The phone does
+ * the same over its call connection, where the sync lasts about one mailbox poll.
  *
  * Everything the page shows is derived by {@link deriveCallView} from one {@link CallFacts}
  * snapshot that this module keeps current; rendering never decides anything on its own. The
@@ -34,6 +35,7 @@
  * up when the page is left) are made by {@link PageSession}; this module feeds it what happens
  * and carries out the effects it returns.
  */
+import { optional } from "../util/optional.js";
 import type { CallDropReason } from "@agtvox/contracts";
 import { CALLER_META_NAME, ROUTES_META_NAME } from "../mailbox/link.js";
 import { userNameFromSearch } from "../core/user-name.js";
@@ -44,7 +46,7 @@ import { nextSeek } from "./seek.js";
 import { WAVE_VERTICES, waveRingPath } from "./wave-ring.js";
 import { deriveCallView, whoIsSpeaking, type CallFacts, type CallView, type NodeId } from "./call-view.js";
 import { createElement, requireElement } from "./dom.js";
-import { LaptopBusyError, LaptopStoppingError, LinkSpentError, LinkTakenError, spentLinkTransport } from "./mailbox-transport.js";
+import { LaptopBusyError, LaptopStoppingError, LinkSpentError, LinkTakenError, PhoneStartFailedError, spentLinkTransport } from "./mailbox-transport.js";
 import { qrModules, qrPath } from "./qr.js";
 import { TranscriptLog, type TranscriptChange, type TranscriptRole } from "./transcript.js";
 import { peerTransitionReporter } from "./peer-report.js";
@@ -70,6 +72,9 @@ const startHint = requireElement("start-hint", HTMLElement);
 const statusEl = requireElement("status", HTMLElement);
 const statusText = requireElement("status-text", HTMLElement);
 const requestStatus = requireElement("request-status", HTMLElement);
+const microphoneAlert = requireElement("microphone-alert", HTMLElement);
+const standbyStatus = requireElement("standby-status", HTMLElement);
+const standbySavings = requireElement("standby-savings", HTMLElement);
 const sheet = requireElement("sheet", HTMLElement);
 const transcriptList = requireElement("transcript", HTMLElement);
 const forgetButton = requireElement("forget", HTMLButtonElement);
@@ -125,7 +130,7 @@ const resolvedTransport = resolveTransport(
   userNameFromSearch(location.search),
   (surface) =>
     new BridgeConnection({
-      url: `${surfaceSocketUrl(location)}?callDrop=1`,
+      url: `${surfaceSocketUrl(location)}?callDrop=1&standby=1`,
       surface,
       createSocket: (url) => new WebSocket(url),
       onState: (state, rev, run) => {
@@ -151,7 +156,7 @@ if (transport.mode === "mailbox") {
   document.body.classList.add("mailbox");
 }
 /** The local page's connection to the bridge; null on a remote link's page. */
-const bridge: BridgeLink | null = linkSpentOnLoad ? null : transport.bridge;
+const bridge = linkSpentOnLoad ? null : transport.bridge;
 const isLocal = bridge !== null;
 
 // ---------- Facts ----------
@@ -196,7 +201,7 @@ const remoteLinkControl = new RemoteLinkControl({
   // The link's call addresses the same person this page does.
   mint: async () => {
     if (bridge === null) return { ok: false, message: "No connection to your laptop." };
-    return bridge.send("remoteLink.mint", transport.userName === null ? {} : { user: transport.userName });
+    return bridge.send("remoteLink.mint", optional({ user: transport.userName }, true));
   },
   canMint: () => bridge !== null && view.remoteLink.canMint,
   onChange: () => {
@@ -240,6 +245,21 @@ function render(): void {
   viz.dataset["mode"] = view.visual;
   statusEl.dataset["tone"] = view.status.tone;
   statusText.textContent = view.status.text;
+  microphoneAlert.hidden = facts.microphoneProblem !== "lost";
+  const standby = facts.bridge?.state?.call.standby;
+  standbyStatus.hidden = standby === undefined;
+  standbyStatus.textContent = standby === undefined ? "" : standby.paused
+    ? (standby.waitingNotes > 0 ? "Note waiting. Speak to hear it." : "Standby. Speak to resume.")
+    : standby.enabled ? "Standby on · pauses after 60 seconds of quiet" : "Standby off";
+  const savings = standby?.savings ?? null;
+  standbySavings.hidden = savings === null;
+  if (savings !== null) {
+    const amount = savings.usd > 0 && savings.usd < 0.01 ? "less than $0.01" : `$${savings.usd.toFixed(2)}`;
+    const minutes = (savings.milliseconds / 60_000).toFixed(1);
+    standbySavings.textContent = savings.mode === "measured"
+      ? `Saved ${amount} · ${minutes} min in standby`
+      : `Standby could have saved ${amount} · ${minutes} min eligible`;
+  }
   requestStatus.hidden = view.requestDelivery === null;
   if (view.requestDelivery !== null) {
     requestStatus.dataset["tone"] = view.requestDelivery.tone;
@@ -360,6 +380,19 @@ reelReducedMotion.addEventListener("change", () => {
 // ---------- Visualiser loop ----------
 
 const meter = new AudioMeter();
+/** The largest waiting-note count already signaled in the current pause. */
+let notifiedNotes = 0;
+
+/** The device carrying the call plays the cue once even when the same state is delivered again. */
+function followWaitingNotes(): void {
+  const state = facts.bridge?.state;
+  const ownsAudio = facts.voice === "live" && state?.call.media === (isLocal ? "laptop" : "phone");
+  const count = ownsAudio && state.call.standby?.paused === true ? state.call.standby.waitingNotes : 0;
+  if (count > notifiedNotes) {
+    meter.cue("waiting-note", () => facts.voice === "live" && (facts.bridge?.state?.call.standby?.waitingNotes ?? 0) > 0);
+  }
+  notifiedNotes = count;
+}
 /** How long a speaker stays "speaking" after their level drops, so the view does not flicker. */
 const SPEAKING_HOLD_MS = 350;
 let lastHeard: { who: "user" | "assistant"; at: number } | null = null;
@@ -427,10 +460,11 @@ const transcript = new TranscriptLog();
 const ROLE_LABEL: Record<TranscriptRole, string> = { user: "You", assistant: "Voice" };
 
 /**
- * Reflects one transcript change in the list. The list follows the newest turn unless the user
- * has scrolled up to read something earlier, in which case their position is left alone.
+ * Reflects a recorded transcript change in the list. A discarded fragment leaves the list alone.
+ * The list follows the newest turn unless the user has scrolled up to read something earlier.
  */
-function renderTranscriptChange(change: TranscriptChange): void {
+function renderTranscriptChange(change: TranscriptChange | null): void {
+  if (change === null) return;
   const nearBottom = transcriptList.scrollHeight - transcriptList.scrollTop - transcriptList.clientHeight < 40;
   transcriptList.querySelector(".empty")?.remove();
   const id = `turn-${String(change.turn.id)}`;
@@ -537,9 +571,15 @@ for (const [id, el] of nodeButtons) {
 
 /**
  * The page's mute for the call it holds (see `mute-control.ts`): one per call, made when the call
- * goes live, since each call's mic starts unmuted. Null outside a live call.
+ * goes live. Null outside a live call.
  */
 let muteControl: MuteControl | null = null;
+
+/**
+ * The latest bridge-confirmed mute for this media attempt. A new attempt clears it before opening
+ * its state link, so a previous call can never seed the new call's microphone.
+ */
+let latestAttemptMute: { readonly muted: boolean; readonly rev: number } | null = null;
 
 /** A mute control for a call on `link`: the mic is this page's, the bridge only records it. */
 function newMuteControl(link: BridgeLink): MuteControl {
@@ -583,16 +623,23 @@ function followMuteControl(): void {
   if (syncing !== facts.muteSyncing) update({ muteSyncing: syncing });
 }
 
+/** Applies confirmed mute to capture during setup and through the mute control once live. */
+function onConfirmedMute(muted: boolean, rev: number): void {
+  latestAttemptMute = { muted, rev };
+  if (facts.voice === "connecting") voice.setMuted(muted);
+  if (facts.voice !== "live" || muteControl === null) return;
+  muteControl.onConfirmedState(muted, rev);
+  followMuteControl();
+}
+
 // ---------- The bridge (local page) ----------
 
 function onBridgeState(state: BridgeState, rev: number, run: string): void {
-  if (!pageSession.acceptsState(run, rev)) return;
+  if (facts.endedHow === "moved" || !pageSession.acceptsState(run, rev)) return;
   update({ bridge: { stream: facts.bridge?.stream ?? "open", state } });
+  followWaitingNotes();
   renderRemoteLink(state);
-  if (facts.voice === "live" && muteControl !== null) {
-    muteControl.onConfirmedState(state.muted, rev);
-    followMuteControl();
-  }
+  onConfirmedMute(state.muted, rev);
   decide({ type: "state", run, rev, state });
 }
 
@@ -606,14 +653,17 @@ function onBridgeEvent(event: ReceivedSurfaceEventBody): void {
   switch (event.kind) {
     case "caption":
       // While this page holds the call it already receives timed fragments over the data
-      // channel; the bridge's untimed copy is only for a page that is just watching.
-      if (facts.voice === "idle") renderTranscriptChange(transcript.addText(event.role, event.text));
+      // channel. Bridge captions are for watchers and may arrive after this tab's media closes.
+      // A call this tab carried that has not been confirmed over yet is still this tab's own.
+      if (facts.voice === "idle" && facts.page !== "ended" && !pageSession.awaitingLocalEnding) {
+        renderTranscriptChange(transcript.addText(event.role, event.text));
+      }
       break;
     case "log":
       if (event.level !== "info") console.warn(event.message);
       break;
     case "call.ended":
-      endedBy(event.by);
+      if (facts.endedHow !== "moved") decide({ type: "call-ended", by: event.by });
       break;
   }
 }
@@ -706,21 +756,20 @@ remoteNewButton.addEventListener("click", () => {
  * laptop page stays active and offers Start call in place (see `screenFor`); it does not close.
  */
 function showDrop(reason: CallDropReason): void {
-  update({ dropped: reason });
+  update({ dropped: reason, awaitingEnding: false });
 }
 
 /**
- * The page is a per-call transport: once its call is over the tab has no purpose, so it closes
- * itself. Browsers only honour that for a tab with no further history (which is what the start
- * command opens) or one a script opened, so the ended notice is left showing as the fallback.
+ * An ordinary ending closes the tab when supported by the browser. A move keeps the tab open
+ * so the user can see where the call went.
  * A confirmed ordinary end supersedes a provisional media-loss notice; genuine drops keep
  * their own notice and do not take this close path.
  */
 function closeTab(detail: string, how: "ended" | "moved" = "ended"): void {
   decide({ type: "confirmed-ending" });
   delete facts.dropped;
-  update({ page: "ended", endedHow: how, endedDetail: detail });
-  window.close();
+  update({ page: "ended", endedHow: how, endedDetail: detail, awaitingEnding: false });
+  if (how === "ended") window.close();
 }
 
 /**
@@ -765,10 +814,11 @@ function endedByAgent(): void {
   closeTab("Claude hung up. You can close this tab.");
 }
 
-/** A phone opened a remote link and took this tab's call over: drop the call and close. */
+/** Confirms where the call went after releasing the laptop microphone. */
 function movedToPhone(): void {
-  voice.end();
   closeTab("You can close this tab.", "moved");
+  voice.release();
+  bridge?.stop();
 }
 
 /** The bridge ended this page's call by restarting under it: drop the call and close. */
@@ -798,19 +848,21 @@ function leaveDuplicate(): void {
 }
 
 /**
- * Tells the bridge to hang up this page's call, as the page is being left. The socket goes down
- * with the page, so the `call.hangUp` command is posted instead, with `keepalive` so the request
- * outlives the page.
+ * Posts the owner-scoped hang-up while the surface socket is reconnecting or the page is
+ * leaving. Keepalive lets the request outlive the page.
  */
-function sendHangUp(): void {
-  if (bridge === null) return;
+function postHangUp(): Promise<Response> {
   const command: CommandEnvelope = { type: "command", id: crypto.randomUUID(), name: "call.hangUp", args: {} };
-  void fetch(SURFACE_COMMANDS_PATH, {
+  return fetch(SURFACE_COMMANDS_PATH, {
     method: "POST",
     keepalive: true,
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ surface: pageSurface(transport.clientId), command }),
-  }).catch(() => undefined);
+  });
+}
+
+function sendHangUp(): void {
+  if (bridge !== null) void postHangUp().catch(() => undefined);
 }
 
 // ---------- Session decisions ----------
@@ -838,12 +890,14 @@ function carryOut(effect: PageSessionEffect): void {
       break;
     case "end-local-call":
       if (effect.why === "moved-to-phone") {
-        closeTab("You can close this tab.", "moved");
-        voice.release();
+        movedToPhone();
       } else endedByBridgeRestart();
       break;
     case "end-call":
       voice.end();
+      break;
+    case "call-ended":
+      endedBy(effect.by);
       break;
     case "release-call":
       if (effect.dropped !== null) showDrop(effect.dropped);
@@ -946,10 +1000,8 @@ function followCallBridge(state: VoiceState): void {
     onState: (bridgeState, rev, run) => {
       if (callLink !== link || !pageSession.acceptsState(run, rev)) return;
       update({ bridge: { stream: facts.bridge?.stream ?? "open", state: bridgeState } });
-      if (facts.voice === "live" && muteControl !== null) {
-        muteControl.onConfirmedState(bridgeState.muted, rev);
-        followMuteControl();
-      }
+      followWaitingNotes();
+      onConfirmedMute(bridgeState.muted, rev);
       decide({ type: "state", run, rev, state: bridgeState });
     },
     onLink: (linkState) => {
@@ -963,11 +1015,13 @@ function followCallBridge(state: VoiceState): void {
 
 function onVoiceState(state: VoiceState): void {
   audioDevices.setActive(state === "live" || state === "closing");
+  if (state === "connecting") latestAttemptMute = null;
   decide({ type: "local-call", phase: localCallPhase(state) });
   followCallBridge(state);
   const wasOnCall = facts.voice === "live" || facts.voice === "closing";
-  if (facts.voice !== "idle" && state === "idle") transcript.endSession();
-  const patch: Partial<MutableFacts> = { voice: state };
+  // An idle cleanup also completes Forget when the user pressed it between calls.
+  if (state === "idle") transcript.endSession();
+  const patch: Partial<MutableFacts> = { voice: state, awaitingEnding: pageSession.awaitingLocalEnding };
   if (state === "connecting") {
     delete facts.dropped;
     patch.page = "active";
@@ -986,7 +1040,13 @@ function onVoiceState(state: VoiceState): void {
     microphoneReport = null;
   }
   const commands = bridge ?? callLink;
-  if (state === "live" && commands !== null) muteControl ??= newMuteControl(commands);
+  if (state === "live" && commands !== null && muteControl === null) {
+    muteControl = newMuteControl(commands);
+    if (latestAttemptMute !== null) {
+      muteControl.onConfirmedState(latestAttemptMute.muted, latestAttemptMute.rev);
+      followMuteControl();
+    }
+  }
   if (state === "live" && commands !== null) microphoneReport ??= newMicrophoneReport(commands);
   if (state !== "live") patch.speaking = null;
   if (state === "idle" && mailboxAttempted) {
@@ -994,10 +1054,11 @@ function onVoiceState(state: VoiceState): void {
     patch.error = spentError();
   }
   update(patch);
+  followWaitingNotes();
   if (state === "live") startLoop();
   // The call this tab carried is over (hung up here, by the far end, or dropped): close it. A
   // failure while connecting is not a finished call, so the page stays for its error.
-  if (wasOnCall && state === "idle" && facts.page === "active" && facts.dropped === undefined) {
+  if (wasOnCall && state === "idle" && !pageSession.awaitingLocalEnding && facts.page === "active" && facts.dropped === undefined) {
     closeTab("You can close this tab.");
   }
 }
@@ -1026,7 +1087,9 @@ const voice = new VoiceClient(
       update({ microphone });
     },
     onMicrophoneProblem: (microphoneProblem) => {
+      const newlyLost = microphoneProblem === "lost" && facts.microphoneProblem !== "lost";
       update({ microphoneProblem });
+      if (newlyLost) meter.cue("microphone-lost", () => facts.microphoneProblem === "lost");
       microphoneReport?.observe(microphoneProblem);
     },
     onPeer: (peer) => {
@@ -1042,14 +1105,21 @@ const voice = new VoiceClient(
       update({ needsAudioTap });
     },
   },
-  (sdp, clientId, signal) => {
+  async (sdp, clientId, signal) => {
     if (transport.mode === "mailbox") mailboxAttempted = true;
-    return transport.exchange(sdp, clientId, signal).catch((err: unknown) => {
+    try {
+      const answer = await transport.exchange(sdp, clientId, signal);
+      if (transport.mode === "local" && !signal.aborted) {
+        decide({ type: "local-start-acknowledged", state: facts.bridge?.state ?? null });
+      }
+      return answer;
+    } catch (err) {
       if (err instanceof LaptopBusyError) update({ linkRefused: "busy" });
       if (err instanceof LaptopStoppingError) update({ linkRefused: "stopping" });
+      if (err instanceof PhoneStartFailedError) update({ linkRefused: "start-failed" });
       if (err instanceof LinkTakenError) update({ linkRefused: "taken" });
       throw err;
-    });
+    }
   },
   transport.clientId,
 );
@@ -1063,8 +1133,23 @@ startButton.addEventListener("click", () => {
   void voice.start();
 });
 endButton.addEventListener("click", () => {
-  // The phone also states its hang-up in its desired state, so the bridge ends the call as the
-  // phone's own act; the write is queued before the call connection stops, and still goes out.
+  if (bridge !== null) {
+    const finish = voice.stopCaptureForHangUp();
+    const fallback = setTimeout(finish, 1000);
+    // The owner-scoped command cancels a takeover before the provider closes.
+    const command = bridge.canSend
+      ? bridge.send("call.hangUp", {}).then((outcome) => {
+        if (!outcome.ok && facts.page === "active") update({ error: outcome.message });
+      })
+      : postHangUp().then(() => undefined);
+    void command.then(() => {
+      clearTimeout(fallback);
+      finish();
+    }, () => undefined);
+    if (voice.state === "connecting") finish();
+    return;
+  }
+  // The phone queues its desired end before stopping the connection that carries it.
   if (callLink !== null) void callLink.send("call.hangUp", {});
   voice.end();
 });
@@ -1091,6 +1176,7 @@ forgetButton.addEventListener("click", () => {
   });
   const waited = new Promise<void>((resolve) => setTimeout(resolve, FORGET_WAIT_MS));
   void Promise.race([told, waited]).then(() => {
+    transcript.forgetCurrentSession();
     transcriptList.replaceChildren(createElement("li", "empty", "Nothing said yet."));
     voice.end();
   });

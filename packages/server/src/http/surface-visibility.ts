@@ -20,15 +20,18 @@ export interface StateExtensions {
   readonly callDrop?: boolean;
   /** The public number of the call's reply token (`call.tokenGeneration`). */
   readonly tokenGeneration?: boolean;
+  /** Standby status shown by an audio page that understands the field. */
+  readonly standby?: boolean;
 }
 
 /** The state a role may see, with only the extensions the client opted in to, so strict older clients keep their shape. */
 export function visibleState(state: BridgeState, role: SurfaceRole, extensions: StateExtensions = {}): BridgeState {
-  const { dropped, tokenGeneration, ...base } = state.call;
+  const { dropped, tokenGeneration, standby, ...base } = state.call;
   const call = {
     ...base,
     ...(extensions.callDrop === true && dropped !== undefined ? { dropped } : {}),
     ...(extensions.tokenGeneration === true && tokenGeneration !== undefined ? { tokenGeneration } : {}),
+    ...(extensions.standby === true && standby !== undefined ? { standby } : {}),
   };
   state = { ...state, call };
   if (role === "control" || role === "launcher") return state;

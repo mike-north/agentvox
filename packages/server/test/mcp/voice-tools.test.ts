@@ -6,6 +6,15 @@
  * @see https://modelcontextprotocol.io/docs/concepts/tools
  * @see https://code.claude.com/docs/en/env-vars (CLAUDE_CODE_SESSION_ID)
  */
+import { spawn } from "node:child_process";
+import { own } from "../support/owned-children.js";
+import { randomUUID } from "node:crypto";
+import { Router, sendJson } from "../../src/http/router.js";
+import { parseBody, registerLocalPost } from "../../src/http/api.js";
+import { z } from "zod";
+import { registerShellRoutes } from "../../src/http/shell-api.js";
+import { ShellAgentAdapter } from "../../src/shell/adapter.js";
+import { listenPrivately } from "../http/helpers.js";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -64,7 +73,7 @@ interface FakeBridge {
  * Starts a fake bridge that records requests and answers with `status`; a 200 answer carries
  * `body` (by default the `sent` outcome).
  */
-async function startFakeBridge(status = 200, body?: unknown): Promise<FakeBridge> {
+async function startFakeBridge(status = 200, body?: unknown, validationStatus = status): Promise<FakeBridge> {
   // A refusal answers with the body a test gives it, or a generic error.
   const answer = body ?? (status === 200 ? { ok: true, outcome: "sent" } : { error: "nope" });
   const requests: RecordedRequest[] = [];
@@ -79,7 +88,11 @@ async function startFakeBridge(status = 200, body?: unknown): Promise<FakeBridge
         url: req.url,
         body: text === "" ? null : (JSON.parse(text) as unknown),
       });
-      res.writeHead(status, { "content-type": "application/json" });
+      if (req.url === "/api/tools/listen/validate" && validationStatus === 0) {
+        res.destroy();
+        return;
+      }
+      res.writeHead(req.url === "/api/health" ? 200 : req.url === "/api/tools/listen/validate" ? validationStatus : status, { "content-type": "application/json" });
       res.end(JSON.stringify(answer));
     });
   };
@@ -127,8 +140,8 @@ async function connectHost(env: Record<string, string>): Promise<Client> {
   return client;
 }
 
-async function withBridge(status = 200, body?: unknown): Promise<FakeBridge> {
-  const bridge = await startFakeBridge(status, body);
+async function withBridge(status = 200, body?: unknown, validationStatus = status): Promise<FakeBridge> {
+  const bridge = await startFakeBridge(status, body, validationStatus);
   bridges.push(bridge);
   return bridge;
 }
@@ -151,23 +164,238 @@ describe("vox MCP server", () => {
     expect(textOf(result)).toMatch(/not running/i);
     expect(bridge.requests).toEqual([]);
   });
-  it("identifies itself with the package.json version and lists exactly say and doctor", async () => {
+  it("identifies itself with the package.json version and lists the agent tools", async () => {
     const client = await connectHost({ VOX_PORT: "1" });
 
     expect(client.getServerVersion()).toEqual({ name: "vox", version: readPackageVersion() });
     const { tools } = await client.listTools();
-    expect(tools.map((t) => t.name)).toEqual(["say", "doctor"]);
+    expect(tools.map((t) => t.name)).toEqual(["say", "listen", "doctor"]);
     const say = tools.find((t) => t.name === "say");
     expect(say?.description).toContain(
       "as short as you can while giving them what they need to understand and decide, at most six sentences",
     );
     expect(say?.description).toContain("explained aloud");
+    expect(say?.description).toContain("For shell replies, pass the shell session ID");
     expect(say?.description).not.toContain("judicious");
     expect(say?.description).not.toContain("one or two short sentences");
     expect(say?.description).toContain("never for code, JSON, lists or long text");
     const schema = JSON.stringify(say?.inputSchema);
     expect(schema).toContain('"maxLength":900');
     expect(client.getServerCapabilities()?.experimental).toBeUndefined();
+  });
+
+  it("bug: say advertises the Claude reply token as a requirement for shell replies", async () => {
+    const port = await closedPort();
+    const host = await connectHost({ VOX_PORT: String(port) });
+    const say = (await host.listTools()).tools.find((tool) => tool.name === "say");
+    expect(say?.inputSchema.properties?.["replyToken"]).toMatchObject({
+      description: expect.stringMatching(/^For Claude replies.*Shell replies use session and requestId\./) as unknown,
+    });
+    expect(say?.inputSchema.required).toEqual(["text"]);
+  }, 15_000);
+
+  it("listen sends its session and returns distinct speakers", async () => {
+    const id = "10000000-0000-4000-8000-000000000001";
+    const claimId = randomUUID();
+    const deliveryId = randomUUID();
+    const bridge = await withBridge(200, { outcome: "request", deliveryId, expiresAt: Date.now() + 10_000, request: { id: "r1", exchange: [{ speaker: "voice", text: "Context" }, { speaker: "user", text: "Please help" }] } });
+    const client = await connectHost({ VOX_PORT: String(bridge.port) });
+    const result = await client.callTool({ name: "listen", arguments: { session: id, timeout: 0, claimId } });
+    expect(textOf(result)).toBe("Request: r1\nVoice model: Context\nUser: Please help");
+    expect(bridge.requests).toContainEqual({ method: "POST", url: "/api/tools/listen", body: { sessionId: id, timeout: 0, claimId } });
+    expect(bridge.requests).toContainEqual({ method: "POST", url: "/api/tools/listen/validate", body: { sessionId: id, deliveryId } });
+    expect(result.structuredContent).toMatchObject({ outcome: "request", deliveryId, request: { id: "r1" } });
+  }, 15_000);
+
+  it("bug: a reset after listen headers loses the structured MCP transport outcome", async () => {
+    const id = randomUUID();
+    const port = await closedPort();
+    const router = new Router();
+    router.on("POST", "/api/tools/listen", (_req, res) => {
+      res.writeHead(200, { "content-type": "application/json", "content-length": 50 });
+      res.write("{", () => { res.destroy(); });
+    });
+    const socket = await listenPrivately(router, TEST_HOME, port);
+    try {
+      const host = await connectHost({ VOX_PORT: String(port), VOX_SESSION: id });
+      expect(await host.callTool({ name: "listen", arguments: { timeout: 0 } }))
+        .toMatchObject({ isError: true, structuredContent: { outcome: "bridge-unavailable" } });
+    } finally {
+      await socket.close();
+    }
+  }, 15_000);
+
+  it.each(["x".repeat(65), "😀".repeat(65)])("bug: an over-limit MCP reply token falls through to missing bridge", async (replyToken) => {
+    const port = await closedPort();
+    const host = await connectHost({ VOX_PORT: String(port) });
+    expect(await host.callTool({ name: "say", arguments: { text: "Done.", replyToken } })).toMatchObject({ isError: true });
+  }, 15_000);
+
+  it("listen reports timeout and a wrong session distinctly", async () => {
+    const id = "10000000-0000-4000-8000-000000000001";
+    const timedOut = await withBridge(200, { outcome: "timeout" });
+    const first = await connectHost({ VOX_PORT: String(timedOut.port) });
+    const timeout = await first.callTool({ name: "listen", arguments: { session: id, timeout: 0 } });
+    expect(textOf(timeout)).toBe("Timed out waiting for a spoken request.");
+    expect(timeout.structuredContent).toEqual({ outcome: "timeout" });
+    const wrong = await withBridge(409, { outcome: "wrong-session" });
+    const second = await connectHost({ VOX_PORT: String(wrong.port) });
+    const result = await second.callTool({ name: "listen", arguments: { session: id, timeout: 0 } });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe("wrong or ended shell session");
+  }, 15_000);
+
+  it("listen uses VOX_SESSION when the tool omits the session", async () => {
+    const id = "10000000-0000-4000-8000-000000000001";
+    const bridge = await withBridge(200, { outcome: "timeout" });
+    const client = await connectHost({ VOX_PORT: String(bridge.port), VOX_SESSION: id });
+    expect(textOf(await client.callTool({ name: "listen", arguments: { timeout: 0 } }))).toBe("Timed out waiting for a spoken request.");
+    expect(bridge.requests[0]?.body).toMatchObject({ sessionId: id, timeout: 0, claimId: expect.any(String) as unknown });
+  });
+
+  it("bug: cancelling an MCP listen leaves the private socket armed to consume the next request", async () => {
+    const id = "10000000-0000-4000-8000-000000000001";
+    const adapter = new ShellAgentAdapter(id);
+    const router = new Router();
+    registerShellRoutes(router, {
+      start: () => Promise.resolve(null), end: () => null,
+      startResult: () => null,
+      listen: (session, timeout, signal, claimId) => adapter.listen(session, timeout, signal, claimId),
+      validateDelivery: (session, deliveryId) => !adapter.matches(session) ? "wrong-session" : adapter.validateDelivery(deliveryId) ? "current" : "delivery-expired",
+      beginOutput: (session, deliveryId) => !adapter.matches(session) ? "wrong-session" : adapter.beginOutput(deliveryId) ? "current" : "delivery-expired",
+      confirmOutput: (deliveryId) => { adapter.confirmOutput(deliveryId); },
+      status: () => null, mint: () => Promise.resolve(null),
+    });
+    const port = await closedPort();
+    const socket = await listenPrivately(router, TEST_HOME, port);
+    try {
+      const host = await connectHost({ VOX_PORT: String(port), VOX_SESSION: id });
+      const abort = new AbortController();
+      const pending = host.callTool({ name: "listen" }, undefined, { signal: abort.signal });
+      void pending.catch(() => undefined);
+      await expect.poll(() => adapter.waiting, { timeout: 5000 }).toBe(true);
+      abort.abort();
+      await expect(pending).rejects.toThrow();
+      await expect.poll(() => adapter.waiting).toBe(false);
+      await adapter.post({ id: "next", exchange: [{ speaker: "user", text: "Next request" }] });
+      const result = await host.callTool({ name: "listen", arguments: { timeout: 0 } });
+      expect(result.structuredContent).toMatchObject({ outcome: "request", request: { id: "next" } });
+      await expect.poll(() => adapter.deliveryStatus("next")).toBe("handed-off");
+    } finally {
+      adapter.close();
+      await socket.close();
+    }
+  }, 15_000);
+
+  it.each([[410, "delivery-expired"], [409, "wrong-session"], [0, "bridge-unavailable"]] as const)(
+    "bug: MCP collapses validation HTTP %s to one delivery error",
+    async (status, outcome) => {
+      const id = randomUUID();
+      const bridge = await withBridge(200, { outcome: "request", deliveryId: randomUUID(),
+        expiresAt: Date.now() + 10_000, request: { id: "hidden", exchange: [] } }, status);
+      const host = await connectHost({ VOX_PORT: String(bridge.port), VOX_SESSION: id });
+      const result = await host.callTool({ name: "listen", arguments: { timeout: 0 } });
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).toEqual({ outcome });
+    },
+  );
+
+  it("bug: MCP cancellation after bridge validation loses the request before the host receives it", async () => {
+    const id = randomUUID();
+    const claimId = randomUUID();
+    const adapter = new ShellAgentAdapter(id);
+    const router = new Router();
+    registerShellRoutes(router, {
+      start: () => Promise.resolve(null), end: () => null,
+      startResult: () => null,
+      listen: (session, timeout, signal, claim) => adapter.listen(session, timeout, signal, claim),
+      validateDelivery: (_session, delivery) => adapter.validateDelivery(delivery) ? "current" : "delivery-expired",
+      beginOutput: (_session, delivery) => adapter.beginOutput(delivery) ? "current" : "delivery-expired",
+      confirmOutput: (deliveryId) => { adapter.confirmOutput(deliveryId); },
+      status: () => null, mint: () => Promise.resolve(null),
+    });
+    // Lose the first validation response so cancellation cannot race past the output fence.
+    let holdValidation = true;
+    const delivery = z.object({ deliveryId: z.uuidv4() });
+    registerLocalPost(router, "/api/tools/listen/validate", async (res, ctx) => {
+      const parsed = await parseBody(delivery, res, ctx);
+      if (!parsed.ok) return;
+      const current = adapter.validateDelivery(parsed.value.deliveryId);
+      if (holdValidation) {
+        holdValidation = false;
+        return;
+      }
+      sendJson(res, current ? 200 : 410, { outcome: current ? "current" : "delivery-expired" });
+    }, { socketOnly: true });
+    const port = await closedPort();
+    const socket = await listenPrivately(router, TEST_HOME, port);
+    try {
+      const abort = new AbortController();
+      const offer = vi.fn(() => { abort.abort(); });
+      adapter.events.subscribe((event) => { if (event.kind === "request.offered") offer(); });
+      const request = { id: "lost-result", exchange: [{ speaker: "user" as const, text: "Retry me" }] };
+      await adapter.post(request);
+      const host = await connectHost({ VOX_PORT: String(port), VOX_SESSION: id });
+      await expect(host.callTool({ name: "listen", arguments: { timeout: 0, claimId } }, undefined, { signal: abort.signal })).rejects.toThrow();
+      expect(offer).toHaveBeenCalledOnce();
+      expect(adapter.deliveryStatus(request.id)).toBe("uncertain");
+      expect((await host.callTool({ name: "listen", arguments: { timeout: 0, claimId } })).structuredContent).toMatchObject({ outcome: "request", request });
+      expect(offer).toHaveBeenCalledOnce();
+    } finally {
+      adapter.close();
+      await socket.close();
+    }
+  }, 15_000);
+
+  it("bug: stdin EOF leaves an MCP listen armed on the bridge", async () => {
+    const id = randomUUID();
+    const adapter = new ShellAgentAdapter(id);
+    const router = new Router();
+    registerShellRoutes(router, {
+      start: () => Promise.resolve(null), end: () => null,
+      startResult: () => null,
+      listen: (session, timeout, signal, claim) => adapter.listen(session, timeout, signal, claim),
+      validateDelivery: () => "delivery-expired", beginOutput: () => "delivery-expired", confirmOutput: () => undefined, status: () => null, mint: () => Promise.resolve(null),
+    });
+    const port = await closedPort();
+    const socket = await listenPrivately(router, TEST_HOME, port);
+    const child = own(spawn(process.execPath, [MCP_BUNDLE], {
+      cwd: SCRATCH_CWD, env: { ...process.env, HOME: TEST_HOME, VOX_PORT: String(port), VOX_SESSION: id },
+      stdio: ["pipe", "ignore", "ignore"],
+    }));
+    try {
+      child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "tools/call", id: 1, params: { name: "listen" } }) + "\n");
+      await expect.poll(() => adapter.waiting, { timeout: 5000 }).toBe(true);
+      child.stdin.end();
+      await expect.poll(() => adapter.waiting, { timeout: 5000 }).toBe(false);
+      await expect.poll(() => child.exitCode, { timeout: 5000 }).toBe(0);
+    } finally {
+      adapter.close();
+      await socket.close();
+    }
+  }, 15_000);
+
+  it("bug: explicitly empty request IDs reach legacy say", async () => {
+    const bridge = await withBridge();
+    const host = await connectHost({ VOX_PORT: String(bridge.port) });
+    expect((await host.callTool({ name: "say", arguments: { text: "Done.", requestId: "" } })).isError).toBe(true);
+    expect(bridge.requests).toEqual([]);
+  });
+
+  it("bug: malformed VOX_SESSION bypasses MCP say validation", async () => {
+    const bridge = await withBridge();
+    const host = await connectHost({ VOX_PORT: String(bridge.port), VOX_SESSION: "00000000-0000-0000-0000-000000000000" });
+    const result = await host.callTool({ name: "say", arguments: { text: "Done.", requestId: "r1" } });
+    expect(result.isError).toBe(true);
+    expect(bridge.requests).toEqual([]);
+  });
+
+  it("say can address the shell session explicitly", async () => {
+    const id = "10000000-0000-4000-8000-000000000001";
+    const bridge = await withBridge();
+    const client = await connectHost({ VOX_PORT: String(bridge.port) });
+    expect(textOf(await client.callTool({ name: "say", arguments: { text: "Done.", session: id, requestId: "r1" } }))).toBe(SAY_RESULT_TEXT.sent);
+    expect(bridge.requests).toContainEqual({ method: "POST", url: "/api/tools/say", body: { text: "Done.", session: id, requestId: "r1", sessionId: null } });
   });
 
   it("say POSTs the text and the Claude session id to /api/tools/say", async () => {
@@ -197,12 +425,30 @@ describe("vox MCP server", () => {
     const { tools } = await client.listTools();
     const say = tools.find((t) => t.name === "say");
     expect(JSON.stringify(say?.inputSchema)).toContain('"replyToken"');
-    expect(say?.description).toContain("Pass replyToken: the reply token from the latest Agent Vox message in this conversation.");
+    expect(say?.description).toContain("For Claude replies, pass the replyToken from the latest Agent Vox message in this conversation.");
 
     await client.callTool({ name: "say", arguments: { text: "Tests pass.", replyToken: token } });
 
     expect(bridge.requests).toEqual([
       { method: "POST", url: "/api/tools/say", body: { text: "Tests pass.", replyToken: token, sessionId: "sess-42" } },
+    ]);
+  });
+
+  // @see ../../../../docs/superpowers/specs/2026-11-09-reply-token.md ("The say contract")
+  it.each(["x", "😀"])("forwards a 64-code-point reply token and rejects 65 before delivery (%s)", async (point) => {
+    const bridge = await withBridge();
+    const client = await connectHost({ VOX_PORT: String(bridge.port), CLAUDE_CODE_SESSION_ID: "sess-42" });
+    const replyToken = point.repeat(64);
+
+    const accepted = await client.callTool({ name: "say", arguments: { text: "Hi.", replyToken } });
+    const refused = await client.callTool({ name: "say", arguments: { text: "Hi.", replyToken: point.repeat(65) } });
+
+    expect(accepted.isError).toBe(false);
+    expect(refused.isError).toBe(true);
+    expect(textOf(refused)).toContain("replyToken");
+    expect(textOf(refused)).toContain("64");
+    expect(bridge.requests).toEqual([
+      { method: "POST", url: "/api/tools/say", body: { text: "Hi.", replyToken, sessionId: "sess-42" } },
     ]);
   });
 
@@ -255,6 +501,17 @@ describe("vox MCP server", () => {
     expect(textOf(result)).toBe("Not spoken: no live call could accept this reply; nobody heard it. Put your reply in the terminal.");
   });
 
+  it("tells the shell agent to retry a temporarily refused reply", async () => {
+    const expected = "Not spoken yet: the call could not accept this reply. Keep it pending and retry the same request ID and saved reply.";
+    const bridge = await withBridge(503, { ok: false, outcome: "reply-unavailable", error: expected });
+    const client = await connectHost({ VOX_PORT: String(bridge.port) });
+    const result = await client.callTool({ name: "say", arguments: {
+      session: "10000000-0000-4000-8000-000000000001", requestId: "saved-id", text: "Reply.",
+    } });
+    expect(result.isError).toBe(false);
+    expect(textOf(result)).toBe(expected);
+  });
+
   it("B2: tells Claude, without an error, that a call from a session the bridge is not bound to was not spoken", async () => {
     const bridge = await withBridge(200, { ok: true, outcome: "not-bound-session" });
     const client = await connectHost({
@@ -266,7 +523,7 @@ describe("vox MCP server", () => {
 
     // The same text `vox say` prints for this outcome (MCP/CLI parity).
     expect(result.isError).toBe(false);
-    expect(textOf(result)).toBe("Not spoken: Agent Vox is bound to another Claude Code session; carry on in the terminal.");
+    expect(textOf(result)).toBe("Not spoken: Agent Vox is bound to another session; carry on in the terminal.");
   });
 
   it("treats an accepted call without an outcome (an older bridge) as sent", async () => {
@@ -299,6 +556,21 @@ describe("vox MCP server", () => {
     // say which port it tried, which matters when VOX_PORT points somewhere else.
     expect(textOf(result)).toBe(
       `Agent Vox is not running on port ${String(port)}; start it with /agentvox:vox`,
+    );
+  });
+
+  it.each(["session argument", "VOX_SESSION"])("bug: MCP say with a shell %s needs saved-reply steps when the bridge is missing", async (source) => {
+    const port = await closedPort();
+    const session = "10000000-0000-4000-8000-000000000001";
+    const client = await connectHost({
+      VOX_PORT: String(port), ...(source === "VOX_SESSION" ? { VOX_SESSION: session } : {}),
+    });
+    const result = await client.callTool({ name: "say", arguments: {
+      text: "The release is ready.", requestId: "saved-id", ...(source === "session argument" ? { session } : {}),
+    } });
+    expect(result.isError).toBe(false);
+    expect(textOf(result)).toBe(
+      `Agent Vox is not running on port ${String(port)}. Give the reply in the terminal and keep it pending. If the session returns, retry the same request ID and saved reply. See steps 5 and 6 of the voice-shell-session skill.`,
     );
   });
 
@@ -336,14 +608,14 @@ describe("vox MCP server", () => {
     },
   );
 
-  it("accepts say text exactly at the character cap when it is ordinary English", async () => {
+  it.each(["", "\u00a0"])("accepts say text at the cap with optional padding %j", async (padding) => {
     const bridge = await withBridge();
     const client = await connectHost({ VOX_PORT: String(bridge.port) });
 
-    const result = await client.callTool({ name: "say", arguments: { text: ENGLISH_AT_CAP } });
+    const result = await client.callTool({ name: "say", arguments: { text: `${padding}${ENGLISH_AT_CAP}${padding}` } });
 
     expect(result.isError).toBe(false);
-    expect(bridge.requests).toHaveLength(1);
+    expect(bridge.requests[0]?.body).toEqual({ text: ENGLISH_AT_CAP, sessionId: null });
   });
 
   /**
@@ -381,11 +653,11 @@ describe("vox MCP server", () => {
     });
   });
 
-  it("rejects whitespace-only say text with the shared wording", async () => {
+  it.each(["  \n", "\u00a0\u00a0"])("rejects whitespace-only say text %j with the shared wording", async (text) => {
     const bridge = await withBridge();
     const client = await connectHost({ VOX_PORT: String(bridge.port) });
 
-    const result = await client.callTool({ name: "say", arguments: { text: "  \n" } });
+    const result = await client.callTool({ name: "say", arguments: { text } });
 
     expect(result.isError).toBe(true);
     expect(textOf(result)).toContain(SAY_EMPTY_MESSAGE);
@@ -527,7 +799,7 @@ describe("vox MCP server with an invalid VOX_PORT", () => {
   it("still lists its tools, so the host can start it and the tools can explain", async () => {
     const client = await connectHost({ VOX_PORT: "abc", VOX_TEST_DEFAULT_PORT_BLOCKED: "1" });
     const { tools } = await client.listTools();
-    expect(tools.map((t) => t.name)).toEqual(["say", "doctor"]);
+    expect(tools.map((t) => t.name)).toEqual(["say", "listen", "doctor"]);
   });
 });
 

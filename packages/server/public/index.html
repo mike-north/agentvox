@@ -57,6 +57,9 @@
           <span id="status-text">Not in a call</span>
         </p>
         <p id="request-status" class="request-status" data-tone="pending" aria-live="polite" hidden></p>
+        <p id="microphone-alert" class="request-status" data-tone="problem" role="alert" hidden>Microphone disconnected. You can’t be heard.</p>
+        <p id="standby-status" class="request-status" data-tone="pending" role="status" hidden></p>
+        <p id="standby-savings" class="request-status" data-tone="pending" hidden></p>
       </section>
 
       <!-- Device identity stays local and exists only while this page carries a call. -->
@@ -72,7 +75,7 @@
       </section>
 
       <div id="pipeline" class="pipeline" role="group" aria-label="Call pipeline">
-        <button type="button" class="node" data-node="mic" data-state="off" aria-describedby="node-tip">
+        <button type="button" class="node" data-node="mic" data-state="off">
           <span class="node-disc">
             <svg class="icon icon-mic" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
               <rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3" />
@@ -88,7 +91,7 @@
           <svg class="icon link-x" width="12" height="12" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" /></svg>
           <span class="link-line link-tail"></span>
         </span>
-        <button type="button" class="node" data-node="voice" data-state="off" aria-describedby="node-tip">
+        <button type="button" class="node" data-node="voice" data-state="off">
           <span class="node-disc">
             <svg class="icon" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4" /></svg>
             <span class="node-badge" aria-hidden="true"></span>
@@ -99,7 +102,7 @@
           <svg class="icon link-x" width="12" height="12" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" /></svg>
           <span class="link-line link-tail"></span>
         </span>
-        <button type="button" class="node" data-node="bridge" data-state="unknown" aria-describedby="node-tip">
+        <button type="button" class="node" data-node="bridge" data-state="unknown">
           <span class="node-disc">
             <svg class="icon" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="11" rx="2" /><path d="M2 19h20" /></svg>
             <span class="node-badge" aria-hidden="true"></span>
@@ -110,12 +113,13 @@
           <svg class="icon link-x" width="12" height="12" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" /></svg>
           <span class="link-line link-tail"></span>
         </span>
-        <button type="button" class="node" data-node="session" data-state="unknown" aria-describedby="node-tip">
+        <button type="button" class="node" data-node="session" data-state="unknown">
           <span class="node-disc">
             <svg class="icon" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3" /><path d="M7 9l3 3-3 3M13 15h4" /></svg>
             <span class="node-badge" aria-hidden="true"></span>
           </span>
         </button>
+        <!-- The visual tooltip follows the inspected node. Each button's accessible name carries its own state. -->
         <span id="node-tip" class="tip" role="tooltip" hidden></span>
       </div>
 

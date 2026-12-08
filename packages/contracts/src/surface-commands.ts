@@ -154,11 +154,12 @@ export function isCommandName(name: string): name is CommandName {
 }
 
 /**
- * Why the bridge did not apply a command:
+ * Why a command did not receive an acknowledgement:
  * - `unknown-command`: no command has that name;
  * - `invalid-args`: the arguments do not fit the command's schema;
  * - `not-allowed`: this surface's role may never send it (or not over this transport);
  * - `not-allowed-now`: allowed, but not in the bridge's current state;
+ * - `superseded`: another connection took over this command's result;
  * - `unavailable`: the feature it needs is not configured (voice, remote links);
  * - `failed`: the bridge tried and an upstream failed.
  */
@@ -168,6 +169,7 @@ export const REJECT_REASONS = [
   "not-allowed",
   "not-allowed-now",
   "unavailable",
+  "superseded",
   "failed",
 ] as const;
 export type RejectReason = (typeof REJECT_REASONS)[number];
