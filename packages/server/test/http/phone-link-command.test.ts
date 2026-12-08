@@ -115,7 +115,7 @@ describe("the session-command invitation capability through the real router", ()
   });
 
   it("returns the current session's invitation to the control caller, never in shared state", async () => {
-    await fixture();
+    const fake = await fixture();
     bind(HERE);
     const result = bridgeEnvelopeSchema.parse(await send(BAND, { sessionId: HERE }));
     expect(result.type).toBe("ack");
