@@ -170,7 +170,7 @@ export class VoiceClient {
   }
 
   /** Begins a conversation. Must be called from a user gesture (microphone permission, autoplay). */
-  async start(): Promise<void> {
+  async start(ring?: string): Promise<void> {
     if (this.#state !== "idle") return;
     this.#setState("connecting");
     const attempt = new AbortController();
@@ -291,7 +291,7 @@ export class VoiceClient {
       const sdp = connection.localDescription?.sdp;
       if (sdp === undefined || sdp === "") throw new Error("The browser produced no SDP offer.");
 
-      const answer = await this.#exchange(sdp, this.#clientId, attempt.signal);
+      const answer = await this.#exchange(sdp, this.#clientId, attempt.signal, ring);
       if (attempt !== this.#attempt) return; // ended while negotiating
       if (answer.claimCall !== undefined) {
         readiness.claimCall = answer.claimCall;

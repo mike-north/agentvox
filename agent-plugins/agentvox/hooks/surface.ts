@@ -109,7 +109,7 @@ export interface BridgeState {
     readonly tokenGeneration?: number;
     readonly media: CallMedia | null;
     /** A call placed from the bound session that no page has started; null when none. */
-    readonly placement: { readonly id: string; readonly status: PlacementStatus } | null;
+    readonly placement: { readonly id: string; readonly status: PlacementStatus; readonly expiresAt?: number } | null;
   };
   /** Whether the call's microphone is muted; false whenever no call is up. */
   readonly muted: boolean;
@@ -374,7 +374,7 @@ export const BRIDGE_STATE_SHAPE: Shape = {
       object: {
         phase: { enum: CALL_PHASES },
         media: { nullable: { enum: CALL_MEDIA } },
-        placement: { nullable: { object: { id: "string", status: { enum: PLACEMENT_STATUSES } } } },
+        placement: { nullable: { object: { id: "string", status: { enum: PLACEMENT_STATUSES } }, optional: { expiresAt: "count" } } },
       },
       optional: { dropped: { enum: ["connection-lost", "expired", "unknown"] }, tokenGeneration: "count" },
     },

@@ -123,6 +123,8 @@ function bootPage(): {
   readonly channel: () => Channel;
   readonly clickForget: () => void;
   readonly close: () => void;
+  readonly elements: ReadonlyMap<string, Element>;
+  readonly acquireMicrophone: () => Promise<unknown>;
   readonly page: Page;
   readonly track: { enabled: boolean };
 } {
@@ -140,6 +142,7 @@ function bootPage(): {
     getTracks: () => [track],
     getAudioTracks: () => [track],
   });
+  const acquireMicrophone = vi.fn(() => Promise.resolve(microphone));
   /** A negotiated browser peer whose media never leaves the test. */
   class Peer extends EventTarget {
     readonly iceGatheringState = "complete";
@@ -162,6 +165,9 @@ function bootPage(): {
     URL,
     URLSearchParams,
     AbortController,
+    Date: class extends Date {
+      static override now(): number { return 100_000; }
+    },
     DOMException,
     TextEncoder,
     TextDecoder,
@@ -199,8 +205,9 @@ function bootPage(): {
     },
     location: { hash: "", search: "", pathname: "/", protocol: "http:", host: "127.0.0.1:54321" },
     localStorage: { getItem: () => null, setItem: () => undefined },
-    navigator: { mediaDevices: { getUserMedia: () => Promise.resolve(microphone) } },
+    navigator: { mediaDevices: { getUserMedia: acquireMicrophone } },
     requestAnimationFrame: () => 0,
+    setInterval: () => 0,
     setTimeout: () => 0,
     clearTimeout,
     console: { warn: () => undefined },
@@ -209,6 +216,8 @@ function bootPage(): {
   return {
     page: module.exports as Page,
     close,
+    elements,
+    acquireMicrophone,
     clickForget: () => { elements.get("forget")?.dispatchEvent(new Event("click")); },
     track,
     channel: () => {
@@ -218,6 +227,20 @@ function bootPage(): {
     },
   };
 }
+
+it("shows the pickup countdown and disables Call on expiry without opening the microphone", () => {
+  const h = bootPage();
+  const ring = { id: "ring-1", status: "waiting", expiresAt: 220_000 } as const;
+  h.page.onBridgeState({ ...IDLE, call: { ...IDLE.call, placement: ring } }, 1, "run");
+  expect(h.elements.get("start-hint")?.textContent).toContain("2:00");
+  const start = h.elements.get("start");
+  start?.dispatchEvent(new Event("click"));
+  expect(h.acquireMicrophone).not.toHaveBeenCalled();
+  h.page.onBridgeState({ ...IDLE, call: { ...IDLE.call, placement: { id: ring.id, status: "lapsed" } } }, 2, "run");
+  expect(h.elements.get("notice-title")?.textContent).toBe("Ring expired");
+  expect(h.elements.get("notice")?.hidden).toBe(false);
+  expect(start?.disabled).toBe(true);
+});
 
 it("regression: a terminal mute confirmed during setup disables the microphone when media becomes live", async () => {
   const h = bootPage();

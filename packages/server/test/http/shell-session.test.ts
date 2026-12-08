@@ -107,7 +107,7 @@ it("bug: an ended shell session pins a laptop call whose start response disconne
   expect((await h.bind()).status).toBe(200);
   const client = request({
     hostname: "127.0.0.1", port: h.port, path: "/api/surface/commands", method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", origin: `http://127.0.0.1:${String(h.port)}` },
   });
   client.on("error", () => undefined);
   client.end(JSON.stringify({

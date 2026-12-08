@@ -67,7 +67,7 @@ for (const surface of ["terminal", "desktop"] as const) {
   });
 
   for (const [call, caption] of [
-    ["placing", "Starting the call…"],
+    ["placing", "Ringing… press Call on the page"],
     ["connecting", "Connecting…"],
   ] as const) {
     test(`a ${call} call has a dim spinner, voice page and Hang up (${surface})`, async ($, on) => {

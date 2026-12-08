@@ -24,7 +24,7 @@ export type CallBridgeLink = BridgeLink & {
  * page so the bridge can tell which page owns the call. Aborting `signal` abandons the exchange:
  * it stops any network work and rejects with the signal's reason.
  */
-export type SdpExchange = (sdp: string, clientId: string, signal: AbortSignal) => Promise<SdpExchangeAnswer>;
+export type SdpExchange = (sdp: string, clientId: string, signal: AbortSignal, ring?: string) => Promise<SdpExchangeAnswer>;
 
 /**
  * An exchange's answer. `claimCall` is present when the call is the page's only once the bridge

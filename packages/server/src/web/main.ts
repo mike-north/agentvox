@@ -14,7 +14,7 @@
  * can mint remote links: opening the remote-link card mints one at once when none of this page's
  * own is pending, so its QR code shows without a second click ({@link RemoteLinkControl}). Opened
  * on a phone from a remote link (`body.mailbox`) it has no bridge to reach: it strips the link
- * from the address bar, starts the call at once through the mailbox, and during the call follows
+ * from the address bar, waits for Call before exchanging offers, and during the call follows
  * the bridge's state and sends its call's commands through the transport's call connection over
  * the same mailbox (state unknown outside a call). The link is one-shot: once an attempt has gone
  * through the mailbox, the page says to ask for a fresh link.
@@ -215,6 +215,7 @@ function render(): void {
   callView.hidden = onNotice;
   notice.hidden = !onNotice;
   notice.classList.toggle("duplicate", screen.kind === "duplicate");
+  notice.classList.remove("ring-expired");
   if (screen.kind === "ended") {
     noticeTitle.textContent = screen.title;
     noticeDetail.textContent = screen.detail;
@@ -227,6 +228,7 @@ function render(): void {
 
   const starting = screen.kind === "start";
   startButton.hidden = !starting;
+  startButton.disabled = false;
   viz.hidden = starting;
   if (starting) {
     startButton.dataset["kind"] = screen.label === "Start call" ? "call" : "audio";
@@ -238,6 +240,7 @@ function render(): void {
   }
   // While the start button stands in for the visualiser its hint says what the status would.
   statusEl.hidden = starting && screen.hint !== null;
+  renderRing();
 
   viz.dataset["mode"] = view.visual;
   statusEl.dataset["tone"] = view.status.tone;
@@ -669,7 +672,7 @@ function renderRemoteLink(state: BridgeState): void {
   remoteLinkControl.observePending(pending?.id ?? null);
   const shown = pending !== null ? remoteLinkControl.link : null;
   if (shown !== null) {
-    remoteNote.textContent = `Remote link ready until ${new Date(shown.expiresAt).toLocaleTimeString()}. Open it on the phone; it works once.`;
+    remoteNote.textContent = `Remote link ready until ${new Date(shown.expiresAt).toLocaleTimeString()}. Open it on the phone and press Call.`;
   } else if (pending !== null) {
     remoteNote.textContent = "A remote link made before this page loaded is waiting, but only the page that made it can show it. New link replaces it.";
   } else {
@@ -844,9 +847,6 @@ function decide(input: PageSessionInput): void {
 
 function carryOut(effect: PageSessionEffect): void {
   switch (effect.kind) {
-    case "start-call":
-      void voice.start();
-      break;
     case "show-duplicate":
       enterDuplicate();
       break;
@@ -1069,10 +1069,10 @@ const voice = new VoiceClient(
       update({ needsAudioTap });
     },
   },
-  async (sdp, clientId, signal) => {
+  async (sdp, clientId, signal, ring) => {
     if (transport.mode === "mailbox") mailboxAttempted = true;
     try {
-      const answer = await transport.exchange(sdp, clientId, signal);
+      const answer = await transport.exchange(sdp, clientId, signal, ring);
       if (transport.mode === "local" && !signal.aborted) {
         decide({ type: "local-start-acknowledged", state: facts.bridge?.state ?? null });
       }
@@ -1088,13 +1088,51 @@ const voice = new VoiceClient(
   transport.clientId,
 );
 
-startButton.addEventListener("click", () => {
+/** A ring's expired screen survives the removal of its bridge notice. */
+let expiredRing: BridgeState["call"]["placement"] = null;
+
+/** The current ring a Call press can answer, or the expired invitation this page still shows. */
+function visibleRing(): BridgeState["call"]["placement"] {
+  return isLocal ? facts.bridge?.state?.call.placement ?? expiredRing : null;
+}
+
+/** A local deadline keeps the button safe even while a bridge update is in transit. */
+function ringSeconds(ring: NonNullable<ReturnType<typeof visibleRing>>): number {
+  return ring.status === "lapsed" ? 0 : Math.max(0, Math.ceil(((ring.expiresAt ?? 0) - Date.now()) / 1000));
+}
+
+/** Draw the pickup deadline using the existing start control and call notice. */
+function renderRing(): void {
+  const ring = visibleRing();
+  const seconds = ring === null ? null : ringSeconds(ring);
+  if (view.screen.kind !== "start" || seconds === null) return;
+  startButton.disabled = seconds === 0;
+  startHint.hidden = false;
+  statusEl.hidden = true;
+  if (seconds === 0) {
+    if (ring !== null) expiredRing = { id: ring.id, status: "lapsed" };
+    callView.hidden = true;
+    notice.hidden = false;
+    notice.classList.add("ring-expired");
+    noticeTitle.textContent = "Ring expired";
+    noticeDetail.textContent = "Start a new ring from your session.";
+    goToTabButton.hidden = true;
+  } else {
+    expiredRing = null;
+    startHint.textContent = `Ringing · pick up within ${String(Math.floor(seconds / 60))}:${String(seconds % 60).padStart(2, "0")}`;
+  }
+}
+
+startButton.addEventListener("click", (event) => {
+  if (!event.isTrusted) return;
   meter.resume();
   if (facts.needsAudioTap) {
     voice.resumeAudio();
     return;
   }
-  void voice.start();
+  const ring = visibleRing();
+  if (ring !== null && ringSeconds(ring) === 0) return;
+  void voice.start(ring?.id);
 });
 endButton.addEventListener("click", () => {
   if (bridge !== null) {
@@ -1150,6 +1188,11 @@ forgetButton.addEventListener("click", () => {
 
 render();
 bridge?.start();
+if (isLocal) {
+  setInterval(() => {
+    if (visibleRing() !== null) render();
+  }, 250);
+}
 
 // Leaving the page ends the call: the tab closing, navigating away, or a reload. The hang-up
 // uses `keepalive` to outlive the page. The bridge also notices a vanished socket on its own, so
@@ -1162,9 +1205,8 @@ window.addEventListener("pagehide", () => {
 /** How long a local page waits for the bridge's first state before the page treats the bridge as unreachable. */
 const FIRST_STATE_WAIT_MS = 3000;
 
-// A remote link is opened to take the call, so its call starts on load (a browser that wants a
-// gesture first leaves the start button showing: one tap then starts it); a spent link starts
-// nothing. A local page holds off until it knows whether another tab already holds the call.
+// Both local and remote pages wait for Call. A local page also follows the bridge to show
+// an incoming ring or defer to the tab already carrying a call.
 decide({ type: "loaded", remote: !isLocal, linkSpent: linkSpentOnLoad });
 if (isLocal) {
   setTimeout(() => {

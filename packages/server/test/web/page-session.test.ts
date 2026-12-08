@@ -10,7 +10,7 @@
  */
 import { describe, expect, it } from "vitest";
 import type { BridgeState } from "@agtvox/contracts";
-import { HANDOVER_MS, PageSession, type PageSessionEffect } from "../../src/web/page-session.js";
+import { HANDOVER_MS, PageSession } from "../../src/web/page-session.js";
 
 const IDLE: BridgeState = {
   call: { phase: "idle", media: null, placement: null },
@@ -49,13 +49,12 @@ function nextRev(session: PageSession): number {
   return rev;
 }
 
-const START: PageSessionEffect = { kind: "start-call" };
 const CLOSE_MESSAGE = "The call ended in the other tab. You can close this tab.";
 
 describe("PageSession on load", () => {
   it("starts a remote-link page's call at once", () => {
     const { session } = harness();
-    expect(session.handle({ type: "loaded", remote: true, linkSpent: false })).toEqual([START]);
+    expect(session.handle({ type: "loaded", remote: true, linkSpent: false })).toEqual([]);
   });
 
   it("starts nothing on a remote-link page whose link is spent", () => {
@@ -248,24 +247,24 @@ describe("PageSession and a call placed from a session", () => {
     call: { phase: "idle", media: null, placement: { id, status } },
   });
 
-  it("starts the call when the page's first state shows a placement", () => {
+  it("keeps media idle when the page's first state shows a ring", () => {
     const { session } = localPage();
-    expect(session.handle({ type: "state", rev: nextRev(session), run: "r1", state: placed("call-1") })).toEqual([START]);
+    expect(session.handle({ type: "state", rev: nextRev(session), run: "r1", state: placed("call-1") })).toEqual([]);
   });
 
-  it("starts the call when an open page with no call sees a placement arrive", () => {
+  it("waits for Call when a ring arrives on an open page", () => {
     const { session } = localPage();
     expect(session.handle({ type: "state", rev: nextRev(session), run: "r1", state: IDLE })).toEqual([]);
-    expect(session.handle({ type: "state", rev: nextRev(session), run: "r1", state: placed("call-1") })).toEqual([START]);
+    expect(session.handle({ type: "state", rev: nextRev(session), run: "r1", state: placed("call-1") })).toEqual([]);
   });
 
-  it("starts each placement once: a repeat of the same one, after a failed start, starts nothing", () => {
+  it("does not dial on repeated or replacement rings", () => {
     const { session } = localPage();
-    expect(session.handle({ type: "state", rev: nextRev(session), run: "r1", state: placed("call-1") })).toEqual([START]);
+    expect(session.handle({ type: "state", rev: nextRev(session), run: "r1", state: placed("call-1") })).toEqual([]);
     session.handle({ type: "local-call", phase: "connecting" });
     session.handle({ type: "local-call", phase: "idle" });
     expect(session.handle({ type: "state", rev: nextRev(session), run: "r1", state: placed("call-1") })).toEqual([]);
-    expect(session.handle({ type: "state", rev: nextRev(session), run: "r1", state: placed("call-2") })).toEqual([START]);
+    expect(session.handle({ type: "state", rev: nextRev(session), run: "r1", state: placed("call-2") })).toEqual([]);
   });
 
   it("does not start a placement while its own call is up", () => {
@@ -279,13 +278,12 @@ describe("PageSession and a call placed from a session", () => {
     expect(session.handle({ type: "state", rev: nextRev(session), run: "r1", state: placed("call-1", "lapsed") })).toEqual([]);
   });
 
-  it("lets a deferring tab take up a placement once the other tab's call has ended", () => {
+  it("lets a deferring tab offer pickup once the other call ends", () => {
     const { session, advance } = localPage();
     expect(session.handle({ type: "state", rev: nextRev(session), run: "r1", state: LIVE })).toEqual([{ kind: "show-duplicate" }]);
     advance(10_000);
     expect(session.handle({ type: "state", rev: nextRev(session), run: "r1", state: placed("call-1") })).toEqual([
       { kind: "leave-duplicate" },
-      START,
     ]);
   });
 
@@ -297,10 +295,10 @@ describe("PageSession and a call placed from a session", () => {
 });
 
 describe("PageSession with a placement in the first state", () => {
-  it("starts once: the placement still showing in the next state starts nothing more", () => {
+  it("waits for Call across repeated ring snapshots", () => {
     const { session } = localPage();
     const placed: BridgeState = { ...IDLE, call: { phase: "idle", media: null, placement: { id: "call-1", status: "waiting" } } };
-    expect(session.handle({ type: "state", rev: nextRev(session), run: "r1", state: placed })).toEqual([START]);
+    expect(session.handle({ type: "state", rev: nextRev(session), run: "r1", state: placed })).toEqual([]);
     expect(session.handle({ type: "state", rev: nextRev(session), run: "r1", state: placed })).toEqual([]);
   });
 });
@@ -402,7 +400,7 @@ describe("PageSession and bridge-confirmed call endings", () => {
     ]);
   });
 
-  it("starts an explicit placement after clearing the prior drop, without retaining an ended screen", () => {
+  it("clears the prior drop when an incoming ring can be shown", () => {
     const { session } = localPage();
     session.handle({ type: "local-call", phase: "live" });
     session.handle({ type: "state", rev: nextRev(session), run: "r1", state: LIVE });
@@ -410,7 +408,7 @@ describe("PageSession and bridge-confirmed call endings", () => {
     session.handle({ type: "local-call", phase: "idle" });
     const placed: BridgeState = { ...IDLE, call: { ...IDLE.call, placement: { id: "next-call", status: "waiting" } } };
     expect(session.handle({ type: "state", rev: nextRev(session), run: "r1", state: placed })).toEqual([
-      { kind: "clear-call-drop" }, START,
+      { kind: "clear-call-drop" },
     ]);
   });
 });
@@ -505,10 +503,10 @@ describe("PageSession ignores a stale autostart request on a local page", () => 
     expect(session.handle({ type: "state", rev: nextRev(session), run: "r1", state: IDLE })).toEqual([{ kind: "leave-duplicate" }]);
   });
 
-  it("still starts a waiting placement, once", () => {
+  it("waits for pickup even with a stale autostart option", () => {
     const session = staleAutostartPage();
     const placed: BridgeState = { ...IDLE, call: { phase: "idle", media: null, placement: { id: "call-1", status: "waiting" } } };
-    expect(session.handle({ type: "state", rev: nextRev(session), run: "r1", state: placed })).toEqual([START]);
+    expect(session.handle({ type: "state", rev: nextRev(session), run: "r1", state: placed })).toEqual([]);
     expect(session.handle({ type: "state", rev: nextRev(session), run: "r1", state: placed })).toEqual([]);
   });
 });

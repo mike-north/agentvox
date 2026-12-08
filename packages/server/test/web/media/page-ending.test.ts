@@ -194,7 +194,7 @@ function bootPage(mailbox?: {
     location: { hash: mailbox?.fragment ?? "", search: "", pathname: "/", protocol: mailbox === undefined ? "http:" : "https:", host: mailbox === undefined ? "127.0.0.1:54321" : "fake.s3" },
     localStorage: { getItem: () => null, setItem: () => undefined },
     navigator: { mediaDevices: { getUserMedia: () => Promise.resolve(microphone()) } },
-    requestAnimationFrame: () => 0, setTimeout: mailbox === undefined ? () => 0 : setTimeout, clearTimeout,
+    requestAnimationFrame: () => 0, setInterval: () => 0, setTimeout: mailbox === undefined ? () => 0 : setTimeout, clearTimeout,
     console: { warn: () => undefined },
     fetch: mailbox?.fetchFn ?? localFetch ?? (() => Promise.reject(new Error("a page lifecycle test must not open the network"))),
   });
@@ -486,6 +486,9 @@ it.each(["before opening", "while polling"] as const)("a sealed cancellation %s 
     return Promise.resolve(noticeAvailable ? new Response(cancelled.slice()) : new Response(null, { status: 403 }));
   };
   const h = bootPage({ fragment: new URL(encodeLink("https://fake.s3/page", ticket)).hash, routes, fetchFn });
+  expect(answerReads).toHaveLength(0);
+  expect(h.page.voice.state).toBe("idle");
+  void h.page.voice.start();
   if (!noticeAvailable) {
     await vi.waitFor(() => { expect(answerReads).toHaveLength(1); });
     expect(h.page.voice.state).toBe("connecting");
@@ -552,7 +555,7 @@ async function handoverBridge(connectingSideband?: number, callTimeReads: Promis
   let count = 0;
   const send = async (name: string, args: unknown, id = "laptop-page") => {
     const response = await fetch(`http://127.0.0.1:${String(h.port)}/api/surface/commands`, {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { "content-type": "application/json", origin: `http://127.0.0.1:${String(h.port)}` },
       body: JSON.stringify({
         surface: { host: "page", role: "media", id },
         command: { type: "command", id: `page-${String(++count)}`, name, args },
@@ -628,6 +631,7 @@ it.each(["answer GET withheld", "SDP rejected", "ICE stalled"] as const)(
       rejectSdp: failure === "SDP rejected",
       iceStalled: failure === "ICE stalled",
     });
+    void phone.page.voice.start();
     await vi.waitFor(() => { expect(h.sidebandCount()).toBe(2); });
     h.voiceEvent({ type: "session.started", event_id: "early-sideband", session: { id: "live_2" } });
     await vi.waitFor(() => { expect(answerRead).toHaveBeenCalled(); });
@@ -664,6 +668,7 @@ it("the real phone page acknowledges its media over the claimant channel before 
     if (routes === undefined) throw new Error("missing test phone routes");
     const phone = bootPage({ fragment: new URL(link).hash, routes, fetchFn: storeFetch(h.fake) });
     releasePhone = () => { phone.page.voice.release(); };
+    void phone.page.voice.start();
     await vi.waitFor(() => { expect(phone.applySdp).toHaveBeenCalledOnce(); }, { timeout: 2000 });
     await vi.waitFor(() => { expect(h.controlReads).toHaveBeenCalled(); });
     expect(h.server.stateStore.state.call).toMatchObject({ media: "laptop", phase: "live" });
@@ -690,6 +695,7 @@ it("bug: the real phone page keeps its microphone silent from its media acknowle
     if (routes === undefined) throw new Error("missing test phone routes");
     const phone = bootPage({ fragment: new URL(link).hash, routes, fetchFn: storeFetch(h.fake) });
     releasePhone = () => { phone.page.voice.release(); };
+    void phone.page.voice.start();
     await vi.waitFor(() => { expect(phone.applySdp).toHaveBeenCalledOnce(); }, { timeout: 2000 });
     phone.latestChannel().message({ type: "session.started" });
     // The acknowledgement has landed; the bridge has not read it, so the laptop still has the call.
@@ -741,6 +747,7 @@ it("bug: a phone that hangs up while its media acknowledgement is in flight leav
       },
     });
     releasePhone = () => { phone.page.voice.release(); };
+    void phone.page.voice.start();
     await vi.waitFor(() => { expect(phone.applySdp).toHaveBeenCalledOnce(); }, { timeout: 2000 });
     phone.latestChannel().message({ type: "session.started" });
     await vi.waitFor(() => { expect(acknowledging).toHaveBeenCalledOnce(); });
@@ -765,7 +772,7 @@ it("bug: a phone that hangs up while its media acknowledgement is in flight leav
 
 it("writes the laptop's SDP response before broadcasting a live call", async () => {
   const h = await handoverBridge();
-  const socket = new WebSocket(`ws://127.0.0.1:${String(h.port)}/api/surface`);
+  const socket = new WebSocket(`ws://127.0.0.1:${String(h.port)}/api/surface`, { origin: `http://127.0.0.1:${String(h.port)}` });
   const received: string[] = [];
   try {
     socket.on("open", () => {
@@ -794,7 +801,7 @@ it("only the connected laptop owner sees the move while another page's start is 
   const h = await handoverBridge();
   const sockets: WebSocket[] = [];
   const connect = (page: Page, id: string): WebSocket => {
-    const socket = new WebSocket(`ws://127.0.0.1:${String(h.port)}/api/surface`);
+    const socket = new WebSocket(`ws://127.0.0.1:${String(h.port)}/api/surface`, { origin: `http://127.0.0.1:${String(h.port)}` });
     sockets.push(socket);
     socket.on("open", () => {
       socket.send(JSON.stringify({ type: "hello", protocol: SURFACE_PROTOCOL, surface: { host: "page", role: "media", id } }));

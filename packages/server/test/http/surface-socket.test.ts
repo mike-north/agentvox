@@ -109,7 +109,7 @@ class TestClient {
   }
 
   static async open(url: string): Promise<TestClient> {
-    const ws = new WebSocket(url);
+    const ws = new WebSocket(url, { headers: { origin: new URL(url.replace(/^ws:/, "http:")).origin } });
     const client = new TestClient(ws);
     await new Promise<void>((resolve, reject) => {
       ws.addEventListener("open", () => {
@@ -515,7 +515,7 @@ describe("the surface socket on the assembled bridge", () => {
       const controller = new AbortController();
       const pending = fetch(url, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", origin: url.origin },
         body: JSON.stringify({ surface: page, command }),
         signal: controller.signal,
       }).catch((error: unknown) => error);
@@ -611,7 +611,7 @@ describe("the surface socket on the assembled bridge", () => {
       if (initial === "HTTP") {
         const pending = fetch(url, {
           method: "POST",
-          headers: { "content-type": "application/json" },
+          headers: { "content-type": "application/json", origin: url.origin },
           body: JSON.stringify({ surface: page, command }),
           signal: controller.signal,
         }).catch((error: unknown) => error);

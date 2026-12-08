@@ -32,7 +32,11 @@ url="\${@: -1}"
 printf '%s\\n' "$url" >> "$FAKE_LOG"
 case "$url" in
   */api/health)
-    if [ "\${FAKE_HEALTHY:-0}" = 1 ] || [ -f "$FAKE_STARTED" ]; then exit 0; fi
+    if [ "\${FAKE_HEALTHY:-0}" = 1 ]; then exit 0; fi
+    if [ -s "$FAKE_STARTED" ]; then
+      printf 'X-Agent-Vox-Bridge-Pid: %s\\r\\n' "$(cat "$FAKE_STARTED")"
+      exit 0
+    fi
     exit 7 ;;
 esac
 exit 22
@@ -45,7 +49,7 @@ if [ "\${FAKE_VOX_FAILS:-0}" = 1 ]; then
   echo "vox: \${FAKE_CAUSE:-OPENAI_API_KEY is not set; add it to .env}\${FAKE_FINAL_PERIOD:-}" >&2
   exit 1
 fi
-touch "$FAKE_STARTED"
+printf '%s\\n' "$$" > "$FAKE_STARTED"
 exit 0
 `;
 
@@ -122,6 +126,14 @@ function curled(): string[] {
 }
 
 describe("start-bridge.sh", () => {
+  it("starts and names the pickup page for the invoking session without a band", async () => {
+    const cwd = join(dir, "project");
+    const res = await run({ args: ["--ring", SESSION_ID, cwd] });
+    expect(res.code).toBe(0);
+    expect(res.stdout).toBe(`vox: Open http://127.0.0.1:${PORT}/ and press Call within two minutes.\n`);
+    expect(await voxArgs()).toEqual(["start", "--port", PORT, "--ring", "--session-id", SESSION_ID, "--cwd", cwd]);
+  });
+
   it("starts a bridge for the session on the port without opening a browser", async () => {
     const res = await run();
     expect(res.code).toBe(0);

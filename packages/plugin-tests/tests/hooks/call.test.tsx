@@ -150,7 +150,7 @@ for (const surface of SURFACES) {
     await clock.settle();
     answers(engine, { outcome: "placing", call: "call-1" });
     const text = await voxVoice($);
-    expect(text).toBe("Calling from this session: the page starts the call.");
+    expect(text).toBe("Ringing from this session. Press Call on the companion page.");
     expect(engine.bridge.commands().map((c) => c.command.name)).toEqual([
       "call.place",
       "page.focus",
@@ -324,7 +324,7 @@ for (const surface of SURFACES) {
     expect(engine.processEnvs[0]).toEqual({ VOX_PORT: "7331" });
     expect(places(engine).length).toBe(1);
     expect(opened).toEqual(["open", PAGE]);
-    expect(text).toBe("Calling from this session: the page starts the call.");
+    expect(text).toBe("Ringing from this session. Press Call on the companion page.");
   });
 
   test(`with no Agent Vox running, pressing the band's Begin voice call starts it, places the call and opens the page (${surface})`, async ($, on) => {
@@ -547,7 +547,7 @@ test("Call continues without a report when inbox ownership checking is unsupport
   await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
   await clock.settle();
   answers(engine, { outcome: "placing", call: "call-1" });
-  expect(await voxVoice($)).toMatch(/Calling from this session/);
+  expect(await voxVoice($)).toMatch(/Ringing from this session/);
   expect(places(engine)).toHaveLength(1);
 });
 

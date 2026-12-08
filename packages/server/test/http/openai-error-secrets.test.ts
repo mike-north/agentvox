@@ -74,7 +74,7 @@ class PageSocket {
   }
 
   static async open(url: string): Promise<PageSocket> {
-    const ws = new WebSocket(url);
+    const ws = new WebSocket(url, { headers: { origin: new URL(url.replace(/^ws:/, "http:")).origin } });
     const socket = new PageSocket(ws);
     await new Promise<void>((resolve, reject) => {
       ws.addEventListener("open", () => {

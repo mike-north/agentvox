@@ -147,7 +147,7 @@ describe("commandArgsSchemas and commandResultSchemas", () => {
   });
 
   it("type each command's arguments and result as the design's table gives them", () => {
-    expectTypeOf<CommandArgs<"call.start">>().toEqualTypeOf<{ sdpOffer: string; user?: string }>();
+    expectTypeOf<CommandArgs<"call.start">>().toEqualTypeOf<{ sdpOffer: string; user?: string; ring?: string }>();
     expectTypeOf<CommandArgs<"call.setMuted">>().toEqualTypeOf<{ muted: boolean }>();
     expectTypeOf<CommandResult<"call.start">>().toEqualTypeOf<{ sdpAnswer: string }>();
     expectTypeOf<CommandResult<"call.setMuted">>().toEqualTypeOf<undefined>();

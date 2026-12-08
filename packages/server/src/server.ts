@@ -213,12 +213,10 @@ export interface AgentVoxServerOptions {
 }
 
 /**
- * How long a call placed from a session (`call.place`) waits for a page to start it before the
- * bridge says it did not start. Long enough to open a browser tab, load the page and answer a
- * first microphone prompt; short enough that a page that never opened is reported within half a
- * minute rather than leaving the person waiting on silence.
+ * How long a ring waits for pickup, including time to reach the page and answer a microphone
+ * prompt. The deadline bounds how long the originating session is reserved.
  */
-export const PLACEMENT_WAIT_MS = 30_000;
+export const PLACEMENT_WAIT_MS = 120_000;
 
 /**
  * Call-owner prefix for calls answered through the mailbox. Such a phone has no socket to this
@@ -508,6 +506,8 @@ export class AgentVoxServer {
    * clears it.
    */
   #placement: CallPlacement | null = null;
+  /** The binding that a waiting ring invites the page to answer. */
+  #placementBindingGeneration: number | null = null;
 
   /**
    * Whether shutdown is being committed, either by an accepted stop or {@link close}. No new call
@@ -2309,19 +2309,33 @@ export class AgentVoxServer {
     this.#placementTimer?.();
     this.#placementTimer = null;
     this.#placement = null;
+    this.#placementBindingGeneration = null;
   }
 
   /** Places a call for the bound session: it waits for a page, and lapses if none starts it in time. */
   #startPlacement(surfaceId: string): string {
     this.#clearCallNotices();
-    const id = this.#mintCallId();
+    // A stale page from a previous bridge run must never pick up a ring in this one.
+    const id = `${this.#stateStore.run}-${this.#mintCallId()}`;
     this.#callId = id;
-    this.#placement = { id, status: "waiting" };
     const waitMs = this.#opts.placementWaitMs?.() ?? PLACEMENT_WAIT_MS;
+    this.#placement = { id, status: "waiting", expiresAt: Date.now() + waitMs };
+    const generation = this.#bindingGeneration;
+    this.#placementBindingGeneration = generation;
     this.#placementTimer = unrefTimer(() => {
       this.#placementTimer = null;
       if (this.#placement?.id !== id || this.#placement.status !== "waiting") return;
       this.#placement = { id, status: "lapsed" };
+      // A session chosen for an unanswered ring must not receive requests from a later call.
+      if (this.#bindingGeneration === generation && this.#callPhase() === "idle" && this.#adapter !== null) {
+        this.#unsubscribeAdapter?.();
+        this.#unsubscribeAdapter = null;
+        this.#adapter.close();
+        this.#adapter = null;
+        this.#bindingGeneration += 1;
+        this.#delegation.onSessionCleared();
+        this.#mailbox?.retireInvalidInvitation();
+      }
       this.#emit({
         level: "warn",
         src: "bridge",
@@ -2342,6 +2356,15 @@ export class AgentVoxServer {
     });
     this.#publishState();
     return id;
+  }
+
+  /** Rings for the session that this fresh process resolved and bound during startup. */
+  ringStartupSession(): void {
+    this.#requirePlacementAllowed();
+    if (this.boundSession === null || this.#callUpOrPlaced()) {
+      throw new Error("Can't ring without an idle bridge bound to this session.");
+    }
+    this.#startPlacement("startup");
   }
 
   /** Runs `choose` once every earlier session choice has finished; see {@link #sessionChoices}. */
@@ -2434,7 +2457,7 @@ export class AgentVoxServer {
   }
 
   /**
-   * A person pressed Call in session `sessionId`; see `call.place` in the contracts package. Runs as
+   * The terminal asks the companion to ring for `sessionId`; see `call.place`. Runs as
    * one session choice. A page may still start a call during lookup, and a confirmation applies
    * only to the call the person agreed to end.
    */
@@ -2590,7 +2613,16 @@ export class AgentVoxServer {
   /** What each surface command does; see the architecture plan's Task 10 handler table. */
   #commandHandlers(): CommandHandlers {
     return {
-      "call.start": async (surface, { sdpOffer, user }, response) => {
+      "call.start": async (surface, { sdpOffer, user, ring }, response) => {
+        // Check at the billable boundary, even if a suspended tab still displays Call or
+        // the expiry timer has not yet run. A pickup applies only to the ring it displayed.
+        const placement = this.#placement;
+        if (surface.host !== "page" ||
+            (placement !== null && (placement.status !== "waiting" || placement.id !== ring ||
+              this.#placementBindingGeneration !== this.#bindingGeneration || Date.now() >= (placement.expiresAt ?? 0))) ||
+            (placement === null && ring !== undefined)) {
+          throw new CommandRefusal("not-allowed-now", "Press Call on the companion page to answer a current ring.");
+        }
         try {
           const { sdpAnswer } = await this.createVoiceSession({ sdpOffer, clientId: surface.id, userName: user ?? null }, response);
           return { sdpAnswer };

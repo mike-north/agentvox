@@ -202,7 +202,7 @@ describe("vox start settings", { timeout: 30_000 }, () => {
 
     const response = await fetch(`http://127.0.0.1:${String(bridgePort)}/api/surface/commands`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", origin: `http://127.0.0.1:${String(bridgePort)}` },
       body: JSON.stringify({
         surface: { host: "page", role: "media", id: "settings-reread-page" },
         command: { type: "command", id: "retry-call", name: "call.start", args: { sdpOffer: "v=0 offer" } },

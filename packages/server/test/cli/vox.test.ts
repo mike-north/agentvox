@@ -3805,12 +3805,12 @@ describe("direct inbox credentials", () => {
     expect(result.stderr).not.toContain("fake-private-token");
     expect(result.stdout).not.toContain("fake-private-token");
   });
-  it("starts and binds a direct socket while its token stays in the environment", async () => {
+  it.each([false, true])("starts and binds a direct socket while its token stays in the environment (ring=%s)", async (ring) => {
     const bridgePort = await freePort();
     const home = privateHome();
     const dir = mkdtempSync(join(tmpdir(), "vox-direct-start-"));
     const inbox = join(dir, "inbox.sock");
-    const child = own(spawn(installFixture({ built: true }), ["start", "--port", String(bridgePort), "--no-open", "--socket", inbox, "--session-id", "session-1", "--cwd", dir], {
+    const child = own(spawn(installFixture({ built: true }), ["start", "--port", String(bridgePort), "--no-open", "--socket", inbox, "--session-id", "session-1", "--cwd", dir, ...(ring ? ["--ring"] : [])], {
       cwd: SCRATCH_CWD, env: { ...NODE_SUBCOMMAND_ENV, HOME: home, CLAUDE_CODE_MESSAGING_TOKEN: "fake-private-token" },
     }));
     let stdout = ""; let stderr = "";
@@ -3824,6 +3824,17 @@ describe("direct inbox credentials", () => {
       expect(stdout).toContain("session.bound");
       expect(stdout).not.toContain("fake-private-token");
       expect(stderr).not.toContain("fake-private-token");
+      if (ring) {
+        const health = await fetch(`http://127.0.0.1:${String(bridgePort)}/api/health`);
+        expect(health.headers.get("x-agent-vox-bridge-pid")).toBe(String(child.pid));
+        const snapshot = await fetch(`http://127.0.0.1:${String(bridgePort)}/api/surface/snapshot?host=page&role=media&surfaceId=pick-up`);
+        expect(await snapshot.json()).toMatchObject({
+          state: {
+            session: { id: "session-1" },
+            call: { phase: "idle", placement: { status: "waiting", expiresAt: expect.any(Number) as number } },
+          },
+        });
+      }
     } finally {
       child.kill("SIGTERM"); await exited;
       rmSync(dir, { recursive: true, force: true });

@@ -993,8 +993,8 @@ async function placeCall($: EngineInterface, link: BandLink, replacing?: string)
       case "placing": {
         const page = await showPage($, link);
         return page === "failed"
-          ? "Calling from this session: open the page to start the call."
-          : "Calling from this session: the page starts the call.";
+          ? "Ringing from this session. Open the companion page and press Call."
+          : "Ringing from this session. Press Call on the companion page.";
       }
       case "here":
         await showPage($, link);
@@ -1322,7 +1322,7 @@ function stateView(s: VoiceStatus): Omit<BandView, "errors" | "phoneLink"> {
   }
   if (s.call === "placing")
     return view(
-      [state(BUSY, "dim", "Starting the call…")],
+      [state(BUSY, "dim", "Ringing… press Call on the page")],
       ["voice", "hang-up"],
     );
   if (s.call === "connecting")

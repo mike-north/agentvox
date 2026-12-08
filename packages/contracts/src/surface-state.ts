@@ -18,7 +18,7 @@ import { deliveryStateSchema, type DeliveryState } from "./agent.js";
 
 /**
  * A call a person placed from the bound session (`call.place`) that no page has started:
- *  - `waiting`: the bridge waits for a page to start it, and a page that sees it does;
+ *  - `waiting`: the companion page offers pickup until the bridge's deadline;
  *  - `lapsed`: no page started it in time, so the call did not start. It stays until the next
  *    call, placement, hang-up or bind, so a surface can say so rather than go quiet.
  * Its id is the one a `busy` answer names. Holds nothing secret.
@@ -26,6 +26,8 @@ import { deliveryStateSchema, type DeliveryState } from "./agent.js";
 export interface CallPlacement {
   readonly id: string;
   readonly status: "waiting" | "lapsed";
+  /** Bridge deadline in Unix milliseconds, included on snapshots for the companion page. */
+  readonly expiresAt?: number;
 }
 
 /** Why a call ended unexpectedly, without service payloads or transcript text. @public */
@@ -184,7 +186,7 @@ export const bridgeStateSchema = z.strictObject({
   call: z.strictObject({
     phase: z.enum(["idle", "connecting", "live", "ending"]),
     media: z.enum(["laptop", "phone"]).nullable(),
-    placement: z.strictObject({ id: z.string(), status: z.enum(["waiting", "lapsed"]) }).nullable(),
+    placement: z.strictObject({ id: z.string(), status: z.enum(["waiting", "lapsed"]), expiresAt: z.number().int().positive().exactOptional() }).nullable(),
     dropped: z.enum(["connection-lost", "expired", "unknown"]).exactOptional(),
     tokenGeneration: z.number().int().min(0).exactOptional(),
   }),

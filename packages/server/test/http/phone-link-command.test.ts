@@ -47,7 +47,7 @@ function bind(sessionId: string): void {
 /** One request with explicit transport choice; responses stay in test memory. */
 async function send(surface: SurfaceIdentity, args: unknown, poll = false): Promise<unknown> {
   const response = await fetch(`${baseUrl}/api/surface/commands`, {
-    method: "POST", headers: { "content-type": "application/json", connection: "close" },
+    method: "POST", headers: { "content-type": "application/json", origin: baseUrl, connection: "close" },
     body: JSON.stringify({ surface,
       command: { type: "command", id: "mint-for-session", name: "remoteLink.mintForSession", args },
       ...(poll ? { answer: "poll" } : {}) }),
@@ -178,7 +178,7 @@ describe("the session-command invitation capability through the real router", ()
       const fake = await fixture();
       bind("other-session");
       const response = await fetch(`${baseUrl}/api/surface/commands`, {
-        method: "POST", headers: { "content-type": "application/json", connection: "close" },
+        method: "POST", headers: { "content-type": "application/json", origin: baseUrl, connection: "close" },
         body: JSON.stringify({ surface: phase === "live" ? { host: "page", role: "media", id: "other-page" } : BAND,
           command: { type: "command", id: "other-call", name: phase === "live" ? "call.start" : "call.place",
             args: phase === "live" ? { sdpOffer: "v=0 synthetic offer" } : { sessionId: "other-session" } } }),
@@ -208,7 +208,7 @@ describe("the session-command invitation capability through the real router", ()
     try {
       expect(await Promise.race([entered.then(() => true), pending.then(() => false)])).toBe(true);
       const response = await fetch(`${baseUrl}/api/surface/commands`, {
-        method: "POST", headers: { "content-type": "application/json", connection: "close" },
+        method: "POST", headers: { "content-type": "application/json", origin: baseUrl, connection: "close" },
         body: JSON.stringify({ surface: { host: "page", role: "media", id: "other-page" },
           command: { type: "command", id: "racing-call", name: "call.start", args: { sdpOffer: "v=0 synthetic offer" } } }),
       });
@@ -272,7 +272,7 @@ describe("the session-command invitation when socket ownership validation is uns
       const { fake, run, resolve, validate } = await listingFixture();
       bind("other-session");
       const response = await fetch(`${baseUrl}/api/surface/commands`, {
-        method: "POST", headers: { "content-type": "application/json", connection: "close" },
+        method: "POST", headers: { "content-type": "application/json", origin: baseUrl, connection: "close" },
         body: JSON.stringify({ surface: phase === "live" ? { host: "page", role: "media", id: "other-page" } : BAND,
           command: { type: "command", id: "other-call", name: phase === "live" ? "call.start" : "call.place",
             args: phase === "live" ? { sdpOffer: "v=0 synthetic offer" } : { sessionId: "other-session" } } }),

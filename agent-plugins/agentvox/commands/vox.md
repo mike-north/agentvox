@@ -1,11 +1,11 @@
 ---
-description: Call from this session (the same as the band's Call button)
-disable-model-invocation: true
+description: Ring from this session so the person can pick up on the companion page
 ---
 
-The agentvox plugin's hooks module answers `/agentvox:vox` itself, so this text is read only when that
-module did not load in this session. Do not run any command. Reply in one line, without calling
-`say`: the Agent Vox band is not loaded in this session, so `/agentvox:vox` cannot place a call;
-updating Claude Code or reinstalling the agentvox plugin usually fixes it.
+Run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/start-bridge.sh" --ring "${CLAUDE_CODE_SESSION_ID:-}" "$PWD"`
+in Bash. Pass the invoking session's ID from the environment as shown. If the host does not
+provide it, tell the person that this host did not identify the session, so the ring could not
+start. Relay the page address and pickup instruction on success, or the command's reason on
+failure.
 
 Agent Vox requires Claude Code 2.1.286 or later.

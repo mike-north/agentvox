@@ -22,7 +22,7 @@
  * form-encoded bodies: a browser may send a form post to another site without a CORS preflight,
  * so the `Origin` check is what stops it.
  */
-import type { ServerResponse } from "node:http";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import { z } from "zod";
 import { SAY_RESULT_TEXT, sayShape, type ReplyTokenAnswer, type SayOutcome } from "@agtvox/contracts";
 import { readPackageIdentity } from "../package-version.js";
@@ -123,7 +123,7 @@ export async function parseBody<S extends z.ZodType>(
 export function registerLocalPost(
   router: Router,
   path: string,
-  handler: (res: ServerResponse, ctx: RequestContext) => Promise<void>,
+  handler: (res: ServerResponse, ctx: RequestContext, req: IncomingMessage) => Promise<void>,
   options: { readonly socketOnly?: boolean } = {},
 ): void {
   router.on("POST", path, async (req, res, ctx) => {
@@ -136,7 +136,7 @@ export function registerLocalPost(
       sendJson(res, 403, { error: "cross-origin requests are not allowed" });
       return;
     }
-    await handler(res, ctx);
+    await handler(res, ctx, req);
   });
 }
 
@@ -155,6 +155,8 @@ export function disconnectSignal(res: ServerResponse): AbortSignal {
 /** Mounts the terminal side's `/api/*` routes (health and `say`); the surface routes mount themselves. */
 export function registerApiRoutes(router: Router, deps: ApiDeps): void {
   router.on("GET", "/api/health", (_req, res) => {
+    // A detached startup can verify that the process answering is the child it launched.
+    res.setHeader("X-Agent-Vox-Bridge-Pid", String(process.pid));
     sendJson(res, 200, { ok: true, ...readPackageIdentity(), run: deps.run });
   });
 

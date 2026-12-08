@@ -7,7 +7,8 @@
  * transport, since the answer goes back on this very request, and the answer is the dispatcher's
  * `ack` or `rejected` envelope with `200`: a refused command is a normal answer, not an HTTP
  * error. A call start repost with `command.resume: true` can take over a matching pending SDP answer
- * or retrieve its outcome. An unknown resume is refused.
+ * or retrieve its outcome. A call start, including a repost, requires the companion origin.
+ * An unknown resume is refused.
  * That is the mode `vox link` relies on to receive a secret result.
  *
  * A polling caller opts in with `answer: "poll"`: the command runs as a `stored` transport, its
@@ -28,6 +29,7 @@ import { z } from "zod";
 import { lostSetupAnswer, type CommandDispatcher } from "../bridge/commands.js";
 import { errorMessage } from "../util/error-message.js";
 import { PendingCallAnswers } from "./pending-call-answers.js";
+import { isPickupOrigin, pickupRequired } from "./page-pickup.js";
 import { registerLocalPost } from "./api.js";
 import { sendJson, type Router } from "./router.js";
 import type { SurfacePolling } from "./surface-polling.js";
@@ -55,7 +57,7 @@ export interface CommandRoutesDeps {
 /** Mounts `POST /api/surface/commands` on `router`. */
 export function registerCommandRoutes(router: Router, deps: CommandRoutesDeps): void {
   const callAnswers = deps.callAnswers ?? new PendingCallAnswers(deps.dispatch);
-  registerLocalPost(router, SURFACE_COMMANDS_PATH, async (res, ctx) => {
+  registerLocalPost(router, SURFACE_COMMANDS_PATH, async (res, ctx, req) => {
     let raw: unknown;
     try {
       raw = await ctx.json();
@@ -69,6 +71,10 @@ export function registerCommandRoutes(router: Router, deps: CommandRoutesDeps): 
       return;
     }
     const { surface, command, answer } = posted.data;
+    if (command.name === "call.start" && answer !== "poll" && !isPickupOrigin(req)) {
+      sendJson(res, 200, pickupRequired(command.id));
+      return;
+    }
     if (answer === "poll") {
       if (deps.polling === undefined) {
         sendJson(res, 400, { error: 'this bridge does not queue answers for polling; omit "answer"' });

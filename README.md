@@ -170,10 +170,14 @@ claude mcp list        # MCP path only: "vox: vox mcp - Connected"
 
 ## Quick start
 
-In the Claude Code session you want to talk to, press **Call** on the bar above the prompt, or run
-`/vox` (`/agentvox:vox` if another command owns `/vox`). Agent Vox starts in the background if it
-isn't running, and the companion page opens at <http://127.0.0.1:7331>. Allow microphone access,
-wait for the greeting, and talk. Use **End** on the page or **Hang up** on the bar to finish.
+In the Claude Code session you want to talk to, press **Call** on the bar above the prompt or run
+`/agentvox:vox`. The companion page opens at <http://127.0.0.1:7331> and shows a two-minute
+countdown. Press **Start call** on the page, allow microphone access, and wait for the greeting.
+If the ring expires, start a new one from your session. Use **End** on the page or **Hang up** on
+the bar to finish.
+
+In a session without the bar, `/agentvox:vox` can start a fresh bridge for that session. If a
+bridge is already running, the command reports it and leaves it in place.
 
 Without the plugin, start Claude Code, then run `vox start` in another terminal in the same
 directory (or `vox start --session <name|id|pid>`). It binds to that session and opens the page.
@@ -192,8 +196,8 @@ runs locally. Agent Vox doesn't use Cloudflare or any other relay or tunnel serv
 
 The phone link needs a way for your phone to reach a bridge that listens only on your laptop's
 loopback address. Instead of a server, Agent Vox uses a private S3 bucket that you own as a
-mailbox: the bridge uploads the phone page and a sealed connection offer to it, your phone answers
-through it, and the audio then flows directly between the phone and OpenAI. To turn it on:
+mailbox. Open the phone link and press **Start call** to connect through it. The audio then flows
+directly between the phone and OpenAI. To turn it on:
 
 1. Create a dedicated private bucket, with the IAM policy, lifecycle rules and versioning described
    in [Phone link through an S3 mailbox](docs/phone-link.md).

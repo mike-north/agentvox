@@ -159,6 +159,8 @@ interface ParsedCli {
   /** `--user` as given (read once `.env` has been read, which may supply the name instead). */
   readonly user: string | undefined;
   readonly open: boolean;
+  /** Start a pickup window for the exact Claude session bound at launch. */
+  readonly ring: boolean;
   readonly shellId?: string;
 }
 
@@ -180,6 +182,7 @@ function parseCli(argv: readonly string[]): ParsedCli | HelpRequest | "version" 
       voice: { type: "string" },
       user: { type: "string" },
       "no-open": { type: "boolean" },
+      ring: { type: "boolean" },
       "shell-id": { type: "string" },
       version: { type: "boolean", short: "v" },
       help: { type: "boolean", short: "h" },
@@ -206,6 +209,7 @@ function parseCli(argv: readonly string[]): ParsedCli | HelpRequest | "version" 
     voice: values.voice ?? DEFAULT_CONFIG.voice,
     user: values.user,
     open: values["no-open"] !== true,
+    ring: values.ring === true,
     ...optional({ shellId: values["shell-id"] }),
   };
 }
@@ -221,6 +225,9 @@ async function resolveBoundSession(cli: ParsedCli, runCommand?: RunCommand, emit
     if (!(await socketValidationSupported())) return resolveSession(cli.sessionId, { cwd: cli.cwd, ...optional({ runCommand, emit }) });
     const socket = process.env["CLAUDE_CODE_MESSAGING_SOCKET"];
     const token = process.env["CLAUDE_CODE_MESSAGING_TOKEN"];
+    if (cli.ring && (!socket || !token) && cli.sessionId !== undefined) {
+      return resolveSession(cli.sessionId, { cwd: cli.cwd, ...optional({ runCommand, emit }) });
+    }
     if (!socket || !token || !cli.sessionId) throw new Error("Can't identify this session's inbox. Check the session and try again.");
     await validateSessionSocket(socket, optional({ runCommand }));
     return boundSessionFromEnv(
@@ -419,6 +426,21 @@ async function runServer(cli: ParsedCli): Promise<void> {
   if (cli.shellId !== undefined && !(await server.startShellSession(cli.shellId))) {
     throw new Error("Could not bind the requested startup shell session");
   }
+  if (cli.ring && (session === null || cli.sessionId === undefined || session.sessionId !== cli.sessionId)) {
+    await events.close();
+    throw new Error("Can't identify the invoking session. No ring was started.");
+  }
+  const { socketValidationSupported } = await import("./claude/session-report.js");
+  const moduleReported = process.env["VOX_SESSION_HANDOFF"] === "1" && await socketValidationSupported() &&
+    (!cli.ring || Boolean(process.env["CLAUDE_CODE_MESSAGING_SOCKET"] && process.env["CLAUDE_CODE_MESSAGING_TOKEN"]));
+  const bind = (): void => {
+    if (session !== null) server.bindSession(session, { moduleReported, listingBased: !moduleReported && cli.socket === undefined });
+  };
+  // A new listener must never briefly look like an ordinary idle page before its ring exists.
+  if (cli.ring) {
+    bind();
+    server.ringStartupSession();
+  }
   let port: number;
   try {
     port = await server.listen();
@@ -447,9 +469,7 @@ async function runServer(cli: ParsedCli): Promise<void> {
     msg: `Agent Vox ${version} listening at http://127.0.0.1:${String(port)}/`,
     data: { version, port, socket, pid: process.pid },
   });
-  const { socketValidationSupported } = await import("./claude/session-report.js");
-  const moduleReported = process.env["VOX_SESSION_HANDOFF"] === "1" && await socketValidationSupported();
-  if (session !== null) server.bindSession(session, { moduleReported, listingBased: !moduleReported && cli.socket === undefined });
+  if (!cli.ring) bind();
   const url = companionPageUrl(port, userName);
   events.emit({ level: "info", src: "cli", kind: "bridge.page-url", msg: `companion page: ${url}`, data: { url } });
   reportSettingsRead(events.emit, userEnv);
