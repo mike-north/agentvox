@@ -199,6 +199,7 @@ export function mailboxExchange(
   userName: string | null,
   fetchFn: typeof fetch = (input, init) => fetch(input, init),
   timers: PollTimers = globalThis,
+  rejoin = false,
 ): MailboxSdpExchange {
   /** Attempts whose offer PUT has gone out; past `ATTEMPTS_PER_LINK` the link is spent for this page. */
   let attemptsSent = 0;
@@ -208,7 +209,7 @@ export function mailboxExchange(
     // A fresh key per attempt: only this attempt's offer carries it, so only this page can open
     // the SDP answer, whoever else holds the link.
     const replyKey = newKey();
-    const base = { callDrop: true, attempt: attemptsSent + 1, sdp, clientId, replyKey: toBase64Url(replyKey) };
+    const base = { callDrop: true, ...(rejoin ? { rejoin: true } : {}), attempt: attemptsSent + 1, sdp, clientId, replyKey: toBase64Url(replyKey) };
     const offer = await seal(link.key, offerAad(link.id), JSON.stringify(userName === null ? base : { ...base, user: userName }));
     signal.throwIfAborted();
     // Checked after the seal so two attempts started together cannot both send an offer.
@@ -323,6 +324,7 @@ export function mailboxTransport(
   seals: PageSeals,
   clientId: string = newClientId(),
   fetchFn?: typeof fetch,
+  continuation?: PhoneContinuation,
 ): Transport {
   let routes: Promise<MailboxLink> | null = null;
   const link = (): Promise<MailboxLink> => (routes ??= openPageRoutes(ticket, seals.routes));
@@ -338,7 +340,7 @@ export function mailboxTransport(
     attemptsInFlight += 1;
     try {
       inner ??= Promise.all([link(), openPageCaller(ticket, seals.caller)]).then(([opened, userName]) => {
-        const built = mailboxExchange(opened, userName, fetchFn);
+        const built = mailboxExchange(opened, userName, fetchFn, globalThis, continuation !== undefined);
         spent = built.spent;
         return built;
       });
@@ -346,7 +348,10 @@ export function mailboxTransport(
       settleCall(accepted.call);
       return {
         sdp: accepted.sdp,
-        claimCall: (acknowledging) => claimCall(accepted.call, signal, acknowledging, fetchFn ?? ((input, init) => fetch(input, init))),
+        claimCall: async (acknowledging) => {
+          await claimCall(accepted.call, signal, acknowledging, fetchFn ?? ((input, init) => fetch(input, init)));
+          continuation?.joined(accepted.call);
+        },
       };
     } finally {
       attemptsInFlight -= 1;
@@ -354,7 +359,7 @@ export function mailboxTransport(
       if (attemptsInFlight === 0 && spent()) settleCall(null);
     }
   };
-  const callBridge = (follower: BridgeFollower): CallBridgeLink => callConnection(call, follower, fetchFn);
+  const callBridge = (follower: BridgeFollower): CallBridgeLink => callConnection(call, follower, fetchFn, continuation);
   return { mode: "mailbox", clientId, userName: null, exchange, bridge: null, callBridge };
 }
 
@@ -457,7 +462,13 @@ const NOT_ON_CALL_MESSAGE = "This phone is not on the call.";
  * exchange already says why; without a channel the connection reads nothing, and a command
  * settles `failed`. Stopping it before the exchange ends gives it no channel either.
  */
-function callConnection(call: Promise<CallRoutes | null>, follower: BridgeFollower, fetchFn?: typeof fetch): CallBridgeLink {
+/** The page's optional continuity owner follows the authenticated call channel. */
+export interface PhoneContinuation {
+  readonly joined: (call: CallRoutes) => void;
+  readonly connection: (call: CallRoutes, follower: BridgeFollower, fetchFn?: typeof fetch) => MailboxConnection;
+}
+
+export function callConnection(call: Promise<CallRoutes | null>, follower: BridgeFollower, fetchFn?: typeof fetch, continuation?: PhoneContinuation): CallBridgeLink {
   let stopped = false;
   let abandon: () => void = () => undefined;
   const abandoned = new Promise<null>((resolve) => {
@@ -466,7 +477,8 @@ function callConnection(call: Promise<CallRoutes | null>, follower: BridgeFollow
     };
   });
   const connection = Promise.race([call, abandoned]).then((channel) =>
-    channel === null ? null : new MailboxConnection({ call: channel, ...follower, ...optional({ fetchFn }) }),
+    channel === null ? null : continuation?.connection(channel, follower, fetchFn) ??
+      new MailboxConnection({ call: channel, ...follower, ...optional({ fetchFn }) }),
   );
   return {
     start: () => {

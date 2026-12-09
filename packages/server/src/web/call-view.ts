@@ -395,10 +395,10 @@ function remoteLinkFor(f: CallFacts): CallView["remoteLink"] {
   // Only the local page mints links; the phone copy has no bridge to ask.
   if (f.mode === "remote" || f.bridge === null) return { canMint: false, hint: null };
   const call = f.bridge.state?.call;
-  if (call !== undefined && call.phase !== "idle" && call.media === "phone") {
+  if (call !== undefined && call.phase !== "idle" && call.phase !== "awaiting-rejoin" && call.media === "phone") {
     return { canMint: false, hint: "The phone has the call." };
   }
-  const callUp = f.voice !== "idle" || (call !== undefined && call.phase !== "idle");
+  const callUp = f.voice !== "idle" || (call !== undefined && call.phase !== "idle" && call.phase !== "awaiting-rejoin");
   if (callUp) return { canMint: true, hint: "Opening the link moves this call to the phone." };
   return { canMint: true, hint: null };
 }

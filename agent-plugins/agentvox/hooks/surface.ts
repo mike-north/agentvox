@@ -49,8 +49,8 @@ export interface SurfaceIdentity {
   readonly id: string;
 }
 
-/** Where a call is: none, being set up, carrying audio, or being torn down. */
-export const CALL_PHASES = ["idle", "connecting", "live", "ending"] as const;
+/** Where a call is, including the retained call of a disconnected phone. */
+export const CALL_PHASES = ["idle", "connecting", "live", "awaiting-rejoin", "ending"] as const;
 export type CallPhase = (typeof CALL_PHASES)[number];
 
 /** Which device holds the call's microphone. */
@@ -107,6 +107,9 @@ export interface BridgeState {
      * that do not send it.
      */
     readonly tokenGeneration?: number;
+    /** Deadline confirmed by the bridge and whether signing shortens it. */
+    readonly rejoinUntil?: number;
+    readonly rejoinLimited?: boolean;
     readonly media: CallMedia | null;
     /** A call placed from the bound session that no page has started; null when none. */
     readonly placement: { readonly id: string; readonly status: PlacementStatus } | null;
@@ -376,7 +379,7 @@ export const BRIDGE_STATE_SHAPE: Shape = {
         media: { nullable: { enum: CALL_MEDIA } },
         placement: { nullable: { object: { id: "string", status: { enum: PLACEMENT_STATUSES } } } },
       },
-      optional: { dropped: { enum: ["connection-lost", "expired", "unknown"] }, tokenGeneration: "count" },
+      optional: { dropped: { enum: ["connection-lost", "expired", "unknown"] }, tokenGeneration: "count", rejoinUntil: "count", rejoinLimited: "boolean" },
     },
     muted: "boolean",
     session: {

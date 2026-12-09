@@ -159,6 +159,7 @@ function bootPage(): {
   runInNewContext(bundle, {
     module,
     crypto,
+    performance,
     URL,
     URLSearchParams,
     AbortController,

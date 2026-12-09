@@ -216,7 +216,7 @@ function bootPage(mailbox?: {
   };
   runInNewContext(bundle, {
     module, pageCommands: commands, pageStartAcks: startAcks, sendPageCommand, socketUnavailable: localFetch !== undefined, crypto, URL, URLSearchParams, AbortController, DOMException,
-    TextEncoder, TextDecoder, Uint8Array, Request, atob, btoa,
+    TextEncoder, TextDecoder, Uint8Array, Request, atob, btoa, performance,
     history: { replaceState: () => undefined },
     HTMLElement: Element, HTMLButtonElement: Element, HTMLAudioElement: Element,
     SVGSVGElement: Element, SVGPathElement: Element, RTCPeerConnection: Peer,
@@ -418,6 +418,18 @@ it("shows the ordinary ending if the laptop has released media and the move fail
   h.page.onBridgeState(IDLE, 4, "run");
   expect(h.page.view.screen).toMatchObject({ kind: "ended", title: "Call ended" });
   expect(h.close).toHaveBeenCalledOnce();
+});
+
+it("offers End call and the signing deadline on the laptop while the phone is disconnected", () => {
+  const h = bootPage();
+  h.page.onBridgeState({ ...IDLE, call: {
+    ...IDLE.call, phase: "awaiting-rejoin", media: "phone",
+    rejoinUntil: Date.parse("2026-12-09T20:00:00Z"), rejoinLimited: true,
+  } }, 1, "run");
+  expect(h.elements.get("status-text")?.textContent).toContain("Phone disconnected, can rejoin until");
+  expect(h.elements.get("status-text")?.textContent).toContain("Signing credentials shorten this window");
+  expect(h.elements.get("end")?.disabled).toBe(false);
+  expect(h.elements.get("notice")?.hidden).toBe(true);
 });
 
 it("starting from the dropped screen is the ordinary Start call: the drop clears and mute starts fresh", async () => {
