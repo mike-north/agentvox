@@ -14,13 +14,12 @@
  *
  * When remote links are configured it asks the bridge to resolve its signing credentials and
  * reports the last classified mint failure, without exposing provider details. It also reports
- * the mailbox bucket, read-only and bounded,
- * with the caller's bucket and region (the shell's, else `~/.agentvox/.env`'s):
- * whether it keeps object versions (`s3:GetBucketVersioning`; only a versioned bucket lets a phone
- * link pin its page) and whether the lifecycle rules the setup guide documents are applied
- * (`s3:GetLifecycleConfiguration`), naming any that are missing. A setting that cannot be read gets
- * one plain line naming the class of failure, and the permission only when S3 refused. See
- * `mailbox/bucket-report.ts`.
+ * the mailbox bucket, read-only and bounded, using the inspector's storage settings and
+ * credentials. The caller's shell takes precedence over `~/.agentvox/.env` for those settings.
+ * The bucket lines explain whether the store supports pinning a phone page to an object version
+ * and whether the applicable lifecycle rules are in place. The R2 host establishes versioning
+ * support without a request. If the R2 token cannot read lifecycle rules, the report points to
+ * the operator's separate bucket settings access. See `mailbox/bucket-report.ts`.
  *
  * It also says when the configured `VOX_USER_NAME` (the environment it runs in, the session's for
  * both surfaces, else `~/.agentvox/.env`, read as `vox start` reads it but without narrowing it)
@@ -61,12 +60,13 @@ import { bridgeNotRunningMessage, isConnectionFailure } from "./bridge-port.js";
 import {
   configuredUserName,
   ignoredProjectEnvFiles,
-  settingsSetIn,
+  resolveSettings,
+  readUserEnvFile,
   userEnvFilePath,
   userNameSetIn,
 } from "./env-file.js";
 import { bucketReportLines, type BucketSettings } from "./mailbox/bucket-report.js";
-import type { S3StoreOptions } from "./mailbox/s3-store.js";
+import { InvalidMailboxEndpointError, storeFromEnv, type S3StoreOptions } from "./mailbox/settings.js";
 import { grantsOthersAccess } from "./private-files.js";
 import { privateSocketSupported } from "./private-socket.js";
 import { getOverSocket, socketFetch, type SocketAnswer } from "./socket-http.js";
@@ -307,21 +307,21 @@ type BucketReader = (opts: S3StoreOptions) => Promise<BucketSettings>;
 const readBucket: BucketReader = async (opts) => (await import("./mailbox/s3-store.js")).readBucketSettings(opts);
 
 /**
- * The report's lines about the phone link's bucket, or none when no bucket and region are
- * configured (the shell's, else `~/.agentvox/.env`'s). They name settings, the class of a failure
- * and the permission S3 refused, never a credential, a policy or the bucket's name.
+ * Validates the inspector's mailbox settings even when the bridge cannot be reached. Only a
+ * bridge with remote links enabled warrants contacting the configured bucket.
  */
-async function bucketLines(
+function mailboxSettingsForDoctor(
   env: Readonly<Record<string, string | undefined>>,
   home: string,
-  read: BucketReader,
-): Promise<string[]> {
-  const needsFile = env["VOX_MAILBOX_BUCKET"] === undefined || env["AWS_REGION"] === undefined;
-  const fromFile = needsFile ? settingsSetIn(userEnvFilePath(home)) : {};
-  const bucket = env["VOX_MAILBOX_BUCKET"] ?? fromFile.VOX_MAILBOX_BUCKET;
-  const region = env["AWS_REGION"] ?? fromFile.AWS_REGION;
-  if (bucket === undefined || bucket === "" || region === undefined || region === "") return [];
-  return ["Note: phone link bucket checks use this process's AWS configuration and credentials.", ...bucketReportLines(await read({ bucket, region }))];
+): { readonly options: S3StoreOptions | null; readonly notes: readonly string[] } {
+  const file = readUserEnvFile(userEnvFilePath(home), "diagnose");
+  const settings = resolveSettings(env, file.values);
+  try {
+    return { options: storeFromEnv(settings), notes: [] };
+  } catch (err) {
+    if (!(err instanceof InvalidMailboxEndpointError)) throw err;
+    return { options: null, notes: [`Note: this process's mailbox settings are invalid. ${err.message}`] };
+  }
 }
 
 /** How `doctor` reaches the private socket, and on which platform; the real ones by default (tests replace them). */
@@ -408,6 +408,7 @@ export async function inspectBridge(
     inspectSocket(port, location.home, inspection),
   ]);
   const nameNotUsed = configuredNameNotUsed(env, location.home);
+  const mailbox = mailboxSettingsForDoctor(env, location.home);
   if (!polled.ok) {
     const nameNote = nameNotUsed === null ? [] : [`Note: ${nameNotUsed}`];
     const socketNote =
@@ -417,7 +418,7 @@ export async function inspectBridge(
     const message =
       polled.connectionFailed && env["SANDBOX_RUNTIME"] === "1" ? sandboxUnreachableMessage(port) : polled.message;
     return failure(
-      [message, ...socketNote, ...nameNote, ...configLines(location, []), ...environmentLines(env), ...sandboxSettingsLines(location.home)].join("\n"),
+      [message, ...socketNote, ...nameNote, ...mailbox.notes, ...configLines(location, []), ...environmentLines(env), ...sandboxSettingsLines(location.home)].join("\n"),
     );
   }
   const { snapshot, raw } = polled;
@@ -433,7 +434,9 @@ export async function inspectBridge(
       } else shellLine = "Shell: status unavailable";
     } catch { shellLine = "Shell: status unavailable"; }
   }
-  const bucket = snapshot.state.features.remoteLinks ? await bucketLines(env, location.home, readBucketSettings) : [];
+  const bucket = snapshot.state.features.remoteLinks && mailbox.options !== null
+    ? ["Note: phone link bucket checks use this process's storage settings and credentials.", ...bucketReportLines(await readBucketSettings(mailbox.options))]
+    : [];
   const signing = snapshot.state.features.remoteLinks ? [await phoneLinkSigningLine(fetchImpl)] : [];
   return {
     ok: true,
@@ -442,6 +445,7 @@ export async function inspectBridge(
       ...(shellLine === null ? [] : [shellLine]),
       ...signing,
       ...bucket,
+      ...mailbox.notes,
       ...configLines(location, snapshot.state.features.voice?.missing ?? []),
       ...environmentLines(env),
       ...sandboxSettingsLines(location.home),
@@ -449,13 +453,13 @@ export async function inspectBridge(
   };
 }
 
-/** Reads the bridge's own credential resolution and its last mint failure, without AWS details. */
+/** Reads the bridge's own credential resolution and its last classified mint failure. */
 async function phoneLinkSigningLine(fetchImpl: typeof fetch): Promise<string> {
   try {
     const response = await fetchImpl("http://127.0.0.1/api/phone-link-readiness", { signal: AbortSignal.timeout(DOCTOR_TIMEOUT_MS) });
     if (!response.ok) throw new Error();
     const result = phoneLinkReadinessSchema.parse(await response.json());
-    const descriptions = { credentials: "AWS credentials have expired or are missing", "access-denied": "AWS access was denied", unreachable: "S3 was unreachable", unknown: "the cause could not be determined" };
+    const descriptions = { credentials: "storage credentials are missing, invalid or expired", "access-denied": "the storage service denied access", unreachable: "the storage service could not be reached", unknown: "the cause could not be determined" };
     const current = result.credentials === null ? "credentials resolved" : descriptions[result.credentials];
     const last = result.lastMintFailure === null ? "" : `; last mint failure: ${descriptions[result.lastMintFailure]}`;
     return `Phone link signing: ${current}${last}`;

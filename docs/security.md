@@ -7,9 +7,14 @@ The phone link has its own threat model in [phone-link.md](phone-link.md).
 
 - **Local only.** The bridge listens on `127.0.0.1` and rejects any request whose `Host` is not a
   loopback name, which blocks DNS-rebinding attacks from web pages you happen to visit.
-- **Your keys stay on your machine.** The bridge makes the OpenAI call that starts a session, so
-  the API key and project id are never sent to the browser page. AWS credentials, if you use the
-  phone link, stay local too and are never logged.
+- **Your keys stay on your machine.** The bridge makes the OpenAI call that starts a session and
+  keeps the API key and project ID off the browser page. The storage secret access key stays with
+  the bridge too. See [what the phone link carries](phone-link.md#security-model).
+- **`~/.agentvox/.env` is a trust root.** Whoever can write it already decides where phone calls
+  go through `VOX_MAILBOX_BUCKET`. A bucket they control can accept your writes and serve the
+  phone page. Restricting `VOX_MAILBOX_ENDPOINT` separately would leave that authority in place.
+  Mode bits cannot show who has write access through an ACL or who wrote the file earlier.
+  Keep the file and any symlink target under your control.
 - **Permissions need a spoken, explicit answer.** Each permission request gets a one-time
   codeword. The bridge acts only when the voice model's own speech contains exactly
   "Approving" or "Denying" followed by that codeword, as a sentence on its own. Your raw words are

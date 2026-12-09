@@ -7,7 +7,9 @@
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { Readable } from "node:stream";
+import { NodeHttpHandler } from "@smithy/node-http-handler";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { inspectBridge } from "../../src/doctor-command.js";
 import { readPackageVersion } from "../../src/package-version.js";
 
@@ -19,15 +21,17 @@ const STATE_BASE = {
   permission: null,
 };
 
-const stateMissing = (missing: string[]) => ({ ...STATE_BASE, features: { remoteLinks: false, voice: { missing } } });
-
 let missing: string[] = [];
+let remoteLinks: boolean;
 
 const fakeFetch: typeof fetch = (input) => {
   const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  if (url.endsWith("/api/phone-link-readiness")) {
+    return Promise.resolve(Response.json({ credentials: null, lastMintFailure: null }));
+  }
   const body = url.endsWith("/api/health")
     ? { ok: true, version: readPackageVersion() }
-    : { run: "r1", rev: 1, state: stateMissing(missing), answers: [] };
+    : { run: "r1", rev: 1, state: { ...STATE_BASE, features: { remoteLinks, voice: { missing } } }, answers: [] };
   return Promise.resolve(
     new Response(JSON.stringify(body), {
       status: 200,
@@ -45,11 +49,14 @@ beforeEach(() => {
   project = join(root, "project");
   home = join(root, "home");
   missing = [];
+  remoteLinks = false;
   mkdirSync(project);
   mkdirSync(join(home, ".agentvox"), { recursive: true });
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   rmSync(root, { recursive: true, force: true });
 });
 
@@ -60,6 +67,32 @@ async function report(): Promise<string> {
 }
 
 describe("doctor configuration lines", () => {
+  it("gives R2 single-writer and lifecycle advice when the object-only token cannot read bucket settings", async () => {
+    remoteLinks = true;
+    vi.stubEnv("AWS_PROFILE", undefined);
+    vi.stubEnv("AWS_ACCESS_KEY_ID", "fake-id");
+    vi.stubEnv("AWS_SECRET_ACCESS_KEY", "fake-secret");
+    const storage = vi.spyOn(NodeHttpHandler.prototype, "handle").mockImplementation(() => Promise.resolve({
+      response: {
+        statusCode: 403,
+        headers: {},
+        body: Readable.from([Buffer.from("<Error><Code>AccessDenied</Code><Message>private-test-bucket</Message></Error>")]),
+      },
+    }));
+    const result = await inspectBridge(47991, fakeFetch, { cwd: project, home }, {
+      VOX_MAILBOX_BUCKET: "private-test-bucket",
+      VOX_MAILBOX_ENDPOINT: "https://fake-account.r2.cloudflarestorage.com",
+      AWS_REGION: "auto",
+    });
+    if (!result.ok) throw new Error(result.message);
+    expect(result.report.split("\n").filter((line) => line.startsWith("Phone link bucket"))).toEqual([
+      "Phone link bucket versioning: this storage does not keep object versions, so phone pages are not pinned; keep the bucket to a single writer (docs/phone-link.md)",
+      "Phone link bucket lifecycle rules: the storage token cannot read bucket settings. This is expected for an object-only token scoped to this bucket. If phone links also fail, check that the token is scoped to the configured bucket. Run npx wrangler r2 bucket lifecycle list <bucket> with bucket administration access to see the rules.",
+    ]);
+    expect(storage.mock.calls.map(([request]) => Object.keys(request.query))).toEqual([["lifecycle"]]);
+    expect(result.report).not.toContain("private-test-bucket");
+  });
+
   it("says where the keys go, and that the file is missing when it is, when the bridge lacks them", async () => {
     missing = ["OPENAI_API_KEY", "OPENAI_PROJECT_ID"];
     expect(await report()).toContain(

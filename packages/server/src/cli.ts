@@ -22,12 +22,12 @@
  *    `ready` tool.
  *  - `doctor` reports what the running bridge is doing from its state snapshot
  *    (`doctor-command.ts`), the same report as the MCP `doctor` tool.
- *    It reads no settings file either, but points out a project `.env` that holds settings which
- *    are no longer read.
+ *    It checks the phone mailbox with this process's storage settings and points out ignored
+ *    settings in a project `.env`.
  *
  * Each command has its own `--help` page.
  *
- * The OpenAI key and project, the mailbox's bucket and region, the user's name and the log
+ * The OpenAI key and project, the phone mailbox's storage settings, the user's name and the log
  * settings come from the shell, and from `~/.agentvox/.env` for any the shell does not set. That is
  * the only `.env` read: never a project's, and never merged into the process's environment.
  *
@@ -83,6 +83,7 @@ import { LINK_HELP, LinkUsageError, mintLink, parseLinkArgs } from "./link-comma
 import type { BoundSession } from "./claude/bound-session.js";
 import { createCommandRunner, type RunCommand } from "./claude/run-command.js";
 import { userNameSetting } from "./core/user-name.js";
+import { INVALID_MAILBOX_ENDPOINT, InvalidMailboxEndpointError, storeFromEnv, type S3StoreOptions } from "./mailbox/settings.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 /** Package root: one level above both `src/` (tsx) and `dist/` (built). */
@@ -321,18 +322,19 @@ function pageUserName(
 
 /** Reports a settings read and whether permissions needed attention, without logging values. */
 function reportSettingsRead(emit: EventSink, userEnv: UserEnvFile): void {
+  const message =
+    userEnv.file === null
+      ? `.env: none found at ${userEnvFilePath()}; using the shell's environment only`
+      : userEnv.permissions === "tightened"
+        ? `.env: read ${userEnv.file}; other users could read it, so it was narrowed to your account (treat its keys as seen)`
+        : userEnv.permissions === "exposed"
+          ? `.env: read ${userEnv.file} (other users may still be able to read it because permissions could not be narrowed). Restrict access and treat its keys as seen.`
+          : `.env: read ${userEnv.file}`;
   emit({
     level: userEnv.permissions === "tightened" || userEnv.permissions === "exposed" ? "warn" : "info",
     src: "cli",
     kind: "bridge.env-file",
-    msg:
-      userEnv.file === null
-        ? `.env: none found at ${userEnvFilePath()}; using the shell's environment only`
-        : userEnv.permissions === "tightened"
-          ? `.env: read ${userEnv.file}; other users could read it, so it was narrowed to your account (treat its keys as seen)`
-          : userEnv.permissions === "exposed"
-            ? `.env: read ${userEnv.file} (other users may still be able to read it because permissions could not be narrowed). Restrict access and treat its keys as seen.`
-            : `.env: read ${userEnv.file}`,
+    msg: message,
     data: { path: userEnv.file },
   });
 }
@@ -348,11 +350,15 @@ async function runServer(cli: ParsedCli): Promise<void> {
   const userEnv = readUserEnvFile();
   const settings = resolveSettings(shell, userEnv.values);
   const userName = pageUserName(cli.user, shell, userEnv.values);
-  const [{ storeFromEnv }, { AgentVoxServer }] = await Promise.all([
-    import("./mailbox/s3-store.js"),
-    import("./server.js"),
-  ]);
-  const mailbox = storeFromEnv(settings);
+  let mailbox: S3StoreOptions | null = null;
+  let mailboxEndpointInvalid = false;
+  try {
+    mailbox = storeFromEnv(settings);
+  } catch (err) {
+    if (!(err instanceof InvalidMailboxEndpointError)) throw err;
+    mailboxEndpointInvalid = true;
+  }
+  const { AgentVoxServer } = await import("./server.js");
   const run = newRunId();
   const summaries = new CallSummarySink(join(eventsDirFromEnv(settings), "summaries"));
   const events = openEventLog(run, settings, [(event) => { summaries.record(event); }]);
@@ -366,6 +372,7 @@ async function runServer(cli: ParsedCli): Promise<void> {
       openBrowser: cli.open,
       ...voiceSettingsFrom(settings),
       mailbox,
+      mailboxEndpointInvalid,
       logTranscript: transcriptLoggingFromEnv(settings),
     },
     publicDir: join(PACKAGE_ROOT, "public"),
@@ -461,13 +468,15 @@ async function runServer(cli: ParsedCli): Promise<void> {
   events.emit({ level: "info", src: "cli", kind: "bridge.page-url", msg: `companion page: ${url}`, data: { url } });
   reportSettingsRead(events.emit, userEnv);
   events.emit({
-    level: "info",
+    level: mailboxEndpointInvalid ? "warn" : "info",
     src: "cli",
     kind: "bridge.remote-links",
     msg:
-      mailbox === null
-        ? "remote links: off (set VOX_MAILBOX_BUCKET and AWS_REGION)"
-        : `remote links: enabled (bucket ${mailbox.bucket})`,
+      mailboxEndpointInvalid
+        ? `remote links: off. ${INVALID_MAILBOX_ENDPOINT}`
+        : mailbox === null
+          ? "remote links: off (set VOX_MAILBOX_BUCKET and AWS_REGION)"
+          : `remote links: enabled (bucket ${mailbox.bucket})`,
     data: { bucket: mailbox?.bucket ?? null },
   });
   if (settings.OPENAI_API_KEY === undefined || settings.OPENAI_API_KEY === "") {

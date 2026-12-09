@@ -96,6 +96,7 @@ import { MailboxBusyError, MailboxNotPendingError, MailboxService, type Invitati
 import { newRunId } from "./observability/event-log.js";
 import type { EmitInput, EventKind, EventSink } from "./observability/events.js";
 import { createS3Store, type MailboxStore } from "./mailbox/s3-store.js";
+import { INVALID_MAILBOX_ENDPOINT } from "./mailbox/settings.js";
 import { buildInstructions } from "./openai/prompt.js";
 import type {
   AgentEvent,
@@ -2692,14 +2693,22 @@ export class AgentVoxServer {
     return this.#currentOwner()?.startsWith(MAILBOX_OWNER_PREFIX) === true ? "phone" : "laptop";
   }
 
+  /** Keeps a refused startup endpoint distinct from a mailbox that was never configured. */
+  #requireMailbox(): MailboxService {
+    if (this.#mailbox === null) {
+      const message = this.#opts.config.mailboxEndpointInvalid ? INVALID_MAILBOX_ENDPOINT : "Remote links are not configured.";
+      throw new CommandRefusal("unavailable", message);
+    }
+    return this.#mailbox;
+  }
+
   /**
    * Issues the existing single-use invitation without changing the bound session. Both mint
    * capabilities share configuration, busy-call refusal and the mailbox's lifetime rules.
    * The link returns only to the capability's connection, never through bridge state or events.
    */
   async #mintRemoteLink(user: string | null, current?: () => boolean, signal?: AbortSignal, commit?: InvitationCommit): Promise<{ id: string; link: string; expiresAt: string }> {
-    const mailbox = this.#mailbox;
-    if (mailbox === null) throw new CommandRefusal("unavailable", "Remote links are not configured.");
+    const mailbox = this.#requireMailbox();
     try {
       const generation = this.#bindingGeneration;
       const stillBound = current ?? (() => this.#bindingGeneration === generation && this.#shell?.closed !== true);
@@ -2769,8 +2778,7 @@ export class AgentVoxServer {
         return Promise.resolve(undefined);
       },
       "remoteLink.cancel": async (_surface, { id }) => {
-        const mailbox = this.#mailbox;
-        if (mailbox === null) throw new CommandRefusal("unavailable", "Remote links are not configured.");
+        const mailbox = this.#requireMailbox();
         try {
           await mailbox.cancel(id);
         } catch (err) {
@@ -2789,7 +2797,7 @@ export class AgentVoxServer {
           if (this.#callUpOrPlaced() && this.boundSession === null) {
             throw new CommandRefusal("not-allowed-now", "A call is already active without a bound session; hang it up before choosing this session.");
           }
-          if (this.#mailbox === null) throw new CommandRefusal("unavailable", "Remote links are not configured.");
+          this.#requireMailbox();
           if (this.boundSession?.sessionId !== sessionId) {
             const selection = await this.#selectSessionForAction(sessionId).catch((err: unknown) => {
               // Shared selection can refuse before it returns; this action's retry must name
