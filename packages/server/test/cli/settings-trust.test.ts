@@ -34,6 +34,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { isRunning } from "../../src/util/process-liveness.js";
+import { startCall } from "../http/helpers.js";
 import { own } from "../support/owned-children.js";
 import { waitForOutput } from "../support/wait-for-output.js";
 import { CLI_BUNDLE } from "../support/server-build.js";
@@ -200,15 +201,7 @@ describe("vox start settings", { timeout: 30_000 }, () => {
     chmodSync(target, 0o644);
     symlinkSync(target, file);
 
-    const response = await fetch(`http://127.0.0.1:${String(bridgePort)}/api/surface/commands`, {
-      method: "POST",
-      headers: { "content-type": "application/json", origin: `http://127.0.0.1:${String(bridgePort)}` },
-      body: JSON.stringify({
-        surface: { host: "page", role: "media", id: "settings-reread-page" },
-        command: { type: "command", id: "retry-call", name: "call.start", args: { sdpOffer: "v=0 offer" } },
-      }),
-    });
-    const answer: unknown = await response.json();
+    const { body: answer } = await startCall(`http://127.0.0.1:${String(bridgePort)}`, { clientId: "settings-reread-page" });
     expect(answer).toMatchObject({ type: "rejected", reason: "unavailable" });
     expect(answer).toHaveProperty("message", expect.stringContaining("OPENAI_API_KEY"));
     await waitForOutput(() => output, "still missing after reading .env again");

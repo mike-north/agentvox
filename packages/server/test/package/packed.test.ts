@@ -162,7 +162,7 @@ function describePackedInstall({ mode }: { mode: PackagingMode }): void {
       try {
         expect(client.getServerVersion()).toEqual({ name: "vox", version: manifest.version });
         const { tools } = await client.listTools();
-        expect(tools.map((t) => t.name)).toEqual(["say", "listen", "doctor", "ring"]);
+        expect(tools.map((t) => t.name)).toEqual(["say", "listen", "doctor", "ring", "ready"]);
       } finally {
         await client.close();
       }

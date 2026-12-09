@@ -9,6 +9,7 @@
  * has settled; a run after close starts nothing.
  *
  * @see https://nodejs.org/api/child_process.html#child_processexecfilefile-args-options-callback
+ * @see ../../../../docs/superpowers/specs/2026-12-09-ready-call.md (tab search deadline)
  */
 import { ChildProcess, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
@@ -59,9 +60,10 @@ async function startShell(
   commands: CommandRunner,
   script: string,
   beforeReady = "",
+  signal?: AbortSignal,
 ): Promise<{ pid: number; result: Promise<string> }> {
   const pidFile = join(mkdtempSync(join(tmpdir(), "vox-cmd-")), "ready-pid");
-  const result = commands.run("/bin/sh", ["-c", `${beforeReady}\necho $$ > '${pidFile}'\n${script}`]);
+  const result = commands.run("/bin/sh", ["-c", `${beforeReady}\necho $$ > '${pidFile}'\n${script}`], signal);
   result.catch(() => undefined);
   await vi.waitFor(() => {
     expect(readFileSync(pidFile, "utf8").trim()).toMatch(/^\d+$/);
@@ -185,6 +187,22 @@ describe("createCommandRunner", () => {
 
   it("rejects a command that exits non-zero", async () => {
     await expect(runner().run("/bin/sh", ["-c", "exit 3"])).rejects.toThrow("/bin/sh failed");
+  });
+
+  it("kills the blocked browser command on cancellation without closing the runner", async () => {
+    const commands = runner();
+    const deadline = new AbortController();
+    const { pid, result } = await startShell(commands, "exec /bin/sleep 30", "trap '' TERM", deadline.signal);
+    const kill = vi.spyOn(ChildProcess.prototype, "kill");
+    try {
+      deadline.abort();
+      expect(kill).toHaveBeenCalledWith("SIGKILL");
+      await expect(result).rejects.toThrow("the command was cancelled");
+      expect(alive(pid)).toBe(false);
+      await expect(commands.run("/bin/sh", ["-c", "echo still open"])).resolves.toBe("still open\n");
+    } finally {
+      kill.mockRestore();
+    }
   });
 
   it("on close, stops a running command and resolves only once it has exited", async () => {

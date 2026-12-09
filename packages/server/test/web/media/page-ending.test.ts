@@ -3,6 +3,7 @@
  * first and the browser declines to close its tab. The real entry, media client, lifecycle and
  * view run together; browser edges are inert and no network or microphone is accessed.
  * @see ../../../../../docs/superpowers/specs/2026-11-01-companion-page-brief.md (dead state)
+ * @see ../../../../../docs/superpowers/specs/2026-12-09-ready-call.md (first Call press)
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -115,6 +116,48 @@ const LIVE: BridgeState = {
 };
 const IDLE: BridgeState = { ...LIVE, call: { phase: "idle", media: null, placement: null } };
 
+/** Simulates the trusted input delivered to the Start button by the browser. */
+function pressStart(button: Element | undefined): void {
+  if (button === undefined) throw new Error("Start button is missing");
+  const click = new Event("click");
+  Object.defineProperty(click, "isTrusted", { value: true });
+  button.dispatchEvent(click);
+}
+
+it.each([7, null])("keeps Call disabled until the first snapshot, then sends its binding generation %s on the first press", async (generation) => {
+  const h = bootPage();
+  const button = h.elements.get("start");
+  h.page.onBridgeLink("open");
+  expect(button?.disabled).toBe(true);
+  expect(h.documentTitle).toBe("Agent Vox");
+  pressStart(button);
+  expect(h.microphoneTracks).toHaveLength(0);
+
+  const session = generation === null ? null : {
+    agent: "test", id: "s-ready", bindingGeneration: generation, label: "Ready session", cwd: null, reachable: true, activitySeen: true,
+  };
+  h.page.onBridgeState({ ...IDLE, session }, 1, "run");
+  expect(button?.disabled).toBe(false);
+  expect(h.documentTitle).toBe("Agent Vox · ready to call");
+  pressStart(button);
+  await vi.waitFor(() => {
+    expect(h.commands.filter(({ name }) => name === "call.start")).toEqual([
+      { name: "call.start", args: { sdpOffer: "v=0 offer", bindingGeneration: generation } },
+    ]);
+  });
+});
+
+it("sends the binding shown at the Call press even if a new binding arrives before the SDP offer", async () => {
+  const h = bootPage();
+  const selected = { agent: "test", id: "s-original", bindingGeneration: 1, label: "Original", cwd: null, reachable: true, activitySeen: true };
+  h.page.onBridgeState({ ...IDLE, session: selected }, 1, "run");
+  pressStart(h.elements.get("start"));
+  h.page.onBridgeState({ ...IDLE, session: { ...selected, id: "s-replacement", bindingGeneration: 2 } }, 2, "run");
+  await vi.waitFor(() => {
+    expect(h.commands).toContainEqual({ name: "call.start", args: { sdpOffer: "v=0 offer", bindingGeneration: 1 } });
+  });
+});
+
 /** A fresh, isolated page carrying one real media-client call behind inert browser boundaries. */
 function bootPage(mailbox?: {
   readonly fragment: string; readonly routes: string; readonly fetchFn: typeof fetch; readonly rejectSdp?: boolean; readonly iceStalled?: boolean; readonly startOnOpen?: boolean;
@@ -124,6 +167,7 @@ function bootPage(mailbox?: {
   microphoneTracks: { readonly enabled: boolean }[];
   stopTrack: ReturnType<typeof vi.fn>; applySdp: ReturnType<typeof vi.fn>; closePeer: ReturnType<typeof vi.fn>;
   page: Page; acknowledgeStart: (rev: number, run: string) => Promise<void>; latestChannel: () => Channel; elements: Map<string, Element>; close: ReturnType<typeof vi.fn>;
+  readonly documentTitle: string;
 } {
   const elements = new Map<string, Element>();
   const close = vi.fn();
@@ -168,6 +212,20 @@ function bootPage(mailbox?: {
     return Object.assign(new EventTarget(), { getTracks: () => [track], getAudioTracks: () => [track] });
   }
   const module: { exports: unknown } = { exports: {} };
+  const document = {
+    body: new Element(), documentElement: new Element(), title: "Agent Vox",
+    querySelector: (selector: string) => {
+      if (mailbox !== undefined && selector.includes("voice-mailbox-routes")) return { content: mailbox.routes };
+      if (mailbox?.startOnOpen === true && selector.includes("voice-mailbox-start-on-open")) return { content: "yes" };
+      return null;
+    },
+    createElement: () => new Element(), addEventListener: () => undefined,
+    getElementById: (id: string) => {
+      let element = elements.get(id);
+      if (element === undefined) { element = new Element(); elements.set(id, element); }
+      return element;
+    },
+  };
   runInNewContext(bundle, {
     module, pageCommands: commands, pageStartAcks: startAcks, sendPageCommand, socketUnavailable: localFetch !== undefined, crypto, URL, URLSearchParams, AbortController, DOMException,
     TextEncoder, TextDecoder, Uint8Array, Request, atob, btoa,
@@ -178,19 +236,7 @@ function bootPage(mailbox?: {
       constructor(readonly tracks: unknown[]) {}
       getAudioTracks(): unknown[] { return this.tracks; }
     },
-    document: {
-      body: new Element(), documentElement: new Element(), title: "",
-      querySelector: (selector: string) => {
-        if (mailbox !== undefined && selector.includes("voice-mailbox-routes")) return { content: mailbox.routes };
-        if (mailbox?.startOnOpen === true && selector.includes("voice-mailbox-start-on-open")) return { content: "yes" };
-        return null;
-      }, createElement: () => new Element(), addEventListener: () => undefined,
-      getElementById: (id: string) => {
-        let element = elements.get(id);
-        if (element === undefined) { element = new Element(); elements.set(id, element); }
-        return element;
-      },
-    },
+    document,
     window: {
       close, addEventListener: () => undefined,
       matchMedia: () => ({ matches: true, addEventListener: () => undefined }),
@@ -205,6 +251,7 @@ function bootPage(mailbox?: {
   const page = module.exports as Page;
   return {
     page, elements, close, commands, microphoneTracks, stopTrack, applySdp, closePeer,
+    get documentTitle() { return document.title; },
     acknowledgeStart: async (rev, run) => {
       await vi.waitFor(() => { expect(startAcks).toHaveLength(1); });
       const ack = startAcks.shift();
@@ -230,8 +277,28 @@ async function openCall(): Promise<ReturnType<typeof bootPage> & { channel: Chan
   const channel = h.latestChannel();
   channel.message({ type: "session.started" });
   expect(h.page.voice.state).toBe("live");
-  return { ...h, channel };
+  return Object.assign(h, { channel });
 }
+
+it("marks a laptop tab showing Call moved to your phone as ended for browser focus", async () => {
+  const h = await openCall();
+  expect(h.documentTitle).toBe("Agent Vox");
+  h.page.onBridgeEvent({ kind: "call.ended", by: "moved-to-phone" });
+  h.page.onBridgeState(IDLE, 4, "run");
+  expect(h.elements.get("notice-title")?.textContent).toBe("Call moved to your phone");
+  expect(h.documentTitle).toBe("Agent Vox · call ended");
+});
+
+it("marks an idle tab with a Call button as callable for ready", () => {
+  const h = bootPage();
+  expect(h.documentTitle).toBe("Agent Vox");
+  h.page.onBridgeLink("open");
+  h.page.onBridgeState(IDLE, 1, "run");
+  expect(h.elements.get("start")?.hidden).toBe(false);
+  expect(h.documentTitle).toBe("Agent Vox · ready to call");
+  h.page.onBridgeLink("lost");
+  expect(h.documentTitle).toBe("Agent Vox");
+});
 
 it.each([
   ["terminal", "Call ended"],
@@ -610,7 +677,7 @@ it.each(["answer GET withheld", "SDP rejected", "ICE stalled"] as const)(
   const deadline = new AbortController();
   const h = await handoverBridge();
   try {
-    const local = await h.send("call.start", { sdpOffer: "v=0 laptop" });
+    const local = await h.send("call.start", { bindingGeneration: null, sdpOffer: "v=0 laptop" });
     expect(local.result).toMatchObject({ sdpAnswer: FAKE_SDP_ANSWER });
     const link = await h.mint();
     const ticket = await openOnPhone(h.fake, link);
@@ -662,7 +729,7 @@ it("the real phone page acknowledges its media over the claimant channel before 
   const h = await handoverBridge();
   let releasePhone = (): void => undefined;
   try {
-    expect((await h.send("call.start", { sdpOffer: "v=0 laptop" })).ok).toBe(true);
+    expect((await h.send("call.start", { bindingGeneration: null, sdpOffer: "v=0 laptop" })).ok).toBe(true);
     const link = await h.mint();
     const ticket = await openOnPhone(h.fake, link);
     const html = new TextDecoder().decode(h.fake.objects.get(`calls/${ticket.link.id}/index.html`));
@@ -689,7 +756,7 @@ it("bug: the real phone page keeps its microphone silent from its media acknowle
   const h = await handoverBridge(undefined, new Promise<void>((resolve) => { readMedia = resolve; }));
   let releasePhone = (): void => undefined;
   try {
-    expect((await h.send("call.start", { sdpOffer: "v=0 laptop" })).ok).toBe(true);
+    expect((await h.send("call.start", { bindingGeneration: null, sdpOffer: "v=0 laptop" })).ok).toBe(true);
     const link = await h.mint();
     const ticket = await openOnPhone(h.fake, link);
     const html = new TextDecoder().decode(h.fake.objects.get(`calls/${ticket.link.id}/index.html`));
@@ -722,7 +789,7 @@ it("bug: a phone that hangs up while its media acknowledgement is in flight leav
   let releaseAcknowledgement = (): void => undefined;
   let releasePhone = (): void => undefined;
   try {
-    expect((await h.send("call.start", { sdpOffer: "v=0 laptop" })).ok).toBe(true);
+    expect((await h.send("call.start", { bindingGeneration: null, sdpOffer: "v=0 laptop" })).ok).toBe(true);
     const link = await h.mint();
     const ticket = await openOnPhone(h.fake, link);
     const html = new TextDecoder().decode(h.fake.objects.get(`calls/${ticket.link.id}/index.html`));
@@ -791,7 +858,7 @@ it("writes the laptop's SDP response before broadcasting a live call", async () 
       if (frame.type === "state" && received.at(-1) !== frame.state.call.phase) received.push(frame.state.call.phase);
     });
     await vi.waitFor(() => { expect(received).toEqual(["idle"]); });
-    socket.send(JSON.stringify({ type: "command", id: "start", name: "call.start", args: { sdpOffer: "v=0 laptop" } }));
+    socket.send(JSON.stringify({ type: "command", id: "start", name: "call.start", args: { bindingGeneration: null, sdpOffer: "v=0 laptop" } }));
     await vi.waitFor(() => { expect(received).toEqual(["idle", "connecting", "SDP answer", "live"]); });
   } finally {
     socket.terminate();

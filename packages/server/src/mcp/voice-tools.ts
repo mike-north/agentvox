@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * Stdio MCP server `vox` (run as `vox mcp`), exposing the agent's `say`, `listen`, `ring` and `doctor`
- * capabilities.
+ * Stdio MCP server `vox` (run as `vox mcp`), exposing `say`, `listen`, `ring`, `doctor` and
+ * `ready` through the bridge's private socket.
  *
  * Say reports an unavailable bridge as an unspoken reply. Listen and doctor report a missing
  * bridge as an error. This stdio server declares no channel and pushes nothing to its host.
@@ -23,9 +23,11 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { bridgeNotRunningMessage, isConnectionFailure, parseBridgePort } from "../bridge-port.js";
 import { DEFAULT_PORT } from "../config.js";
 import { readPackageVersion } from "../package-version.js";
-import { doctorInputSchema, listenInputSchema, listenResultSchema, ringInputSchema, shellSessionIdSchema, SAY_RESULT_TEXT, sayInputSchema, sayResultSchema, sayTokenRefusalSchema, sayReplyUnavailableSchema } from "@agtvox/contracts";
+import { doctorInputSchema, listenInputSchema, listenResultSchema, readyInputSchema, ringInputSchema, shellSessionIdSchema, SAY_RESULT_TEXT, sayInputSchema, sayResultSchema, sayTokenRefusalSchema, sayReplyUnavailableSchema } from "@agtvox/contracts";
 import { requestRing } from "../ring-command.js";
 import { inspectBridge } from "../doctor-command.js";
+import { openBrowser } from "../open-browser.js";
+import { readyCall } from "../ready-command.js";
 import { socketFetch } from "../socket-http.js";
 import { checkDelivery, confirmOutput, listenDeadline, listenRequest, writeListenOutput, type ListenRequest, type ListenResult } from "../shell/listen-client.js";
 
@@ -148,6 +150,7 @@ function failedListen(result: Exclude<ListenResult, ListenRequest>, port: number
 export function createVoiceToolsServer(
   target: BridgeTarget, fetchImpl: typeof fetch = socketFetch(target.port),
   pendingOutput?: Map<string, PendingListenOutput>,
+  openPage: (url: string) => void = (url) => { openBrowser(url); },
 ): McpServer {
   const server = new McpServer({ name: "vox", version: readPackageVersion() });
 
@@ -232,6 +235,21 @@ export function createVoiceToolsServer(
     const outcome = await requestRing(target.port, target.sessionId, fetchImpl);
     return textResult(outcome.message, !outcome.ok);
   });
+  server.registerTool(
+    "ready",
+    {
+      title: "Get a voice call ready",
+      description:
+        "Use only when the user asks to talk or for a voice call. Gets an Agent Vox call ready for this session: binds the voice bridge here when no call is up or starting anywhere, and brings up the companion page. It never starts a call; the user presses Call on the page. If a call is up elsewhere it changes nothing and says where.",
+      inputSchema: readyInputSchema,
+    },
+    async (_args, { signal }) => {
+      if (target.portRefusal !== undefined) return textResult(target.portRefusal, true);
+      const outcome = await readyCall(target.port, target.sessionId, { fetch: fetchImpl, open: openPage }, signal);
+      return textResult(outcome.text, !outcome.ok);
+    },
+  );
+
   return server;
 }
 

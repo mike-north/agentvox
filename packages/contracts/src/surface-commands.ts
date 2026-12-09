@@ -93,6 +93,8 @@ export const commandArgsSchemas = {
     user: userNameSchema.exactOptional(),
     /** The ring shown when the person pressed Call. An old press cannot answer a newer ring. */
     ring: callIdSchema.exactOptional(),
+    /** The binding shown when Call was pressed or accepted. Null means the page was unbound. */
+    bindingGeneration: z.number().int().min(0).nullable(),
   }),
   "call.setMuted": z.strictObject({ muted: z.boolean() }),
   "call.reportMicrophone": z.strictObject({ lost: z.boolean() }),

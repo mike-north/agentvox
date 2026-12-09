@@ -180,6 +180,27 @@ is the path. If `vox say` runs inside the sandbox without the exclusion, it says
 likely cause and repeats this. Checked on macOS with Claude Code 2.1.322; Linux and
 organization-managed sandbox settings are untested. Windows is unsupported.
 
+### Ready with the sandbox on
+
+To use `vox ready` from the asking session on the CLI path, optionally add both entries to
+`~/.claude/settings.json`. The exclusion lets the command run outside the sandbox. The
+permission rule avoids an approval prompt for that command. Merge the entries into the existing
+arrays.
+
+```json
+{
+  "sandbox": {
+    "excludedCommands": ["vox ready"]
+  },
+  "permissions": {
+    "allow": ["Bash(vox ready)"]
+  }
+}
+```
+
+Run `vox ready` by itself for the exact-command exclusion to apply. If sandbox policy forbids
+exclusions, use the MCP `ready` tool.
+
 ## Check the setup and read the logs
 
 These need no OpenAI key and no microphone:

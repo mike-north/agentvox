@@ -101,7 +101,7 @@ describe("a phone's offer while the bridge is stopping", () => {
   // call over, so the laptop page was told it moved to a phone that never got it.
   it("does not move the laptop's call to the phone when a hang-up stop is agreed while the offer is being answered", async () => {
     const link = await mint();
-    expect((await command(PAGE, "laptop-start", "call.start", { sdpOffer: "v=0 laptop" })).type).toBe("ack");
+    expect((await command(PAGE, "laptop-start", "call.start", { bindingGeneration: server.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 laptop" })).type).toBe("ack");
     const releaseClose = started.holdClose();
     let releasePresign!: () => void;
     const presigning = new Promise<void>((reached) => {
@@ -129,7 +129,7 @@ describe("a phone's offer while the bridge is stopping", () => {
 
   it("is refused as stopping after a hang-up stop ended the laptop's call, and no call comes up", async () => {
     const link = await mint();
-    expect((await command(PAGE, "laptop-start", "call.start", { sdpOffer: "v=0 laptop" })).type).toBe("ack");
+    expect((await command(PAGE, "laptop-start", "call.start", { bindingGeneration: server.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 laptop" })).type).toBe("ack");
     const stop = await postSocketJson(requireSocket(server.socketPath), "/api/bridge/stop", { hangUp: true });
     expect(stop.status).toBe(200);
     const phone = await openOnPhone(fake, link);

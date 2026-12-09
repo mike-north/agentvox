@@ -2,7 +2,9 @@
  * The server's JSON API under `/api/*` for the terminal side: `GET /api/health` (the bridge is up,
  * and its version and run, which `vox doctor` and the launcher read; the run lets `doctor` tell
  * whether the bridge on the TCP port and the one on the private socket are the same process), the
- * `say` tool endpoint that Claude reaches through the stdio MCP server or the `vox` shell command, and
+ * `say` tool endpoint that Claude reaches through the stdio MCP server or the `vox` shell command,
+ * the `ready` tool endpoint (private socket only), where an agent gets a call ready for its own
+ * session without starting it, and
  * `POST /api/reply-token`, where the bound session's plugin fetches the live call's reply token
  * and the hidden row that hands it to the main conversation. Everything that reads
  * or controls the bridge's state goes through the surface contract instead (the WebSocket at
@@ -24,7 +26,7 @@
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { z } from "zod";
-import { SAY_RESULT_TEXT, sayShape, type ReplyTokenAnswer, type SayOutcome } from "@agtvox/contracts";
+import { readyRequestSchema, SAY_RESULT_TEXT, sayShape, type ReadyResult, type ReplyTokenAnswer, type SayOutcome } from "@agtvox/contracts";
 import { readPackageIdentity } from "../package-version.js";
 import { isBridgeOrigin, sendJson, sendText, type RequestContext, type Router } from "./router.js";
 
@@ -67,9 +69,21 @@ export interface ApiDeps {
    * session's exact id while a call is live; anything else answers both null.
    */
   readonly replyToken: (sessionId: string) => ReplyTokenAnswer;
+  /**
+   * Gets a call ready for the asking agent's own session (`sessionId`), binding an idle bridge
+   * there; never starts, places, moves or ends a call. The decision is the tool's answer.
+   */
+  readonly ready: (sessionId: string, signal: AbortSignal) => Promise<ReadyResult>;
   /** This bridge process's run id, as its state snapshot names it. */
   readonly run: string;
 }
+
+/**
+ * How long `ready` may take to decide before it gives up binding anything. Shorter than the
+ * clients' own wait (`ready-command.ts`) by more than the page-raise allowance, so a caller that
+ * timed out never finds the bridge bound afterwards.
+ */
+export const READY_SERVER_DEADLINE_MS = 12_000;
 
 const replyTokenRequestSchema = z.strictObject({ sessionId: z.string().min(1) });
 
@@ -177,6 +191,18 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
     }
     sendJson(res, 200, { ok: true, outcome });
   });
+
+  // Binding confers authority over where a call goes, so only a terminal caller on the private
+  // socket may ask; a TCP or browser peer gets the same 404 as an unknown path.
+  registerLocalPost(router, "/api/tools/ready", async (res, ctx) => {
+    const parsed = await parseBody(readyRequestSchema, res, ctx);
+    if (!parsed.ok) return;
+    // Nothing binds once the caller has gone or stopped waiting; see READY_SERVER_DEADLINE_MS.
+    const signal = AbortSignal.any([disconnectSignal(res), AbortSignal.timeout(READY_SERVER_DEADLINE_MS)]);
+    const result = await deps.ready(parsed.value.sessionId, signal);
+    if (res.destroyed) return;
+    sendJson(res, 200, result);
+  }, { socketOnly: true });
 
   registerLocalPost(router, "/api/reply-token", async (res, ctx) => {
     const parsed = await parseBody(replyTokenRequestSchema, res, ctx);

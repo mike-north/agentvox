@@ -250,7 +250,7 @@ it("shows the countdown and sends the displayed ring only after pickup", async (
   start?.dispatchEvent(new Event("click"));
   expect(h.acquireMicrophone).not.toHaveBeenCalled();
   pressStart(start);
-  await vi.waitFor(() => { expect(h.offers).toEqual([{ sdpOffer: "v=0 offer", ring: ring.id }]); });
+  await vi.waitFor(() => { expect(h.offers).toEqual([{ sdpOffer: "v=0 offer", bindingGeneration: null, ring: ring.id }]); });
 });
 
 it("offers a fresh Start after expiry without sending the expired ring id", async () => {
@@ -263,7 +263,7 @@ it("offers a fresh Start after expiry without sending the expired ring id", asyn
   expect(start?.disabled).toBe(false);
   expect(h.acquireMicrophone).not.toHaveBeenCalled();
   pressStart(start);
-  await vi.waitFor(() => { expect(h.offers).toEqual([{ sdpOffer: "v=0 offer" }]); });
+  await vi.waitFor(() => { expect(h.offers).toEqual([{ sdpOffer: "v=0 offer", bindingGeneration: null }]); });
 });
 
 it("regression: a terminal mute confirmed during setup disables the microphone when media becomes live", async () => {

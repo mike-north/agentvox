@@ -19,12 +19,21 @@ export type CallBridgeLink = BridgeLink & {
   readonly finish: () => Promise<BridgeState | null>;
 };
 
+/** The local page's selection at the start of an attempt. The run scopes the binding generation. */
+export interface CallSelection {
+  readonly run: string | null;
+  readonly bindingGeneration: number | null;
+  /** The waiting placement the person picked up or previously authorized. */
+  readonly ring?: string;
+}
+
 /**
  * Trades this page's SDP offer for the answer that opens the WebRTC call. `clientId` names the
  * page so the bridge can tell which page owns the call. Aborting `signal` abandons the exchange:
- * it stops any network work and rejects with the signal's reason.
+ * it stops any network work and rejects with the signal's reason. A local call carries its
+ * selection from before microphone permission and negotiation.
  */
-export type SdpExchange = (sdp: string, clientId: string, signal: AbortSignal, ring?: string) => Promise<SdpExchangeAnswer>;
+export type SdpExchange = (sdp: string, clientId: string, signal: AbortSignal, selection?: CallSelection) => Promise<SdpExchangeAnswer>;
 
 /**
  * An exchange's answer. `claimCall` is present when the call is the page's only once the bridge

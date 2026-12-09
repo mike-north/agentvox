@@ -288,6 +288,19 @@ describe("the surface socket on the assembled bridge", () => {
     expect((await current.next("state", (frame) => frame.rev === server.stateStore.rev)).state.call.dropped).toBe("expired");
   });
 
+  it("refuses a pre-upgrade Call offer without a binding generation and sends a reload message", async () => {
+    const create = vi.fn();
+    await startBridge(create);
+    const old = await connect(P1);
+    old.command("old-start", "call.start", { sdpOffer: "v=0 offer\r\n" });
+    expect(await old.next("rejected", (frame) => frame.commandId === "old-start")).toEqual({
+      type: "rejected", commandId: "old-start", reason: "invalid-args",
+      message: "Reload the page before pressing Call again.",
+    });
+    expect(create).not.toHaveBeenCalled();
+    expect(server.stateStore.state.call.phase).toBe("idle");
+  });
+
   it("answers hello with the store's run, rev and an idle state", async () => {
     await startBridge();
     const client = await TestClient.open(wsUrl);
@@ -303,7 +316,7 @@ describe("the surface socket on the assembled bridge", () => {
     await startBridge();
     const p1 = await connect(P1);
     const p2 = await connect(P2);
-    p1.command("c1", "call.start", { sdpOffer: "v=0 offer\r\n" });
+    p1.command("c1", "call.start", { bindingGeneration: server.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 offer\r\n" });
     const ack = await p1.next("ack", (a) => a.commandId === "c1");
     expect(ack.result).toEqual({ sdpAnswer: "v=0 answer" });
     const live = await p1.next("state", (s) => s.state.call.phase === "live");
@@ -359,7 +372,7 @@ describe("the surface socket on the assembled bridge", () => {
     big.send("x".repeat(300_000));
     expect(await big.closed).toBe(1009);
     const from = p2.frames.length;
-    p2.command("c1", "call.start", { sdpOffer: "v=0 offer\r\n" });
+    p2.command("c1", "call.start", { bindingGeneration: server.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 offer\r\n" });
     await p2.next("state", (s) => s.state.call.phase === "live", from);
   });
 
@@ -383,7 +396,7 @@ describe("the surface socket on the assembled bridge", () => {
     const owner = await connect({ ...P1, id: "setup-owner" });
     // This page is still preparing an offer locally and has not sent call.start.
     const watcher = await connect(P2);
-    owner.command("c1", "call.start", { sdpOffer: "v=0 offer\r\n" });
+    owner.command("c1", "call.start", { bindingGeneration: server.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 offer\r\n" });
     try {
       await entered.promise;
       await watcher.next("state", (frame) => frame.state.call.phase === "connecting");
@@ -401,7 +414,7 @@ describe("the surface socket on the assembled bridge", () => {
     expect(watcher.frames.some((frame) => frame.type === "state" && frame.state.call.phase === "live")).toBe(false);
     expect(events.filter((e) => e.kind === "call.page-gone").map((e) => e.ids?.surface)).toEqual(["setup-owner"]);
     expect(endedLog()).toEqual([{ by: "page-lost" }]);
-    watcher.command("next-start", "call.start", { sdpOffer: "v=0 second offer" });
+    watcher.command("next-start", "call.start", { bindingGeneration: server.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 second offer" });
     await watcher.next("ack", (frame) => frame.commandId === "next-start");
     expect(watcher.frames.some((frame) => frame.type === "event" && frame.event.kind === "call.ended")).toBe(false);
     expect(server.stateStore.state.call.phase).toBe("live");
@@ -416,7 +429,7 @@ describe("the surface socket on the assembled bridge", () => {
     }, NO_RECONNECT_WINDOW);
     const sender = await connect(P1);
     const watcher = await connect(P1);
-    sender.command("abandoned", "call.start", { sdpOffer: "v=0 offer" });
+    sender.command("abandoned", "call.start", { bindingGeneration: server.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 offer" });
     try {
       await entered.promise;
       await watcher.next("state", (frame) => frame.state.call.phase === "connecting");
@@ -445,7 +458,7 @@ describe("the surface socket on the assembled bridge", () => {
     });
     await startBridge(createSession, NO_RECONNECT_WINDOW);
     const owner = await connect(P1);
-    const offer = { sdpOffer: "v=0 offer" };
+    const offer = { bindingGeneration: server.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 offer" };
     owner.command("start", "call.start", offer);
     try {
       await entered.promise;
@@ -483,7 +496,7 @@ describe("the surface socket on the assembled bridge", () => {
       }
       originalSend.call(this, data, options, callback);
     });
-    const offer = { sdpOffer: "v=0 offer" };
+    const offer = { bindingGeneration: server.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 offer" };
     const refusal = {
       type: "rejected",
       commandId: "unwritten",
@@ -518,7 +531,7 @@ describe("the surface socket on the assembled bridge", () => {
     const page = { ...P1, id: "expired-page" };
     const a = await connect(page);
     const b = await connect(P2);
-    const offer = { sdpOffer: "v=0 offer" };
+    const offer = { bindingGeneration: server.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 offer" };
     const url = new URL(SURFACE_COMMANDS_PATH, wsUrl);
     url.protocol = "http:";
     const command = { type: "command", id: "expired", name: "call.start", args: offer };
@@ -582,7 +595,7 @@ describe("the surface socket on the assembled bridge", () => {
     await startBridge(createSession);
     const owner = await connect(PAGE);
     const watcher = await connect(P2);
-    const offer = { sdpOffer: "v=0 offer" };
+    const offer = { bindingGeneration: server.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 offer" };
     owner.command("start", "call.start", offer);
     try {
       await entered.promise;
@@ -615,7 +628,7 @@ describe("the surface socket on the assembled bridge", () => {
     });
     await startBridge(createSession);
     const page = { ...P1, id: "cross-transport-page" };
-    const offer = { sdpOffer: "v=0 offer" };
+    const offer = { bindingGeneration: server.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 offer" };
     const command = { type: "command", id: "start", name: "call.start", args: offer };
     const url = new URL(SURFACE_COMMANDS_PATH, wsUrl);
     url.protocol = "http:";
@@ -672,7 +685,7 @@ describe("the surface socket on the assembled bridge", () => {
     });
     await startBridge(createSession, NO_RECONNECT_WINDOW);
     const stale = await connect(PAGE);
-    const offer = { sdpOffer: "v=0 offer" };
+    const offer = { bindingGeneration: server.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 offer" };
     stale.command("start", "call.start", offer);
     let fresh: TestClient;
     try {
@@ -710,7 +723,7 @@ describe("the surface socket on the assembled bridge", () => {
       }
       originalSend.call(this, data, options, callback);
     });
-    const offer = { sdpOffer: "v=0 offer" };
+    const offer = { bindingGeneration: server.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 offer" };
     try {
       stale.command("inflight", "call.start", offer);
       await writing.promise;
@@ -752,7 +765,7 @@ describe("the surface socket on the assembled bridge", () => {
       originalSend.call(this, data, options, callback);
     });
     try {
-      const offer = { sdpOffer: "v=0 offer" };
+      const offer = { bindingGeneration: server.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 offer" };
       stale.command("superseded", "call.start", offer);
       await staleWrite.promise;
       fresh.command("superseded", "call.start", offer, true);
@@ -779,7 +792,7 @@ describe("the surface socket on the assembled bridge", () => {
     });
     await startBridge(createSession);
     const owner = await connect(PAGE);
-    const offer = { sdpOffer: "v=0 offer" };
+    const offer = { bindingGeneration: server.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 offer" };
     owner.command("start", "call.start", offer);
     try {
       await entered.promise;
@@ -813,7 +826,7 @@ describe("the surface socket on the assembled bridge", () => {
     const owner = await connect(PAGE);
     const watcher = await connect({ ...P2, id: "opened-watcher" });
     const write = holdAnswerWrite("opened");
-    const offer = { sdpOffer: "v=0 offer" };
+    const offer = { bindingGeneration: server.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 offer" };
     try {
       owner.command("opened", "call.start", offer);
       await write.held;
@@ -851,7 +864,7 @@ describe("the surface socket on the assembled bridge", () => {
     onEvent = (event) => {
       if (event.kind === "surface.ack" && event.ids?.command === "voided") void server.endVoice();
     };
-    const offer = { sdpOffer: "v=0 offer" };
+    const offer = { bindingGeneration: server.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 offer" };
     owner.command("voided", "call.start", offer);
     expect(await owner.next("rejected")).toEqual({
       type: "rejected", commandId: "voided", reason: "not-allowed-now",
@@ -872,7 +885,7 @@ describe("the surface socket on the assembled bridge", () => {
     await startBridge();
     const owner = await connect(PAGE);
     const write = holdAnswerWrite("held");
-    const offer = { sdpOffer: "v=0 offer" };
+    const offer = { bindingGeneration: server.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 offer" };
     try {
       owner.command("held", "call.start", offer);
       await write.held;
@@ -903,7 +916,7 @@ describe("the surface socket on the assembled bridge", () => {
     await startBridge();
     const stale = await connect(PAGE);
     const write = holdAnswerWrite("half-open");
-    const offer = { sdpOffer: "v=0 offer" };
+    const offer = { bindingGeneration: server.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 offer" };
     try {
       stale.command("half-open", "call.start", offer);
       await write.held;
@@ -934,7 +947,7 @@ describe("the surface socket on the assembled bridge", () => {
     const owner = await connect(PAGE);
     const write = holdAnswerWrite("vanished");
     try {
-      owner.command("vanished", "call.start", { sdpOffer: "v=0 offer" });
+      owner.command("vanished", "call.start", { bindingGeneration: server.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 offer" });
       await write.held;
       // The reconnect window starts at this close.
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -962,7 +975,7 @@ describe("the surface socket on the assembled bridge", () => {
     const createSession = vi.fn(() => Promise.resolve());
     await startBridge(createSession, { setupReconnectMs: 500 });
     const owner = await connect(PAGE);
-    const offer = { sdpOffer: "v=0 offer" };
+    const offer = { bindingGeneration: server.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 offer" };
     // The answer is never written: the socket is gone before the session opens.
     const entered = gate();
     const create = gate();
@@ -1008,10 +1021,10 @@ describe("the surface socket on the assembled bridge", () => {
     }, NO_RECONNECT_WINDOW);
     const owner = await connect({ ...P1, id: "departing-owner" });
     const nextOwner = await connect({ ...P2, id: "next-owner" });
-    owner.command("first-start", "call.start", { sdpOffer: "v=0 first offer" });
+    owner.command("first-start", "call.start", { bindingGeneration: server.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 first offer" });
     try {
       await entered.promise;
-      nextOwner.command("next-start", "call.start", { sdpOffer: "v=0 next offer" });
+      nextOwner.command("next-start", "call.start", { bindingGeneration: server.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 next offer" });
       await vi.waitFor(() => {
         expect(events.some((e) => e.kind === "surface.command" && e.ids?.command === "next-start")).toBe(true);
       });
@@ -1035,7 +1048,7 @@ describe("the surface socket on the assembled bridge", () => {
   it("hangs up 5 s after the call owner's socket closes, unless it reconnects in time", async () => {
     await startBridge();
     const owner = await connect(P1);
-    owner.command("c1", "call.start", { sdpOffer: "v=0 offer\r\n" });
+    owner.command("c1", "call.start", { bindingGeneration: server.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 offer\r\n" });
     await owner.next("ack");
     /** How many times the bridge noted p1's last socket closing. */
     const goneNotes = (): number =>
@@ -1063,7 +1076,7 @@ describe("the surface socket on the assembled bridge", () => {
   it("disarms the established call's page-loss timer as shutdown begins", async () => {
     await startBridge();
     const owner = await connect(P1);
-    owner.command("start", "call.start", { sdpOffer: "v=0 offer" });
+    owner.command("start", "call.start", { bindingGeneration: server.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 offer" });
     await owner.next("ack");
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     owner.close();
@@ -1082,7 +1095,7 @@ describe("the surface socket on the assembled bridge", () => {
     sidebandCloseDelay = providerClose.promise;
     await startBridge();
     const owner = await connect(P1);
-    owner.command("start", "call.start", { sdpOffer: "v=0 offer" });
+    owner.command("start", "call.start", { bindingGeneration: server.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 offer" });
     await owner.next("ack");
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const shutdown = server.close();
@@ -1105,7 +1118,7 @@ describe("the surface socket on the assembled bridge", () => {
   it("sends events to greeted surfaces: a call ended from the terminal", async () => {
     await startBridge();
     const owner = await connect(P1);
-    owner.command("c1", "call.start", { sdpOffer: "v=0 offer\r\n" });
+    owner.command("c1", "call.start", { bindingGeneration: server.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 offer\r\n" });
     await owner.next("ack");
     await server.endVoice(null);
     const event = await owner.next("event");
@@ -1116,7 +1129,7 @@ describe("the surface socket on the assembled bridge", () => {
   it("regression: accepted say diagnostics redact OpenAI key shapes before reaching a surface", async () => {
     await startBridge();
     const client = await connect(P1);
-    client.command("start-1", "call.start", { sdpOffer: "v=0 offer\r\n" });
+    client.command("start-1", "call.start", { bindingGeneration: server.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 offer\r\n" });
     await client.next("ack", (frame) => frame.commandId === "start-1");
     const fakeKey = "sk-proj-0000000000000000NOTAREALKEY";
 
@@ -1151,7 +1164,7 @@ describe("the surface socket on the assembled bridge", () => {
     await startBridge();
     const owner = await connect(P1);
     const watcher = await connect(P2);
-    owner.command("c1", "call.start", { sdpOffer: "v=0 offer\r\n" });
+    owner.command("c1", "call.start", { bindingGeneration: server.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 offer\r\n" });
     await owner.next("ack");
     owner.command("c2", "call.hangUp");
     expect((await watcher.next("event")).event).toEqual({ kind: "call.ended", by: "page" });
@@ -1163,7 +1176,7 @@ describe("the surface socket on the assembled bridge", () => {
     await startBridge();
     const owner = await connect(P1);
     const band = await connect({ host: "claude-code", role: "control", id: "band-1" });
-    owner.command("c1", "call.start", { sdpOffer: "v=0 offer\r\n" });
+    owner.command("c1", "call.start", { bindingGeneration: server.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 offer\r\n" });
     await owner.next("ack");
     band.command("c2", "call.hangUp");
     expect((await owner.next("event")).event).toEqual({ kind: "call.ended", by: "terminal" });
@@ -1174,7 +1187,7 @@ describe("the surface socket on the assembled bridge", () => {
     await startBridge();
     const owner = await connect(P1);
     const watcher = await connect(P2);
-    owner.command("c1", "call.start", { sdpOffer: "v=0 offer\r\n" });
+    owner.command("c1", "call.start", { bindingGeneration: server.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 offer\r\n" });
     await owner.next("ack");
     // A trigger phrase counts only when the user's speech backs it.
     sidebands[0]?.receive({ type: "session.input_transcript.delta", event_id: "i1", delta: "Goodbye for now. ", start_ms: 0, end_ms: 500 });
@@ -1190,7 +1203,7 @@ describe("the surface socket on the assembled bridge", () => {
     // Own ids: an earlier test's page closing late is logged here too, and must not stand in for this one's.
     const owner = await connect({ host: "page", role: "media", id: "lost-owner" });
     const watcher = await connect({ host: "page", role: "media", id: "lost-watcher" });
-    owner.command("c1", "call.start", { sdpOffer: "v=0 offer\r\n" });
+    owner.command("c1", "call.start", { bindingGeneration: server.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 offer\r\n" });
     await owner.next("ack");
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     owner.close();

@@ -37,27 +37,34 @@ export class SocketValidationUnsupported extends Error {
   override readonly name = "SocketValidationUnsupported";
 }
 
+/** A session's inbox is missing or failed the host's ownership checks. */
+export class InboxVerificationError extends Error {
+  override readonly name = "InboxVerificationError";
+
+  constructor() { super(REFUSAL); }
+}
+
 /** Checks the filesystem, process owner and open socket. Fails closed on unsupported platforms. */
 export async function validateSessionSocket(path: string, opts: SocketValidationOptions = {}): Promise<number> {
   if (!(await socketValidationSupported(opts))) throw new SocketValidationUnsupported("Socket ownership checking is unavailable on this platform.");
   const dir = opts.socketDir ?? CLAUDE_SOCKET_DIR;
   const match = /^([1-9][0-9]*)\.sock$/.exec(basename(path));
-  if (match?.[1] === undefined || dirname(path) !== dir || path !== join(dir, basename(path))) throw new Error(REFUSAL);
+  if (match?.[1] === undefined || dirname(path) !== dir || path !== join(dir, basename(path))) throw new InboxVerificationError();
   const pid = Number(match[1]);
-  if (!Number.isSafeInteger(pid) || process.getuid === undefined) throw new Error(REFUSAL);
+  if (!Number.isSafeInteger(pid) || process.getuid === undefined) throw new InboxVerificationError();
   try {
     const folder = await lstat(dir);
-    if (!folder.isDirectory() || folder.isSymbolicLink() || folder.uid !== process.getuid()) throw new Error(REFUSAL);
+    if (!folder.isDirectory() || folder.isSymbolicLink() || folder.uid !== process.getuid()) throw new InboxVerificationError();
     const info = await lstat(path);
-    if (!info.isSocket() || info.isSymbolicLink() || info.uid !== process.getuid()) throw new Error(REFUSAL);
+    if (!info.isSocket() || info.isSymbolicLink() || info.uid !== process.getuid()) throw new InboxVerificationError();
     const listed = await (opts.runCommand ?? execRunCommand)(opts.lsofPath ?? "/usr/sbin/lsof", ["-U", "-a", "-p", String(pid), "-Fpun"]);
     const lines = listed.split("\n");
-    if (!lines.includes(`p${String(pid)}`) || !lines.includes(`u${String(process.getuid())}`) || !lines.includes(`n${path}`)) throw new Error(REFUSAL);
+    if (!lines.includes(`p${String(pid)}`) || !lines.includes(`u${String(process.getuid())}`) || !lines.includes(`n${path}`)) throw new InboxVerificationError();
     const after = await lstat(path);
-    if (!after.isSocket() || after.uid !== info.uid || after.ino !== info.ino || after.dev !== info.dev) throw new Error(REFUSAL);
+    if (!after.isSocket() || after.uid !== info.uid || after.ino !== info.ino || after.dev !== info.dev) throw new InboxVerificationError();
     return pid;
   } catch {
-    throw new Error(REFUSAL);
+    throw new InboxVerificationError();
   }
 }
 

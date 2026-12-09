@@ -226,7 +226,7 @@ walkInstalled(pluginRoot);
 // plugin ships may mention it, and no user skill may share a name with one (the name would then
 // mean two things in a contributor's session). `scripts/check-contributor-skills.ts` at the repo
 // root guards the other direction.
-const USER_SKILLS = new Set(["voice-etiquette", "voice-shell-session", "vox-feedback"]);
+const USER_SKILLS = new Set(["ready-call", "voice-etiquette", "voice-shell-session", "vox-feedback"]);
 
 // The contributor plugin is the one plugin under `.claude/skills/` (the root guard holds it to a
 // single entry named like its manifest), so its name is read from its own manifest, not repeated.

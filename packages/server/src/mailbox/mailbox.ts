@@ -1304,6 +1304,15 @@ export class MailboxService {
     await this.#opts.store.putObject(answerKey(p.id), body, "application/octet-stream", signal);
   }
 
+  /**
+   * Whether a phone invitation is outstanding: a link not yet used, or an offer being prepared
+   * from one. Moving the binding would retire it, so an agent's `ready` leaves the bridge alone
+   * while this holds.
+   */
+  holdsInvitation(): boolean {
+    return (this.#pending !== null && !this.#pending.closed) || this.#preparing.size > 0;
+  }
+
   /** Retires invitations and releases uncommitted offers whose issuing binding ended. */
   retireInvalidInvitation(): void {
     if (this.#pending !== null && !this.#pending.current()) this.#close(this.#pending);

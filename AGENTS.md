@@ -33,7 +33,7 @@ Paths that may move are written here and nowhere else in the contributor docs. O
 | `src/http/`                                  | Tiny router (exact paths, loopback `Host` guard), `/api/*` routes, the surface WebSocket.                                                                                                                                                                                                                                                                                                                                                                                   |
 | `src/observability/`                         | The event log: the typed event catalogue, JSONL files in `~/.agentvox/events/`, redaction at the sink.                                                                                                                                                                                                                                                                                                                                                                      |
 | `src/mailbox/`                               | Optional phone link: sealed WebRTC offer and answer through a private S3 bucket.                                                                                                                                                                                                                                                                                                                                                                                            |
-| `src/mcp/`                                   | The stdio MCP server (`vox mcp`) that gives agents the `say`, `listen` and `doctor` tools.                                                                                                                                                                                                                                                                                                                                                                                  |
+| `src/mcp/`                                   | The stdio MCP server (`vox mcp`) that gives agents the `say`, `listen`, `doctor` and `ready` tools.                                                                                                                                                                                                                                                                                                                                                                         |
 | `src/web/`                                   | Companion page source, bundled by esbuild into `public/main.js`; own tsconfig (DOM lib).                                                                                                                                                                                                                                                                                                                                                                                    |
 | `public/`                                    | Static page assets (`index.html`, `style.css`); `main.js` and `remote.html` are build output, untracked.                                                                                                                                                                                                                                                                                                                                                                    |
 | `bin/vox`                                    | Bash dispatcher: `vox say` is bash + curl only; other subcommands exec the Node programs in `dist/`.                                                                                                                                                                                                                                                                                                                                                                        |
@@ -180,14 +180,14 @@ these invariants serve. Weigh a change against them; only the maintainer changes
   a valid offer from the invitation without independently verifying the press. The bridge refuses
   laptop offers on the terminal socket or without the companion origin, and a ring pickup must match
   the current, unexpired ring. Direct Call placement uses the private socket. The plugin refuses
-  visible Bash requests to place or pick up a call. Deliberately disguised same-user code can imitate browser traffic or
-  drive browser input. That residual is outside the supported pickup path and is not process
-  authentication.
+  visible Bash requests to place or pick up a call. Deliberately disguised same-user code can
+  request direct Call placement over the private socket, imitate browser pickup traffic, or drive
+  browser input. These checks do not provide process authentication.
 - **MCP and CLI have parity (MUST).** Every capability the agent can use is available both as an
   MCP tool (`vox mcp`) and as a `vox` subcommand, with the same inputs, validation (one shared
   schema, `tools.ts` in `@agtvox/contracts`), limits and results. A change to one surface lands on
   the other in the same change, with tests on both. Parity covers the capabilities the agent uses
-  (today `say`, `listen`, `ring` and `doctor`), not surface infrastructure such as `vox start`, `vox probe`,
+  (today `say`, `listen`, `ring`, `doctor` and `ready`), not surface infrastructure such as `vox start`, `vox probe`,
   `vox link`, `vox stop` and `vox watch`, which have no MCP twin. `doctor` is one inspector
   (`doctor-command.ts`) behind both surfaces, with one no-argument schema in `tools.ts`.
   `vox link` is a terminal command for people. `/agentvox:link` mints only for an engine-attested
@@ -202,6 +202,8 @@ these invariants serve. Weigh a change against them; only the maintainer changes
   mint path and must not be described as process authentication.
   This human entry point adds no agent-facing mint tool; any future agent-facing link capability
   must have MCP and CLI parity.
+  `ready` (`ready-command.ts`) is the one agent capability that may move the binding: only to the
+  caller's own session, only while no call is up or being placed, and it never starts a call.
 - **Setup lets the user choose MCP or CLI (MUST).** Installation and onboarding offer an explicit,
   optional choice between MCP-tool orchestration and CLI orchestration (`vox` via Bash, with its
   permission rule). Neither is forced; the docs and any setup flow describe both paths.

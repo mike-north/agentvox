@@ -100,7 +100,7 @@ beforeEach(async () => {
   // Call setup uses the companion origin. Close the client connection before measuring timers.
   expect((await postJson(`${baseUrl}/api/surface/commands`, {
     surface: { host: "page", role: "media", id: "shutdown-tab" },
-    command: { type: "command", id: "start-shutdown", name: "call.start", args: { sdpOffer: "v=0 offer" } },
+    command: { type: "command", id: "start-shutdown", name: "call.start", args: { bindingGeneration: server.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 offer" } },
   }, { connection: "close" })).body).toMatchObject({ type: "ack" });
 });
 
@@ -128,7 +128,7 @@ describe("bridge shutdown", () => {
     let startSettled = false;
     const starting = postJson(`${baseUrl}/api/surface/commands`, {
       surface: { host: "page", role: "media", id: "shutdown-racing-tab" },
-      command: { type: "command", id: "start-during-shutdown", name: "call.start", args: { sdpOffer: "v=0 second offer" } },
+      command: { type: "command", id: "start-during-shutdown", name: "call.start", args: { bindingGeneration: server.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 second offer" } },
     }).then((answer) => {
       startSettled = true;
       return answer;

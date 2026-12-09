@@ -1,5 +1,5 @@
 /**
- * Refuses ordinary explicit phone-link mints and call pickups in the model's Bash tool. The user's
+ * Refuses ordinary explicit phone-link mints, call placements and pickups in the model's Bash tool. The user's
  * command uses engine-origin checks and process primitives instead, so this guard
  * never blocks its mint or the band's transport. Leading shell redirections
  * preserve the command's identity for this check. This recognizes visible command
@@ -19,7 +19,7 @@ const COMMAND_PATH = new URL(SURFACE_COMMANDS_URL).pathname;
 const SHELL_INVITATION_PATH = /\/api\/shell\/invitation\b/;
 
 /** Programs commonly used to send an explicit HTTP, socket or WebSocket request. */
-const REQUEST_PROGRAMS = new Set(["curl", "wget", "http", "https", "node", "nodejs", "python", "python3", "ruby", "perl", "php", "deno", "bun", "nc", "ncat", "socat", "websocat", "wscat"]);
+const REQUEST_PROGRAMS = new Set(["curl", "wget", "http", "https", "httpie", "xh", "node", "nodejs", "python", "python3", "ruby", "perl", "php", "deno", "bun", "nc", "ncat", "socat", "websocat", "wscat"]);
 
 /** Socket clients whose request bodies normally come from stdin, including a visible pipe. */
 const STDIN_REQUEST_PROGRAMS = new Set(["nc", "ncat", "socat", "websocat"]);
@@ -111,6 +111,8 @@ export const PICKUP_TOOL_REFUSAL = "Press Start call on the companion page to co
 function requestsRestrictedAction(command: unknown, pickup: boolean): boolean {
   if (typeof command !== "string") return false;
   const commandName = pickup ? /\bcall\.(?:start|place)\b/ : MINT_NAME;
+  // A named placement in a shell TCP redirection is visible even without a request executable.
+  if (pickup && /\bcall\.place\b/.test(command) && />\s*["']?\/dev\/tcp\//.test(command)) return true;
   const groups = commandWords(command);
   let inputText: string | undefined;
   for (const raw of groups) {
@@ -131,6 +133,8 @@ function requestsRestrictedAction(command: unknown, pickup: boolean): boolean {
     if (REQUEST_PROGRAMS.has(program)) {
       const request = requestText(raw);
       if (commandName.test(request) || (!pickup && SHELL_INVITATION_PATH.test(request))) return true;
+      // The request body may be assigned outside the request command rather than piped in.
+      if (pickup && /\bcall\.place\b/.test(command) && command.includes(COMMAND_PATH)) return true;
       if (!pickup && STDIN_REQUEST_PROGRAMS.has(program) && SHELL_INVITATION_PATH.test(command)) return true;
       // A visible piped JSON body belongs to the request reading stdin, not to its producer.
       const readsStdin = words.some(word => word === "@-" || /^-d@-$/.test(word) || /^--data(?:-binary|-raw)?=@-$/.test(word));
@@ -152,7 +156,7 @@ export function isMintBashCommand(command: unknown): boolean {
   return requestsRestrictedAction(command, false);
 }
 
-/** Whether visible Bash would submit a media offer in place of the companion page. */
+/** Whether visible Bash would place a direct Call or submit a media offer. */
 export function isPickupBashCommand(command: unknown): boolean {
   return requestsRestrictedAction(command, true);
 }

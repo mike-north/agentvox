@@ -199,8 +199,8 @@ function send(
 ): Promise<{ status: number; body: unknown }> {
   const placement = server.stateStore.state.call.placement;
   // Normal page submissions carry the ring shown at pickup.
-  if (name === "call.start" && placement?.status === "waiting" && typeof args === "object" && args !== null) {
-    args = { ring: placement.id, ...args };
+  if (name === "call.start" && typeof args === "object" && args !== null) {
+    args = { bindingGeneration: state().session?.bindingGeneration ?? null, ...(placement?.status === "waiting" ? { ring: placement.id } : {}), ...args };
   }
   const body = { surface, command: { type: "command", id, name, args, resume } };
   return name === "call.place" ? postSocketJson(requireSocket(server.socketPath), SURFACE_COMMANDS_PATH, body)
@@ -500,7 +500,7 @@ describe("POST /api/surface/commands", () => {
 
   function disconnectingStart(surface: SurfaceIdentity, id: string): () => Promise<void> {
     const body = JSON.stringify({
-      surface, command: { type: "command", id, name: "call.start", args: { sdpOffer: "v=0 offer" } },
+      surface, command: { type: "command", id, name: "call.start", args: { bindingGeneration: state().session?.bindingGeneration ?? null, sdpOffer: "v=0 offer" } },
     });
     const req = request(`${baseUrl}${SURFACE_COMMANDS_PATH}`, {
       method: "POST",
@@ -730,7 +730,7 @@ describe("POST /api/surface/commands", () => {
       headers: { "content-type": "application/json", origin: baseUrl, connection: "close" },
       body: JSON.stringify({
         surface: P1,
-        command: { type: "command", id: "unfinished", name: "call.start", args: { sdpOffer: "v=0 offer" } },
+        command: { type: "command", id: "unfinished", name: "call.start", args: { bindingGeneration: state().session?.bindingGeneration ?? null, sdpOffer: "v=0 offer" } },
       }),
       signal: controller.signal,
     });
@@ -761,7 +761,7 @@ describe("POST /api/surface/commands", () => {
       if (replace) {
         const replacement = await postJson(`${baseUrl}${SURFACE_COMMANDS_PATH}`, {
           surface: P1,
-          command: { type: "command", id: "replacement", name: "call.start", args: { sdpOffer: "v=0 replacement" } },
+          command: { type: "command", id: "replacement", name: "call.start", args: { bindingGeneration: state().session?.bindingGeneration ?? null, sdpOffer: "v=0 replacement" } },
         }, { connection: "close" });
         expect(replacement.body).toMatchObject({ type: "ack" });
         expect(sidebands[0]?.open).toBe(false);
@@ -1315,6 +1315,21 @@ describe("POST /api/surface/commands: call.place (a person presses Call in a ses
     expect((await send(P1, "call.start", { sdpOffer: "v=0 offer" })).body).toMatchObject({ type: "ack" });
     expect(state().session?.id).toBe("s-a");
     expect(placeResult(await send(BAND, "call.place", { sessionId: "s-b" }))).toMatchObject({ outcome: "busy", call: placement });
+  });
+
+  it("keeps ready from moving a deferred ring and checks the displayed binding at pickup", async () => {
+    server.bindSession(boundSessionFor("s-a", "previous"));
+    const before = state().session;
+    const socket = requireSocket(server.socketPath);
+    expect((await postSocketJson(socket, "/api/tools/ring", { sessionId: "s-b" })).status).toBe(200);
+    expect((await postSocketJson(socket, "/api/tools/ready", { sessionId: "s-a" })).body)
+      .toMatchObject({ outcome: "busy", session: { label: "proj-s-b" } });
+    expect(state().session).toEqual(before);
+    const wrongBinding = await send(P1, "call.start", { sdpOffer: "v=0 offer", bindingGeneration: null });
+    expect(wrongBinding.body).toMatchObject({ type: "rejected", reason: "not-allowed-now" });
+    expect(createCount).toBe(0);
+    expect((await send(P1, "call.start", { sdpOffer: "v=0 offer" })).body).toMatchObject({ type: "ack" });
+    expect(state().session?.id).toBe("s-b");
   });
 
   it("keeps repeated ring requests on the original deadline and lapses the ring when the binding changes", async () => {
