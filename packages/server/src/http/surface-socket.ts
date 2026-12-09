@@ -238,6 +238,10 @@ export class SurfaceSocket {
       return;
     }
     const { id, name, args, resume } = envelope.data;
+    if (name === "call.place") {
+      this.#send(conn, { type: "rejected", commandId: id, reason: "not-allowed", message: "Use Call in the session to place a call." });
+      return;
+    }
     if (name !== "call.start") {
       void this.#deps.dispatch(surface, { id, name, args }, "connection").then((answer) => {
         this.#send(conn, answer);

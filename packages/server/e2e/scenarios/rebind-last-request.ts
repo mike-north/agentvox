@@ -123,7 +123,7 @@ function moveScenario(inA: InA): Scenario {
         await ctx.hangUp();
         await ctx.waitForEvent("the bridge to note the call ended mid-request", (e) => e.kind === "request.voice-ended" && e.request === id);
 
-        // Call in session B re-binds the bridge and rings. Pickup still belongs to the page.
+        // A band-less ring waits for pickup; the direct Call action authorizes the page to start.
         const ended = ctx.bridge.events.at(-1)?.seq ?? 0;
         const withoutBand = inA === "taken-up";
         const placed = withoutBand
@@ -133,14 +133,18 @@ function moveScenario(inA: InA): Scenario {
             command: { type: "command", id: "call-in-b", name: "call.place", args: { sessionId: ctx.session.sessionId } },
           });
         const placedJson = JSON.stringify(placed);
-        ctx.check("Call in B rang", placedJson.includes(withoutBand ? '"ok":true' : '"outcome":"placing"'), placedJson);
+        ctx.check("B requested a call", placedJson.includes(withoutBand ? '"ok":true' : '"outcome":"placing"'), placedJson);
         await ctx.chrome.navigate(`http://127.0.0.1:${String(ctx.bridge.port)}/`);
-        await ctx.chrome.waitUntil("the visible ring countdown", "document.getElementById('start-hint')?.textContent.startsWith('Ringing')");
-        const countdown = await ctx.chrome.page.evaluate("document.getElementById('start-hint').textContent");
-        ctx.check("the page shows a pickup countdown", typeof countdown === "string" && /(?:5:00|4:\d\d)/u.test(countdown), String(countdown));
-        const beforePickup = await ctx.snapshot();
-        ctx.check("the ring is idle before pickup", JSON.stringify(beforePickup).includes('"phase":"idle"'), "bridge state before pressing Call");
-        await ctx.startCall(ended);
+        if (withoutBand) {
+          await ctx.chrome.waitUntil("the visible ring countdown", "document.getElementById('start-hint')?.textContent.startsWith('Ringing')");
+          const countdown = await ctx.chrome.page.evaluate("document.getElementById('start-hint').textContent");
+          ctx.check("the page shows a pickup countdown", typeof countdown === "string" && /(?:5:00|4:\d\d)/u.test(countdown), String(countdown));
+          const beforePickup = await ctx.snapshot();
+          ctx.check("the ring is idle before pickup", JSON.stringify(beforePickup).includes('"phase":"idle"'), "bridge state before pressing Call");
+          await ctx.startCall(ended);
+        } else {
+          await ctx.waitForEvent("the direct Call connects without a second press", (e) => e.seq > ended && e.kind === "voice.ready");
+        }
 
         const agent = agentOf(await ctx.snapshot());
         ctx.check("B's state has no request in flight", Array.isArray(agent?.requests) && agent.requests.length === 0, `agent.requests: ${JSON.stringify(agent?.requests)}`);

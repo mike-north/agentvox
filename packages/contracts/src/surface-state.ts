@@ -17,7 +17,7 @@ import { z } from "zod";
 import { deliveryStateSchema, type DeliveryState } from "./agent.js";
 
 /**
- * A call a person placed from the bound session (`call.place`) that no page has started:
+ * A call requested from a session that no page has started:
  *  - `waiting`: the companion page offers pickup until the bridge's deadline;
  *  - `lapsed`: no page started it in time, so the call did not start. It stays until the next
  *    call, placement, hang-up or bind, so a surface can say so rather than go quiet.
@@ -28,7 +28,9 @@ export interface CallPlacement {
   readonly status: "waiting" | "lapsed";
   /** Bridge deadline in Unix milliseconds, included on snapshots for the companion page. */
   readonly expiresAt?: number;
-  /** Session to notify after its ring releases the binding. */
+  /** A direct Call action already authorized the page to start this placement. */
+  readonly startOnArrival?: boolean;
+  /** Session that requested pickup, when different from the current binding or after expiry. */
   readonly sessionId?: string;
 }
 
@@ -192,6 +194,7 @@ export const bridgeStateSchema = z.strictObject({
       id: z.string(),
       status: z.enum(["waiting", "lapsed"]),
       expiresAt: z.number().int().positive().exactOptional(),
+      startOnArrival: z.boolean().exactOptional(),
       sessionId: z.string().exactOptional(),
     }).refine((ring) => ring.sessionId === undefined || ring.status === "lapsed").nullable(),
     dropped: z.enum(["connection-lost", "expired", "unknown"]).exactOptional(),

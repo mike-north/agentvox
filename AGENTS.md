@@ -172,11 +172,15 @@ these invariants serve. Weigh a change against them; only the maintainer changes
 - **Consent comes only from the voice model's trigger phrases.** The user's raw speech is never
   parsed to approve a permission, stop Claude or hang up.
 - **Only `say` text is spoken.** Nothing else Claude produces is read aloud.
-- **Call initiation respects the person's choice.** A ring binds a session and offers pickup without opening
-  the microphone or starting the voice service. Rings and shell-session invitations wait for
-  **Start call**. A phone link minted through a human entry point starts on open. The bridge refuses laptop offers on the terminal socket or without the companion
-  origin, and a ring pickup must match the current, unexpired ring. The plugin refuses visible Bash
-  requests to submit a pickup. Deliberately disguised same-user code can imitate browser traffic or
+- **Call initiation respects the person's choice.** A ring offers pickup without opening the
+  microphone or starting the voice service. An unanswered ring releases only its temporary binding.
+  Pressing Call on the band or typing an engine-attested direct `/agentvox:vox` command authorizes the
+  companion page to start immediately. A phone link minted through a human entry point starts on
+  open. Shell-session invitations wait for **Start call** in the phone page only. The bridge accepts
+  a valid offer from the invitation without independently verifying the press. The bridge refuses
+  laptop offers on the terminal socket or without the companion origin, and a ring pickup must match
+  the current, unexpired ring. Direct Call placement uses the private socket. The plugin refuses
+  visible Bash requests to place or pick up a call. Deliberately disguised same-user code can imitate browser traffic or
   drive browser input. That residual is outside the supported pickup path and is not process
   authentication.
 - **MCP and CLI have parity (MUST).** Every capability the agent can use is available both as an

@@ -220,10 +220,10 @@ export const sayReplyUnavailableSchema = z.strictObject({
  */
 export const doctorInputSchema = z.strictObject({});
 
-/** Ring always targets the invoking session, so callers cannot supply a different target. */
+/** The tool takes no arguments. Its client supplies a caller-controlled session identity, which cannot authorize pickup. */
 export const ringInputSchema = z.strictObject({});
 
-/** Terminal transport adds the invoking session identity to the empty tool input. */
+/** Requests pickup for the named session, subject to the bridge's binding and availability checks. */
 export const ringRequestSchema = ringInputSchema.extend({ sessionId: z.string().trim().min(1).max(128) });
 
 /** Both terminal surfaces relay the same pickup or refusal text. */

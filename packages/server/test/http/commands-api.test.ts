@@ -20,7 +20,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BridgeState, SurfaceIdentity } from "@agtvox/contracts";
 import { SessionResolutionError } from "../../src/claude/sessions.js";
-import { execRunCommand } from "../../src/claude/run-command.js";
+import { execRunCommand, type RunCommand } from "../../src/claude/run-command.js";
 import type { BoundSession } from "../../src/claude/bound-session.js";
 import { APIError } from "openai";
 import type { ConnectClientEvent } from "openai/resources/live/sideband/sideband";
@@ -133,7 +133,7 @@ function boundSessionFor(sessionId: string, label = "new-proj"): BoundSession {
   };
 }
 
-async function startBridge(setupReconnectMs: number): Promise<void> {
+async function startBridge(setupReconnectMs: number, bandless?: { socketDir: string; run: RunCommand; check: (path: string) => Promise<number> }): Promise<void> {
   sidebands = [];
   creationGate = null;
   createCount = 0;
@@ -173,7 +173,8 @@ async function startBridge(setupReconnectMs: number): Promise<void> {
       onEvent?.(event);
     },
     socketValidationSupported: () => Promise.resolve(true),
-    resolveBoundSession: (sessionId) => resolveBound(sessionId),
+    ...(bandless === undefined ? { resolveBoundSession: (sessionId: string) => resolveBound(sessionId) }
+      : { commands: { run: bandless.run, close: () => Promise.resolve() }, listingSocketDir: bandless.socketDir, validateSessionSocket: bandless.check }),
     placementWaitMs: () => placementWaitMs,
     setupReconnectMs,
     presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
@@ -201,7 +202,9 @@ function send(
   if (name === "call.start" && placement?.status === "waiting" && typeof args === "object" && args !== null) {
     args = { ring: placement.id, ...args };
   }
-  return postJson(`${baseUrl}${SURFACE_COMMANDS_PATH}`, { surface, command: { type: "command", id, name, args, resume } });
+  const body = { surface, command: { type: "command", id, name, args, resume } };
+  return name === "call.place" ? postSocketJson(requireSocket(server.socketPath), SURFACE_COMMANDS_PATH, body)
+    : postJson(`${baseUrl}${SURFACE_COMMANDS_PATH}`, body);
 }
 
 /** A promise the test resolves, and a gate OpenAI's session creation waits on. */
@@ -1257,6 +1260,52 @@ describe("POST /api/surface/commands: call.place (a person presses Call in a ses
     expect(sidebands).toHaveLength(0);
   });
 
+  it("looks up and validates the band-less inbox again after its temporary binding expires", async () => {
+    await server.close();
+    const socketDir = mkdtempSync(join(tmpdir(), "vox-ring-inbox-"));
+    const socket = join(socketDir, "9999.sock");
+    writeFileSync(socket, "");
+    const listing = vi.fn(() => JSON.stringify([{ kind: "interactive", pid: 9999, sessionId: "s-a", cwd: "/work", name: "test" }]));
+    const run: RunCommand = (file, args) => Promise.resolve(file === "claude" && args.join(" ") === "agents --json" ? listing() : "");
+    const check = vi.fn(() => Promise.resolve(9999));
+    await startBridge(0, { socketDir, run, check });
+    placementWaitMs = 30;
+    const ring = () => postSocketJson(requireSocket(server.socketPath), "/api/tools/ring", { sessionId: "s-a" });
+    expect((await ring()).status).toBe(200);
+    await until(() => state().call.placement?.status === "lapsed", "the ring to expire");
+    expect(state().session).toBeNull();
+    expect(events.filter((event) => event.kind === "session.unbound")).toHaveLength(1);
+    placementWaitMs = 60_000;
+    expect((await ring()).status).toBe(200);
+    expect(listing).toHaveBeenCalledTimes(2);
+    expect(check.mock.calls).toEqual([[socket], [socket]]);
+    expect(state().session?.id).toBe("s-a");
+    expect(createCount).toBe(0);
+  });
+
+  it.each(["same", "other", "shell"])("preserves the existing %s binding when an unanswered ring expires", async (binding) => {
+    if (binding === "shell") expect(await server.startShellSession("idle-shell")).toBe(true);
+    else server.bindSession(boundSessionFor(binding === "same" ? "s-a" : "s-b"));
+    const before = state().session;
+    placementWaitMs = 30;
+    const ring = await postSocketJson(requireSocket(server.socketPath), "/api/tools/ring", { sessionId: "s-a" });
+    expect(ring.status).toBe(200);
+    expect(state().session).toEqual(before);
+    await until(() => state().call.placement?.status === "lapsed", "the ring to expire");
+    expect(state().session).toEqual(before);
+    expect(createCount).toBe(0);
+  });
+
+  it("binds the ringing session only when the page picks up over an idle shell", async () => {
+    expect(await server.startShellSession("idle-shell")).toBe(true);
+    expect((await postSocketJson(requireSocket(server.socketPath), "/api/tools/ring", { sessionId: "s-a" })).status).toBe(200);
+    expect(state().session?.id).toBe("idle-shell");
+    const placement = state().call.placement?.id;
+    expect((await send(P1, "call.start", { sdpOffer: "v=0 offer" })).body).toMatchObject({ type: "ack" });
+    expect(state().session?.id).toBe("s-a");
+    expect(placeResult(await send(BAND, "call.place", { sessionId: "s-b" }))).toMatchObject({ outcome: "busy", call: placement });
+  });
+
   it("keeps repeated ring requests on the original deadline and lapses the ring when the binding changes", async () => {
     const ring = (sessionId: string) => postSocketJson(requireSocket(server.socketPath), "/api/tools/ring", { sessionId });
     expect((await ring("s-a")).status).toBe(200);
@@ -1274,8 +1323,16 @@ describe("POST /api/surface/commands: call.place (a person presses Call in a ses
     expect(result).toEqual({ outcome: "placing", call: expect.any(String) as string });
     const { call } = result as { call: string };
     expect(state().session?.id).toBe("s-a");
-    expect(state().call).toEqual({ phase: "idle", media: null, placement: { id: call, status: "waiting", expiresAt: expect.any(Number) as number }, tokenGeneration: 0 });
+    expect(state().call).toEqual({ phase: "idle", media: null, placement: { id: call, status: "waiting", startOnArrival: true, expiresAt: expect.any(Number) as number }, tokenGeneration: 0 });
     expect(events.filter((e) => e.kind === "call.placed")).toHaveLength(1);
+  });
+
+  it("does not accept a direct Call command from TCP", async () => {
+    const result = await postJson(`${baseUrl}${SURFACE_COMMANDS_PATH}`, {
+      surface: BAND, command: { type: "command", id: "tcp-place", name: "call.place", args: { sessionId: "s-a" } },
+    });
+    expect(result.body).toMatchObject({ type: "rejected", reason: "not-allowed" });
+    expect(state().call.placement).toBeNull();
   });
 
   it("acks at a revision whose state already shows the placement", async () => {
@@ -1489,14 +1546,16 @@ describe("POST /api/surface/commands: call.place (a person presses Call in a ses
     expect(placeResult(await send(BAND, "call.place", { sessionId: "s-b" }))).toMatchObject({ outcome: "placing" });
   });
 
-  it("refuses to start an expired ring, without opening a voice session", async () => {
+  it("refuses a stale pickup and accepts a fresh Start after expiry", async () => {
     placementWaitMs = 30;
-    placeResult(await send(BAND, "call.place", { sessionId: "s-a" }));
+    await postSocketJson(requireSocket(server.socketPath), "/api/tools/ring", { sessionId: "s-a" });
+    const ring = state().call.placement?.id;
     await until(() => state().call.placement?.status === "lapsed", "the placement to lapse");
-    const start = await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
+    const start = await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n", ring });
     expect(start.body).toMatchObject({ type: "rejected", reason: "not-allowed-now" });
     expect(state().call.phase).toBe("idle");
     expect(sidebands).toHaveLength(0);
+    expect((await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" })).body).toMatchObject({ type: "ack" });
   });
 
   // Drives the placement timer by hand, so the result can't depend on scheduling: Hang up must

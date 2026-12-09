@@ -215,8 +215,8 @@ directly between the phone and OpenAI. To turn it on:
 
 Then type `/agentvox:link` in Claude Code, press **New link** on the companion page, or run
 `vox link` in your terminal. You get a link and QR code good for one call, which normally expires
-in about 15 minutes. Treat the link like a password until you've used it: whoever picks up first
-joins your call.
+in about 15 minutes. Opening it starts the call or takes over your current call. Treat the link
+like a password until you've used it.
 
 ## Configure it
 

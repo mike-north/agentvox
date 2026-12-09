@@ -260,6 +260,13 @@ class VoiceCreateTimeoutError extends Error {
   }
 }
 
+/** A resolved session choice that must still be current when the call adopts it. */
+interface SessionChoice {
+  readonly session: BoundSession;
+  readonly current: () => boolean;
+  readonly listingBased: boolean;
+}
+
 /** The reason a call start or placement is refused once the bridge has agreed to stop. */
 const BRIDGE_STOPPING_REASON = "The bridge is stopping.";
 
@@ -512,6 +519,8 @@ export class AgentVoxServer {
   #placement: CallPlacement | null = null;
   /** The binding that a waiting ring invites the page to answer. */
   #placementBindingGeneration: number | null = null;
+  /** An occupied idle binding stays put until the page accepts a ring targeting another session. */
+  #ringTarget: SessionChoice | null = null;
 
   /**
    * Whether shutdown is being committed, either by an accepted stop or {@link close}. No new call
@@ -895,8 +904,9 @@ export class AgentVoxServer {
    * Binds an already-resolved session (CLI `--session` path). `context.surfaceId` is given when a
    * surface commanded the bind: the event then names that surface and omits the socket path.
    */
-  bindSession(session: BoundSession, context?: { readonly surfaceId?: string; readonly moduleReported?: boolean; readonly listingBased?: boolean }): void {
-    if (this.#shell !== null && this.#shellBindingReserved()) throw new Error("A shell session is in a call; hang it up before binding another session.");
+  bindSession(session: BoundSession, context?: { readonly surfaceId?: string; readonly moduleReported?: boolean; readonly listingBased?: boolean; readonly acceptingRing?: boolean }): void {
+    const acceptingRing = context?.acceptingRing === true && this.#ringTarget?.session === session && this.#callPhase() === "idle";
+    if (!acceptingRing && this.#shell !== null && this.#shellBindingReserved()) throw new Error("A shell session is in a call; hang it up before binding another session.");
     this.#sayNotices.clear();
     this.#dropped = null;
     const sameSession = this.#adapter?.session.sessionId === session.sessionId && session.sessionId !== null;
@@ -912,8 +922,8 @@ export class AgentVoxServer {
     this.#shellDrop = null;
     this.#unsubscribeAdapter?.();
     this.#unsubscribeAdapter = null;
-    // A placement belongs to the session that placed it.
-    this.#lapseRingForBindingChange();
+    // The page that accepts a deferred ring adopts its placement and call identity in this turn.
+    if (!acceptingRing) this.#lapseRingForBindingChange();
     const adapter = new ClaudeCodeAdapter({
       session,
       moduleReported: context?.moduleReported === true || (session.sessionId !== null && this.#sessionReports.get(session.sessionId) !== null),
@@ -1076,6 +1086,7 @@ export class AgentVoxServer {
       if (signal?.aborted === true || this.#stopping) return null;
       if (this.#endedShellSessions.has(id)) return this.#shellEndCallerNotice();
       if (this.#shell?.matches(id) !== true) return null;
+      this.#lapseRingForBindingChange();
       const previous = this.#shell;
       // A binding that ended can finish opening its own call or a committed handover.
       // Other starts cannot replace the call that held it.
@@ -2329,21 +2340,24 @@ export class AgentVoxServer {
     this.#placementTimer = null;
     this.#placement = null;
     this.#placementBindingGeneration = null;
+    this.#ringTarget = null;
   }
 
-  /** Places a call for the bound session: it waits for a page, and lapses if none starts it in time. */
-  #startPlacement(surfaceId: string): string {
+  /** Waits for the page to connect, preserving a binding the placement did not create. */
+  #startPlacement(surfaceId: string, startOnArrival: boolean, releaseOnExpiry: boolean, target?: SessionChoice): string {
     this.#clearCallNotices();
     // A stale page from a previous bridge run must never pick up a ring in this one.
     const id = `${this.#stateStore.run}-${this.#mintCallId()}`;
     this.#callId = id;
     const waitMs = this.#opts.placementWaitMs?.() ?? PLACEMENT_WAIT_MS;
-    this.#placement = { id, status: "waiting", expiresAt: Date.now() + waitMs };
+    const sessionId = target?.session.sessionId ?? this.#adapter?.session.sessionId ?? undefined;
+    this.#placement = { id, status: "waiting", expiresAt: Date.now() + waitMs,
+      ...(startOnArrival ? { startOnArrival: true } : {}), ...optional({ sessionId: target === undefined ? undefined : sessionId }) };
+    this.#ringTarget = target ?? null;
     const generation = this.#bindingGeneration;
-    const sessionId = this.#adapter?.session.sessionId ?? undefined;
     this.#placementBindingGeneration = generation;
     this.#placementTimer = unrefTimer(() => {
-      void this.#choosingSession(() => { this.#expireRing(id, sessionId, generation, surfaceId, waitMs); });
+      void this.#choosingSession(() => { this.#expireRing(id, sessionId, releaseOnExpiry ? generation : null, surfaceId, waitMs); });
     }, waitMs);
     this.#emit({
       level: "info",
@@ -2362,26 +2376,16 @@ export class AgentVoxServer {
     const ring = this.#placement;
     if (ring?.status !== "waiting") return;
     this.#clearCallNotices();
-    const sessionId = this.#adapter?.session.sessionId ?? undefined;
+    const sessionId = ring.sessionId ?? this.#adapter?.session.sessionId ?? undefined;
     this.#placement = { id: ring.id, status: "lapsed", ...optional({ sessionId }) };
   }
 
-  /** Releases unanswered pickup and its Claude binding in the session-choice queue. */
-  #expireRing(id: string, sessionId: string | undefined, generation: number, surfaceId: string, waitMs: number): void {
+  /** Releases unanswered pickup and only the binding this placement created. */
+  #expireRing(id: string, sessionId: string | undefined, temporaryGeneration: number | null, surfaceId: string, waitMs: number): void {
     if (this.#placement?.id !== id || this.#placement.status !== "waiting") return;
     this.#clearCallNotices();
     this.#placement = { id, status: "lapsed", ...optional({ sessionId }) };
-    if (this.#bindingGeneration === generation && this.#callPhase() === "idle" && this.#adapter !== null) {
-      this.#unsubscribeAdapter?.();
-      this.#unsubscribeAdapter = null;
-      this.#adapter.close();
-      this.#adapter = null;
-      this.#bindingGeneration += 1;
-      this.#replyTokens.retire();
-      this.#sayNotices.clear();
-      this.#delegation.onSessionCleared();
-      this.#mailbox?.retireInvalidInvitation();
-    }
+    if (this.#bindingGeneration === temporaryGeneration && this.#callPhase() === "idle") this.#unbindClaudeSession();
     this.#emit({
       level: "warn",
       src: "bridge",
@@ -2393,11 +2397,29 @@ export class AgentVoxServer {
     this.#publishState();
   }
 
+  /** Withdraws the outgoing binding's requests before closing its adapter, as on a normal bind. */
+  #unbindClaudeSession(): void {
+    const previous = this.#adapter;
+    if (previous === null) return;
+    const label = previous.describe().session.label;
+    this.#unsubscribeAdapter?.();
+    this.#unsubscribeAdapter = null;
+    this.#adapter = null;
+    this.#bindingGeneration += 1;
+    this.#delegation.onSessionBound({ sameSession: false, previous: { label, adapter: previous } });
+    previous.close();
+    this.#replyTokens.retire();
+    this.#sayNotices.clear();
+    this.#mailbox?.retireInvalidInvitation();
+    this.#emit({ level: "info", src: "bridge", kind: "session.unbound", msg: `unbound from ${label}`, data: { label } });
+  }
+
   /** Rings for the named session without displacing an existing call or refreshing a waiting ring. */
   async #ringFromSession(sessionId: string): Promise<string> {
     this.#requirePlacementAllowed();
     const refuseBusy = (): void => {
-      if (this.#callPhase() !== "idle" || (this.#callUpOrPlaced() && this.boundSession?.sessionId !== sessionId)) {
+      const ringingFor = this.#placement?.sessionId ?? this.boundSession?.sessionId;
+      if (this.#callPhase() !== "idle" || (this.#callUpOrPlaced() && ringingFor !== sessionId)) {
         throw new CommandRefusal("not-allowed-now", "Can't ring while a call is active or another session is ringing.");
       }
     };
@@ -2409,6 +2431,8 @@ export class AgentVoxServer {
     if (this.#placement?.status === "waiting") return message;
     const missing = this.#voiceMissingAfterReread();
     if (missing.length > 0) throw new CommandRefusal("unavailable", cantCallMessage(missing));
+    let target: SessionChoice | undefined;
+    let temporaryBinding = false;
     if (this.boundSession?.sessionId !== sessionId) {
       // Hosts without the band can resolve their exact live inbox through the session listing.
       // A known retired identity cannot be revived by a listing.
@@ -2423,9 +2447,15 @@ export class AgentVoxServer {
           this.#sessionReports.isRetired(sessionId) || selection?.current() === false) {
         throw new CommandRefusal("not-allowed-now", "Can't ring: the invoking session is no longer available.");
       }
-      this.bindSession(session, { listingBased: selection?.listingBased ?? true });
+      const listingBased = selection?.listingBased ?? true;
+      if (this.#adapter !== null || this.#shell !== null) {
+        target = { session, listingBased, current: selection?.current ?? (() => true) };
+      } else {
+        this.bindSession(session, { listingBased });
+        temporaryBinding = true;
+      }
     }
-    const id = this.#startPlacement("ring");
+    const id = this.#startPlacement("ring", false, temporaryBinding, target);
     const show = this.#opts.showRingPage;
     if (show !== undefined) {
       void this.focusPage().then((focused) => {
@@ -2502,7 +2532,7 @@ export class AgentVoxServer {
    * validation permits the existing listing fallback; a failed supported-host report is never
    * replaced by listing data. The freshness predicate must still hold when binding commits.
    */
-  async #selectSessionForAction(sessionId: string): Promise<{ readonly session: BoundSession; readonly current: () => boolean; readonly listingBased: boolean }> {
+  async #selectSessionForAction(sessionId: string): Promise<SessionChoice> {
     const listingBased = !(await this.#socketValidationSupported());
     if (listingBased) return { session: await this.#resolveListedForAction(sessionId), current: () => true, listingBased };
     return { ...await this.#resolveForSurface(sessionId), listingBased };
@@ -2525,7 +2555,7 @@ export class AgentVoxServer {
   }
 
   /**
-   * The terminal asks the companion to ring for `sessionId`; see `call.place`. Runs as
+   * A direct Call action authorizes the companion to start for `sessionId`. Runs as
    * one session choice. A page may still start a call during lookup, and a confirmation applies
    * only to the call the person agreed to end.
    */
@@ -2540,9 +2570,11 @@ export class AgentVoxServer {
     if (missing.length > 0) throw new CommandRefusal("unavailable", cantCallMessage(missing));
     const bound = this.boundSession;
     const boundHere = bound !== null && bound.sessionId === sessionId;
-    if (boundHere && this.#callUpOrPlaced()) return { outcome: "here" };
+    const takingOwnRing = this.#placement?.status === "waiting" && this.#placement.startOnArrival !== true &&
+      (this.#placement.sessionId ?? bound?.sessionId) === sessionId;
+    if (boundHere && this.#callUpOrPlaced() && !takingOwnRing) return { outcome: "here" };
     const callId = this.#upOrPlacedCallId();
-    if (callId !== null && replacing !== callId) return this.#busyCallResult(callId);
+    if (callId !== null && replacing !== callId && !takingOwnRing) return this.#busyCallResult(callId);
     // Resolve before ending anything, so a session that is gone costs the other call nothing.
     const selection = boundHere ? null : await this.#selectSessionForAction(sessionId);
     this.#requirePlacementAllowed();
@@ -2558,7 +2590,7 @@ export class AgentVoxServer {
     if (selection !== null && !selection.current()) throw new CommandRefusal("not-allowed-now", "This session changed. Press Call in the session you want.");
     if (boundHere && this.boundSession?.sessionId !== sessionId) throw new CommandRefusal("not-allowed-now", "This session changed. Press Call in the session you want.");
     if (selection !== null) this.#bindResolvedForSurface(surface, sessionId, selection.session, { listingBased: selection.listingBased, moduleReported: !selection.listingBased });
-    return { outcome: "placing", call: this.#startPlacement(surface.id) };
+    return { outcome: "placing", call: this.#startPlacement(surface.id, true, selection !== null && bound === null) };
   }
 
   /**
@@ -2685,16 +2717,26 @@ export class AgentVoxServer {
         // Check at the billable boundary, even if a suspended tab still displays Call or
         // the expiry timer has not yet run. A pickup applies only to the ring it displayed.
         const placement = this.#placement;
-        if (surface.host !== "page" ||
-            (placement !== null && (placement.status !== "waiting" || placement.id !== ring ||
-              this.#placementBindingGeneration !== this.#bindingGeneration || Date.now() >= (placement.expiresAt ?? 0))) ||
-            (placement === null && ring !== undefined)) {
+        const waiting = placement?.status === "waiting";
+        if (surface.host !== "page" || (waiting !== (ring !== undefined)) ||
+            (waiting && (placement.id !== ring || this.#placementBindingGeneration !== this.#bindingGeneration ||
+              Date.now() >= (placement.expiresAt ?? 0)))) {
           throw new CommandRefusal("not-allowed-now", "Press Start call on the companion page to answer a current ring.");
         }
         try {
+          const target = this.#ringTarget;
+          if (target !== null) {
+            this.#requirePlacementAllowed();
+            if (response?.signal.aborted === true || this.#callPhase() !== "idle" || !target.current() ||
+                (target.session.sessionId !== null && this.#sessionReports.isRetired(target.session.sessionId))) {
+              throw new CommandRefusal("not-allowed-now", "The ringing session is no longer available.");
+            }
+            this.bindSession(target.session, { listingBased: target.listingBased, acceptingRing: true });
+          }
           const { sdpAnswer } = await this.createVoiceSession({ sdpOffer, clientId: surface.id, userName: user ?? null }, response);
           return { sdpAnswer };
         } catch (err) {
+          if (err instanceof CommandRefusal) throw err;
           if (err instanceof VoiceUnavailableError) throw new CommandRefusal("unavailable", err.message);
           if (err instanceof CallSetupCancelledError || err instanceof BridgeStoppingError) {
             throw new CommandRefusal("not-allowed-now", err.message);

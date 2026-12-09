@@ -110,7 +110,7 @@ export const PICKUP_TOOL_REFUSAL = "Press Start call on the companion page to co
 /** Recognizes explicit transport use for capabilities reserved to the person. */
 function requestsRestrictedAction(command: unknown, pickup: boolean): boolean {
   if (typeof command !== "string") return false;
-  const commandName = pickup ? /\bcall\.start\b/ : MINT_NAME;
+  const commandName = pickup ? /\bcall\.(?:start|place)\b/ : MINT_NAME;
   const groups = commandWords(command);
   let inputText: string | undefined;
   for (const raw of groups) {

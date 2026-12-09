@@ -71,6 +71,11 @@ export function registerCommandRoutes(router: Router, deps: CommandRoutesDeps): 
       return;
     }
     const { surface, command, answer } = posted.data;
+    // A direct Call authorizes automatic media and therefore stays on the terminal listener.
+    if (command.name === "call.place" && ctx.listener !== "socket") {
+      sendJson(res, 200, { type: "rejected", commandId: command.id, reason: "not-allowed", message: "Use Call in the session to place a call." });
+      return;
+    }
     if (command.name === "call.start" && answer !== "poll" && !isPickupOrigin(req)) {
       sendJson(res, 200, pickupRequired(command.id));
       return;

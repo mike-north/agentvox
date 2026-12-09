@@ -263,6 +263,18 @@ describe("PageSession and a call placed from a session", () => {
     expect(session.handle({ type: "state", rev: nextRev(session), run: "r1", state: placed("call-1") })).toEqual([]);
   });
 
+  it.each([false, true])("starts a direct Call once, with an existing page: %s", (open) => {
+    const { session } = localPage();
+    if (open) session.handle({ type: "state", rev: nextRev(session), run: "r1", state: IDLE });
+    const state: BridgeState = {
+      ...IDLE,
+      call: { ...IDLE.call, placement: { id: "direct-call", status: "waiting", startOnArrival: true } },
+    };
+    expect(session.handle({ type: "state", rev: nextRev(session), run: "r1", state }))
+      .toEqual([{ kind: "start-placed-call", id: "direct-call" }]);
+    expect(session.handle({ type: "state", rev: nextRev(session), run: "r1", state })).toEqual([]);
+  });
+
   it("does not dial on repeated or replacement rings", () => {
     const { session } = localPage();
     expect(session.handle({ type: "state", rev: nextRev(session), run: "r1", state: placed("call-1") })).toEqual([]);

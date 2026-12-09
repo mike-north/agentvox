@@ -84,7 +84,7 @@ test("with nonessential traffic refused, /agentvox:vox places the call through c
   );
   expect(places.map((hit) => [hit.via, hit.method])).toEqual([["curl", "POST"]]);
   expect((places[0]?.body as { command: { args: unknown } }).command.args).toEqual({ sessionId: HERE });
-  expect(line).toMatch(/^Ringing from this session/);
+  expect(line).toMatch(/^Starting the call from this session/);
   expect(line).not.toMatch(/didn't answer/);
 });
 

@@ -253,18 +253,17 @@ it("shows the countdown and sends the displayed ring only after pickup", async (
   await vi.waitFor(() => { expect(h.offers).toEqual([{ sdpOffer: "v=0 offer", ring: ring.id }]); });
 });
 
-it("blocks a trusted-equivalent press after expiry", () => {
+it("offers a fresh Start after expiry without sending the expired ring id", async () => {
   const h = bootPage();
   const ring = { id: "ring-1", status: "waiting", expiresAt: 220_000 } as const;
   h.page.onBridgeState({ ...IDLE, call: { ...IDLE.call, placement: ring } }, 1, "run");
   const start = h.elements.get("start");
   h.page.onBridgeState({ ...IDLE, call: { ...IDLE.call, placement: { id: ring.id, status: "lapsed" } } }, 2, "run");
-  expect(h.elements.get("notice-title")?.textContent).toBe("Ring expired");
-  expect(h.elements.get("notice")?.hidden).toBe(false);
-  expect(start?.disabled).toBe(true);
-  pressStart(start);
+  expect(h.elements.get("start-hint")?.textContent).toContain("Ring expired");
+  expect(start?.disabled).toBe(false);
   expect(h.acquireMicrophone).not.toHaveBeenCalled();
-  expect(h.offers).toEqual([]);
+  pressStart(start);
+  await vi.waitFor(() => { expect(h.offers).toEqual([{ sdpOffer: "v=0 offer" }]); });
 });
 
 it("regression: a terminal mute confirmed during setup disables the microphone when media becomes live", async () => {

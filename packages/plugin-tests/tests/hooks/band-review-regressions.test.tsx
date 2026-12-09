@@ -96,7 +96,7 @@ for (const surface of ["terminal", "desktop"] as const) {
         }
         if (call === "lapsed" && boundHere) {
           expect(
-            (await ui.find({ type: "Text", text: "The ring expired. Start a new ring to try again." }))?.props[
+            (await ui.find({ type: "Text", text: "The ring expired. Press Call to start a new call." }))?.props[
               "color"
             ],
           ).toBe("red");

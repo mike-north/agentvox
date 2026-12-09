@@ -22,6 +22,7 @@ import type { LinkState } from "../../src/web/bridge-connection.js";
 import type { MailboxConnection } from "../../src/web/mailbox-connection.js";
 import { MuteControl, muteSyncFailureKind } from "../../src/web/mute-control.js";
 import { FAKE_SDP_ANSWER, startBridge } from "../conformance/bridge-fixture.js";
+import { postSocketJson, requireSocket } from "../http/helpers.js";
 import { FAST_MAILBOX_TIMINGS, openOnPhone, type FakePhone } from "./fake-phone.js";
 import { fakeStore, type FakeStore } from "./fake-store.js";
 
@@ -171,13 +172,10 @@ describe("a phone's call through the mailbox", () => {
   it("answers Call from a session with busy, naming the call as the phone's", async () => {
     await phoneOnCall();
     const band: SurfaceIdentity = { host: "claude-code", role: "control", id: "band-1" };
-    const res = await fetch(`${baseUrl}/api/surface/commands`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ surface: band, command: { type: "command", id: "place-1", name: "call.place", args: { sessionId: "s-other" } } }),
+    const res = await postSocketJson(requireSocket(server.socketPath), "/api/surface/commands", {
+      surface: band, command: { type: "command", id: "place-1", name: "call.place", args: { sessionId: "s-other" } },
     });
-    const body = (await res.json()) as { type: string; result: unknown };
-    expect(body).toMatchObject({ type: "ack", result: { outcome: "busy", starting: false, media: "phone" } });
+    expect(res.body).toMatchObject({ type: "ack", result: { outcome: "busy", starting: false, media: "phone" } });
     expect(server.stateStore.state.call.phase).toBe("live");
   });
 

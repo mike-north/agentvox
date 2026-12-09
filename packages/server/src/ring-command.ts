@@ -21,7 +21,12 @@ export async function requestRing(port: number, sessionId: string | null, fetchI
     const result = ringResultSchema.safeParse(await response.json());
     if (result.success) return result.data;
   } catch (error) {
-    if (isConnectionFailure(error)) return { ok: false, message: bridgeNotRunningMessage(port, false) };
+    if (isConnectionFailure(error)) {
+      const message = process.env["SANDBOX_RUNTIME"] === "1"
+        ? `Can't reach Agent Vox on port ${String(port)}. Claude Code's sandbox can block the private socket even while the bridge is running. Use the ring tool or configure the sandbox exclusion for vox ring.`
+        : bridgeNotRunningMessage(port, false);
+      return { ok: false, message };
+    }
   }
   return { ok: false, message: "Can't ring: Agent Vox did not return a ring result." };
 }

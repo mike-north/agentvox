@@ -4,7 +4,7 @@
 # hooks module runs it when Call is pressed (or `/agentvox:vox` run) with no bridge up.
 #
 # It only starts the bridge. It sends no command and opens no page: the caller then requests a
-# ring through the band or `vox ring`. The bridge receives the session id and folder here
+# call through the band or a ring through `vox ring`. The bridge receives the session id and folder here
 # and its inbox socket and token through the
 # inherited session environment. The credential is never placed in a process argument.
 #

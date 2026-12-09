@@ -3,4 +3,4 @@
 "@agtvox/plugin": minor
 ---
 
-`/agentvox:vox`, `vox ring`, and the `ring` tool can ring the companion page for the current session. Press **Start call** to answer a ring. An unanswered ring expires after five minutes and you can ring again.
+`vox ring` and the `ring` tool ask you to pick up on the companion page. An unanswered ring expires after five minutes and preserves any session you already had bound. You can ring again or press **Start call** to start a new call. Pressing Call on the band or typing `/agentvox:vox` in a host that can verify the command starts the call directly.

@@ -480,8 +480,10 @@ function viewOf(link: BandLink, sessionId: string): VoiceStatus {
     };
   }
   const { state } = link.held;
-  const boundHere = state.session !== null && state.session.id === sessionId;
-  const lapsedFor = state.call.placement?.sessionId;
+  const placement = state.call.placement;
+  const boundHere = placement?.status === "waiting" && placement.sessionId !== undefined
+    ? placement.sessionId === sessionId : state.session !== null && state.session.id === sessionId;
+  const lapsedFor = placement?.sessionId;
   const lapsedHere = lapsedFor === undefined ? boundHere : lapsedFor === sessionId;
   const call = callOf(state);
   return {
@@ -1009,8 +1011,8 @@ async function placeCall($: EngineInterface, link: BandLink, replacing?: string)
       case "placing": {
         const page = await showPage($, link);
         return page === "failed"
-          ? "Ringing from this session. Open the companion page and press Start call."
-          : "Ringing from this session. Press Start call on the companion page.";
+          ? "Starting the call from this session. Open the companion page to connect."
+          : "Starting the call from this session.";
       }
       case "here":
         await showPage($, link);
@@ -1288,7 +1290,7 @@ function bandErrors(s: VoiceStatus): string[] {
     const detail = s.dropped === "connection-lost" ? "the connection was lost" : s.dropped === "expired" ? "the voice session expired" : "the call ended unexpectedly";
     errors.push(`Your call dropped: ${detail}. Press Call to start again.`);
   }
-  if (s.reachable && s.call === "lapsed") errors.push("The ring expired. Start a new ring to try again.");
+  if (s.reachable && s.call === "lapsed") errors.push("The ring expired. Press Call to start a new call.");
   // A setting is not call state: it is reported whenever the bridge lacks it. The bridge reads
   // .env again when Call is pressed, so adding the setting is enough.
   if (s.voiceMissing.length > 0) errors.push(missingLine(s.voiceMissing));
@@ -1338,7 +1340,7 @@ function stateView(s: VoiceStatus): Omit<BandView, "errors" | "phoneLink"> {
   }
   if (s.call === "placing")
     return view(
-      [state(BUSY, "dim", "Ringing… press Start call on the page")],
+      [state(BUSY, "dim", "Waiting for the companion page…")],
       ["voice", "hang-up"],
     );
   if (s.call === "connecting")
@@ -1939,7 +1941,7 @@ export const register: Register = (on) => {
           onPress={cancelLink}
         />
         <Text dimColor>{view.phoneLink.face}</Text>
-        <Text> Phone link ready to open</Text>
+        <Text> Phone link ready · opening it takes the call</Text>
       </Box>
     );
     const withHelp = (primary: readonly ReturnType<typeof Box>[]): ReturnType<typeof Box> => {

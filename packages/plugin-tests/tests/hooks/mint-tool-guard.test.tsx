@@ -79,6 +79,7 @@ for (const command of [...MINTS, ...REDIRECTED_MINTS]) {
 for (const command of [
   `curl http://127.0.0.1:47981/api/surface/commands -H 'Origin: http://127.0.0.1:47981' -d '{"command":{"name":"call.start"}}'`,
   `printf '%s' '{"command":{"name":"call.start"}}' | curl http://127.0.0.1:47981/api/surface/commands --data-binary @-`,
+  `curl --unix-socket /private/tmp/bridge.sock http://localhost/api/surface/commands -d '{"command":{"name":"call.place"}}'`,
 ]) {
   test("Bash cannot submit a visible pickup request", async ($, on) => {
     let runs = 0;

@@ -11,7 +11,8 @@
  * Rules:
  *  - One tab per call. A page served by the bridge waits for its first bridge state before
  *    starting anything: a call that is not idle there belongs to another tab, so this one defers
- *    (`show-duplicate`); otherwise it offers pickup for an incoming ring. Opening a local page alone leaves media idle. A call this
+ *    (`show-duplicate`); otherwise it offers pickup for an incoming ring or starts a direct Call
+ *    placement once. Opening a local page alone leaves media idle. A call this
  *    page itself started before any state arrived is its own, not another tab's.
  *  - A page opened from a remote link has no bridge to ask: it starts on load when the invitation explicitly allows it and the one-shot link is usable. During its call, mailbox state can end its media but never
  *    starts another call.
@@ -77,6 +78,8 @@ export type PageSessionInput =
 export type PageSessionEffect =
   /** A usable invitation requested through a human entry point starts on open. */
   | { readonly kind: "start-phone-call" }
+  /** Carries the authorized placement ID through to the companion's offer. */
+  | { readonly kind: "start-placed-call"; readonly id: string }
   /** Another tab holds the call: show that, and start nothing. */
   | { readonly kind: "show-duplicate" }
   /** Stop deferring: this tab is the active one again. */
@@ -121,6 +124,8 @@ export class PageSession {
   #rev = -1;
   /** A delayed snapshot from a run already left cannot terminate a newer explicit attempt. */
   readonly #retiredRuns = new Set<string>();
+  /** A failed microphone attempt must never silently retry the same direct Call action. */
+  #startedPlacement: string | null = null;
   #ownedLocalCall: OwnedLocalCall | null = null;
   /** Retained after local media idle so current bridge state can settle a media-only loss. */
   #provisionalLocalLoss: OwnedLocalCall | null = null;
@@ -222,6 +227,7 @@ export class PageSession {
       if (this.#run !== null) this.#retiredRuns.add(this.#run);
       this.#ownedLocalCall = null;
       this.#duplicateEstablished = false;
+      this.#startedPlacement = null;
       // A different process cannot confirm how the previous process's call ended.
       this.#provisionalLocalLoss = null;
     }
@@ -290,7 +296,7 @@ export class PageSession {
         this.#duplicateEstablished = established;
         return [{ kind: "show-duplicate" }];
       }
-      return [];
+      return this.#startPlacedCall(state.call.placement);
     }
 
     if (this.#duplicateSince !== null) {
@@ -298,11 +304,19 @@ export class PageSession {
       if (otherCallUp) return [];
       const handover = this.#now() - this.#duplicateSince < this.#handoverMs;
       this.#duplicateSince = null;
-      if (state.call.placement?.status === "waiting") return [{ kind: "leave-duplicate" }];
+      if (state.call.placement?.status === "waiting") return [{ kind: "leave-duplicate" }, ...this.#startPlacedCall(state.call.placement)];
       if (handover || !this.#duplicateEstablished) return [{ kind: "leave-duplicate" }];
       return [{ kind: "leave-duplicate" }, { kind: "close-tab", message: CALL_ENDED_IN_OTHER_TAB }];
     }
-    return [];
+    return otherCallUp ? [] : this.#startPlacedCall(state.call.placement);
+  }
+
+  /** Only a current placement from a direct Call action can start media on a snapshot. */
+  #startPlacedCall(placement: BridgeState["call"]["placement"]): PageSessionEffect[] {
+    if (this.#localCall !== "idle" || placement?.status !== "waiting" || placement.startOnArrival !== true ||
+        placement.id === this.#startedPlacement || (placement.expiresAt !== undefined && this.#now() >= placement.expiresAt)) return [];
+    this.#startedPlacement = placement.id;
+    return [{ kind: "start-placed-call", id: placement.id }];
   }
 
   #noStateYet(): PageSessionEffect[] {

@@ -3804,6 +3804,15 @@ describe("vox stop", () => {
 });
 
 describe("vox ring", () => {
+  it("explains sandbox restrictions when the private bridge is unreachable", async () => {
+    const result = await run(["ring"], {
+      command: installFixture({ built: true }),
+      env: { ...NODE_SUBCOMMAND_ENV, HOME: privateHome(), VOX_PORT: String(await freePort()), CLAUDE_CODE_SESSION_ID: "ring-session", SANDBOX_RUNTIME: "1" },
+    });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("sandbox");
+    expect(result.stderr).toContain("vox ring");
+  });
   it("requests a pickup window through the private socket for the invoking session", async () => {
     const result = await run(["ring"], {
       command: installFixture({ built: true }),

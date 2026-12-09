@@ -215,7 +215,6 @@ function render(): void {
   callView.hidden = onNotice;
   notice.hidden = !onNotice;
   notice.classList.toggle("duplicate", screen.kind === "duplicate");
-  notice.classList.remove("ring-expired");
   if (screen.kind === "ended") {
     noticeTitle.textContent = screen.title;
     noticeDetail.textContent = screen.detail;
@@ -229,6 +228,7 @@ function render(): void {
   const starting = screen.kind === "start";
   startButton.hidden = !starting;
   startButton.disabled = false;
+  startHint.classList.remove("ring-expired");
   viz.hidden = starting;
   if (starting) {
     startButton.dataset["kind"] = screen.label === "Start call" ? "call" : "audio";
@@ -850,6 +850,9 @@ function carryOut(effect: PageSessionEffect): void {
     case "start-phone-call":
       void voice.start();
       break;
+    case "start-placed-call":
+      void voice.start(effect.id);
+      break;
     case "show-duplicate":
       enterDuplicate();
       break;
@@ -1109,20 +1112,17 @@ function renderRing(): void {
   const ring = visibleRing();
   const seconds = ring === null ? null : ringSeconds(ring);
   if (view.screen.kind !== "start" || seconds === null) return;
-  startButton.disabled = seconds === 0;
+  startButton.disabled = seconds === 0 && ring?.status === "waiting";
+  startHint.classList.toggle("ring-expired", seconds === 0);
   startHint.hidden = false;
   statusEl.hidden = true;
   if (seconds === 0) {
     if (ring !== null) expiredRing = { id: ring.id, status: "lapsed" };
-    callView.hidden = true;
-    notice.hidden = false;
-    notice.classList.add("ring-expired");
-    noticeTitle.textContent = "Ring expired";
-    noticeDetail.textContent = "Start a new ring from your session.";
-    goToTabButton.hidden = true;
+    startHint.textContent = "Ring expired. You can start a new call.";
   } else {
     expiredRing = null;
-    startHint.textContent = `Ringing · pick up within ${String(Math.floor(seconds / 60))}:${String(seconds % 60).padStart(2, "0")}`;
+    startHint.textContent = ring?.startOnArrival === true ? "Starting call…"
+      : `Ringing · pick up within ${String(Math.floor(seconds / 60))}:${String(seconds % 60).padStart(2, "0")}`;
   }
 }
 
@@ -1134,8 +1134,9 @@ startButton.addEventListener("click", (event) => {
     return;
   }
   const ring = visibleRing();
-  if (ring !== null && ringSeconds(ring) === 0) return;
-  void voice.start(ring?.id);
+  if (ring?.status === "waiting" && ringSeconds(ring) === 0) return;
+  expiredRing = null;
+  void voice.start(ring?.status === "waiting" ? ring.id : undefined);
 });
 endButton.addEventListener("click", () => {
   if (bridge !== null) {
