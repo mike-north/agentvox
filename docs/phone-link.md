@@ -9,17 +9,29 @@ Amazon S3 or compatible storage such as Cloudflare R2. The phone and bridge exch
 WebRTC offer and answer through the bucket, then audio flows phone ⇄ OpenAI directly.
 No server of yours runs anywhere, and the bucket never holds a secret or any audio.
 
-## Bucket setup
+## Choose storage
 
-These steps are for Amazon S3. For R2, follow [Cloudflare R2](#cloudflare-r2).
+Both setups use a dedicated, long-lived credential scoped to one bucket, so making links needs
+no daily sign-in. Choose the trade-off that suits you:
+
+|                 | [Amazon S3](#amazon-s3)                              | [Cloudflare R2](#cloudflare-r2)                                   |
+| --------------- | ---------------------------------------------------- | ----------------------------------------------------------------- |
+| Page protection | Versioning pins each link to the page minted for it. | No object versioning: bucket write access amounts to call access. |
+| Setup           | Bucket, policy, versioning and lifecycle setup.      | Fewer setup steps.                                                |
+
+## Amazon S3
+
+### Bucket setup
 
 Create a private bucket once (Block Public Access stays on, which is the default). Pick a bucket
 name without dots: the link uses the bucket's virtual-hosted HTTPS address
 (`<bucket>.s3.<region>.amazonaws.com`), and a dotted name breaks that address's certificate
 match, so the phone cannot load the page.
 
-Then give the AWS identity the bridge uses this policy; there is no delete permission. The
-`GetObjectVersion` action covers only each call's `index.html`, so the phone can load the exact
+Create a dedicated IAM user for the bridge. Attach the following identity policy to that user,
+replacing `<bucket>` with the bucket name, and grant it no other permissions. Use a separate
+administrative identity for the bucket setup commands below. The bridge's policy has no delete
+permission. The `GetObjectVersion` action covers only each call's `index.html`, so the phone can load the exact
 page version its link was minted for (see "Pin the phone page"). `GetBucketVersioning` and
 `GetLifecycleConfiguration` let `vox doctor` check that the bucket keeps versions and has the
 lifecycle rules below. The `ListBucket` statement may let S3 answer 404 rather than 403 for an
@@ -114,7 +126,7 @@ S3 applies lifecycle rules in a daily pass, so "a day" can run a little longer.
 aws s3api put-bucket-lifecycle-configuration --bucket <bucket> --lifecycle-configuration file://lifecycle.json
 ```
 
-## Pin the phone page
+### Pin the phone page
 
 The phone runs the page stored in the bucket, so a link is only as trustworthy as that page. On a
 **versioned** bucket the bridge pins it: it uploads the page, reads the version id S3 returns, and
@@ -149,7 +161,85 @@ Then check these three things:
 Pinning covers the page only. The offer, answer and status objects are sealed under keys a bucket
 writer does not hold, so a swapped one fails to open and is ignored. It does not cover the
 bucket's other objects: every object in the bucket shares one web origin, so keep the bucket to a
-single writer, as the next section says.
+single writer, as explained in [The link is a credential](#the-link-is-a-credential).
+
+### Bridge credentials and configuration
+
+Create an access key for the dedicated IAM user. Store its access key ID and secret access key in
+a named profile in `~/.aws/credentials`:
+
+```ini
+[agentvox-s3]
+aws_access_key_id = <access-key-id>
+aws_secret_access_key = <secret-access-key>
+```
+
+Set the bucket, its region and the profile in your shell or `~/.agentvox/.env`:
+
+```dotenv
+VOX_MAILBOX_BUCKET=my-agentvox-mailbox
+AWS_REGION=us-west-2
+VOX_MAILBOX_PROFILE=agentvox-s3
+```
+
+This dedicated key avoids daily sign-in. A long-lived key is acceptable here because its policy
+is limited to one bucket. Rotate it and never reuse it for anything else. Presigned links signed
+with it are not cut short by a session expiry.
+
+SSO and other temporary credentials also work, but expire, typically daily. Once they expire,
+link creation fails until you sign in again.
+
+## Cloudflare R2
+
+1. Create a dedicated private R2 bucket. Keep public access disabled and use a bucket name
+   without dots so the virtual-hosted HTTPS address matches its certificate.
+2. Create an R2 API token with **Object Read & Write** and scope it to that bucket only. Put the
+   S3 access key ID and secret access key from the token in a dedicated profile in
+   `~/.aws/credentials`. Replace the placeholders with the values Cloudflare gives you:
+
+   ```ini
+   [agentvox-r2]
+   aws_access_key_id = <access-key-id>
+   aws_secret_access_key = <secret-access-key>
+   ```
+
+   This long-lived, bucket-scoped credential avoids daily sign-in. Rotate it and do not reuse it
+   for anything else.
+
+3. With bucket administration access, add an expiration rule for the `calls/` prefix:
+
+   ```bash
+   npx wrangler r2 bucket lifecycle add my-agentvox-mailbox expire-calls calls/ --expire-days 1
+   ```
+
+   You can also set the rule using the [R2 lifecycle configuration API](https://developers.cloudflare.com/r2/buckets/object-lifecycles/).
+
+4. Set the bucket, profile and S3 API endpoint in your shell or `~/.agentvox/.env`. Replace the
+   bucket name and account ID with yours:
+
+   ```dotenv
+   VOX_MAILBOX_BUCKET=my-agentvox-mailbox
+   VOX_MAILBOX_PROFILE=agentvox-r2
+   VOX_MAILBOX_ENDPOINT=https://<account-id>.r2.cloudflarestorage.com
+   AWS_REGION=auto
+   ```
+
+   For a bucket created in a jurisdiction, use its jurisdiction-specific S3 endpoint. For the EU,
+   set `VOX_MAILBOX_ENDPOINT=https://<ACCOUNT_ID>.eu.r2.cloudflarestorage.com`. Pass the matching
+   `--jurisdiction eu` to `wrangler r2 bucket create` and the `wrangler r2 bucket lifecycle add`
+   and `list` commands. See [Cloudflare's R2 data location guide](https://developers.cloudflare.com/r2/reference/data-location/#jurisdictional-restrictions).
+
+   The phone page and its signed offer and answer URLs use the bucket's HTTPS origin
+   (for example, `<bucket>.<account-id>.r2.cloudflarestorage.com`). If `vox doctor` reports that the token cannot
+   read the bucket-level lifecycle configuration, verify the rule in the dashboard or with
+   `npx wrangler r2 bucket lifecycle list my-agentvox-mailbox` using your administration access.
+   Keep the bridge's token scoped to the bucket's objects.
+
+R2 does not support object versioning, so a phone link never pins the page. Any writer can replace
+the page behind a link and gain access to the call. Keep the bucket dedicated to phone links and
+give write access only to the bridge's bucket-scoped token. See Cloudflare's
+[S3 credential setup](https://developers.cloudflare.com/r2/get-started/s3/) and
+[S3 API compatibility](https://developers.cloudflare.com/r2/api/s3/api/).
 
 ## The link is a credential
 
@@ -222,55 +312,6 @@ the bridge selects mailbox settings and credentials.
 
 When an R2 S3 endpoint answers the versioning check with `NotImplemented`, `vox doctor` checks
 current-object expiry only. The same reply from another service leaves version cleanup unverified.
-
-## Cloudflare R2
-
-1. Create a dedicated private R2 bucket. Keep public access disabled and use a bucket name
-   without dots so the virtual-hosted HTTPS address matches its certificate.
-2. Create an R2 API token with **Object Read & Write** and scope it to that bucket only. Put the
-   S3 access key ID and secret access key from the token in a dedicated profile in
-   `~/.aws/credentials`. Replace the placeholders with the values Cloudflare gives you:
-
-   ```ini
-   [agentvox-r2]
-   aws_access_key_id = <access-key-id>
-   aws_secret_access_key = <secret-access-key>
-   ```
-
-3. With bucket administration access, add an expiration rule for the `calls/` prefix:
-
-   ```bash
-   npx wrangler r2 bucket lifecycle add my-agentvox-mailbox expire-calls calls/ --expire-days 1
-   ```
-
-   You can also set the rule using the [R2 lifecycle configuration API](https://developers.cloudflare.com/r2/buckets/object-lifecycles/).
-
-4. Set the bucket, profile and S3 API endpoint in your shell or `~/.agentvox/.env`. Replace the
-   bucket name and account ID with yours:
-
-   ```dotenv
-   VOX_MAILBOX_BUCKET=my-agentvox-mailbox
-   VOX_MAILBOX_PROFILE=agentvox-r2
-   VOX_MAILBOX_ENDPOINT=https://<account-id>.r2.cloudflarestorage.com
-   AWS_REGION=auto
-   ```
-
-   For a bucket created in a jurisdiction, use its jurisdiction-specific S3 endpoint. For the EU,
-   set `VOX_MAILBOX_ENDPOINT=https://<ACCOUNT_ID>.eu.r2.cloudflarestorage.com`. Pass the matching
-   `--jurisdiction eu` to `wrangler r2 bucket create` and the `wrangler r2 bucket lifecycle add`
-   and `list` commands. See [Cloudflare's R2 data location guide](https://developers.cloudflare.com/r2/reference/data-location/#jurisdictional-restrictions).
-
-   The phone page and its signed offer and answer URLs use the bucket's HTTPS origin
-   (for example, `<bucket>.<account-id>.r2.cloudflarestorage.com`). If `vox doctor` reports that the token cannot
-   read the bucket-level lifecycle configuration, verify the rule in the dashboard or with
-   `npx wrangler r2 bucket lifecycle list my-agentvox-mailbox` using your administration access.
-   Keep the bridge's token scoped to the bucket's objects.
-
-R2 does not support object versioning, so a phone link never pins the page. Any writer can replace
-the page behind a link and gain access to the call. Keep the bucket dedicated to phone links and
-give write access only to the bridge's bucket-scoped token. See Cloudflare's
-[S3 credential setup](https://developers.cloudflare.com/r2/get-started/s3/) and
-[S3 API compatibility](https://developers.cloudflare.com/r2/api/s3/api/).
 
 ## Using it
 

@@ -195,27 +195,15 @@ without printing any secret.
 
 ## Optional: storage for the phone link
 
-Joining calls from your phone is the only feature that needs storage credentials. Use Amazon S3
-or [Cloudflare R2](docs/phone-link.md#cloudflare-r2) for the mailbox. The storage service holds the
-phone page and sealed connection messages. The connection uses no relay or tunnel service.
+Joining calls from your phone is the only feature that needs storage credentials. Choose
+[Amazon S3](docs/phone-link.md#amazon-s3) or [Cloudflare R2](docs/phone-link.md#cloudflare-r2)
+for the mailbox; both setups avoid daily sign-in. S3 versioning pins the phone page to the link,
+while R2 takes fewer steps and requires trust in everyone who can write to the bucket.
 
 The phone link needs a way for your phone to reach a bridge that listens only on your laptop's
 loopback address. The bridge uploads the phone page to your private bucket. The phone sends a
 sealed connection offer through the bucket, the bridge writes a sealed answer, and audio then
-flows directly between the phone and OpenAI. To set up Amazon S3:
-
-1. Create a dedicated private bucket, with the IAM policy, lifecycle rules and versioning described
-   in [Phone link through an S3 mailbox](docs/phone-link.md).
-2. Tell Agent Vox where it is, in `~/.agentvox/.env` or your shell:
-
-   ```bash
-   VOX_MAILBOX_BUCKET=my-agentvox-mailbox
-   AWS_REGION=us-west-2
-   ```
-
-3. Give the bridge AWS credentials the usual way, through the AWS SDK's default chain:
-   `~/.aws/credentials`, an exported `AWS_PROFILE`, SSO, or exported access keys. Agent Vox never
-   reads AWS access keys from its `.env` file. The storage secret access key stays with the bridge.
+flows directly between the phone and OpenAI. The storage secret access key stays with the bridge.
 
 Then type `/agentvox:link` in Claude Code, press **New link** on the companion page, or run
 `vox link` in your terminal. You get a link and QR code good for one call, which normally expires
