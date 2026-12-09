@@ -62,7 +62,7 @@ const scenario: Scenario = {
       port: ctx.bridge.port,
       sessionId: ctx.session.sessionId,
     }, NOTE);
-    const note = await standIn.waitFor("the terminal note to reach the paused call", () =>
+    await standIn.waitFor("the terminal note to reach the paused call", () =>
       standIn.record.commands.find((command) => command.type === "session.commentary.append" && command.content === NOTE), 3_000);
     ctx.check("the waiting note reached the call", true, NOTE);
     await ctx.chrome.waitUntil("a waiting note", "document.getElementById('standby-status')?.textContent === 'Note waiting. Speak to hear it.'");
@@ -73,7 +73,7 @@ const scenario: Scenario = {
     ctx.check("the call is still paused before speech", !standIn.record.sent.includes("session.resumed"), "no resume during the cue");
     standIn.userSays("Go ahead.");
     await ctx.chrome.waitUntil("the call resumed", "document.getElementById('standby-status')?.textContent?.startsWith('Standby on')");
-    if (note?.content != null) standIn.voiceSays(note.content);
+    standIn.voiceSays(NOTE);
     ctx.check("speech resumed the call", standIn.record.sent.includes("session.resumed"), "speech triggered a resume");
     await ctx.chrome.waitUntil("the delivered note in the page transcript", `document.getElementById('transcript')?.textContent?.includes(${JSON.stringify(NOTE)})`);
     ctx.check("the page received the note after wake", true, NOTE);
