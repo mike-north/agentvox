@@ -471,9 +471,10 @@ export class MailboxService {
   /**
    * Creates a new mailbox, replacing any pending one, and starts polling it for an offer. When
    * `userName` is given (the minting page's user), the page copy carries it sealed, so the phone's
-   * call addresses the same person. Rejects with {@link MailboxBusyError} while a phone holds the call, and with an Error when the AWS
-   * credential has already expired (the presigned URLs would be dead on arrival). A binding
-   * transaction keeps the prior invitation until its synchronous commit can install the new one.
+   * call addresses the same person. Rejects with {@link MailboxBusyError} while a phone holds the
+   * call, or with an error if the signing credentials would make the presigned URLs unusable.
+   * A binding transaction keeps the prior invitation until its synchronous commit can install the
+   * new one.
    */
   async mint(userName: string | null = null, current: () => boolean = () => true, signal?: AbortSignal, commit?: InvitationCommit): Promise<MintedLink> {
     if (this.#opts.liveCall() === "phone") throw new MailboxBusyError();
@@ -503,9 +504,9 @@ export class MailboxService {
       signal?.throwIfAborted();
       const pageVersion = await store.putObject(pageKey(id), new TextEncoder().encode(page), "text/html; charset=utf-8", signal);
       signal?.throwIfAborted();
-      // On a versioned bucket the page's link names the exact version just written, so a later write
-      // to the key cannot swap the page under the link. An unversioned bucket gives no version to
-      // name, and the link is minted unpinned.
+      // A readable version pins the page to this write, so a later write to the key cannot swap it.
+      // Stores that cannot serve a version, including R2, report an unversioned write and the link
+      // reads the page by key.
       const pageUrl = await store.presign("GET", pageKey(id), ttlMs, undefined, pageVersion ?? undefined);
       return { id, key, ticket, pageUrl, ttlMs };
     };
@@ -1004,14 +1005,14 @@ export class MailboxService {
     if (!expiry) return MAILBOX_URL_TTL_MS;
     const remaining = expiry.getTime() - this.#now();
     if (remaining <= 0) {
-      throw Object.assign(new Error("The AWS credential has expired"), { name: "ExpiredToken" });
+      throw Object.assign(new Error("The storage credentials have expired"), { name: "ExpiredToken" });
     }
     if (remaining < MAILBOX_URL_TTL_MS) {
       const lifetimeS = Math.floor(remaining / 1000);
       this.#emit({
         level: "warn",
         kind: "mailbox.link-shortened",
-        msg: `AWS credential expires at ${expiry.toISOString()}; mailbox link lifetime shortened to ${String(lifetimeS)}s`,
+        msg: `The storage credentials expire at ${expiry.toISOString()}. The phone link is valid for ${String(lifetimeS)}s.`,
         data: { credentialExpiresAt: expiry.toISOString(), lifetimeS },
       });
       return remaining;

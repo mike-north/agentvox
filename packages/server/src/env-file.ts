@@ -1,6 +1,7 @@
 /**
  * The bridge's settings file, `~/.agentvox/.env`: the OpenAI key and project, the mailbox's
- * bucket and region, the user's name and the log settings.
+ * bucket, signing region, optional endpoint and credential profile, the user's name and the log
+ * settings.
  *
  * This is the only `.env` the bridge reads. A project's `.env`, in the session's directory or any
  * parent, belongs to someone else's code: reading it would let a repository the user merely opened
@@ -14,6 +15,11 @@
  * The file can hold an API key. Operational reads report whether the opened file was already
  * private, was made private, or still grants access to others. The bridge can start in all three
  * cases. A symlink target keeps its mode. Diagnostic reads leave permissions as they found them.
+ * `~/.agentvox/.env` is a trust root. Whoever can write it already decides where phone calls go
+ * through `VOX_MAILBOX_BUCKET`. A bucket they control can accept the user's writes and serve the
+ * phone page. A separate file-permission check for the endpoint would leave that authority in
+ * place. Mode bits cannot account for ACLs or tell who wrote the contents before the permissions
+ * changed.
  *
  * Only a small regular file is loaded. Symlinks to regular files remain supported, but a pipe,
  * device or oversized file is ignored so neither startup nor a live reread can block or consume
@@ -39,6 +45,8 @@ export const ENV_FILE_SETTINGS = [
   "OPENAI_API_KEY",
   "OPENAI_PROJECT_ID",
   "VOX_MAILBOX_BUCKET",
+  "VOX_MAILBOX_ENDPOINT",
+  "VOX_MAILBOX_PROFILE",
   "AWS_REGION",
   "VOX_USER_NAME",
   "VOX_STANDBY",
@@ -132,10 +140,10 @@ function readBoundedRegularFile(
 
 /**
  * Reads the allowed settings from a small regular file at `path` and reports the permission
- * outcome. Never throws and leaves `process.env` as it is.
+ * outcome. Diagnostic reads leave file permissions alone. Never throws or changes `process.env`.
  */
-export function readUserEnvFile(path: string = userEnvFilePath()): UserEnvFile {
-  const read = readBoundedRegularFile(path, "load");
+export function readUserEnvFile(path: string = userEnvFilePath(), purpose: "load" | "diagnose" = "load"): UserEnvFile {
+  const read = readBoundedRegularFile(path, purpose);
   if (read === null) {
     return { file: null, values: {}, permissions: null };
   }
@@ -216,36 +224,9 @@ function settingsNamedIn(file: string): SettingName[] {
   return SETTING_LINES.filter(([, line]) => line.test(text)).map(([name]) => name);
 }
 
-/**
- * The text of the user's own settings file for a read-only check, or null when what it names is not
- * a small regular file. Unlike {@link scannableEnvText} it follows a symlink, as loading the file
- * does (a dotfiles manager may link it), but the guard holds on the opened target: a pipe or device
- * behind the link is never read and an oversized file is skipped, so the check cannot block.
- * Nothing about the file is changed (its mode included).
- */
-function ownSettingsText(file: string): string | null {
-  return readBoundedRegularFile(file, "diagnose")?.text ?? null;
-}
-
-/**
- * The allowed settings in the user's settings file, parsed without changing the file. An empty
- * result means it sets none or cannot be read (see {@link ownSettingsText}). This is for
- * diagnostics that must report the file as it is. {@link readUserEnvFile} handles permission
- * narrowing when loading settings for the bridge.
- */
-export function settingsSetIn(file: string): Settings {
-  const text = ownSettingsText(file);
-  if (text === null) return {};
-  try {
-    return pick(parseEnv(text));
-  } catch {
-    return {};
-  }
-}
-
 /** The `VOX_USER_NAME` in the user's settings file, read without changing the file. */
 export function userNameSetIn(file: string): string | undefined {
-  return settingsSetIn(file).VOX_USER_NAME;
+  return readUserEnvFile(file, "diagnose").values.VOX_USER_NAME;
 }
 
 /**

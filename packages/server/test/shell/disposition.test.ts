@@ -62,6 +62,17 @@ function fakeSession() {
       }
       return parts.length * 400;
     },
+    /**
+     * Delivers the whole transcript of `text` for append `id` at once, ahead of its playback: the
+     * deltas carry 400 ms audio spans from offset `atMs`, as the model streams words before they
+     * play.
+     */
+    burst(id: string, text: string, atMs: number): void {
+      for (const [index, word] of text.split(" ").entries()) {
+        emit("outputTranscript", { type: "session.output_transcript.delta", event_id: `ev_${id}_${String(index)}`,
+          client_event_id: id, delta: `${word} `, start_ms: atMs + index * 400, end_ms: atMs + (index + 1) * 400 });
+      }
+    },
   };
 }
 
@@ -155,6 +166,34 @@ describe("reportShellNotice", () => {
     expect(outcome.unconfirmed.notice).toBe(true);
     expect(at).toBeGreaterThanOrEqual(NOTICE_WAIT_CAP_MS);
     expect(at).toBeLessThanOrEqual(NOTICE_WAIT_CAP_MS + 100);
+  });
+
+  it("bug: a stop that waited for the call to take speech gets a further full cap for its notice", async () => {
+    const fake = fakeSession();
+    // The stop spent twelve seconds waiting for a refusing call before the notice could go in.
+    const waitStartedAt = Date.now() - 12_000;
+    const result = reportShellNotice(fake.session, STOP_NOTICE, true, waitStartedAt);
+    fake.speak(fake.appends[0]?.id ?? "", Array.from({ length: 200 }, () => "um").join(" "), 0);
+    await settle(result);
+    // One cap covers both waits: thirty seconds from when the stop began waiting for speech.
+    expect(Date.now() - waitStartedAt).toBeGreaterThanOrEqual(NOTICE_WAIT_CAP_MS);
+    expect(Date.now() - waitStartedAt).toBeLessThanOrEqual(NOTICE_WAIT_CAP_MS + 100);
+  });
+
+  it("bug: a notice whose playout the shared cap cuts off is reported as confirmed", async () => {
+    const fake = fakeSession();
+    const waitStartedAt = Date.now() - 12_000;
+    const result = reportShellNotice(fake.session, STOP_NOTICE, true, waitStartedAt);
+    const content = speechOf(fake.appends[0]?.content ?? "");
+    const id = fake.appends[0]?.id ?? "";
+    // Speech starts at once; the rest of the transcript arrives two seconds before the cap, ahead
+    // of audio that plays on well past it.
+    fake.speak(id, content, 0, 0, 1);
+    await vi.advanceTimersByTimeAsync(NOTICE_WAIT_CAP_MS - 12_000 - 2_000);
+    fake.burst(id, content, NOTICE_WAIT_CAP_MS - 12_000 - 2_000);
+    const { outcome } = await settle(result);
+    expect(outcome).toEqual({ confirmed: false, unconfirmed: { notice: true, refusals: 0 } });
+    expect(Date.now() - waitStartedAt).toBeLessThanOrEqual(NOTICE_WAIT_CAP_MS + 100);
   });
 
   it("bug #269: a request refused just before the start allowance runs out still gets time to be refused aloud", async () => {

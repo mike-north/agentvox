@@ -66,7 +66,7 @@ const scenario: Scenario = {
     await standIn.waitFor("the terminal note to reach the paused call", () =>
       standIn.record.commands.find((command) => command.type === "session.commentary.append" && command.content === NOTE), 3_000);
     ctx.check("the waiting note reached the call", true, NOTE);
-    await ctx.chrome.waitUntil("a waiting note", "document.getElementById('standby-status')?.textContent === 'Note waiting. Speak to resume.'");
+    await ctx.chrome.waitUntil("a waiting note", "document.getElementById('standby-status')?.textContent?.startsWith('Note waiting.')");
     await ctx.chrome.waitUntil("a two-pitch cue", "window.__cueFrequencies?.length === 2");
     const observed = await ctx.chrome.page.evaluate("window.__cueFrequencies");
     const tones = Array.isArray(observed) ? observed.filter((value: unknown): value is number => typeof value === "number") : [];

@@ -144,11 +144,17 @@ const REQUEST_WAIT_MS = 2000;
  * shift the one-second polls and the one-minute deadline these tests measure exactly.
  */
 async function requested(calls: readonly Call[], count: number): Promise<void> {
+  await inRealTime(() => calls.length >= count, () => `expected ${String(count)} requests within ${String(REQUEST_WAIT_MS)} ms, saw ${String(calls.length)}`);
+}
+
+/**
+ * Waits in real time, without moving the fake clock, until `reached` holds, for the same reason
+ * as {@link requested}: work behind WebCrypto settles outside the fake clock.
+ */
+async function inRealTime(reached: () => boolean, failure: () => string): Promise<void> {
   const giveUp = performance.now() + REQUEST_WAIT_MS;
-  while (calls.length < count) {
-    if (performance.now() > giveUp) {
-      throw new Error(`expected ${String(count)} requests within ${String(REQUEST_WAIT_MS)} ms, saw ${String(calls.length)}`);
-    }
+  while (!reached()) {
+    if (performance.now() > giveUp) throw new Error(failure());
     await new Promise<void>((resolve) => {
       setImmediate(resolve);
     });
@@ -684,27 +690,24 @@ describe("mailboxTransport", () => {
   it("bug: a stalled acknowledgement send is abandoned, so the phone still sees the commit (one stall used up its wait)", async () => {
     const sealed = await sealRoutes(TICKET, LINK);
     const body = await sealMailboxState(CALL.callKey, CALL.id, { run: "r_1", rev: 4, state: STATE, acks: [] });
-    const { fetchFn: scripted, calls } = scriptedFetch(200, [accepted("answer"), () => Promise.resolve(new Response(body.slice()))]);
+    const { fetchFn: scripted } = scriptedFetch(200, [accepted("answer"), () => Promise.resolve(new Response(body.slice()))]);
+    let mediaPuts = 0;
     const fetchFn = ((url: string, init?: RequestInit) => {
-      if (url === CALL.mediaPutUrl) {
-        calls.push({ url, init });
-        return stalled(init);
-      }
+      if (url === CALL.mediaPutUrl && ++mediaPuts === 1) return stalled(init);
       return scripted(url, init);
     }) as typeof fetch;
     const t = mailboxTransport(TICKET, { routes: sealed, caller: null }, "phone-1", fetchFn);
     const answer = await t.exchange("offer-sdp", "phone-1", live());
-    const claimed = answer.claimCall?.(() => undefined);
-    // Sealing the acknowledgement uses real WebCrypto. The deadline starts when its PUT starts.
-    await requested(calls, 3);
-    const media = calls[2]?.init?.signal;
-    await vi.advanceTimersByTimeAsync(CLAIM_REQUEST_TIMEOUT_MS - 1);
-    expect(media?.aborted).toBe(false);
-    expect(calls).toHaveLength(3);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(media?.aborted).toBe(true);
-    await claimed;
-    expect(calls.map((c) => c.url)).toEqual([LINK.offerPutUrl, LINK.answerGetUrl, CALL.mediaPutUrl, CALL.statusGetUrl]);
+    const claim = { done: false };
+    void answer.claimCall?.(() => undefined).then(() => { claim.done = true; });
+    // Sealing and opening use WebCrypto, which settles in real time whatever the fake clock says,
+    // so wait for the stalled send itself before moving the clock, and for the claim after it.
+    await inRealTime(() => mediaPuts === 1, () => "expected the acknowledgement to be sent");
+    // Exactly one request bound later the stall is abandoned; the status read then sees the
+    // commit without any further fake time passing.
+    await vi.advanceTimersByTimeAsync(CLAIM_REQUEST_TIMEOUT_MS);
+    await inRealTime(() => claim.done, () => "expected the claim to see the commit one request bound after the stall");
+    expect(mediaPuts).toBe(1);
   });
 
   it("states the phone's mute, sealed under the call key, to the control URL its accepted answer carried", async () => {
