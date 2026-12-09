@@ -23,9 +23,8 @@ import type { BoundSession } from "../../src/claude/bound-session.js";
 import { validateSessionSocket } from "../../src/claude/session-report.js";
 import { SessionResolutionError } from "../../src/claude/sessions.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
-import { READY_SERVER_DEADLINE_MS } from "../../src/http/api.js";
 import { SURFACE_COMMANDS_PATH } from "../../src/http/commands-api.js";
-import { AgentVoxServer } from "../../src/server.js";
+import { AgentVoxServer, READY_SERVER_DEADLINE_MS } from "../../src/server.js";
 import { postSocketJson } from "../http/helpers.js";
 import { CLI_BUNDLE, MCP_BUNDLE } from "../support/server-build.js";
 

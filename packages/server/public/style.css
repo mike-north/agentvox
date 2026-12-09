@@ -384,6 +384,14 @@ body.sheet-open .start {
   line-height: 18px;
 }
 
+/* Session labels keep their original case and wrap within the call controls. */
+.call-destination {
+  margin: 0;
+  max-width: min(100%, 320px);
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+
 .hint {
   margin: 0;
   max-width: 320px;

@@ -71,7 +71,7 @@ SHELL_SESSION_ID="${VOX_SESSION:-}"
 # together). The exclusion also removes the sandbox's auto-approval of the command, so the allow rule
 # goes with it. The pattern is narrow on purpose: a future agent subcommand stays sandboxed, and
 # fails as `vox say` did, until its pattern is added here and in those places.
-SANDBOX_SETTINGS='{"sandbox": {"excludedCommands": ["vox say *", "vox doctor"]}, "permissions": {"allow": ["Bash(vox say:*)"]}}'
+SANDBOX_SETTINGS='{"sandbox": {"excludedCommands": ["vox say *", "vox doctor", "vox ready"]}, "permissions": {"allow": ["Bash(vox say:*)", "Bash(vox ready:*)"]}}'
 # The one-line results of an accepted `say`, one per outcome the bridge reports; the same text as
 # SAY_RESULT_TEXT in @agtvox/contracts `tools.ts` (the UAT pins them together).
 SENT="Sent to the voice agent."

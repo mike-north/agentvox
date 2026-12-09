@@ -272,6 +272,12 @@ const READY_SURFACE_ID = "agent-ready";
 /** What `ready` answers when its caller went away or its deadline passed before anything bound. */
 const READY_ABANDONED = "The request ended before Agent Vox could ready this session; nothing changed.";
 
+/** A cancelled page search leaves the bridge's session selection in effect. */
+const READY_FOCUS_ABANDONED = "The request ended while bringing up the page. Check the destination before pressing Call.";
+
+/** The decision deadline includes waiting for earlier choices and ends before the focus phase. */
+export const READY_SERVER_DEADLINE_MS = 12_000;
+
 /**
  * How long `ready` waits for the browser to raise an existing page tab before answering without
  * it; the caller then opens the page. Short, so a slow AppleScript cannot hold the answer.
@@ -2501,20 +2507,21 @@ export class AgentVoxServer {
    * "Idle" is checked by {@link #readyRefusal} on entry and again immediately before binding,
    * since the session lookup yields: no call in any phase (including a laptop call closing while a
    * phone takes it over), no placement, no shell call and no outstanding phone invitation, which a
-   * rebind would retire. `signal` ends when the caller has gone or its deadline passed; nothing is
-   * bound after that, and abandoned discovery no longer occupies the queue. The page is raised
-   * after the choice commits, within {@link READY_FOCUS_MS},
-   * and a binding that changed meanwhile is not reported as ready.
+   * rebind would retire. Once the caller disconnects or the decision deadline passes, nothing
+   * can bind and abandoned discovery leaves the queue. The page is raised
+   * after the choice commits, within {@link READY_FOCUS_MS}. Cancellation stops the browser search
+   * and preserves any committed binding. A binding that changed meanwhile is not reported as ready.
    */
-  async readyCall(sessionId: string, signal: AbortSignal = new AbortController().signal): Promise<ReadyResult> {
+  async readyCall(sessionId: string, caller: AbortSignal = new AbortController().signal): Promise<ReadyResult> {
     const unavailable = { outcome: "unavailable", message: READY_ABANDONED } as const;
-    const abandoned = (): boolean => signal.aborted;
+    const decisionSignal = AbortSignal.any([caller, AbortSignal.timeout(READY_SERVER_DEADLINE_MS)]);
+    const abandoned = (): boolean => decisionSignal.aborted;
     if (abandoned()) return unavailable;
     let onAbort!: () => void;
     const cancelled = new Promise<typeof unavailable>((resolve) => {
       onAbort = () => { resolve(unavailable); };
     });
-    signal.addEventListener("abort", onAbort, { once: true });
+    decisionSignal.addEventListener("abort", onAbort, { once: true });
     const choice = this.#choosingSession(async (): Promise<ReadyResult | { readonly label: string; readonly bound: true }> => {
       if (abandoned()) return unavailable;
       const refusal = this.#readyRefusal(sessionId);
@@ -2554,22 +2561,26 @@ export class AgentVoxServer {
     // A preceding choice may hold the queue past this caller's deadline. The queued check above
     // still guards the binding when that earlier choice eventually finishes.
     const decided = await Promise.race([choice, cancelled])
-      .finally(() => { signal.removeEventListener("abort", onAbort); });
+      .finally(() => { decisionSignal.removeEventListener("abort", onAbort); });
     if ("outcome" in decided && decided.outcome !== "here") return decided;
-    if (abandoned()) return unavailable;
+    const callerGone = (): boolean => caller.aborted;
+    const focusAbandoned = { outcome: "unavailable", message: READY_FOCUS_ABANDONED } as const;
+    if (callerGone()) return focusAbandoned;
     const generation = this.#bindingGeneration;
-    const focus = new AbortController();
+    const focusDeadline = new AbortController();
+    const focusSignal = AbortSignal.any([caller, focusDeadline.signal]);
     let cancelFocusDeadline!: CancelTimer;
     const focusExpired = new Promise<false>((resolve) => {
       cancelFocusDeadline = unrefTimer(() => {
-        focus.abort();
+        focusDeadline.abort();
         resolve(false);
       }, READY_FOCUS_MS);
     });
     const pageRaised = await Promise.race([
-      this.focusPage("bound" in decided, focus.signal).catch(() => false),
+      this.focusPage("bound" in decided, focusSignal).catch(() => false),
       focusExpired,
     ]).finally(cancelFocusDeadline);
+    if (callerGone()) return focusAbandoned;
     if ("outcome" in decided) return { ...decided, pageRaised };
     if (this.#bindingGeneration !== generation || this.boundSession?.sessionId !== sessionId) {
       return { outcome: "unavailable", message: "Another session was readied meanwhile, so this one is not bound now." };

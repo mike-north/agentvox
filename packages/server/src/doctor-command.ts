@@ -241,7 +241,7 @@ function onPath(name: string, env: Readonly<Record<string, string | undefined>>)
  * `bin/vox`, in both READMEs and in the skill.
  */
 const SANDBOX_SETTINGS =
-  '{"sandbox": {"excludedCommands": ["vox say *", "vox doctor"]}, "permissions": {"allow": ["Bash(vox say:*)"]}}';
+  '{"sandbox": {"excludedCommands": ["vox say *", "vox doctor", "vox ready"]}, "permissions": {"allow": ["Bash(vox say:*)", "Bash(vox ready:*)"]}}';
 
 /** Wording for a bridge poll that failed to connect while the sandbox is on: it may well be running. */
 export function sandboxUnreachableMessage(port: number): string {
@@ -279,8 +279,8 @@ function sandboxSettingsLines(home: string): string[] {
     const sandbox = parsed.success ? parsed.data.sandbox : undefined;
     if (sandbox?.enabled !== true) return [];
     const exclusions = sandbox.excludedCommands ?? [];
-    if (exclusions.includes("vox *") || (exclusions.includes("vox say *") && exclusions.includes("vox doctor"))) return [];
-    return [`Claude Code's sandbox may be blocking vox. In ~/.claude/settings.json, add "excludedCommands": ["vox say *", "vox doctor"] under "sandbox" and allow Bash(vox say:*), then run vox say as a command on its own. If a managed policy forbids exclusions, use the MCP say tool.`];
+    if (exclusions.includes("vox *") || ["vox say *", "vox doctor", "vox ready"].every((command) => exclusions.includes(command))) return [];
+    return [`Claude Code's sandbox may be blocking vox. Merge ${SANDBOX_SETTINGS} into ~/.claude/settings.json and run each vox command on its own. If a managed policy forbids exclusions, use the MCP tools.`];
   } catch {
     return [];
   }

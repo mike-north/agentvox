@@ -93,7 +93,8 @@ end run`;
  * cannot be asked. A browser refusing automation also yields `false` if no other browser succeeds.
  * With `callableOnly`, the tab must announce that it can start a call. Pre-upgrade pages cannot
  * make that promise, even if they show the ordinary title.
- * Abandoning the search cancels the active command and prevents any later browser from being raised.
+ * The caller owns the search's lifetime. Cancellation stops the active command and prevents
+ * further browser commands.
  */
 export async function focusPage(
   bridgeOrigin: string,
@@ -120,7 +121,7 @@ async function isRunning(app: string, run: RunCommand, signal?: AbortSignal): Pr
   try {
     signal?.throwIfAborted();
     await run("pgrep", ["-x", app], signal);
-    return true;
+    return !signal?.aborted;
   } catch {
     return false;
   }

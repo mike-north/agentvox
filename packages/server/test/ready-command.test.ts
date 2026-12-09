@@ -52,7 +52,7 @@ describe("readyCall", () => {
     const link = "https://github.com/mike-north/agentvox/blob/main/docs/configuration.md#ready-with-the-sandbox-on";
     expect((await result).text).toContain(link);
     const config = readFileSync(new URL("../../../docs/configuration.md", import.meta.url), "utf8");
-    expect(config).toMatch(/### Ready with the sandbox on[\s\S]*?"excludedCommands": \["vox ready"\][\s\S]*?"allow": \["Bash\(vox ready\)"\]/);
+    expect(config).toMatch(/### Ready with the sandbox on[\s\S]*?"excludedCommands": \["vox ready"\][\s\S]*?"allow": \["Bash\(vox ready:\*\)"\]/);
     const readme = readFileSync(new URL("../../../README.md", import.meta.url), "utf8");
     expect(readme).toContain("docs/configuration.md#ready-with-the-sandbox-on");
   });

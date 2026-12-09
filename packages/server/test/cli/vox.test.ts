@@ -1571,10 +1571,10 @@ describe("vox say", () => {
     expect(res.code).toBe(0);
     expect(res.stderr).toBe("");
     expect(res.stdout).toMatch(/sandbox/i);
-    expect(res.stdout).toContain('"excludedCommands": ["vox say *", "vox doctor"]');
+    expect(res.stdout).toContain('"excludedCommands": ["vox say *", "vox doctor", "vox ready"]');
     expect(res.stdout).not.toContain('"vox *"');
     // The allow rule travels with the exclusion (it ends the sandbox's auto-approval), in user settings.
-    expect(res.stdout).toContain('"allow": ["Bash(vox say:*)"]');
+    expect(res.stdout).toContain('"allow": ["Bash(vox say:*)", "Bash(vox ready:*)"]');
     expect(res.stdout).toContain("~/.claude/settings.json");
     expect(res.stdout).not.toMatch(/project settings/);
     // The exclusion matches only a bare command, and managed settings may refuse it.
@@ -2318,12 +2318,15 @@ describe("vox doctor", () => {
   it("warns when user sandbox settings can block the CLI and names the required settings", async () => {
     const settingsDir = join(TEST_HOME, ".claude");
     mkdirSync(settingsDir, { recursive: true });
-    writeFileSync(join(settingsDir, "settings.json"), JSON.stringify({ sandbox: { enabled: true } }));
+    writeFileSync(join(settingsDir, "settings.json"), JSON.stringify({
+      sandbox: { enabled: true, excludedCommands: ["vox say *", "vox doctor"] },
+    }));
     try {
       const res = await doctor();
       expect(res.stdout).toContain("sandbox may be blocking vox");
-      expect(res.stdout).toContain('"excludedCommands": ["vox say *", "vox doctor"]');
+      expect(res.stdout).toContain('"excludedCommands": ["vox say *", "vox doctor", "vox ready"]');
       expect(res.stdout).toContain("Bash(vox say:*)");
+      expect(res.stdout).toContain("Bash(vox ready:*)");
       expect(res.stdout).toContain("~/.claude/settings.json");
     } finally {
       rmSync(settingsDir, { recursive: true, force: true });

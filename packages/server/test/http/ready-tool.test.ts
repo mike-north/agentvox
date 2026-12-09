@@ -7,6 +7,7 @@
  * @see ../../../../docs/superpowers/specs/2026-12-09-ready-call.md
  */
 import { mkdtempSync } from "node:fs";
+import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { bridgeSocketPath, type BridgeState, type SurfaceIdentity } from "@agtvox/contracts";
@@ -15,9 +16,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BoundSession } from "../../src/claude/bound-session.js";
 import { SessionResolutionError } from "../../src/claude/sessions.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
+import { focusPage } from "../../src/host/browser-tabs.js";
 import { SURFACE_COMMANDS_PATH } from "../../src/http/commands-api.js";
 import type { LiveSessionDeps, SidebandEvents, SidebandLike } from "../../src/openai/live-session.js";
-import { AgentVoxServer } from "../../src/server.js";
+import { AgentVoxServer, READY_SERVER_DEADLINE_MS } from "../../src/server.js";
 import { privateHome } from "../support/private-home.js";
 import { postJson, postSocketJson } from "./helpers.js";
 
@@ -101,6 +103,13 @@ function state(): BridgeState {
   return server.stateStore.state;
 }
 
+/** Synchronizes the browser command and request without relying on how fast either starts. */
+function gate<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
 /** Binds `sessionId` and puts a laptop call up on it from the page. */
 async function liveCallOn(sessionId: string): Promise<void> {
   server.bindSession(sessionFor(sessionId));
@@ -121,6 +130,55 @@ describe("POST /api/tools/ready", () => {
     server.bindSession(sessionFor("s-terminal"));
     expect((await ready("s-thread")).body).toMatchObject({ outcome: "ready" });
     expect(state().session?.id).toBe("s-thread");
+  });
+
+  it("cancels the active browser command on disconnect after binding commits", async () => {
+    const decisionDeadline = new AbortController();
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    const deadlines = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) =>
+      ms === READY_SERVER_DEADLINE_MS ? decisionDeadline.signal : timeout(ms));
+    const entered = gate<AbortSignal | undefined>();
+    const release = gate<undefined>();
+    const completed = gate<boolean>();
+    const raised: string[] = [];
+    const focus = vi.spyOn(server, "focusPage").mockImplementation(async (callableOnly, signal) => {
+      const result = await focusPage(baseUrl, async (file, args, commandSignal) => {
+        if (file === "pgrep") return "123\n";
+        entered.resolve(commandSignal);
+        await release.promise;
+        commandSignal?.throwIfAborted();
+        raised.push(args[2] ?? "");
+        return "focused\n";
+      }, "darwin", callableOnly, signal);
+      completed.resolve(result);
+      return result;
+    });
+    const req = request({
+      socketPath,
+      path: "/api/tools/ready",
+      method: "POST",
+      headers: { host: "127.0.0.1", "content-type": "application/json" },
+    });
+    req.on("error", () => { /* The client deliberately closes before receiving an answer. */ });
+    req.end(JSON.stringify({ sessionId: "s-thread" }));
+    try {
+      const commandSignal = await entered.promise;
+      expect(state().session?.id).toBe("s-thread");
+      // The decision is complete. The browser search has its own deadline.
+      decisionDeadline.abort();
+      expect(commandSignal?.aborted).toBe(false);
+      req.destroy();
+      await vi.waitFor(() => { expect(commandSignal?.aborted).toBe(true); }, 750);
+    } finally {
+      req.destroy();
+      release.resolve(undefined);
+      focus.mockRestore();
+      deadlines.mockRestore();
+    }
+    expect(await completed.promise).toBe(false);
+    expect(raised).toEqual([]);
+    expect(state().session?.id).toBe("s-thread");
+    expect(state().call.phase).toBe("idle");
   });
 
   it("refuses a delayed Call offer after ready replaces the binding selected at the press", async () => {
