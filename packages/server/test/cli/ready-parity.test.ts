@@ -34,37 +34,62 @@ let server: AgentVoxServer;
 let port: number;
 let client: Client | null;
 let resolveBound: (id: string) => Promise<BoundSession>;
+let browserTabTitle: string | null;
 
 function sessionFor(sessionId: string): BoundSession {
   return { sessionId, socketPath: `/tmp/cc-socks/${sessionId}.sock`, token: "tok-test-not-real", label: `proj-${sessionId}`, cwd: `/x/proj-${sessionId}`, interrupt: { kind: "none" } };
 }
 
+/** Records opener requests without launching a browser. The optional gate survives environment scrubbing. */
+function installOpener(gate?: { readonly release: string; readonly waiting: string }): void {
+  const waitForRelease = gate === undefined ? "" : `
+gate='${gate.release}'
+: > '${gate.waiting}'
+attempt=0
+while [ ! -e "$gate" ] && [ "$attempt" -lt 300 ]; do
+  sleep 0.1
+  attempt=$((attempt + 1))
+done
+[ -e "$gate" ] || exit 1
+`;
+  for (const name of ["open", "xdg-open"]) {
+    const script = join(openerBin, name);
+    writeFileSync(script, `#!/bin/sh
+${waitForRelease}
+printf '%s\\n' "$*" >> '${openedLog}'
+`);
+    chmodSync(script, 0o755);
+  }
+}
+
 beforeEach(async () => {
   client = null;
   resolveBound = (id) => Promise.resolve(sessionFor(id));
+  browserTabTitle = null;
   home = mkdtempSync(join(tmpdir(), "vh-"));
   workdir = mkdtempSync(join(tmpdir(), "agentvox-work-"));
   mkdirSync(join(home, ".agentvox"));
   openerBin = mkdtempSync(join(tmpdir(), "agentvox-opener-"));
   openedLog = join(openerBin, "opened.log");
-  for (const name of ["open", "xdg-open"]) {
-    const script = join(openerBin, name);
-    writeFileSync(script, `#!/bin/sh
-if [ -n "$VOX_TEST_OPENER_GATE" ]; then
-  for attempt in 1 2 3 4 5 6 7 8 9 10; do
-    [ -e "$VOX_TEST_OPENER_GATE" ] && break
-    sleep 0.1
-  done
-  [ -e "$VOX_TEST_OPENER_GATE" ] || exit 1
-fi
-printf '%s\\n' "$*" >> '${openedLog}'
-`);
-    chmodSync(script, 0o755);
-  }
+  installOpener();
   server = new AgentVoxServer({
     config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "test-key-not-real", openaiProjectId: "test-project" },
     publicDir: mkdtempSync(join(tmpdir(), "agentvox-public-")),
     home,
+    commands: {
+      run: (file, args) => {
+        if (file === "pgrep" && args[1] === "Google Chrome" && browserTabTitle !== null) {
+          return Promise.resolve("123\n");
+        }
+        if (file === "osascript" && browserTabTitle !== null &&
+          !args.slice(4, 6).some((excludedTitle) => browserTabTitle?.includes(excludedTitle)) &&
+          (args[6] === undefined || args[6] === "" || args[6] === browserTabTitle)) {
+          return Promise.resolve("focused\n");
+        }
+        return Promise.reject(new Error("No matching tab."));
+      },
+      close: () => Promise.resolve(),
+    },
     socketValidationSupported: () => Promise.resolve(true),
     resolveBoundSession: (id) => resolveBound(id),
     presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
@@ -123,14 +148,44 @@ describe("ready on both agent surfaces", () => {
     await vi.waitFor(() => { expect(opened()).toEqual([url]); });
   });
 
-  it("observes the MCP opener completing after the tool result arrives", async () => {
-    const gate = join(openerBin, "release");
-    const res = await mcpReady({ CLAUDE_CODE_SESSION_ID: "s-thread", VOX_TEST_OPENER_GATE: gate });
+  it("keeps the MCP opener gated despite environment scrubbing until the tool result arrives", async () => {
+    const gate = { release: join(openerBin, "release"), waiting: join(openerBin, "waiting") };
+    installOpener(gate);
     const url = `http://127.0.0.1:${String(port)}/`;
-    expect(res).toEqual({ isError: false, text: READY_TEXT(url) });
-    expect(server.stateStore.state.session?.id).toBe("s-thread");
-    expect(opened()).toEqual([]);
-    writeFileSync(gate, "");
+    try {
+      const res = await mcpReady({ CLAUDE_CODE_SESSION_ID: "s-thread" });
+      expect(res).toEqual({ isError: false, text: READY_TEXT(url) });
+      expect(server.stateStore.state.session?.id).toBe("s-thread");
+      await vi.waitFor(() => { expect(existsSync(gate.waiting)).toBe(true); });
+      expect(opened()).toEqual([]);
+    } finally {
+      writeFileSync(gate.release, "");
+    }
+    await vi.waitFor(() => { expect(opened()).toEqual([url]); });
+  });
+
+  it.skipIf(process.platform !== "darwin").each(["MCP", "CLI"] as const)("%s ready opens a fresh page when the only tab has ended", async (surface) => {
+    browserTabTitle = "Agent Vox · call ended";
+    const extra = { CLAUDE_CODE_SESSION_ID: "s-thread" };
+    const url = `http://127.0.0.1:${String(port)}/`;
+    if (surface === "MCP") {
+      expect(await mcpReady(extra)).toEqual({ isError: false, text: READY_TEXT(url) });
+    } else {
+      expect(await cliReady(extra)).toEqual({ code: 0, stdout: `${READY_TEXT(url)}\n`, stderr: "" });
+    }
+    expect(server.stateStore.state.call).toMatchObject({ phase: "idle", placement: null });
+    await vi.waitFor(() => { expect(opened()).toEqual([url]); });
+  });
+
+  it.skipIf(process.platform !== "darwin").each(["MCP", "CLI"] as const)("%s ready bypasses a pre-upgrade tab with no callable title", async (surface) => {
+    browserTabTitle = "Agent Vox";
+    const extra = { CLAUDE_CODE_SESSION_ID: "s-thread" };
+    const url = `http://127.0.0.1:${String(port)}/`;
+    if (surface === "MCP") {
+      expect(await mcpReady(extra)).toEqual({ isError: false, text: READY_TEXT(url) });
+    } else {
+      expect(await cliReady(extra)).toEqual({ code: 0, stdout: `${READY_TEXT(url)}\n`, stderr: "" });
+    }
     await vi.waitFor(() => { expect(opened()).toEqual([url]); });
   });
 

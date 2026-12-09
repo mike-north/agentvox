@@ -135,6 +135,7 @@ function bootPage(mailbox?: {
   microphoneTracks: { readonly enabled: boolean }[];
   stopTrack: ReturnType<typeof vi.fn>; applySdp: ReturnType<typeof vi.fn>; closePeer: ReturnType<typeof vi.fn>;
   page: Page; acknowledgeStart: (rev: number, run: string) => Promise<void>; latestChannel: () => Channel; elements: Map<string, Element>; close: ReturnType<typeof vi.fn>;
+  readonly documentTitle: string;
 } {
   const elements = new Map<string, Element>();
   const close = vi.fn();
@@ -179,6 +180,16 @@ function bootPage(mailbox?: {
     return Object.assign(new EventTarget(), { getTracks: () => [track], getAudioTracks: () => [track] });
   }
   const module: { exports: unknown } = { exports: {} };
+  const document = {
+    body: new Element(), documentElement: new Element(), title: "Agent Vox",
+    querySelector: (selector: string) => mailbox !== undefined && selector.includes("voice-mailbox-routes") ? { content: mailbox.routes } : null,
+    createElement: () => new Element(), addEventListener: () => undefined,
+    getElementById: (id: string) => {
+      let element = elements.get(id);
+      if (element === undefined) { element = new Element(); elements.set(id, element); }
+      return element;
+    },
+  };
   runInNewContext(bundle, {
     module, pageCommands: commands, pageStartAcks: startAcks, sendPageCommand, socketUnavailable: localFetch !== undefined, crypto, URL, URLSearchParams, AbortController, DOMException,
     TextEncoder, TextDecoder, Uint8Array, Request, atob, btoa,
@@ -189,15 +200,7 @@ function bootPage(mailbox?: {
       constructor(readonly tracks: unknown[]) {}
       getAudioTracks(): unknown[] { return this.tracks; }
     },
-    document: {
-      body: new Element(), documentElement: new Element(), title: "",
-      querySelector: (selector: string) => mailbox !== undefined && selector.includes("voice-mailbox-routes") ? { content: mailbox.routes } : null, createElement: () => new Element(), addEventListener: () => undefined,
-      getElementById: (id: string) => {
-        let element = elements.get(id);
-        if (element === undefined) { element = new Element(); elements.set(id, element); }
-        return element;
-      },
-    },
+    document,
     window: {
       close, addEventListener: () => undefined,
       matchMedia: () => ({ matches: true, addEventListener: () => undefined }),
@@ -212,6 +215,7 @@ function bootPage(mailbox?: {
   const page = module.exports as Page;
   return {
     page, elements, close, commands, microphoneTracks, stopTrack, applySdp, closePeer,
+    get documentTitle() { return document.title; },
     acknowledgeStart: async (rev, run) => {
       await vi.waitFor(() => { expect(startAcks).toHaveLength(1); });
       const ack = startAcks.shift();
@@ -237,8 +241,28 @@ async function openCall(): Promise<ReturnType<typeof bootPage> & { channel: Chan
   const channel = h.latestChannel();
   channel.message({ type: "session.started" });
   expect(h.page.voice.state).toBe("live");
-  return { ...h, channel };
+  return Object.assign(h, { channel });
 }
+
+it("marks a laptop tab showing Call moved to your phone as ended for browser focus", async () => {
+  const h = await openCall();
+  expect(h.documentTitle).toBe("Agent Vox");
+  h.page.onBridgeEvent({ kind: "call.ended", by: "moved-to-phone" });
+  h.page.onBridgeState(IDLE, 4, "run");
+  expect(h.elements.get("notice-title")?.textContent).toBe("Call moved to your phone");
+  expect(h.documentTitle).toBe("Agent Vox · call ended");
+});
+
+it("marks an idle tab with a Call button as callable for ready", () => {
+  const h = bootPage();
+  expect(h.documentTitle).toBe("Agent Vox");
+  h.page.onBridgeLink("open");
+  h.page.onBridgeState(IDLE, 1, "run");
+  expect(h.elements.get("start")?.hidden).toBe(false);
+  expect(h.documentTitle).toBe("Agent Vox · ready to call");
+  h.page.onBridgeLink("lost");
+  expect(h.documentTitle).toBe("Agent Vox");
+});
 
 it.each([
   ["terminal", "Call ended"],

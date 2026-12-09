@@ -137,6 +137,9 @@ export interface CommandDispatcherDeps {
 type ArgsSchemas = { readonly [N in CommandName]: z.ZodType<CommandArgs<N>> };
 const ARGS_SCHEMAS: ArgsSchemas = commandArgsSchemas;
 
+/** Identifies an older Call offer solely to return a reload instruction on the command reply. */
+const LEGACY_CALL_START_ARGS = commandArgsSchemas["call.start"].omit({ bindingGeneration: true });
+
 /** An idempotent outcome together with the original command identity that governs its reuse. */
 interface RememberedOutcome {
   /** The original validated name; null preserves an unknown command's cached rejection. */
@@ -300,6 +303,9 @@ export class CommandDispatcher {
   ): Promise<CommandAnswer> {
     const parsed = ARGS_SCHEMAS[name].safeParse(rawArgs);
     if (!parsed.success) {
+      if (name === "call.start" && LEGACY_CALL_START_ARGS.safeParse(rawArgs).success) {
+        return rejected(commandId, "invalid-args", "Reload the page before pressing Call again.");
+      }
       // Strict-object errors can include caller-supplied keys of any length in a cached answer.
       const message = parsed.error.issues.some((issue) => issue.code === "unrecognized_keys")
         ? "Unexpected command argument keys."

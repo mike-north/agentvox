@@ -1,6 +1,7 @@
 /**
  * Unit tests for raising the companion tab through the browser's AppleScript dictionary,
  * with the command runner recorded so no real browser is touched.
+ * @see ../../../../docs/superpowers/specs/2026-12-09-ready-call.md
  */
 import { describe, expect, it } from "vitest";
 import type { RunCommand } from "../../src/claude/run-command.js";
@@ -14,6 +15,7 @@ const PAGE_URL = `${ORIGIN}/`;
 function fakeRun(
   running: readonly string[],
   tabsByBrowser: Readonly<Record<string, readonly string[]>>,
+  titles: Readonly<Record<string, string>> = {},
 ): { run: RunCommand; calls: string[][]; focusedTabs: string[] } {
   const calls: string[][] = [];
   const focusedTabs: string[] = [];
@@ -24,12 +26,21 @@ function fakeRun(
       return running.includes(app) ? Promise.resolve("123\n") : Promise.reject(new Error("pgrep failed"));
     }
     if (file === "osascript") {
-      const app = args.length === 5 ? (args[2] ?? "") : "Safari";
-      const target = args.at(-2);
+      const chromium = running.includes(args[2] ?? "");
+      const app = chromium ? (args[2] ?? "") : "Safari";
+      const urlIndex = chromium ? 3 : 2;
+      const target = args[urlIndex];
       if (target === undefined) return Promise.reject(new Error("no target"));
       const checksPagePath = args[1]?.includes("if my isCompanionPage(") === true;
+      const skipTitles = ["duplicateTitle", "endedTitle"].flatMap((argument, index) => {
+        const title = args[urlIndex + 1 + index];
+        return title !== undefined && args[1]?.includes(`tabTitle does not contain ${argument}`) === true ? [title] : [];
+      });
+      const requiredTitle = args[1]?.includes('requiredTitle is "" or tabTitle is requiredTitle') === true ? args[urlIndex + 3] : undefined;
       const tab = tabsByBrowser[app]?.find((url) => {
         if (!url.startsWith(target)) return false;
+        if (skipTitles.some((title) => titles[url]?.includes(title))) return false;
+        if (requiredTitle !== undefined && requiredTitle !== "" && titles[url] !== requiredTitle) return false;
         return !checksPagePath || ["/", "/index.html"].includes(new URL(url).pathname);
       });
       if (tab === undefined) return Promise.reject(new Error("no tab"));
@@ -47,14 +58,29 @@ describe("focusPage", () => {
     expect(await focusPage(ORIGIN, run, "darwin")).toBe(true);
     const scripted = calls.filter((c) => c[0] === "osascript");
     expect(scripted).toHaveLength(1);
-    expect(scripted[0]?.slice(-3)).toEqual(["Google Chrome", PAGE_URL, "see other tab"]);
+    expect(scripted[0]?.slice(3, 6)).toEqual(["Google Chrome", PAGE_URL, "see other tab"]);
   });
 
   it("skips browsers that are not running and falls through to Safari", async () => {
     const { run, calls } = fakeRun(["Safari"], { Safari: [`${PAGE_URL}#call`] });
     expect(await focusPage(ORIGIN, run, "darwin")).toBe(true);
     expect(calls.filter((c) => c[0] === "osascript")).toHaveLength(1);
-    expect(calls.find((c) => c[0] === "osascript")?.slice(-2)).toEqual([PAGE_URL, "see other tab"]);
+    expect(calls.find((c) => c[0] === "osascript")?.slice(3, 5)).toEqual([PAGE_URL, "see other tab"]);
+  });
+
+  it.each(["Google Chrome", "Safari"])("skips ended companion tabs so a fresh tab can open in %s", async (app) => {
+    const { run, focusedTabs } = fakeRun([app], { [app]: [PAGE_URL] }, { [PAGE_URL]: "Agent Vox · call ended" });
+    expect(await focusPage(ORIGIN, run, "darwin")).toBe(false);
+    expect(focusedTabs).toEqual([]);
+  });
+
+  it.each(["Google Chrome", "Safari"])("raises the callable tab instead of an unmarked pre-upgrade tab in %s", async (app) => {
+    const callable = `${PAGE_URL}index.html`;
+    const { run, focusedTabs } = fakeRun([app], { [app]: [PAGE_URL, callable] }, {
+      [PAGE_URL]: "Agent Vox", [callable]: "Agent Vox · ready to call",
+    });
+    expect(await focusPage(ORIGIN, run, "darwin", true)).toBe(true);
+    expect(focusedTabs).toEqual([callable]);
   });
 
   it.each(["Google Chrome", "Safari"])("skips a tab on a different bridge with a shared port prefix in %s", async (app) => {

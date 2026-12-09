@@ -2020,10 +2020,10 @@ export class AgentVoxServer {
     });
   }
 
-  /** Raises the browser tab showing this bridge's page, if a browser on this machine has one. */
-  focusPage(): Promise<boolean> {
+  /** Raises a usable companion tab for this bridge. Idle Ready needs one that offers Call. */
+  focusPage(callableOnly = false): Promise<boolean> {
     if (this.#port === null) return Promise.resolve(false);
-    return focusPage(`http://127.0.0.1:${String(this.#port)}`, this.#commands.run);
+    return focusPage(`http://127.0.0.1:${String(this.#port)}`, this.#commands.run, process.platform, callableOnly);
   }
 
   /**
@@ -2544,7 +2544,7 @@ export class AgentVoxServer {
     if (signal.aborted) return { outcome: "unavailable", message: READY_ABANDONED };
     const generation = this.#bindingGeneration;
     const pageRaised = await Promise.race([
-      this.focusPage().catch(() => false),
+      this.focusPage("bound" in decided).catch(() => false),
       new Promise<boolean>((resolve) => { unrefTimer(() => { resolve(false); }, READY_FOCUS_MS); }),
     ]);
     if ("outcome" in decided) return { ...decided, pageRaised };

@@ -61,12 +61,16 @@ bridge for the agent is left for later: from a Bash tool the session's inbox and
 known to be in the environment the way the plugin's start script relies on. With no session id
 (not a Claude Code session), the client refuses without asking the bridge.
 
-Opening the page: the bridge raises an existing page tab (`focusPage`, macOS only); when that
-does not work, the caller opens the page URL in the default browser (the same `openBrowser` the CLI uses). The page
-does not start a call on its own: `ready` never creates a `call.placement`, so the page shows
-Call, bound to this session, and waits. The page retains that binding's generation when Call
-is pressed. If the binding changes before the offer reaches the bridge, the bridge refuses
-the offer and asks for a new press.
+On macOS, `focusPage` can raise an existing companion tab. It skips duplicate tabs and tabs
+showing a final call notice, including “Call moved to your phone.” Idle `ready` requires a tab
+that confirms it offers Call. If none can be raised, including when only pre-upgrade tabs are
+open, the caller opens a fresh page in the default browser. `ready` leaves the page at Call,
+bound to this session, and waits for the press.
+
+The page retains the displayed binding's generation when Call is pressed. If the binding changes
+before the offer reaches the bridge, the bridge refuses the offer and asks for a new press. The
+bridge refuses offers without a generation and shows a reload instruction beneath Call through
+the existing command rejection message.
 
 The result text tells the agent what to say: for `ready`, "Agent Vox is open and ready; press
 Call when you want to talk". For `busy`, the other session's label and that the person can hang

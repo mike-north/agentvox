@@ -274,6 +274,19 @@ describe("the surface socket on the assembled bridge", () => {
     expect((await current.next("state", (frame) => frame.rev === server.stateStore.rev)).state.call.dropped).toBe("expired");
   });
 
+  it("refuses a pre-upgrade Call offer without a binding generation and sends a reload message", async () => {
+    const create = vi.fn();
+    await startBridge(create);
+    const old = await connect(P1);
+    old.command("old-start", "call.start", { sdpOffer: "v=0 offer\r\n" });
+    expect(await old.next("rejected", (frame) => frame.commandId === "old-start")).toEqual({
+      type: "rejected", commandId: "old-start", reason: "invalid-args",
+      message: "Reload the page before pressing Call again.",
+    });
+    expect(create).not.toHaveBeenCalled();
+    expect(server.stateStore.state.call.phase).toBe("idle");
+  });
+
   it("answers hello with the store's run, rev and an idle state", async () => {
     await startBridge();
     const client = await TestClient.open(wsUrl);

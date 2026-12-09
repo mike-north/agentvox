@@ -3,9 +3,9 @@
  *
  * The page is a per-call transport, so there should be exactly one tab of it. When the
  * terminal (or the start command) wants the page in front, the browser is asked to raise an
- * existing tab at the bridge origin with the companion path (`/` or `/index.html`). The page URL
- * may carry a query or fragment. This uses AppleScript on macOS. On other platforms, or when
- * no browser holds the page, the result is `false` and the caller opens a fresh tab.
+ * usable tab at the bridge origin with the companion path (`/` or `/index.html`). The URL may
+ * carry a query or fragment. This uses AppleScript on macOS. On other platforms, or when no
+ * matching tab can be raised, the result is `false` so the caller can open a fresh tab.
  */
 import type { RunCommand } from "../claude/run-command.js";
 
@@ -14,12 +14,16 @@ import type { RunCommand } from "../claude/run-command.js";
  * tab holding the call is the one raised; mirrors `web/main.ts`.
  */
 const DUPLICATE_TITLE = "see other tab";
+/** A tab on a final notice cannot take another call. Its title mirrors `web/main.ts`. */
+const ENDED_TITLE = "call ended";
+/** Only a page confirming that it offers Call is eligible for idle Ready. Mirrors `web/main.ts`. */
+const CALLABLE_TITLE = "Agent Vox · ready to call";
 
 /** Browsers that share Chrome's scripting dictionary; the first running one holding the page wins. */
 const CHROMIUM_APPS = ["Google Chrome", "Arc", "Brave Browser", "Microsoft Edge", "Chromium"] as const;
 
-/** Both browser scripts accept the same addresses the HTTP server serves the companion at. */
-const COMPANION_URL_MATCHER = `
+/** Both browser scripts apply the same companion address and tab eligibility rules. */
+const COMPANION_TAB_MATCHER = `
 on matchesPageURL(tabURL, pageURL)
   considering case
     return (tabURL is pageURL) or (tabURL starts with (pageURL & "?")) or (tabURL starts with (pageURL & "#"))
@@ -29,20 +33,26 @@ end matchesPageURL
 on isCompanionPage(tabURL, target)
   return (my matchesPageURL(tabURL, target)) or (my matchesPageURL(tabURL, target & "index.html"))
 end isCompanionPage
+
+on canRaiseTab(tabTitle, duplicateTitle, endedTitle, requiredTitle)
+  return (tabTitle does not contain duplicateTitle) and (tabTitle does not contain endedTitle) and (requiredTitle is "" or tabTitle is requiredTitle)
+end canRaiseTab
 `;
 
 /** Selects the first companion tab of `appName` and raises its window. */
-const CHROMIUM_SCRIPT = `${COMPANION_URL_MATCHER}
+const CHROMIUM_SCRIPT = `${COMPANION_TAB_MATCHER}
 on run argv
   set appName to item 1 of argv
   set target to item 2 of argv
-  set skipTitle to item 3 of argv
+  set duplicateTitle to item 3 of argv
+  set endedTitle to item 4 of argv
+  set requiredTitle to item 5 of argv
   using terms from application "Google Chrome"
     tell application appName
       repeat with w in windows
         set i to 1
         repeat with t in tabs of w
-          if my isCompanionPage((URL of t as string), target) and (title of t as string) does not contain skipTitle then
+          if my isCompanionPage((URL of t as string), target) and my canRaiseTab((title of t as string), duplicateTitle, endedTitle, requiredTitle) then
             set active tab index of w to i
             set index of w to 1
             activate
@@ -56,14 +66,16 @@ on run argv
   error "no tab"
 end run`;
 
-const SAFARI_SCRIPT = `${COMPANION_URL_MATCHER}
+const SAFARI_SCRIPT = `${COMPANION_TAB_MATCHER}
 on run argv
   set target to item 1 of argv
-  set skipTitle to item 2 of argv
+  set duplicateTitle to item 2 of argv
+  set endedTitle to item 3 of argv
+  set requiredTitle to item 4 of argv
   tell application "Safari"
     repeat with w in windows
       repeat with t in tabs of w
-        if my isCompanionPage((URL of t as string), target) and (name of t as string) does not contain skipTitle then
+        if my isCompanionPage((URL of t as string), target) and my canRaiseTab((name of t as string), duplicateTitle, endedTitle, requiredTitle) then
           set current tab of w to t
           set index of w to 1
           activate
@@ -76,23 +88,27 @@ on run argv
 end run`;
 
 /**
- * Brings the tab showing the companion page for `bridgeOrigin` to the front. Resolves `true`
- * when a browser confirmed it raised such a tab, `false` when none has the page or the platform
+ * Brings a usable companion tab for `bridgeOrigin` to the front. Resolves `true`
+ * when a browser confirmed it raised such a tab, `false` when none is usable or the platform
  * cannot be asked. A browser refusing automation also yields `false` if no other browser succeeds.
+ * With `callableOnly`, the tab must announce that it can start a call. Pre-upgrade pages cannot
+ * make that promise, even if they show the ordinary title.
  */
 export async function focusPage(
   bridgeOrigin: string,
   run: RunCommand,
   platform: NodeJS.Platform = process.platform,
+  callableOnly = false,
 ): Promise<boolean> {
   if (platform !== "darwin") return false;
   const pageUrl = `${bridgeOrigin}/`;
+  const tabTitles = [DUPLICATE_TITLE, ENDED_TITLE, callableOnly ? CALLABLE_TITLE : ""];
   for (const app of CHROMIUM_APPS) {
     if (!(await isRunning(app, run))) continue;
-    if (await succeeds(run, ["-e", CHROMIUM_SCRIPT, app, pageUrl, DUPLICATE_TITLE])) return true;
+    if (await succeeds(run, ["-e", CHROMIUM_SCRIPT, app, pageUrl, ...tabTitles])) return true;
   }
   if (await isRunning("Safari", run)) {
-    if (await succeeds(run, ["-e", SAFARI_SCRIPT, pageUrl, DUPLICATE_TITLE])) return true;
+    if (await succeeds(run, ["-e", SAFARI_SCRIPT, pageUrl, ...tabTitles])) return true;
   }
   return false;
 }

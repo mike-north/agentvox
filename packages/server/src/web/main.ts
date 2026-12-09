@@ -216,13 +216,19 @@ function render(): void {
   notice.hidden = !onNotice;
   notice.classList.toggle("duplicate", screen.kind === "duplicate");
   if (screen.kind === "ended") {
+    document.title = ENDED_TITLE;
     noticeTitle.textContent = screen.title;
     noticeDetail.textContent = screen.detail;
     goToTabButton.hidden = true;
   } else if (screen.kind === "duplicate") {
+    document.title = DUPLICATE_TITLE;
     noticeTitle.textContent = "Another tab holds this call";
     noticeDetail.textContent = "Only one tab carries the audio.";
     goToTabButton.hidden = !screen.canRaise;
+  } else {
+    const callable = screen.kind === "start" && screen.label === "Start call" &&
+      facts.bridge?.stream === "open" && facts.bridge.state?.call.phase === "idle";
+    document.title = callable ? CALLABLE_TITLE : PAGE_TITLE;
   }
 
   const starting = screen.kind === "start";
@@ -803,6 +809,10 @@ function endedByBridgeRestart(): void {
 const PAGE_TITLE = "Agent Vox";
 /** Title that marks a duplicate tab, so the bridge's focus request skips it. */
 const DUPLICATE_TITLE = "Agent Vox · see other tab";
+/** Title that marks a tab showing a final call notice, so focus requests skip it. */
+const ENDED_TITLE = "Agent Vox · call ended";
+/** Title that confirms the connected tab offers Call and can be raised by idle Ready. */
+const CALLABLE_TITLE = "Agent Vox · ready to call";
 
 /**
  * Shows that another tab already holds the call (see {@link PageSession}). This tab must not
@@ -810,12 +820,10 @@ const DUPLICATE_TITLE = "Agent Vox · see other tab";
  * can ask the browser).
  */
 function enterDuplicate(): void {
-  document.title = DUPLICATE_TITLE;
   update({ page: "duplicate" });
 }
 
 function leaveDuplicate(): void {
-  document.title = PAGE_TITLE;
   update({ page: "active" });
 }
 
