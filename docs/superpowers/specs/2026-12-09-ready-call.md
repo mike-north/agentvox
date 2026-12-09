@@ -51,9 +51,12 @@ Idle means no call in any phase (including a laptop call still closing while a p
 over), no placement, no shell call and no outstanding phone invitation, since a rebind would
 retire an unused link. The bridge checks this on entry and again just before binding, because
 the session lookup yields. It binds only a session whose id is exactly the caller's (a listing
-lookup also matches names). The route gives the decision a 12-second deadline, including time
-spent waiting for an earlier choice, and stops when the caller disconnects. The clients wait 20
-seconds. An expired choice returns `unavailable` and cannot bind later. An abandoned lookup
+lookup also matches names). Ready checks that the inbox still exists after interrupt discovery,
+before the final freshness and idle checks. If the inbox has vanished, an otherwise idle bridge
+returns `unknown-session`. Ready reuses an existing binding only when the session id, inbox
+socket path, and inbox credentials all match. The route gives the decision a 12-second deadline,
+including time spent waiting for an earlier choice, and stops when the caller disconnects. The
+clients wait 20 seconds. An expired choice returns `unavailable` and cannot bind later. An abandoned lookup
 releases the session-choice queue. Raising the page is bounded to 3 seconds. A binding replaced
 by another `ready` during that time yields `unavailable`.
 

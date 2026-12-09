@@ -37,7 +37,7 @@ export class SocketValidationUnsupported extends Error {
   override readonly name = "SocketValidationUnsupported";
 }
 
-/** The reported inbox can no longer be verified on a host that supports ownership checks. */
+/** A session's inbox is missing or failed the host's ownership checks. */
 export class InboxVerificationError extends Error {
   override readonly name = "InboxVerificationError";
 

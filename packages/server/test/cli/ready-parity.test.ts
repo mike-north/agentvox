@@ -41,7 +41,8 @@ let client: Client | null;
 let resolveBound: (id: string) => Promise<BoundSession>;
 let browserTabTitle: string | null;
 let checkInbox: (path: string) => Promise<number>;
-let runBrowserCommand: ((file: string, args: readonly string[], signal?: AbortSignal) => Promise<string>) | undefined;
+let inboxExists: (path: string) => Promise<boolean>;
+let runCommand: ((file: string, args: readonly string[], signal?: AbortSignal) => Promise<string>) | undefined;
 
 function sessionFor(sessionId: string): BoundSession {
   return { sessionId, socketPath: `/tmp/cc-socks/${sessionId}.sock`, token: "tok-test-not-real", label: `proj-${sessionId}`, cwd: `/x/proj-${sessionId}`, interrupt: { kind: "none" } };
@@ -74,7 +75,8 @@ beforeEach(async () => {
   resolveBound = (id) => Promise.resolve(sessionFor(id));
   browserTabTitle = null;
   checkInbox = () => Promise.resolve(123);
-  runBrowserCommand = undefined;
+  inboxExists = () => Promise.resolve(true);
+  runCommand = undefined;
   home = mkdtempSync(join(tmpdir(), "vh-"));
   workdir = mkdtempSync(join(tmpdir(), "agentvox-work-"));
   mkdirSync(join(home, ".agentvox"));
@@ -87,7 +89,7 @@ beforeEach(async () => {
     home,
     commands: {
       run: (file: string, args: readonly string[], signal?: AbortSignal) => {
-        if (runBrowserCommand !== undefined) return runBrowserCommand(file, args, signal);
+        if (runCommand !== undefined) return runCommand(file, args, signal);
         if (file === "pgrep" && args[1] === "Google Chrome" && browserTabTitle !== null) {
           return Promise.resolve("123\n");
         }
@@ -103,7 +105,7 @@ beforeEach(async () => {
     socketValidationSupported: () => Promise.resolve(true),
     validateSessionSocket: (path) => checkInbox(path),
     resolveBoundSession: (id) => resolveBound(id),
-    presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
+    presence: { probe: { processAlive: () => true, socketExists: (path) => inboxExists(path) }, intervalMs: 60_000 },
   });
   port = await server.listen();
 });
@@ -245,7 +247,7 @@ describe("ready on both agent surfaces", () => {
       scriptEntered.resolve(undefined);
       return script.promise;
     });
-    runBrowserCommand = browserCommand;
+    runCommand = browserCommand;
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const extra = { CLAUDE_CODE_SESSION_ID: "s-thread" };
     const pending = surface === "MCP" ? mcpReady(extra) : cliReady(extra);
@@ -264,6 +266,80 @@ describe("ready on both agent surfaces", () => {
     }
     await vi.waitFor(() => { expect(opened()).toEqual([url]); });
   }, 15_000);
+
+  it.each([
+    ["MCP", "socketPath"],
+    ["CLI", "socketPath"],
+    ["MCP", "token"],
+    ["CLI", "token"],
+  ] as const)("%s refreshes a stale same-session binding when its inbox %s changes", async (surface, changed) => {
+    const original = sessionFor("s-thread");
+    server.bindSession(original);
+    const current = {
+      socketPath: changed === "socketPath" ? join(tmpdir(), "123.sock") : original.socketPath,
+      token: changed === "token" ? "fake-replacement-token" : original.token,
+    };
+    const entered = gate<undefined>();
+    const relocation = gate<string>();
+    // Ready must install the current inbox even if the adapter's own discovery is still pending.
+    runCommand = vi.fn((): Promise<string> => Promise.reject(new Error("No matching process or tab.")))
+      .mockImplementationOnce(() => {
+        entered.resolve(undefined);
+        return relocation.promise;
+      });
+    try {
+      const socket = bridgeSocketPath(home, port);
+      expect((await postSocketJson(socket, "/api/session-report", {
+        sessionId: original.sessionId, cwd: original.cwd, ...current, sequence: 1,
+      })).status).toBe(200);
+      await entered.promise;
+      const extra = { CLAUDE_CODE_SESSION_ID: "s-thread" };
+      const url = `http://127.0.0.1:${String(port)}/`;
+      const result = await (surface === "MCP" ? mcpReady(extra) : cliReady(extra));
+      expect(result).toEqual(surface === "MCP"
+        ? { isError: false, text: READY_TEXT(url) }
+        : { code: 0, stdout: `${READY_TEXT(url)}\n`, stderr: "" });
+      expect(server.boundSession).toMatchObject({ sessionId: "s-thread", ...current });
+      expect(server.stateStore.state.call).toMatchObject({ phase: "idle", placement: null });
+      await vi.waitFor(() => { expect(opened()).toEqual([url]); });
+    } finally {
+      relocation.resolve("");
+    }
+  });
+
+  it.each(["MCP", "CLI"] as const)("%s refuses Ready when the verified inbox vanishes during interrupt discovery", async (surface) => {
+    server.bindSession(sessionFor("s-other"));
+    const targetInbox = join(tmpdir(), "123.sock");
+    const socket = bridgeSocketPath(home, port);
+    expect((await postSocketJson(socket, "/api/session-report", {
+      sessionId: "s-thread", cwd: workdir, socketPath: targetInbox, token: "fake-token", sequence: 1,
+    })).status).toBe(200);
+    const entered = gate<undefined>();
+    const discovery = gate<string>();
+    runCommand = (file) => {
+      if (file === "tmux") {
+        entered.resolve(undefined);
+        return discovery.promise;
+      }
+      return Promise.reject(new Error("No matching process or tab."));
+    };
+    const focus = vi.spyOn(server, "focusPage");
+    const extra = { CLAUDE_CODE_SESSION_ID: "s-thread" };
+    const pending = surface === "MCP" ? mcpReady(extra) : cliReady(extra);
+    try {
+      await entered.promise;
+      inboxExists = (path) => Promise.resolve(path !== targetInbox);
+    } finally {
+      discovery.resolve("");
+    }
+    const text = "Not readied: Agent Vox can't find this session. Can't verify this session's inbox. Check that the session is still running.";
+    expect(await pending).toEqual(surface === "MCP"
+      ? { isError: true, text }
+      : { code: 1, stdout: "", stderr: `vox: ${text}\n` });
+    expect(server.boundSession?.sessionId).toBe("s-other");
+    expect(focus).not.toHaveBeenCalled();
+    expect(opened()).toEqual([]);
+  });
 
   it.each(["vanished", "unexpected"] as const)("returns the correct refusal on both surfaces when inbox verification fails (%s)", async (failure) => {
     server.bindSession(sessionFor("s-other"));

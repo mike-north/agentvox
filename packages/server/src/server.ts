@@ -62,7 +62,7 @@ import { registerHookRoutes } from "./claude/hooks-receiver.js";
 import { createCommandRunner, type CommandRunner } from "./claude/run-command.js";
 import { detectInterruptCapability, sendEscape } from "./claude/interrupt.js";
 import { focusPage } from "./host/browser-tabs.js";
-import { watchSessionPresence, type WatchPresenceOptions } from "./claude/session-presence.js";
+import { SYSTEM_PROBE, watchSessionPresence, type WatchPresenceOptions } from "./claude/session-presence.js";
 import { SessionResolutionError } from "./claude/sessions.js";
 import { OpenAiCreateError, startFailureHint } from "./openai/start-failure.js";
 import { providerErrorRedactor, redact } from "./observability/redact.js";
@@ -2520,7 +2520,13 @@ export class AgentVoxServer {
       // Discovery only returns a candidate. Only this queued choice may commit it.
       let selection;
       try {
-        selection = await Promise.race([this.#selectSessionForAction(sessionId), cancelled]);
+        const discovery = this.#selectSessionForAction(sessionId).then(async (candidate) => {
+          // Interrupt discovery can outlive the inbox even when the session report stays current.
+          const probe = this.#opts.presence?.probe ?? SYSTEM_PROBE;
+          if (!(await probe.socketExists(candidate.session.socketPath))) throw new InboxVerificationError();
+          return candidate;
+        });
+        selection = await Promise.race([discovery, cancelled]);
       } catch (err) {
         if (abandoned()) return unavailable;
         if (!(err instanceof CommandRefusal) && !(err instanceof InboxVerificationError)) throw err;
@@ -2534,7 +2540,9 @@ export class AgentVoxServer {
       if (selection.session.sessionId !== sessionId || this.#sessionReports.isRetired(sessionId) || !selection.current()) {
         return { outcome: "unknown-session", message: "Agent Vox can't find this exact session. Try again." };
       }
-      if (this.boundSession?.sessionId !== sessionId) {
+      // A resumed session can keep its id while changing where or how it accepts messages.
+      const bound = this.boundSession;
+      if (bound?.sessionId !== sessionId || bound.socketPath !== selection.session.socketPath || bound.token !== selection.session.token) {
         this.bindSession(selection.session, { surfaceId: READY_SURFACE_ID, listingBased: selection.listingBased, moduleReported: !selection.listingBased });
       }
       return { label: selection.session.label, bound: true };
