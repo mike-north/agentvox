@@ -104,6 +104,9 @@ const scenario: Scenario = {
     const otherReply = probe.commentary.some(({ at: received, event }) =>
       received >= append.at && received < end && !letters(event.content).includes(letters(MARKER)));
     const accepted = probe.acceptedAppend(append.event.event_id, "commentary", append.at, silentEnd, end);
+    const rejected = probe.received.some(({ at: received, event }) =>
+      received >= append.at && received < end && event.type === "error" &&
+      (event.error.client_event_id ?? event.client_event_id) === append.event.event_id);
     const followupResume = ctx.bridge.events.find((e) => e.kind === "voice.resumed" && at(e) >= followupAt && at(e) < end);
     const afterWake = output(probe, MARKER, followupAt, end, append.at);
     ctx.note(`Correlated append accepted during silence: ${String(accepted)}. Output between the window and follow-up: ${output(probe, MARKER, silentEnd, followupAt, append.at).summary}.`);
@@ -113,6 +116,7 @@ const scenario: Scenario = {
     } else {
       ctx.check("the terminal append left the call paused during silence", resumed === undefined, resumed?.ts ?? "no resume observed");
       ctx.check("follow-up speech resumed the call", followupResume !== undefined, followupResume?.ts ?? "no resume observed");
+      ctx.check("the provider did not reject the terminal append", !rejected, rejected ? "correlated provider error" : "no correlated error observed");
       ctx.check("the post-wake transcript contains the terminal note", afterWake.matched, afterWake.summary);
     }
     await ctx.hangUp();
