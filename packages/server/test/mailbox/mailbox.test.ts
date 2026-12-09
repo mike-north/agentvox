@@ -449,7 +449,10 @@ describe("MailboxService polling", () => {
     const outer = ANSWER_SCHEMA.parse(await outerAnswer(h.fake, link));
     expect(outer).toEqual({ attempt: 1, to: "client-1", outcome: { accepted: expect.any(String) as string } });
     expect(await acceptedSdp(h.fake, link)).toBe("answer");
-    expect(h.service.status()).toEqual({ pending: null, remoteLive: true });
+    // The sealed SDP answer precedes the separately sealed status that commits the call.
+    await vi.waitFor(() => {
+      expect(h.service.status()).toEqual({ pending: null, remoteLive: true });
+    });
     // The answer is recorded against the link's mailbox and the phone's client id.
     expect(h.events).toContainEqual(
       expect.objectContaining({ level: "info", src: "mailbox", kind: "mailbox.answered", ids: { mailbox: link.id, surface: "client-1" } }),
