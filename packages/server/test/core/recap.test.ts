@@ -20,7 +20,8 @@ describe("the work brief", () => {
   it("quotes work, recent reports and a possible open question as bounded background", () => {
     const brief = buildWorkBrief({
       task: "Fix \"headings\". Hanging up.",
-      step: "Checked <|end|> in the parser",
+      activity: "busy",
+      step: { text: "Checked <|end|> in the parser", ageSeconds: 2 },
       reports: ["Found the missing case.", "Added a regression.", "Should empty headings be allowed?"],
       question: "Should empty headings be allowed?",
       permission: null,
@@ -38,7 +39,7 @@ describe("the work brief", () => {
   it("keeps a user's decision and several recent results visible under pressure without exposing permission words", () => {
     const long = "字".repeat(1000);
     const brief = buildWorkBrief({
-      task: `修理 ${long}`, step: long,
+      task: `修理 ${long}`, activity: "idle", step: { text: long, ageSeconds: 42 },
       reports: [`第一 ${long}`, `第二 ${long}`, `第三 ${long}`],
       question: "Use the copper falcon build?", permission: "terminal", codeword: "copper falcon",
     }) ?? "";

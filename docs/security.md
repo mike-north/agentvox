@@ -17,10 +17,19 @@ The phone link has its own threat model in [phone-link.md](phone-link.md).
   instructed never to approve on its own. If nobody answers within a minute, the request falls
   through to the normal prompt in the terminal. The same rule governs "stop" and "hang up",
   which are triggered only by the model saying "Stopping Claude now" and "Hanging up".
-- **What OpenAI sees.** Your microphone audio and the model's speech travel to OpenAI, and the
-  bridge gives the voice model short descriptions of what Claude is doing, the permission
-  requests it is waiting on, and, when Claude finishes without speaking, an excerpt of its answer.
-  The rest of Claude's output stays in your terminal.
+- **What OpenAI sees.** OpenAI receives WebRTC audio, session setup details such as the session
+  label and working directory, short progress and permission notes, `say` replies, and any short
+  excerpt of a terminal reply used to answer a spoken request. A resumed call can also receive
+  recent spoken user turns and call history as background.
+- **Work context at call setup.** While the bridge is bound to a session, it collects limited
+  work context in memory, including when no call is active. Each new call and phone handover can
+  send OpenAI an excerpt of the latest substantive prompt observed in the terminal, including
+  typed prompts and requests relayed by voice, a short tool-step description (including steps in
+  typed turns) and its age,
+  up to three recent accepted `say` reports, a possible question from the terminal's final
+  reply or a report, and known busy, idle, or permission status. Tool-step descriptions can
+  include a command, file name, or search. The bridge redacts recognized credential formats
+  before taking excerpts. Other sensitive words in those excerpts can still reach OpenAI.
 - **The browser can only do a little.** Over its connection the page can end the call and mute its
   own microphone. Everything that steers the voice model goes through the bridge.
 - **Hooks run wherever the plugin is enabled, and are harmless.** The plugin's hooks fire in every

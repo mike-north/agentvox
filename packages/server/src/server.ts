@@ -1831,7 +1831,7 @@ export class AgentVoxServer {
         ids: { call: live.sessionId },
         data: { source: provider === null ? "client" : "server", code, message: errorText, clientEventId },
       });
-      this.#broadcast({ kind: "log", level: "error", message: `voice: ${String(redact(message))}` });
+      this.#broadcast({ kind: "log", level: "error", message: `voice: ${redact(message)}` });
     });
     const ended = (why: string, sideband?: SidebandClose) => {
       if (this.#live !== live) return;

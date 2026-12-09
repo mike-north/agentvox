@@ -57,6 +57,26 @@ async function fixture(extras: BridgeExtras = {}) {
   return { ...bridge, socket, command, post, bind, end, listen, call };
 }
 
+it("starts an independent shell call with an empty work brief", async () => {
+  const instructions: string[] = [];
+  const h = await fixture({ createSession: (params) => {
+    instructions.push(params.session.instructions ?? "");
+    return Promise.resolve({ session: { id: `live_${String(instructions.length)}` }, transport: { type: "webrtc", sdp: FAKE_SDP_ANSWER } });
+  } });
+  expect((await h.bind()).status).toBe(200);
+  await h.call();
+  h.voiceEvent({ type: "session.started", event_id: "started", session: { id: "live_1" } });
+  h.voiceEvent({ type: "session.input_transcript.delta", event_id: "input", delta: "Repair the heading parser.", start_ms: 1000, end_ms: 1500 });
+  h.voiceEvent({ type: "session.delegation.created", event_id: "delegate", offset_ms: 2000, delegation: { id: "shell-brief", target: "client", type: "delegation" } });
+  await expect.poll(() => h.server.shellStatus()?.queued).toBe(1);
+  expect((await h.listen()).status).toBe(200);
+  await h.server.endVoice("laptop");
+  await h.call("other-laptop");
+  expect(instructions).toHaveLength(2);
+  expect(instructions[1]).not.toContain("# Work at call setup");
+  expect(instructions[1]).not.toContain("Repair the heading parser.");
+});
+
 it.each(["connecting", "live"])("bug: ending a %s shell call permits a Claude rebind into it", async (phase) => {
   const voice = gate();
   cleanup.push(() => { voice.release(); return Promise.resolve(); });

@@ -289,6 +289,13 @@ describe("UserPromptSubmit", () => {
     expect(events).toEqual([]);
   });
 
+  it.each(["[agentvox · context 1] Internal bridge row", "/deploy staging", "<command-name>/compact</command-name>", "<task-notification>Internal update</task-notification>"])(
+    "keeps control input out of work context: %s", async (prompt) => {
+      await post("/hooks/user-prompt-submit", { session_id: BOUND, prompt });
+      expect(events).toEqual([{ kind: "prompt_submitted", sessionId: BOUND, requestId: null }]);
+    },
+  );
+
   it("ignores an envelope entering some other session", async () => {
     await post("/hooks/user-prompt-submit", { session_id: OTHER, hook_event_name: "UserPromptSubmit", prompt: ENVELOPE });
     expect(events).toEqual([]);

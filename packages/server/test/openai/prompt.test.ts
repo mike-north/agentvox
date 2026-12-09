@@ -435,8 +435,9 @@ describe("buildInstructions", () => {
     });
 
     it("answers how-is-it-going with the latest actual step, in its own words, as a step", () => {
-      expect(section).toMatch(/asks how it is going, answer with the latest known step from the notes or work brief, in your own words/);
+      expect(section).toContain("use the latest step observed during this call, in your own words");
       expect(section).toMatch(/as a step and not an outcome/);
+      expect(section).toContain("If the only step is from the brief and the session was idle at setup, say you have no current progress detail yet.");
       expect(section).toContain("Check with the terminal if the caller needs a current status you cannot establish.");
     });
 

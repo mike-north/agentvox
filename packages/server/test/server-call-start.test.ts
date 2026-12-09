@@ -133,6 +133,34 @@ const HOLD_THE_GREETING = /\b(claude|token|request|terminal|delegat\w*)\b/iu;
 const STEERS_THE_START = /\b(wait|hold)\b[^.]*\b(claude|token|request)\b/iu;
 
 describe("the start of a call stays the voice model's", () => {
+  it("redacts every work-brief source before the session is created, including credentials crossing the tool-summary cut", async () => {
+    const key = "sk-" + "a".repeat(32);
+    const project = "proj_exampleworkspace";
+    const mailbox = "1.fixture.mailbox-secret";
+    const credential = "fixture-auth-credential";
+    const partial = "sk-" + "b".repeat(14);
+    await startCall(baseUrl, { clientId: "tab-1" });
+    await postJson(`${baseUrl}/api/tools/say`, {
+      sessionId: BOUND, replyToken: TOKEN, text: `Earlier report mentioned ${project}.`,
+    });
+    await server.endVoice("tab-1");
+    await postJson(`${baseUrl}/hooks/user-prompt-submit`, { session_id: BOUND, prompt: `Repair the parser. Pasted key: ${key}` });
+    await postJson(`${baseUrl}/hooks/post-tool-use`, {
+      session_id: BOUND, tool_name: "Bash", tool_input: { command: `inspect ${"x".repeat(34)} sk-${"b".repeat(32)}` },
+    });
+    await postJson(`${baseUrl}/hooks/stop`, {
+      session_id: BOUND, last_assistant_message: `Use the link https://example.invalid/#m=${mailbox} with "Authorization: Bearer ${credential}"?`,
+    });
+    await startCall(baseUrl, { clientId: "tab-1" });
+
+    const instructions = created[1]?.session.instructions;
+    for (const secret of [key, project, mailbox, credential, partial, "Authorization:"]) expect(instructions).not.toContain(secret);
+    for (const context of ["Repair the parser", "Earlier report mentioned", "Possible open question", "Last observed step"]) {
+      expect(instructions).toContain(context);
+    }
+    expect(instructions).toContain("[redacted");
+  });
+
   it("knows the bound terminal's task and outstanding permission in the initial instructions", async () => {
     await postJson(`${baseUrl}/hooks/user-prompt-submit`, { session_id: "another-session", prompt: "unrelated secret project" });
     await postJson(`${baseUrl}/hooks/user-prompt-submit`, { session_id: BOUND, prompt: "Repair the parser's handling of empty headings." });

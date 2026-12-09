@@ -120,6 +120,7 @@ import type {
   OutputTranscriptDeltaEvent,
 } from "openai/resources/live/live";
 import { EarlyOutcomeWords } from "../observability/early-outcome-words.js";
+import { redact } from "../observability/redact.js";
 import { buildRecap, buildWorkBrief, possibleQuestion, WORK_BRIEF_REPORTS, type GapFacts } from "./recap.js";
 import { composeExchange } from "./exchange.js";
 import { CODEWORDS, pickCodeword } from "./codewords.js";
@@ -726,7 +727,9 @@ export class DelegationRouter {
   readonly #recapSays: string[] = [];
   /** The last request that reached the bound session and its most recently observed tool step. */
   #workTask: string | null = null;
-  #workStep: string | null = null;
+  #workStep: { readonly text: string; readonly atMs: number } | null = null;
+  /** Idle requires positive evidence. A new binding begins with unknown activity. */
+  #workIdleObserved = false;
   /** A terminal or spoken question with no newer observed user prompt. */
   #workQuestion: string | null = null;
   /** An observed permission prompt handled by the terminal. Further session activity supersedes it. */
@@ -1345,9 +1348,12 @@ export class DelegationRouter {
 
   /** Samples work context for the initial instructions, before the caller can be heard. */
   workBrief(): string | null {
+    if (!this.#recapActive || !this.#sessionReachable) return null;
+    const step = this.#workStep;
     return buildWorkBrief({
       task: this.#workTask,
-      step: this.#workStep,
+      activity: this.#sessionBusy ? "busy" : this.#workIdleObserved ? "idle" : null,
+      step: step === null ? null : { text: step.text, ageSeconds: Math.max(0, Math.floor((this.#now() - step.atMs) / 1000)) },
       reports: this.#recapSays,
       question: this.#workQuestion,
       permission: this.#pending !== null ? "voice" : this.#terminalPermission ? "terminal" : null,
@@ -1759,8 +1765,7 @@ export class DelegationRouter {
    */
   #onSessionUnreachable(): void {
     this.#sessionBusy = false;
-    this.#workQuestion = null;
-    this.#terminalPermission = false;
+    this.#clearWorkBrief();
     this.#forgetTurn();
     for (const record of this.#ledger.inFlight()) {
       if (record.state === "taken-up") {
@@ -1812,23 +1817,35 @@ export class DelegationRouter {
   #clearRecap(): void {
     this.#recapRequests.clear();
     this.#recapTurn = false;
-    this.#recapSays.length = 0;
-    this.#workTask = null;
-    this.#workStep = null;
-    this.#workQuestion = null;
-    this.#terminalPermission = false;
+    this.#clearWorkBrief();
     this.#gap = null;
   }
 
-  /** Only a prompt the session received supersedes the work topic and any earlier open question. */
+  /** Discards excerpts and activity evidence when their session can no longer vouch for them. */
+  #clearWorkBrief(): void {
+    this.#recapSays.length = 0;
+    this.#workTask = null;
+    this.#workStep = null;
+    this.#workIdleObserved = false;
+    this.#workQuestion = null;
+    this.#terminalPermission = false;
+  }
+
+  /** A received prompt supersedes pending context. An acknowledgment can carry on the same work. */
   #observeWorkRequest(words: string): void {
-    if (!this.#recapActive) return;
-    const excerpt = untrustedText(words, 240);
+    if (!this.#recapActive || !this.#sessionReachable) return;
+    const excerpt = untrustedText(redact(maskReplyTokens(words)), 240);
     if (excerpt === "") return;
-    this.#workTask = excerpt;
     this.#workStep = null;
     this.#workQuestion = null;
     this.#terminalPermission = false;
+    const normalized = excerpt.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+    // Bare acknowledgments and selections depend on an earlier topic. Short task requests such
+    // as "fix tests" still carry their own topic.
+    const answer = /^(?:(?:yes|no|yeah|yep|sure|ok|okay|please|thanks|thank you|continue|go ahead|proceed|do it|do that|sounds good)(?: |$))+$|^(?:option (?:[a-z]|\d+)|\d+)$/u;
+    // A long unspaced phrase can be a complete request in a language that does not separate words.
+    const singleWordFollowUp = this.#workTask !== null && !normalized.includes(" ") && Array.from(normalized).length <= 12;
+    if (normalized !== "" && !singleWordFollowUp && !answer.test(normalized)) this.#workTask = excerpt;
   }
 
   // ---------------------------------------------------------------- agent → router
@@ -1846,16 +1863,18 @@ export class DelegationRouter {
         // A subagent's tool shows the subagent at work; a background one outlives the turn.
         if (!event.bySubagent) {
           this.#sessionBusy = true;
+          this.#workIdleObserved = false;
           this.#terminalPermission = false;
-          if (this.#recapActive && (this.#openTurn === null || this.#recapTurn)) {
-            this.#workStep = untrustedText(event.summary, 240);
+          if (this.#recapActive && this.#sessionReachable && (this.#openTurn === null || this.#recapTurn)) {
+            this.#workStep = { text: untrustedText(redact(maskReplyTokens(event.summary)), 240), atMs: this.#lastSessionActivityAt };
           }
         }
         this.#onToolUsed(event.summary);
         return;
       case "turn.finished":
+        this.#workIdleObserved = true;
         this.#terminalPermission = false;
-        if (this.#recapActive && (this.#openTurn === null || this.#recapTurn)) {
+        if (this.#recapActive && this.#sessionReachable && (this.#openTurn === null || this.#recapTurn)) {
           this.#workQuestion = possibleQuestion(event.finalText) ?? this.#workQuestion;
         }
         this.#onStop(event.finalText);
@@ -1870,6 +1889,7 @@ export class DelegationRouter {
         // The agent waits for the user's input: whatever turn was running is over, even one that
         // ended without a Stop (an interrupt in the terminal), so its requests are answered.
         this.#sessionBusy = false;
+        this.#workIdleObserved = true;
         this.#terminalPermission = false;
         this.#closeTurn(null);
         this.#logNotice(event.reason);
@@ -1880,6 +1900,7 @@ export class DelegationRouter {
       case "turn.started":
         // A start signal while a turn is open joins it: a prompt queued mid-turn may be folded in.
         this.#sessionBusy = true;
+        this.#workIdleObserved = false;
         if (event.userPrompt !== undefined) this.#observeWorkRequest(event.userPrompt);
         this.#openTurnIfNone(event.requestId === null ? this.#recapActive : this.#recapRequests.has(event.requestId));
         this.#emit({
@@ -1899,6 +1920,7 @@ export class DelegationRouter {
       case "request.taken-up":
         // The adapter has evidence of delivery to its session.
         this.#sessionBusy = true;
+        this.#workIdleObserved = false;
         this.#openTurnIfNone(this.#recapRequests.has(event.requestId));
         this.#onRequestReceived(event.requestId, this.#phrases.entrySource);
         return;
@@ -2460,8 +2482,8 @@ export class DelegationRouter {
         data: { newerWaiting: newer.length },
       });
     }
-    if (this.#recapActive && (this.#openTurn === null || this.#recapTurn)) {
-      this.#recapSays.push(text);
+    if (this.#recapActive && this.#sessionReachable && (this.#openTurn === null || this.#recapTurn)) {
+      this.#recapSays.push(redact(maskReplyTokens(text)));
       if (this.#recapSays.length > WORK_BRIEF_REPORTS) this.#recapSays.shift();
       this.#workQuestion = possibleQuestion(text);
     }

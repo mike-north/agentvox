@@ -1,7 +1,6 @@
 /**
  * The bridge's shared redaction pass: strips every secret shape the bridge handles from a value
- * before the value reaches an outbound diagnostic sink (the event file, the terminal or a
- * surface), so the no-secrets invariant holds even for an event added carelessly. Shape-based
+ * before the value reaches a diagnostic sink or becomes an excerpt for call setup. Shape-based
  * redaction runs at each sink. Provider errors also need literal credential redaction before the
  * call site hands them to the sinks. OpenAI start failures allow only status and validated type
  * and code identifiers at the source. Provider message and param fields are discarded before sink
@@ -47,6 +46,8 @@ interface StringRule {
  * presigned-URL rule runs before the bare key rule so a whole credential parameter is replaced.
  */
 const STRING_RULES: readonly StringRule[] = [
+  // Shell header arguments, pasted HTTP headers and quoted header values can carry any auth scheme.
+  { pattern: /\b(?:Proxy-)?Authorization["']?[ \t]*:[ \t]*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\r\n"'`]+)/gi, replacement: "[redacted:authorization]" },
   // Presigned URL signing parameters (SigV4 query-string auth). The value runs to the next `&`,
   // fragment or delimiter; `X-Amz-Expires`, `X-Amz-Date` and the like are not secret and stay.
   { pattern: /(X-Amz-(?:Signature|Credential|Security-Token))=[^&#\s"'<>]*/g, replacement: "$1=[redacted]" },
@@ -92,6 +93,8 @@ const SDP_BODY = /^v=0\r?\n/;
 const REDACTED = "[redacted]";
 
 /** Returns `value` with every secret it holds replaced; the input is left untouched. */
+export function redact(value: string): string;
+export function redact(value: unknown): unknown;
 export function redact(value: unknown): unknown {
   return redactValue(value, new Set());
 }
