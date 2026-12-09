@@ -87,6 +87,9 @@ export class CommandResponse {
   readonly written = new Promise<boolean>((resolve) => { this.#settle = resolve; });
   #settled = false;
 
+  /** Whether the connection placing this call can display and play standby cues. */
+  constructor(readonly standbyCues = false) {}
+
   finish(): void {
     if (this.#settled) return;
     this.#settled = true;

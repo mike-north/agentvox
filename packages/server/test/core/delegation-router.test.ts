@@ -4242,6 +4242,24 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
       expect(kinds(h, "request.reply-voiced")).toHaveLength(1);
     });
 
+    it("drops a permission-held reply when the same session is rebound with standby off", () => {
+      const h = harness();
+      h.router.onAgentEvent(permissionEvent("rebind", []));
+      expect(h.router.acceptSay(REPLY)).toBe("held-for-permission");
+      h.router.onSessionBound(sameSession(h));
+      expect(h.voice.some((command) => command.content === REPLY)).toBe(false);
+    });
+
+    it("cues a request failure notice caught by the pause before it could be spoken", async () => {
+      const cue = vi.fn();
+      const h = harness({ correlateAppends: true, onStandbyNote: cue });
+      await speak(h, "d_a");
+      h.router.onAgentEvent({ kind: "request.dropped", requestId: "d_a", reason: "the request expired" });
+      expect(h.voice.at(-1)?.content).toContain("never started");
+      h.router.onVoiceStandby(true);
+      expect(cue).toHaveBeenCalledTimes(1);
+    });
+
     it("records the disposition of a standby reply discarded at a different binding", () => {
       const h = harness();
       h.router.onVoiceStandby(true);

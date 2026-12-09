@@ -444,7 +444,7 @@ describe("MailboxService polling", () => {
     await vi.waitFor(() => {
       expect(h.fake.objects.has(answerKey)).toBe(true);
     });
-    expect(h.answerOffer).toHaveBeenCalledWith({ sdpOffer: "v=0\r\n", clientId: "client-1", userName: null });
+    expect(h.answerOffer).toHaveBeenCalledWith({ sdpOffer: "v=0\r\n", clientId: "client-1", userName: null, standbyCues: false });
     const outer = ANSWER_SCHEMA.parse(await outerAnswer(h.fake, link));
     expect(outer).toEqual({ attempt: 1, to: "client-1", outcome: { accepted: expect.any(String) as string } });
     expect(await acceptedSdp(h.fake, link)).toBe("answer");
@@ -520,7 +520,7 @@ describe("MailboxService polling", () => {
     await putOffer(h.fake, link, offerJson({ sdp: "v=0\r\n", clientId: "client-1", user: "Ada" }));
     await tick();
     await vi.waitFor(() => {
-      expect(h.answerOffer).toHaveBeenCalledWith({ sdpOffer: "v=0\r\n", clientId: "client-1", userName: "Ada" });
+      expect(h.answerOffer).toHaveBeenCalledWith({ sdpOffer: "v=0\r\n", clientId: "client-1", userName: "Ada", standbyCues: false });
     });
   });
 
@@ -1852,7 +1852,7 @@ describe("MailboxService.cancel", () => {
     await putOffer(fake, linkOf(b.link), offerJson({ sdp: "offer-b", clientId: "phone" }));
     await tick();
     await vi.waitFor(() => { expect(h.answerOffer).toHaveBeenCalledOnce(); });
-    expect(h.answerOffer).toHaveBeenCalledWith({ sdpOffer: "offer-b", clientId: "phone", userName: null });
+    expect(h.answerOffer).toHaveBeenCalledWith({ sdpOffer: "offer-b", clientId: "phone", userName: null, standbyCues: false });
   });
 
   it("fails honestly on PUT failure but never restores local authority or retries notification", async () => {

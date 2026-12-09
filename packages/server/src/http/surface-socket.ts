@@ -176,6 +176,7 @@ export class SurfaceSocket {
     const closed = new AbortController();
     const callAnswer: CallAnswerConnection = {
       closed: closed.signal,
+      standbyCues: standby,
       write: (answer, complete) => {
         if (ws.readyState !== ws.OPEN) {
           complete(false);

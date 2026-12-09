@@ -42,12 +42,16 @@ stops and says so; start Claude Code and press Call (or run `/agentvox:vox`) the
 
 Standby is off by default. To turn it on, set `VOX_STANDBY=on` in `~/.agentvox/.env` before
 starting the bridge. With it on, a call can pause after 60 seconds of quiet. Speak to resume.
-A short ding means a note is waiting. Replies to pending spoken requests can arrive while you
-wait quietly. A disconnected microphone has its own falling tone and a visible alert.
+A call can pause while a long request is still in progress. A reply that arrives during
+standby dings and waits until you speak. If the call refuses that reply, the page shows
+that it wasn't delivered. Older tabs stay active. Reload the page to use standby and
+the microphone disconnect tone. A disconnected microphone also shows a visual alert.
 
 The companion page and call summary show the savings at the published rates of $0.05 per
-active minute and $0.02 per standby minute. With standby off, both show an estimate based on
-quiet stretches longer than 60 seconds, excluding time spent waiting for a spoken request.
+active minute and $0.02 per standby minute. A pause still open when the connection is lost
+counts toward measured savings only if the call's end was confirmed. With standby off, both
+show a conservative estimate based on quiet stretches longer than 60 seconds, excluding
+time spent waiting for a spoken request.
 
 ## Another port
 

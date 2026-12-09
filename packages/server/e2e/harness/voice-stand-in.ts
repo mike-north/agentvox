@@ -10,7 +10,7 @@
  *    drives OpenAI's: the stand-in emits the events a scenario scripts (transcripts, delegations,
  *    the close) and records every command the bridge sends (commentary, thinking, instructions).
  *
- * Input and output transcripts reset the standby countdown, and pending delegations hold it.
+ * Input and output transcripts reset the standby countdown, including during pending work.
  * A scripted user utterance wakes a paused call.
  *
  * What the model would decide (to delegate, what to say, when to speak a trigger phrase) is the
@@ -125,7 +125,6 @@ interface StandInCall {
   /** Milliseconds into the call, as GPT-Live's offsets count them. */
   readonly startedAt: number;
   readonly idleMs: number | null;
-  readonly pendingDelegations: Set<string>;
   idleTimer: ReturnType<typeof setTimeout> | undefined;
   paused: boolean;
 }
@@ -240,16 +239,12 @@ export class VoiceStandIn {
           if (call.sideband.isOpen) this.#both(call, ack, false);
         });
       }
-      // A keyed answer releases a pending delegation's hold. An append counts as speech only
-      // when the scenario emits an output transcript for it.
-      if (event.type === "session.commentary.append" && event.delegation_id != null &&
-          call.pendingDelegations.delete(event.delegation_id)) this.#armIdle(call);
     });
     const idleS = params.session.idle_timeout_s;
     const call: StandInCall = {
       id, peer, sideband, channel: null, channelOpen, startedAt: Date.now(),
       idleMs: params.session.wake_policy?.type === "speech" && typeof idleS === "number" ? idleS * 1000 : null,
-      pendingDelegations: new Set(), idleTimer: undefined, paused: false,
+      idleTimer: undefined, paused: false,
     };
     peer.onDataChannel.subscribe((channel) => {
       call.channel = channel;
@@ -304,10 +299,10 @@ export class VoiceStandIn {
     this.#wake();
   }
 
-  /** Starts the idle countdown when the call is active and all delegations have keyed replies. */
+  /** Standby follows transcript silence, including when an unfinished request has no transcript. */
   #armIdle(call: StandInCall): void {
     clearTimeout(call.idleTimer);
-    if (call.idleMs === null || call.paused || call.pendingDelegations.size > 0 || !call.sideband.isOpen) return;
+    if (call.idleMs === null || call.paused || !call.sideband.isOpen) return;
     call.idleTimer = setTimeout(() => {
       call.paused = true;
       this.#both(call, { type: "session.paused", event_id: this.#eventId() });
@@ -468,8 +463,6 @@ export class VoiceStandIn {
     const call = this.#live();
     this.#delegationCounter += 1;
     const id = `standin_dlg_${String(this.#delegationCounter)}`;
-    call.pendingDelegations.add(id);
-    this.#armIdle(call);
     this.#both(
       call,
       {

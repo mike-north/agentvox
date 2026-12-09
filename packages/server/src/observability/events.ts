@@ -364,7 +364,7 @@ export interface EventCatalogue {
   "conversation.resumed": NoData;
 
   /** The bridge issued an unspoken reply notice to the bound session, without a display receipt. */
-  "request.notice-issued": { readonly reason: "no-live-call" | "reply-token-refused" | "kept-for-next-call" };
+  "request.notice-issued": { readonly reason: "no-live-call" | "reply-token-refused" | "kept-for-next-call" | "append-rejected" };
   /** This call records the facts used by the call summary. */
   "call.summary-coverage": NoData;
 

@@ -20,6 +20,7 @@ import { DEFAULT_CONFIG } from "../../src/config.js";
 import type { EmitInput, EventKind } from "../../src/observability/events.js";
 import { CLOSE_TIMEOUT_MS, type SidebandEvents, type SidebandLike } from "../../src/openai/live-session.js";
 import { AgentVoxServer } from "../../src/server.js";
+import { socketFetch } from "../../src/socket-http.js";
 import { TEST_REPLY_TOKEN } from "../http/helpers.js";
 import { privateHome } from "../support/private-home.js";
 
@@ -270,9 +271,11 @@ describe("the hops that were silent", () => {
   });
 
   it("settles a standby say when the sideband reports its rejection with a nested client event ID", async () => {
+    await server.close();
+    server = makeServer({ standbyEnabled: true });
     bindFixture();
     const url = await baseUrl();
-    await server.createVoiceSession({ sdpOffer: "v=0 offer", clientId: "tab-1", userName: null });
+    await server.createVoiceSession({ sdpOffer: "v=0 offer", clientId: "tab-1", userName: null, standbyCues: true });
     sideband.emit({ type: "session.paused", event_id: "pause" });
     expect(await postJson(`${url}/api/tools/say`, { replyToken: TEST_REPLY_TOKEN, text: "Standby reply.", sessionId: SESSION_ID })).toBe(200);
     sideband.emit({
@@ -285,6 +288,20 @@ describe("the hops that were silent", () => {
       data: { why: "append-rejected", rejectionCode: "delegation_not_found", reoffered: false },
     });
     expect((await until("voice.error")).data).toMatchObject({ clientEventId: "vc_1" });
+    expect(server.stateStore.state.call.standby).toMatchObject({ paused: true, waitingNotes: 0, undeliveredNotes: 1 });
+    const fetchPrivate = socketFetch(Number(new URL(url).port), home);
+    const response = await fetchPrivate(`${url}/api/surface/snapshot?host=claude-code&role=control&surfaceId=notice-band`, {
+      headers: { "x-agentvox-session-id": SESSION_ID },
+    });
+    expect(await response.json()).toMatchObject({ notices: [
+      { outcome: "sent", sessionId: SESSION_ID, text: "Standby reply." },
+      { outcome: "append-rejected", sessionId: SESSION_ID, text: "Standby reply." },
+    ] });
+    sideband.disconnect();
+    sideband = new FakeSideband();
+    await server.createVoiceSession({ sdpOffer: "v=0 offer", clientId: "tab-1", userName: null });
+    sideband.emit({ type: "session.started", event_id: "restart", session: { id: "live_1" } } as ConnectServerEvent);
+    expect(sideband.sent.some((event) => event.type === "session.commentary.append" && event.content.includes("Standby reply."))).toBe(true);
   });
 
   it("records the reason the voice model's session closed", async () => {
@@ -311,12 +328,32 @@ describe("the hops that were silent", () => {
     expect(requestedSessions[0]).not.toHaveProperty("wake_policy");
   });
 
+  it.each([false, true])("counts an open pause only with a confirmed provider close (%s)", async (confirmed) => {
+    const clock = vi.spyOn(performance, "now");
+    try {
+      clock.mockReturnValue(0);
+      await server.close();
+      server = makeServer({ standbyEnabled: true });
+      await server.createVoiceSession({ sdpOffer: "v=0 offer", clientId: "tab-1", userName: null, standbyCues: true });
+      sideband.emit({ type: "session.paused", event_id: "pause-1" });
+      clock.mockReturnValue(10_000);
+      sideband.emit({ type: "session.resumed", event_id: "resume" });
+      sideband.emit({ type: "session.paused", event_id: "pause-2" });
+      clock.mockReturnValue(30_000);
+      if (confirmed) sideband.emit({ type: "session.closed", event_id: "end", reason: "expired", session: { id: "live_1" }, usage: {} } as ConnectServerEvent);
+      else sideband.disconnect();
+      expect((await until("call.standby-savings")).data).toMatchObject({ mode: "measured", milliseconds: confirmed ? 30_000 : 10_000 });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("opts in with 60 seconds and signals a held terminal reply to the page until resume", async () => {
     await server.close();
     server = makeServer({ standbyEnabled: true });
     bindFixture();
     const port = await server.listen();
-    await server.createVoiceSession({ sdpOffer: "v=0 offer", clientId: "tab-1", userName: null });
+    await server.createVoiceSession({ sdpOffer: "v=0 offer", clientId: "tab-1", userName: null, standbyCues: true });
     expect(requestedSessions[0]).toMatchObject({ wake_policy: { type: "speech" }, idle_timeout_s: 60 });
     sideband.emit({ type: "session.paused", event_id: "pause" });
     const note = "The work is ready.";
@@ -332,9 +369,11 @@ describe("the hops that were silent", () => {
   });
 
   it("does not carry a standby reply into a replacement when the old socket closes late", async () => {
+    await server.close();
+    server = makeServer({ standbyEnabled: true });
     bindFixture();
     const url = await baseUrl();
-    const call = { sdpOffer: "v=0 offer", clientId: "tab-1", userName: null };
+    const call = { sdpOffer: "v=0 offer", clientId: "tab-1", userName: null, standbyCues: true };
     await server.createVoiceSession(call);
     const old = sideband;
     old.emit({ type: "session.paused", event_id: "pause" });
@@ -367,9 +406,11 @@ describe("the hops that were silent", () => {
   });
 
   it("keeps a malformed transition from changing production reply timing", async () => {
+    await server.close();
+    server = makeServer({ standbyEnabled: true });
     bindFixture();
     const url = await baseUrl();
-    await server.createVoiceSession({ sdpOffer: "v=0 offer", clientId: "tab-1", userName: null });
+    await server.createVoiceSession({ sdpOffer: "v=0 offer", clientId: "tab-1", userName: null, standbyCues: true });
     sideband.emit({ type: "session.paused", event_id: "" });
     expect(await postJson(`${url}/api/tools/say`, { replyToken: TEST_REPLY_TOKEN, text: "Active reply.", sessionId: SESSION_ID })).toBe(200);
     expect(events.filter((event) => event.kind === "voice.append-while-paused")).toEqual([]);

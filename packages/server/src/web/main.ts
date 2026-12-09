@@ -74,6 +74,7 @@ const statusText = requireElement("status-text", HTMLElement);
 const requestStatus = requireElement("request-status", HTMLElement);
 const microphoneAlert = requireElement("microphone-alert", HTMLElement);
 const standbyStatus = requireElement("standby-status", HTMLElement);
+const standbyNotDelivered = requireElement("standby-not-delivered", HTMLElement);
 const standbySavings = requireElement("standby-savings", HTMLElement);
 const sheet = requireElement("sheet", HTMLElement);
 const transcriptList = requireElement("transcript", HTMLElement);
@@ -251,6 +252,11 @@ function render(): void {
   standbyStatus.textContent = standby === undefined ? "" : standby.paused
     ? (standby.waitingNotes > 0 ? "Note waiting. Speak to hear it." : "Standby. Speak to resume.")
     : standby.enabled ? "Standby on · pauses after 60 seconds of quiet" : "Standby off";
+  const undelivered = standby?.undeliveredNotes ?? 0;
+  standbyNotDelivered.hidden = undelivered === 0;
+  standbyNotDelivered.textContent = undelivered === 0 ? "" : undelivered === 1
+    ? "A note wasn’t delivered. Check the terminal."
+    : `${String(undelivered)} notes weren’t delivered. Check the terminal.`;
   const savings = standby?.savings ?? null;
   standbySavings.hidden = savings === null;
   if (savings !== null) {

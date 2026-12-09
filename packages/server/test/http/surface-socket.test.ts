@@ -209,6 +209,18 @@ describe("the surface socket on the assembled bridge", () => {
 
   /** When set, sessions opened from now on close only once it settles. */
   let sidebandCloseDelay: Promise<void> | undefined;
+  let requestedStandby: unknown;
+
+  it.each([false, true])("only enables standby for a page that can display its cues (%s)", async (supportsCues) => {
+    await startBridge(undefined, { standbyEnabled: true });
+    const page = await TestClient.open(supportsCues ? `${wsUrl}?standby=1` : wsUrl);
+    clients.push(page);
+    page.hello(P1);
+    await page.next("state");
+    page.command("start", "call.start", { sdpOffer: "v=0 offer" });
+    await page.next("ack");
+    expect(requestedStandby).toBe(supportsCues ? 60 : undefined);
+  });
 
   it("sends standby status only to a page that opts into it", async () => {
     await startBridge();
@@ -222,12 +234,14 @@ describe("the surface socket on the assembled bridge", () => {
     });
   });
 
-  async function startBridge(beforeCreate?: () => Promise<void>, opts: { setupReconnectMs?: number } = {}): Promise<void> {
+  async function startBridge(beforeCreate?: () => Promise<void>, opts: { setupReconnectMs?: number; standbyEnabled?: boolean } = {}): Promise<void> {
+    const { standbyEnabled = false, ...serverOpts } = opts;
     sidebands = [];
     events = [];
     let created = 0;
     const deps: LiveSessionDeps = {
-      createSession: async () => {
+      createSession: async ({ session }) => {
+        requestedStandby = session.idle_timeout_s;
         await beforeCreate?.();
         created += 1;
         return { session: { id: `live_${String(created)}` }, transport: { type: "webrtc", sdp: "v=0 answer" } };
@@ -239,7 +253,7 @@ describe("the surface socket on the assembled bridge", () => {
       },
     };
     server = new AgentVoxServer({
-      config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "test-key-not-real", openaiProjectId: "test-project" },
+      config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "test-key-not-real", openaiProjectId: "test-project", standbyEnabled },
       publicDir: mkdtempSync(join(tmpdir(), "agentvox-public-")),
       home: privateHome(),
       liveSessionDeps: deps,
@@ -249,7 +263,7 @@ describe("the surface socket on the assembled bridge", () => {
         events.push(event);
         onEvent?.(event);
       },
-      ...opts,
+      ...serverOpts,
     });
     const port = await server.listen();
     httpUrl = `http://127.0.0.1:${String(port)}`;

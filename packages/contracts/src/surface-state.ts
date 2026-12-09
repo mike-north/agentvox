@@ -142,6 +142,8 @@ export const callStandbySchema = z.strictObject({
   paused: z.boolean(),
   /** Count of notes sent during the current pause and still waiting for speech to wake the call. */
   waitingNotes: z.number().int().nonnegative(),
+  /** Notes refused after the page may already have notified the caller. */
+  undeliveredNotes: z.number().int().positive().exactOptional(),
   savings: callStandbySavingsSchema.nullable(),
 });
 export type CallStandby = z.infer<typeof callStandbySchema>;

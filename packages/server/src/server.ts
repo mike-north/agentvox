@@ -556,6 +556,11 @@ export class AgentVoxServer {
   #standbySavings: StandbySavings | null = null;
   #lastStandbySavings: CallStandbySavings | null = null;
   #standbyPaused = false;
+  /** Standby requires both the operator preference and a page that can present its cues. */
+  #callStandbyEnabled: boolean | null = null;
+  /** Only correlated notes can be removed from the current waiting count by a refusal. */
+  readonly #waitingNoteIds = new Set<string>();
+  #undeliveredNotes = 0;
   #waitingNotes = 0;
   /** The surface contract's state, revisioned; see `bridge/state-store.ts`. */
   readonly #stateStore: BridgeStateStore;
@@ -589,7 +594,15 @@ export class AgentVoxServer {
         this.#standbySavings?.requestPending(this.#delegation.requestsInFlight().length > 0, performance.now());
         this.#publishStatus();
       },
-      onStandbyNote: () => { this.#noteWaiting(); },
+      onStandbyNote: (id) => { this.#noteWaiting(id); },
+      onStandbyNoteRejected: (id, reply) => {
+        this.#waitingNoteIds.delete(id);
+        this.#undeliveredNotes += 1;
+        if (reply !== undefined) {
+          this.#publishSayNotice({ sessionId: this.boundSession?.sessionId ?? null, text: reply.text }, "append-rejected", reply.requestId);
+        }
+        this.#publishStatus();
+      },
       emit: this.#emit,
       logTranscript: opts.config.logTranscript,
       // The call dropped and the router kept this reply for the next one: the session's user is
@@ -1419,11 +1432,11 @@ export class AgentVoxServer {
    * The new call starts unmuted: a mute recorded from the request on is kept and applied when its
    * session opens. A hang-up before the set-up finishes cancels it ({@link CallSetupCancelledError}).
    */
-  async createVoiceSession(call: VoiceCallRequest, response?: CommandResponse): Promise<{ sdpAnswer: string; sessionId: string }> {
+  async createVoiceSession(call: VoiceCallRequest & { readonly standbyCues?: boolean }, response?: CommandResponse): Promise<{ sdpAnswer: string; sessionId: string }> {
     if (response?.signal.aborted === true) throw new CallSetupCancelledError(PAGE_LOST_SETUP_MESSAGE);
     if (this.#stopping) throw new BridgeStoppingError();
     if (this.#shell?.closed === true) throw new CallSetupCancelledError("The shell session ended. Hang up its call before starting another.");
-    const reservation = this.#reserveVoiceSession(call, undefined, response === undefined ? undefined : () => { response.abort(); });
+    const reservation = this.#reserveVoiceSession({ ...call, standbyCues: response?.standbyCues ?? call.standbyCues ?? false }, undefined, response === undefined ? undefined : () => { response.abort(); });
     if (response === undefined) return reservation.start();
     // The transport keeps this signal alive until it finishes writing the answer.
     const cancel = reservation.abandonResponse;
@@ -1447,7 +1460,7 @@ export class AgentVoxServer {
    * A successful start transfers ownership to the live call. Preparation can no longer release it,
    * but an unanswered command can still close the exact session its setup promoted.
    */
-  #reserveVoiceSession(call: VoiceCallRequest, mailboxId?: string, voidAnswer?: () => void, deadline?: AbortSignal): {
+  #reserveVoiceSession(call: VoiceCallRequest & { readonly standbyCues: boolean }, mailboxId?: string, voidAnswer?: () => void, deadline?: AbortSignal): {
     readonly start: (commit?: (moving: boolean) => void, publishStagedAnswer?: StagedAnswerPublisher) => Promise<{ sdpAnswer: string; sessionId: string }>;
     readonly cancellation: AbortSignal;
     readonly release: (reason?: Error) => void;
@@ -1562,7 +1575,7 @@ export class AgentVoxServer {
 
   /** One call set-up; never runs concurrently with another (see {@link createVoiceSession}). */
   async #startVoiceSession(
-    call: VoiceCallRequest,
+    call: VoiceCallRequest & { readonly standbyCues: boolean },
     setup: CallSetup,
     mailboxId: string | undefined,
     commit: ((moving: boolean) => void) | undefined,
@@ -1616,13 +1629,14 @@ export class AgentVoxServer {
   }
 
   async #openVoiceSession(
-    call: VoiceCallRequest,
+    call: VoiceCallRequest & { readonly standbyCues: boolean },
     setup: CallSetup,
     isPhone: boolean,
     commit: ((moving: boolean) => void) | undefined,
     publishStagedAnswer: StagedAnswerPublisher | undefined,
   ): Promise<{ sdpAnswer: string; sessionId: string }> {
     const { sdpOffer, clientId, userName } = call;
+    const standbyEnabled = this.#opts.config.standbyEnabled && call.standbyCues;
     if (setup.cancellation !== undefined) throw setup.cancellation;
     // A start that replaces a live call keeps the settings that call holds.
     const missing = this.#live === null ? this.#voiceMissingAfterReread() : this.#voiceMissing();
@@ -1667,7 +1681,7 @@ export class AgentVoxServer {
       voice: this.#opts.config.voice,
       instructions,
       sdpOffer,
-      ...(this.#opts.config.standbyEnabled ? { standby: { idleTimeoutS: STANDBY_IDLE_TIMEOUT_S } } : {}),
+      ...(standbyEnabled ? { standby: { idleTimeoutS: STANDBY_IDLE_TIMEOUT_S } } : {}),
       onCreateRetry: (retry) => {
         this.#emit({
           level: "warn",
@@ -1762,10 +1776,13 @@ export class AgentVoxServer {
     if (movingToPhone && ownsSetupState) this.#prepareCallState();
     setup.closingLaptop = false;
     this.#live = live;
-    const savings = new StandbySavings(this.#opts.config.standbyEnabled, performance.now());
+    this.#callStandbyEnabled = standbyEnabled;
+    const savings = new StandbySavings(standbyEnabled, performance.now());
     this.#standbySavings = savings;
     this.#lastStandbySavings = null;
     this.#waitingNotes = 0;
+    this.#waitingNoteIds.clear();
+    this.#undeliveredNotes = 0;
     this.#standbyPaused = false;
     // Refresh the display while a quiet or paused interval is still open.
     const refreshSavings = setInterval(() => { this.#publishStatus(); }, 5_000);
@@ -1785,7 +1802,7 @@ export class AgentVoxServer {
     this.#callOwner = clientId;
     this.#clearOwnerGoneTimer();
     // The provider session's 0 ms is close to now, when it returned its SDP answer.
-    this.#delegation.onVoiceStarted(Date.now(), userName, instructions);
+    this.#delegation.onVoiceStarted(Date.now(), userName, instructions, standbyEnabled);
     const onReady = (): void => {
       const sinceCreateMs = Date.now() - createStartedAt;
       this.#emit({
@@ -1811,11 +1828,14 @@ export class AgentVoxServer {
           ids: { call: live.sessionId },
           data: { eventId: event.event_id, clientEventId: event.client_event_id ?? null },
         });
-        if (this.#live !== live) return;
+        if (this.#live !== live || !standbyEnabled) return;
         const paused = transition === "paused";
         savings.transition(paused, performance.now());
         this.#standbyPaused = paused;
-        if (!paused) this.#waitingNotes = 0;
+        if (!paused) {
+          this.#waitingNotes = 0;
+          this.#waitingNoteIds.clear();
+        }
         this.#delegation.onVoiceStandby(paused);
         this.#publishStatus();
       });
@@ -1879,14 +1899,16 @@ export class AgentVoxServer {
       });
       this.#broadcast({ kind: "log", level: "error", message: `voice: ${String(redact(message))}` });
     });
-    const ended = (why: string, sideband?: SidebandClose) => {
+    const ended = (why: string, sideband?: SidebandClose, confirmedClose = false) => {
       if (this.#live !== live) return;
       clearInterval(refreshSavings);
-      const finalSavings = savings.at(performance.now());
+      // A sideband loss or local deadline gives no end timestamp for an open provider pause.
+      const finalSavings = savings.at(performance.now(), confirmedClose);
       this.#lastStandbySavings = finalSavings;
       this.#standbySavings = null;
       this.#standbyPaused = false;
       this.#waitingNotes = 0;
+      this.#waitingNoteIds.clear();
       this.#live = null;
       this.#voidUnwrittenAnswer(live);
       this.#awaitingAnswer = null;
@@ -1951,7 +1973,7 @@ export class AgentVoxServer {
         ids: { call: live.sessionId },
         data: { reason },
       });
-      ended(reason);
+      ended(reason, undefined, true);
     });
     live.on("disconnected", (close) => {
       ended("disconnected", close);
@@ -2244,7 +2266,7 @@ export class AgentVoxServer {
   }
 
   /** Records only notices actually issued, with the request attribution captured at the say. */
-  #publishSayNotice(call: { readonly sessionId: string | null; readonly text: string }, outcome: "sent" | "no-live-call" | "reply-token-refused" | "kept-for-next-call", requestId: string | null): void {
+  #publishSayNotice(call: { readonly sessionId: string | null; readonly text: string }, outcome: "sent" | "no-live-call" | "reply-token-refused" | "kept-for-next-call" | "append-rejected", requestId: string | null): void {
     if (!this.#sayNotices.publish(call, outcome) || outcome === "sent") return;
     this.#emit({ level: "debug", src: "bridge", kind: "request.notice-issued", msg: "unspoken reply notice issued", ids: optional({ request: requestId }, true), data: { reason: outcome } });
   }
@@ -2312,9 +2334,10 @@ export class AgentVoxServer {
   #standbyState(): CallStandby {
     const savings = this.#standbySavings?.at(performance.now()) ?? this.#lastStandbySavings;
     return {
-      enabled: this.#opts.config.standbyEnabled,
+      enabled: this.#callStandbyEnabled ?? this.#opts.config.standbyEnabled,
       paused: this.#standbyPaused,
-      waitingNotes: this.#waitingNotes,
+      waitingNotes: this.#waitingNotes + this.#waitingNoteIds.size,
+      ...(this.#undeliveredNotes > 0 ? { undeliveredNotes: this.#undeliveredNotes } : {}),
       savings: savings === null ? null : {
         mode: savings.mode,
         milliseconds: Math.floor(savings.milliseconds / 1_000) * 1_000,
@@ -2324,9 +2347,10 @@ export class AgentVoxServer {
   }
 
   /** Signals commentary that the caller can hear once they wake the call. */
-  #noteWaiting(): void {
+  #noteWaiting(id?: string): void {
     if (!this.#standbyPaused) return;
-    this.#waitingNotes += 1;
+    if (id === undefined) this.#waitingNotes += 1;
+    else this.#waitingNoteIds.add(id);
     this.#publishStatus();
   }
 

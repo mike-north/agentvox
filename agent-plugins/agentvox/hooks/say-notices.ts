@@ -6,7 +6,7 @@
  */
 
 /** The outcomes a notice can report; pinned to the shared contract by say-notices.spec.ts. */
-export const SAY_NOTICE_OUTCOMES = ["sent", "no-live-call", "kept-for-next-call", "reply-token-refused"] as const;
+export const SAY_NOTICE_OUTCOMES = ["sent", "no-live-call", "kept-for-next-call", "reply-token-refused", "append-rejected"] as const;
 /** The record's keys, exactly; pinned to the shared contract by say-notices.spec.ts. */
 export const SAY_NOTICE_KEYS = ["sessionId", "text", "outcome"] as const;
 /** The header naming this plugin's own session, which asks the bridge for that session's notices. */
@@ -51,7 +51,9 @@ export function formatSayNotice(notice: SayNotice): string {
       ? "📨 "
       : notice.outcome === "kept-for-next-call"
         ? KEPT_NOTICE_PREFIX
-        : `🔇 Not spoken (${notice.outcome}): `;
+        : notice.outcome === "append-rejected"
+          ? "🔇 Not spoken (call refused the note): "
+          : `🔇 Not spoken (${notice.outcome}): `;
   const points = Array.from((prefix + text).trimEnd());
   return points.length <= SAY_NOTICE_MAX_POINTS
     ? points.join("")

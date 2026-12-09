@@ -238,7 +238,7 @@ export interface MailboxStatus {
 }
 
 /** A phone's validated offer, as handed to the bridge: always from a known phone client. */
-export type PhoneCallRequest = VoiceCallRequest & { readonly clientId: string };
+export type PhoneCallRequest = VoiceCallRequest & { readonly clientId: string; readonly standbyCues: boolean };
 
 /**
  * One accepted offer's claim on the bound session while its channel is prepared. Releasing is
@@ -1095,7 +1095,7 @@ export class MailboxService {
    * A laptop call is handed over only after the phone has its SDP and establishes media.
    */
   async #answer(p: PendingMailbox, offer: MailboxOffer): Promise<void> {
-    const call: PhoneCallRequest = { sdpOffer: offer.sdp, clientId: offer.clientId, userName: offer.user ?? null };
+    const call: PhoneCallRequest = { sdpOffer: offer.sdp, clientId: offer.clientId, userName: offer.user ?? null, standbyCues: offer.standby === true };
     const replyKey = fromBase64Url(offer.replyKey);
     let reservation: ReservedPhoneCall | null = null;
     let clearExpiry: (() => void) | undefined;

@@ -52,10 +52,10 @@ export class StandbySavings {
     }
   }
 
-  /** Includes the interval currently open, without closing it. */
-  at(at: number): CallStandbySavings {
+  /** Reads savings without closing the interval. A lost call can count only its confirmed pauses. */
+  at(at: number, confirmedThrough = true): CallStandbySavings {
     const currentMs = this.#enabled
-      ? (this.#pausedSince === null ? 0 : Math.max(0, at - this.#pausedSince))
+      ? (this.#pausedSince === null || !confirmedThrough ? 0 : Math.max(0, at - this.#pausedSince))
       : this.#eligibleQuietMs(at);
     const milliseconds = this.#totalMs + currentMs;
     return { mode: this.#enabled ? "measured" : "estimated", milliseconds, usd: milliseconds * SAVINGS_PER_MS };

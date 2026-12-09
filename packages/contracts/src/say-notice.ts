@@ -14,9 +14,10 @@ import { z } from "zod";
  * offer on the user's next call (it can still be let go first, by a newer reply, a bind to another
  * session or the user ending the conversation, so the notice only says it may be offered);
  * `reply-token-refused` means a call was live but the say did not carry its reply token, so
- * something in the session tried to speak and was stopped.
+ * something in the session tried to speak and was stopped. `append-rejected` corrects an earlier
+ * handoff when the voice transport later reports that it refused a waiting standby note.
  */
-export const SAY_NOTICE_OUTCOMES = ["sent", "no-live-call", "kept-for-next-call", "reply-token-refused"] as const;
+export const SAY_NOTICE_OUTCOMES = ["sent", "no-live-call", "kept-for-next-call", "reply-token-refused", "append-rejected"] as const;
 export type SayNoticeOutcome = (typeof SAY_NOTICE_OUTCOMES)[number];
 
 /** One hand-off: the text the bridge held for the attempt, the outcome, and whose it is. */

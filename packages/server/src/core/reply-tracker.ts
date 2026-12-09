@@ -496,9 +496,10 @@ export class ReplyTracker {
   }
 
   /** An explicit rejection settles the correlated offer even while inference is paused. */
-  rejectAppend(clientEventId: string, code: string): void {
+  rejectAppend(clientEventId: string, code: string): TrackedReply | undefined {
     const entry = this.#pending.find((candidate) => candidate.clientEventId === clientEventId);
     if (entry !== undefined) this.#settle(entry, { kind: "unheard", reply: entry.reply, why: "append-rejected", code });
+    return entry?.reply;
   }
 
   /** The call ended: nothing pending can be heard now. */
