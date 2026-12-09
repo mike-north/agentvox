@@ -66,7 +66,7 @@ import { SYSTEM_PROBE, watchSessionPresence, type WatchPresenceOptions } from ".
 import { SessionResolutionError } from "./claude/sessions.js";
 import { OpenAiCreateError, startFailureHint } from "./openai/start-failure.js";
 import { providerErrorRedactor, redact } from "./observability/redact.js";
-import type { ServerConfig, VoiceSettings } from "./config.js";
+import { missingVoiceSettings, type ServerConfig, type VoiceSettings } from "./config.js";
 import { DelegationRouter } from "./core/delegation-router.js";
 import type { SettlementNotice } from "./bridge/agent-adapter.js";
 import { claudePhrasebook } from "./claude/phrasebook.js";
@@ -108,6 +108,7 @@ import type {
   CallPhase,
   ReplyTokenAnswer,
   SayOutcome,
+  SessionReport,
   StopBridgeResponse,
   SurfaceEventBody,
   SurfaceIdentity,
@@ -1948,6 +1949,8 @@ export class AgentVoxServer {
   /**
    * Starts both listeners and resolves with the TCP port: `127.0.0.1:<port>` and the private socket
    * `~/.agentvox/run/<port>.sock`, with terminal-only routes confined to the socket.
+   * An inherited inbox report, when available, gives the first Ready choice a verified
+   * candidate before the session's plugin reports to this bridge.
    *
    * The socket is named after the TCP port, so TCP binds first and the socket's checks run once the
    * port is held. A taken TCP port rejects as it always has. A refused socket (see
@@ -1957,7 +1960,15 @@ export class AgentVoxServer {
    * bridge runs on TCP alone, as before; `doctor` is where that is said (an ordinary start shows
    * nothing new).
    */
-  async listen(): Promise<number> {
+  async listen(inheritedInbox?: SessionReport): Promise<number> {
+    if (inheritedInbox !== undefined && await this.#socketValidationSupported()) {
+      try {
+        await this.#sessionReports.put(inheritedInbox);
+      } catch (err) {
+        // The session can report its current inbox if the startup environment was stale.
+        if (!(err instanceof InboxVerificationError)) throw err;
+      }
+    }
     const platform = this.#opts.platform ?? process.platform;
     const requested = this.#opts.config.port;
     const host = privateSocketSupported(platform)
@@ -2276,11 +2287,7 @@ export class AgentVoxServer {
 
   /** The `.env` settings a call needs that this bridge lacks, by name; presence only. */
   #voiceMissing(): VoiceSetting[] {
-    const { openaiApiKey, openaiProjectId } = this.#voiceSettings;
-    const missing: VoiceSetting[] = [];
-    if (openaiApiKey === null || openaiApiKey === "") missing.push("OPENAI_API_KEY");
-    if (openaiProjectId === null || openaiProjectId === "") missing.push("OPENAI_PROJECT_ID");
-    return missing;
+    return missingVoiceSettings(this.#voiceSettings);
   }
 
   /**

@@ -12,7 +12,8 @@ result asked for one: a spoken request already comes from a live call.
 
 1. Call the `ready` tool (it may appear as `mcp__vox__ready`). Where the `vox` MCP server is not
    installed, run `vox ready` on its own in Bash instead. Neither takes arguments: they always get
-   the call ready for this session.
+   the call ready for this session. Ready starts the bridge if needed, then opens the page once
+   the session is ready for Call.
 2. Relay the result in one line:
    - **Ready:** the Agent Vox page is up, bound to this session, and no call has started. Tell the
      user to press Call on the page when they want to talk. Nothing is spent until they do.
@@ -20,9 +21,8 @@ result asked for one: a spoken request already comes from a live call.
      on it, or their page is starting it.
    - **A call is up or starting in another session:** nothing changed. Tell the user where, and
      that they can hang it up there and ask again. Do not retry on your own.
-   - **Not running, unknown session or unavailable** (for example a phone link waiting to be
-     used): say what the result says. If Agent Vox is not running, the user starts it
-     (`vox start`); do not start it yourself.
+   - **Could not start, unknown session or unavailable** (for example missing voice settings or
+     a phone link waiting to be used): relay the reason and any instructions in the result.
 3. Do not mint or ask for a phone link here. Moving a call to the phone is done from the page,
    whose phone card shows a QR code that never enters this conversation.
 

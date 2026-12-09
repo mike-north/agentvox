@@ -1,7 +1,7 @@
 # Ready a call from the asking session
 
-Status: accepted 2026-12-09. An agent may bind an idle bridge to its own session and open
-the page, never start, place, move or end a call.
+Status: accepted 2026-12-09. Ready may start the bridge, bind it to the caller's own idle
+session and open the page. The user starts the call by pressing Call.
 
 ## Problem
 
@@ -63,10 +63,20 @@ the caller disconnects. The clients wait 20 seconds. An expired choice returns `
 cannot bind later. An abandoned lookup releases the session-choice queue. Raising the page is
 bounded to 3 seconds. A binding replaced by another `ready` during that time yields `unavailable`.
 
-When the private socket is unreachable, `ready` directs the caller to `vox doctor`. Starting a
-bridge for the agent is left for later: from a Bash tool the session's inbox and token are not
-known to be in the environment the way the plugin's start script relies on. With no session id
-(not a Claude Code session), the client refuses without asking the bridge.
+When the private socket is absent or refuses a connection, `ready` starts the installed bridge
+on the selected `VOX_PORT` through the same `vox start --no-open` path as the band's launcher.
+The client waits up to ten seconds for startup. The detached bridge outlives the caller and
+starts with no binding. If the caller inherits its
+inbox credentials, the bridge verifies them using its normal report checks. Otherwise the client
+allows up to seven seconds for the plugin to report the inbox to the new bridge. On hosts without
+ownership verification, the existing exact-session check applies to the listing lookup.
+Only the normal queued `POST /api/tools/ready` decision can bind the session.
+
+Cold startup requires both `OPENAI_API_KEY` and `OPENAI_PROJECT_ID` in the shell or
+`~/.agentvox/.env`. It opens local listeners only. The media offer after the user's Call press
+creates the OpenAI session, and the mailbox needs a separate phone-link action before contacting
+its bucket. A sandbox permission error keeps its setup instructions and leaves the bridge alone.
+Without a session id the client refuses before reaching the socket.
 
 On macOS, `focusPage` can raise an existing companion tab. It skips duplicate tabs and tabs
 showing a final call notice, including “Call moved to your phone.” Idle `ready` requires a tab
@@ -115,8 +125,11 @@ request said so (a relayed voice request is already on a call).
   ready never creates a placement; ready races Call in the queue. With a committed phone status
   PUT held, ready can rebind after the call ends and the retired phone receives only its call's state.
 - `test/cli/ready-parity.test.ts`: `vox ready` and MCP `ready` as real processes against a real
-  bridge give the same text per outcome, and open the page only when readied.
-- UAT `test/cli/vox.test.ts`: `bin/vox` dispatches `ready` and lists it in help.
+  bridge give the same text per outcome, and open the page only when readied. Both start a
+  detached bridge on the selected port, bind the caller's session and leave the call idle while
+  outbound service connections are blocked.
+- UAT `test/cli/vox.test.ts`: `bin/vox` dispatches `ready`, describes startup in help, and
+  refuses cold startup without voice settings.
 - Follow-up: a Tier A `pnpm e2e:call` scenario `ready-from-thread` (agent readies, page shows
   Call bound to the agent's session, no call starts until the scripted press). It needs a local
   macOS run.

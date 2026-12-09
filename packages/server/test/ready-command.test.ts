@@ -19,9 +19,10 @@ function failing(code: string): typeof fetch {
   return () => Promise.reject(new TypeError("fetch failed", { cause: Object.assign(new Error(code), { code }) }));
 }
 
-function run(fetchImpl: typeof fetch): { opened: string[]; result: ReturnType<typeof readyCall> } {
+function run(fetchImpl: typeof fetch) {
   const opened: string[] = [];
-  return { opened, result: readyCall(4321, "s-1", { fetch: fetchImpl, open: (url) => { opened.push(url); } }) };
+  const start = vi.fn(() => Promise.resolve(null));
+  return { opened, start, result: readyCall(4321, "s-1", { fetch: fetchImpl, start, open: (url) => { opened.push(url); } }) };
 }
 
 describe("readyCall", () => {
@@ -48,9 +49,10 @@ describe("readyCall", () => {
   });
 
   it.each(["EACCES", "EPERM"])("points %s socket refusals to the optional exact-command sandbox setup", async (code) => {
-    const { result } = run(failing(code));
+    const { result, start } = run(failing(code));
     const link = "https://github.com/mike-north/agentvox/blob/main/docs/configuration.md#ready-with-the-sandbox-on";
     expect((await result).text).toContain(link);
+    expect(start).not.toHaveBeenCalled();
     const config = readFileSync(new URL("../../../docs/configuration.md", import.meta.url), "utf8");
     expect(config).toMatch(/### Ready with the sandbox on[\s\S]*?"excludedCommands": \["vox ready"\][\s\S]*?"allow": \["Bash\(vox ready:\*\)"\]/);
     const readme = readFileSync(new URL("../../../README.md", import.meta.url), "utf8");
@@ -69,7 +71,7 @@ describe("readyCall", () => {
       return response;
     };
     const opened: string[] = [];
-    const outcome = await readyCall(4321, "s-1", { fetch: fetchImpl, open: (url) => { opened.push(url); } }, controller.signal);
+    const outcome = await readyCall(4321, "s-1", { fetch: fetchImpl, start: vi.fn(), open: (url) => { opened.push(url); } }, controller.signal);
     expect(outcome).toEqual({ ok: false, text: "Not readied: the request was cancelled." });
     expect(opened).toEqual([]);
   });

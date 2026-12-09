@@ -1958,7 +1958,21 @@ describe("vox ready", () => {
 
     expect(res.code).toBe(0);
     expect(res.stdout).toContain("usage: vox ready");
+    expect(res.stdout).toContain("starts the bridge if needed");
     expect(res.stdout).toContain("It never starts a call");
+  });
+
+  it("refuses to start the bridge when voice settings are missing", async () => {
+    const home = mkdtempSync(join(tmpdir(), "vh-cli-"));
+    const port = await freePort();
+    const res = await run(["ready"], {
+      command: installFixture({ built: true }),
+      env: { ...NODE_SUBCOMMAND_ENV, HOME: home, VOX_PORT: String(port), CLAUDE_CODE_SESSION_ID: "s-thread" },
+    });
+    expect(res.code).toBe(1);
+    expect(res.stdout).toBe("");
+    expect(res.stderr).toBe("vox: Not readied: Set OPENAI_API_KEY and OPENAI_PROJECT_ID in ~/.agentvox/.env or your shell, then try again.\n");
+    expect(existsSync(join(home, ".agentvox", "run"))).toBe(false);
   });
 });
 
