@@ -333,6 +333,29 @@ if (process.argv.includes("--shell-id")) {
     expect(results.find((result) => result.code !== 0)?.stdout).toBe("");
   }, 15_000);
 
+  // A coding agent's sandbox (Codex's default) denied writes under ~/.agentvox, and session start
+  // said only that its bridge did not start: the bridge's reason went to output nobody reads.
+  it("bug: a bridge the system will not let start gives session start no reason", async () => {
+    const home = join(privateHome(), "locked");
+    mkdirSync(home, { mode: 0o500 });
+    const bridgePort = await freePort();
+    const child = own(spawn(installFixture({ built: true }), ["session", "start", "--json"], {
+      env: { ...NODE_SUBCOMMAND_ENV, HOME: home, VOX_PORT: String(bridgePort) },
+      cwd: SCRATCH_CWD,
+      stdio: ["ignore", "pipe", "pipe"],
+    }));
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8").on("data", (part: string) => { stdout += part; });
+    child.stderr.setEncoding("utf8").on("data", (part: string) => { stderr += part; });
+    const code = await new Promise<number | null>((resolve) => { child.once("close", resolve); });
+    expect({ code, stdout, stderr }).toEqual({
+      code: 4,
+      stdout: "",
+      stderr: "vox: owned bridge did not start: Agent Vox won't start: it is not allowed to write in ~/.agentvox (EACCES). If a sandbox runs this command, such as a coding agent's, allow it to write to ~/.agentvox and start again.\n",
+    });
+  }, 15_000);
+
   it("bug: interrupted session startup leaves its detached bridge running", async () => {
     const bridgePort = await freePort();
     const directory = mkdtempSync(join(tmpdir(), "vox-abandoned-start-"));

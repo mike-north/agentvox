@@ -108,6 +108,23 @@ provider uses. The caller's browser needs the bucket and OpenAI for the join pag
 audio. The bridge uses loopback and a private Unix socket for local access. If installation
 runs inside the container, also allow access to the package registry and GitHub.
 
+## Sandboxed agents
+
+The bridge that step 1 starts runs inside the same sandbox as the agent's commands.
+It needs to write to `~/.agentvox`, where its private socket and logs live, and to use the
+network, for its loopback port and for OpenAI and S3. The other commands need only the network,
+to reach the bridge's socket. When the sandbox refuses the bridge, start exits 4 and says which
+one the system refused. Do not retry in a loop: ask the user to approve running that one start
+command outside the sandbox, or to change the sandbox. For Codex's `workspace-write` sandbox, the
+user turns on network access in `~/.codex/config.toml`, and either approves the start outside the
+sandbox or also lets commands write to the bridge's folder:
+
+```toml
+[sandbox_workspace_write]
+network_access = true
+writable_roots = ["~/.agentvox"]
+```
+
 ## Voice limits
 
 Shell mode cannot interrupt the agent's active turn or answer its permission prompts by voice.

@@ -54,3 +54,34 @@ and `AWS_REGION` through that environment's secrets. AWS credentials use the SDK
 chain. Its network policy must allow OpenAI and S3. Share the returned phone link with the human;
 anyone holding the link can join until it expires. The shell agent cannot be interrupted by voice
 or have its permission prompts answered by voice, so handle those in its terminal workflow.
+
+## Agents that run commands in a sandbox
+
+The bridge that `vox session start` starts runs inside the agent's sandbox. It needs to write to
+`~/.agentvox`, which holds its private socket and logs, and to use the network: it listens on a
+loopback port and reaches OpenAI and, for a phone link, S3. `vox listen`, `vox say` and
+`vox session end` need only the network, to connect to the bridge's socket. When the sandbox
+refuses the bridge either one, `vox session start` exits 4 and names what was refused.
+
+Codex's default `workspace-write` sandbox refuses both. Turn on its network access in
+`~/.codex/config.toml`, then choose how the bridge gets its folder:
+
+- **Approve the start outside the sandbox.** When start fails, approve running that one command
+  without the sandbox. Every other command stays sandboxed, and nothing else the agent runs can
+  write to `~/.agentvox`.
+- **Let the sandbox write to `~/.agentvox`.** No approval is needed, but every command the agent
+  runs can then change that folder, including the bridge's `.env` settings.
+
+```toml
+[sandbox_workspace_write]
+network_access = true
+# Only for the second choice:
+writable_roots = ["~/.agentvox"]
+```
+
+Network access applies to every command the agent runs in the sandbox, not only to `vox`.
+
+When Codex's `shell_environment_policy` passes only some variables to its commands (for example
+`inherit = "core"`), a `VOX_PORT` or `VOX_SESSION` exported where Codex started does not reach
+`vox`. Pass `--port` and `--session` on the command line instead, or add the variables to
+`shell_environment_policy.set`.

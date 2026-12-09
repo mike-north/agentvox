@@ -36,6 +36,12 @@ const RUN_DIR_REFUSAL =
   "Agent Vox won't start: ~/.agentvox/run must belong to you and be private (chmod 700 ~/.agentvox/run).";
 const STATE_DIR_REFUSAL =
   "Agent Vox won't start: ~/.agentvox must belong to you and be private (chmod 700 ~/.agentvox).";
+/**
+ * What the bridge says when the system denies it a directory it needs, as a coding agent's sandbox
+ * does: it names the folder to allow, since the directory's own mode is not the problem.
+ */
+const notPermitted = (shown: string, code: string): string =>
+  `Agent Vox won't start: it is not allowed to write in ${shown} (${code}). If a sandbox runs this command, such as a coding agent's, allow it to write to ~/.agentvox and start again.`;
 const TOO_LONG = "Agent Vox won't start: the socket path in your home folder is too long for this system.";
 
 /** Creates `dir` with exactly `mode`, by clearing the umask for the one call. */
@@ -395,6 +401,26 @@ describe("preparePrivateSocket", () => {
     mkdirWithMode(join(home, ".agentvox"), 0o777);
     await expectRefusalAsync(preparePrivateSocket(host(home), 7483), "state-dir-not-private", STATE_DIR_REFUSAL);
     expect(existsSync(join(home, ".agentvox", "run"))).toBe(false);
+  });
+});
+
+// A sandbox that denied writes under ~/.agentvox (Codex's default) left `vox session start`
+// saying only that its bridge did not start, or the bridge calling a private directory not private.
+describe("a directory the system will not let the bridge write", () => {
+  it("is refused as not permitted, not as not private, when ~/.agentvox cannot be created", () => {
+    const home = privateHome();
+    const locked = join(home, "locked");
+    mkdirWithMode(locked, 0o500);
+    expectRefusal(() => { checkStateDir(join(locked, ".agentvox"), UID); }, "not-permitted", notPermitted("~/.agentvox", "EACCES"));
+  });
+
+  it("is refused as not permitted when the socket cannot be bound in the run directory", async () => {
+    const home = privateHome();
+    const locked = join(home, "locked");
+    mkdirWithMode(locked, 0o500);
+    const server = createHttpServer();
+    await expectRefusalAsync(listenPrivately(server, join(locked, "7483.sock")), "not-permitted", notPermitted("~/.agentvox/run", "EACCES"));
+    expect(server.listening).toBe(false);
   });
 });
 
