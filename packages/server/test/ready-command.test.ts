@@ -5,7 +5,8 @@
  *
  * @see ../../../docs/superpowers/specs/2026-12-09-ready-call.md
  */
-import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { describe, expect, it, vi } from "vitest";
 import { parseReadyArgs, readyCall, ReadyUsageError } from "../src/ready-command.js";
 
 /** A fetch that answers every request with `status` and `body`. */
@@ -42,15 +43,35 @@ describe("readyCall", () => {
     expect(opened).toEqual([]);
   });
 
-  it("tells an older bridge without ready apart from one that is not running", async () => {
+  it("distinguishes an older bridge answering on the private socket", async () => {
     expect((await run(answering(404, { error: "not found" })).result).text).toContain("older than this vox");
-    expect((await run(failing("ECONNREFUSED")).result).text).toBe("Not readied: Agent Vox is not running on port 4321. Ask the user to start it (vox start), then try again.");
-    expect((await run(failing("ENOENT")).result).text).toContain("is not running on port 4321");
   });
 
-  it("does not call a socket it may not open a bridge that is not running", async () => {
-    const { result } = run(failing("EACCES"));
-    expect((await result).text).toContain("may not open Agent Vox's private socket");
+  it.each(["EACCES", "EPERM"])("points %s socket refusals to the optional exact-command sandbox setup", async (code) => {
+    const { result } = run(failing(code));
+    const link = "https://github.com/mike-north/agentvox/blob/main/docs/configuration.md#ready-with-the-sandbox-on";
+    expect((await result).text).toContain(link);
+    const config = readFileSync(new URL("../../../docs/configuration.md", import.meta.url), "utf8");
+    expect(config).toMatch(/### Ready with the sandbox on[\s\S]*?"excludedCommands": \["vox ready"\][\s\S]*?"allow": \["Bash\(vox ready\)"\]/);
+    const readme = readFileSync(new URL("../../../README.md", import.meta.url), "utf8");
+    expect(readme).toContain("docs/configuration.md#ready-with-the-sandbox-on");
+  });
+
+  it("discards a successful reply that arrives after cancellation without opening the page", async () => {
+    const controller = new AbortController();
+    const fetchImpl: typeof fetch = async () => {
+      const response = await answering(200, { outcome: "ready", session: { label: "proj" }, pageRaised: false })("http://localhost:4321");
+      const json = response.json.bind(response);
+      vi.spyOn(response, "json").mockImplementation(() => {
+        controller.abort();
+        return json();
+      });
+      return response;
+    };
+    const opened: string[] = [];
+    const outcome = await readyCall(4321, "s-1", { fetch: fetchImpl, open: (url) => { opened.push(url); } }, controller.signal);
+    expect(outcome).toEqual({ ok: false, text: "Not readied: the request was cancelled." });
+    expect(opened).toEqual([]);
   });
 
   it("says a timed-out request changed nothing rather than that nothing is running", async () => {

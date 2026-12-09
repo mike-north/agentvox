@@ -603,8 +603,12 @@ function onConfirmedMute(muted: boolean, rev: number): void {
 
 // ---------- The bridge (local page) ----------
 
+/** The run that supplied the binding currently shown by the local page. */
+let localBridgeRun: string | null = null;
+
 function onBridgeState(state: BridgeState, rev: number, run: string): void {
   if (facts.endedHow === "moved" || !pageSession.acceptsState(run, rev)) return;
+  localBridgeRun = run;
   update({ bridge: { stream: facts.bridge?.stream ?? "open", state } });
   renderRemoteLink(state);
   onConfirmedMute(state.muted, rev);
@@ -837,6 +841,14 @@ function sendHangUp(): void {
 
 const pageSession = new PageSession({ now: () => Date.now() });
 
+/** Captures the displayed binding before microphone permission and SDP preparation can yield. */
+function startCall(): void {
+  void voice.start(transport.mode === "local" ? {
+    run: localBridgeRun,
+    bindingGeneration: facts.bridge?.state?.session?.bindingGeneration ?? null,
+  } : undefined);
+}
+
 /** Feeds one input to {@link PageSession} and carries out its effects, in order. */
 function decide(input: PageSessionInput): void {
   for (const effect of pageSession.handle(input)) carryOut(effect);
@@ -845,7 +857,7 @@ function decide(input: PageSessionInput): void {
 function carryOut(effect: PageSessionEffect): void {
   switch (effect.kind) {
     case "start-call":
-      void voice.start();
+      startCall();
       break;
     case "show-duplicate":
       enterDuplicate();
@@ -1069,10 +1081,13 @@ const voice = new VoiceClient(
       update({ needsAudioTap });
     },
   },
-  async (sdp, clientId, signal) => {
+  async (sdp, clientId, signal, selection) => {
     if (transport.mode === "mailbox") mailboxAttempted = true;
+    if (selection !== undefined && selection.run !== localBridgeRun) {
+      throw new Error("The bridge restarted. Press Call again.");
+    }
     try {
-      const answer = await transport.exchange(sdp, clientId, signal);
+      const answer = await transport.exchange(sdp, clientId, signal, selection);
       if (transport.mode === "local" && !signal.aborted) {
         decide({ type: "local-start-acknowledged", state: facts.bridge?.state ?? null });
       }
@@ -1094,7 +1109,7 @@ startButton.addEventListener("click", () => {
     voice.resumeAudio();
     return;
   }
-  void voice.start();
+  startCall();
 });
 endButton.addEventListener("click", () => {
   if (bridge !== null) {

@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { bridgeSocketPath, type BridgeState, type SurfaceIdentity } from "@agtvox/contracts";
 import type { ConnectClientEvent } from "openai/resources/live/sideband/sideband";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BoundSession } from "../../src/claude/bound-session.js";
 import { SessionResolutionError } from "../../src/claude/sessions.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
@@ -103,7 +103,7 @@ function state(): BridgeState {
 /** Binds `sessionId` and puts a laptop call up on it from the page. */
 async function liveCallOn(sessionId: string): Promise<void> {
   server.bindSession(sessionFor(sessionId));
-  expect((await send(PAGE, "call.start", { sdpOffer: "v=0 offer\r\n" })).body).toMatchObject({ type: "ack" });
+  expect((await send(PAGE, "call.start", { bindingGeneration: state().session?.bindingGeneration, sdpOffer: "v=0 offer\r\n" })).body).toMatchObject({ type: "ack" });
   expect(state().call.phase).toBe("live");
 }
 
@@ -120,6 +120,23 @@ describe("POST /api/tools/ready", () => {
     server.bindSession(sessionFor("s-terminal"));
     expect((await ready("s-thread")).body).toMatchObject({ outcome: "ready" });
     expect(state().session?.id).toBe("s-thread");
+  });
+
+  it("refuses a delayed Call offer after ready replaces the binding selected at the press", async () => {
+    await ready("s-original");
+    const bindingGeneration = state().session?.bindingGeneration;
+    expect(bindingGeneration).toBeTypeOf("number");
+    await ready("s-replacement");
+    const stale = await send(PAGE, "call.start", { sdpOffer: "v=0 offer\r\n", bindingGeneration });
+    expect(stale.body).toMatchObject({ type: "rejected", reason: "not-allowed-now", message: "The selected session changed. Press Call again." });
+    expect(state().session?.id).toBe("s-replacement");
+    expect(state().call.phase).toBe("idle");
+    expect(sidebands).toHaveLength(0);
+    const current = await send(PAGE, "call.start", {
+      sdpOffer: "v=0 offer\r\n", bindingGeneration: state().session?.bindingGeneration,
+    });
+    expect(current.body).toMatchObject({ type: "ack" });
+    expect(state().call.phase).toBe("live");
   });
 
   it("answers ready again, changing nothing, when already bound here with no call", async () => {
@@ -205,23 +222,33 @@ describe("ready against changes made while it looks the session up", () => {
     const held = holdLookup();
     const pending = ready("s-thread");
     await held.entered;
-    expect((await send(PAGE, "call.start", { sdpOffer: "v=0 offer\r\n" })).body).toMatchObject({ type: "ack" });
+    expect((await send(PAGE, "call.start", { bindingGeneration: state().session?.bindingGeneration, sdpOffer: "v=0 offer\r\n" })).body).toMatchObject({ type: "ack" });
     held.release();
     expect((await pending).body).toEqual({ outcome: "busy", starting: false, session: { label: "proj-s-other" } });
     expect(state().session?.id).toBe("s-other");
     expect(state().call.phase).toBe("live");
   });
 
-  it("binds nothing once its caller has gone or its deadline passed", async () => {
+  it("releases the session-choice queue on abandonment before a stalled ready lookup finishes", async () => {
     server.bindSession(sessionFor("s-other"));
     const held = holdLookup();
     const caller = new AbortController();
     const pending = server.readyCall("s-thread", caller.signal);
     await held.entered;
     caller.abort();
-    held.release();
-    expect(await pending).toMatchObject({ outcome: "unavailable" });
+    const placing = send(BAND, "call.place", { sessionId: "s-other" });
+    try {
+      await vi.waitFor(() => { expect(state().call.placement?.status).toBe("waiting"); });
+      expect((await placing).body).toMatchObject({ type: "ack", result: { outcome: "placing" } });
+      expect(await pending).toMatchObject({ outcome: "unavailable" });
+    } finally {
+      held.release();
+      await placing;
+    }
+    // Drain the abandoned lookup's continuations before checking that it cannot change the binding.
+    await new Promise<void>((resolve) => { setImmediate(resolve); });
     expect(state().session?.id).toBe("s-other");
+    expect(state().call.placement?.status).toBe("waiting");
   });
 
   it("binds nothing when the bridge starts stopping during the lookup", async () => {

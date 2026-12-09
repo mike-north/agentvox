@@ -2498,11 +2498,11 @@ export class AgentVoxServer {
    * since the session lookup yields: no call in any phase (including a laptop call closing while a
    * phone takes it over), no placement, no shell call and no outstanding phone invitation, which a
    * rebind would retire. `signal` ends when the caller has gone or its deadline passed; nothing is
-   * bound after that. The page is raised after the choice commits, within {@link READY_FOCUS_MS},
+   * bound after that, and abandoned discovery no longer occupies the queue. The page is raised
+   * after the choice commits, within {@link READY_FOCUS_MS},
    * and a binding that changed meanwhile is not reported as ready.
    */
   async readyCall(sessionId: string, signal: AbortSignal = new AbortController().signal): Promise<ReadyResult> {
-    // Read through a function: the lookup below yields, and the caller may leave meanwhile.
     const abandoned = (): boolean => signal.aborted;
     const decided = await this.#choosingSession(async (): Promise<ReadyResult | { readonly label: string; readonly bound: true }> => {
       if (abandoned()) return { outcome: "unavailable", message: READY_ABANDONED };
@@ -2510,17 +2510,27 @@ export class AgentVoxServer {
       if (refusal !== null) return refusal;
       const missing = this.#voiceMissingAfterReread();
       if (missing.length > 0) return { outcome: "unavailable", message: cantCallMessage(missing) };
+      // Discovery only returns a candidate. Only this queued choice may commit it.
+      let onAbort = (): void => undefined;
+      const cancelled = new Promise<null>((resolve) => {
+        onAbort = () => { resolve(null); };
+        signal.addEventListener("abort", onAbort, { once: true });
+        if (abandoned()) onAbort();
+      });
       let selection;
       try {
-        selection = await this.#selectSessionForAction(sessionId);
+        selection = await Promise.race([this.#selectSessionForAction(sessionId), cancelled]);
       } catch (err) {
+        if (abandoned()) return { outcome: "unavailable", message: READY_ABANDONED };
         if (!(err instanceof CommandRefusal)) throw err;
         return this.#readyRefusal(sessionId) ?? { outcome: "unknown-session", message: err.message };
+      } finally {
+        signal.removeEventListener("abort", onAbort);
       }
       // The lookup yielded: anything may have started, and the caller may have gone.
+      if (selection === null || abandoned()) return { outcome: "unavailable", message: READY_ABANDONED };
       const late = this.#readyRefusal(sessionId);
       if (late !== null) return late;
-      if (abandoned()) return { outcome: "unavailable", message: READY_ABANDONED };
       // A listing lookup matches names too; only the caller's own session may be bound.
       if (selection.session.sessionId !== sessionId || this.#sessionReports.isRetired(sessionId) || !selection.current()) {
         return { outcome: "unknown-session", message: "Agent Vox can't find this exact session. Try again." };
@@ -2531,6 +2541,7 @@ export class AgentVoxServer {
       return { label: selection.session.label, bound: true };
     });
     if ("outcome" in decided && decided.outcome !== "here") return decided;
+    if (signal.aborted) return { outcome: "unavailable", message: READY_ABANDONED };
     const generation = this.#bindingGeneration;
     const pageRaised = await Promise.race([
       this.focusPage().catch(() => false),
@@ -2686,7 +2697,12 @@ export class AgentVoxServer {
   /** What each surface command does; see the architecture plan's Task 10 handler table. */
   #commandHandlers(): CommandHandlers {
     return {
-      "call.start": async (surface, { sdpOffer, user }, response) => {
+      "call.start": async (surface, { sdpOffer, user, bindingGeneration }, response) => {
+        // Reserving the call below is synchronous. Until then an idle binding may change while
+        // the page gets its microphone and prepares the offer.
+        if (bindingGeneration !== (this.#stateStore.state.session?.bindingGeneration ?? null)) {
+          throw new CommandRefusal("not-allowed-now", "The selected session changed. Press Call again.");
+        }
         try {
           const { sdpAnswer } = await this.createVoiceSession({ sdpOffer, clientId: surface.id, userName: user ?? null }, response);
           return { sdpAnswer };

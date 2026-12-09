@@ -187,6 +187,9 @@ your machine (your words reach the session as plain text), ask Claude for a call
 ready` (or the MCP `ready` tool), which binds Agent Vox to that session when no call is up anywhere
 and opens the page. No call starts until you press **Call** there, so nothing is spent until you do.
 
+The optional CLI sandbox setup uses the exact `vox ready` exclusion and the `Bash(vox ready)`
+permission rule. [Ready with the sandbox on](docs/configuration.md#ready-with-the-sandbox-on)
+
 If something isn't working, `vox doctor` reports what the bridge is doing and what's missing,
 without printing any secret.
 

@@ -196,7 +196,10 @@ function send(
   id = `c${String(++nextCommandId)}`,
   resume?: true,
 ): Promise<{ status: number; body: unknown }> {
-  return postJson(`${baseUrl}${SURFACE_COMMANDS_PATH}`, { surface, command: { type: "command", id, name, args, resume } });
+  const commandArgs = name === "call.start" && typeof args === "object" && args !== null
+    ? { bindingGeneration: state().session?.bindingGeneration ?? null, ...args }
+    : args;
+  return postJson(`${baseUrl}${SURFACE_COMMANDS_PATH}`, { surface, command: { type: "command", id, name, args: commandArgs, resume } });
 }
 
 /** A promise the test resolves, and a gate OpenAI's session creation waits on. */
@@ -492,7 +495,7 @@ describe("POST /api/surface/commands", () => {
 
   function disconnectingStart(surface: SurfaceIdentity, id: string): () => Promise<void> {
     const body = JSON.stringify({
-      surface, command: { type: "command", id, name: "call.start", args: { sdpOffer: "v=0 offer" } },
+      surface, command: { type: "command", id, name: "call.start", args: { bindingGeneration: state().session?.bindingGeneration ?? null, sdpOffer: "v=0 offer" } },
     });
     const req = request(`${baseUrl}${SURFACE_COMMANDS_PATH}`, {
       method: "POST",
@@ -722,7 +725,7 @@ describe("POST /api/surface/commands", () => {
       headers: { "content-type": "application/json", connection: "close" },
       body: JSON.stringify({
         surface: P1,
-        command: { type: "command", id: "unfinished", name: "call.start", args: { sdpOffer: "v=0 offer" } },
+        command: { type: "command", id: "unfinished", name: "call.start", args: { bindingGeneration: state().session?.bindingGeneration ?? null, sdpOffer: "v=0 offer" } },
       }),
       signal: controller.signal,
     });
@@ -753,7 +756,7 @@ describe("POST /api/surface/commands", () => {
       if (replace) {
         const replacement = await postJson(`${baseUrl}${SURFACE_COMMANDS_PATH}`, {
           surface: P1,
-          command: { type: "command", id: "replacement", name: "call.start", args: { sdpOffer: "v=0 replacement" } },
+          command: { type: "command", id: "replacement", name: "call.start", args: { bindingGeneration: state().session?.bindingGeneration ?? null, sdpOffer: "v=0 replacement" } },
         }, { connection: "close" });
         expect(replacement.body).toMatchObject({ type: "ack" });
         expect(sidebands[0]?.open).toBe(false);

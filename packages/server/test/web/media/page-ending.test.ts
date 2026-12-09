@@ -115,6 +115,17 @@ const LIVE: BridgeState = {
 };
 const IDLE: BridgeState = { ...LIVE, call: { phase: "idle", media: null, placement: null } };
 
+it("sends the binding shown at the Call press even if a new binding arrives before the SDP offer", async () => {
+  const h = bootPage();
+  const selected = { agent: "test", id: "s-original", bindingGeneration: 1, label: "Original", cwd: null, reachable: true, activitySeen: true };
+  h.page.onBridgeState({ ...IDLE, session: selected }, 1, "run");
+  h.elements.get("start")?.dispatchEvent(new Event("click"));
+  h.page.onBridgeState({ ...IDLE, session: { ...selected, id: "s-replacement", bindingGeneration: 2 } }, 2, "run");
+  await vi.waitFor(() => {
+    expect(h.commands).toContainEqual({ name: "call.start", args: { sdpOffer: "v=0 offer", bindingGeneration: 1 } });
+  });
+});
+
 /** A fresh, isolated page carrying one real media-client call behind inert browser boundaries. */
 function bootPage(mailbox?: {
   readonly fragment: string; readonly routes: string; readonly fetchFn: typeof fetch; readonly rejectSdp?: boolean; readonly iceStalled?: boolean;
@@ -605,7 +616,7 @@ it.each(["answer GET withheld", "SDP rejected", "ICE stalled"] as const)(
   const deadline = new AbortController();
   const h = await handoverBridge();
   try {
-    const local = await h.send("call.start", { sdpOffer: "v=0 laptop" });
+    const local = await h.send("call.start", { bindingGeneration: null, sdpOffer: "v=0 laptop" });
     expect(local.result).toMatchObject({ sdpAnswer: FAKE_SDP_ANSWER });
     const link = await h.mint();
     const ticket = await openOnPhone(h.fake, link);
@@ -656,7 +667,7 @@ it("the real phone page acknowledges its media over the claimant channel before 
   const h = await handoverBridge();
   let releasePhone = (): void => undefined;
   try {
-    expect((await h.send("call.start", { sdpOffer: "v=0 laptop" })).ok).toBe(true);
+    expect((await h.send("call.start", { bindingGeneration: null, sdpOffer: "v=0 laptop" })).ok).toBe(true);
     const link = await h.mint();
     const ticket = await openOnPhone(h.fake, link);
     const html = new TextDecoder().decode(h.fake.objects.get(`calls/${ticket.link.id}/index.html`));
@@ -682,7 +693,7 @@ it("bug: the real phone page keeps its microphone silent from its media acknowle
   const h = await handoverBridge(undefined, new Promise<void>((resolve) => { readMedia = resolve; }));
   let releasePhone = (): void => undefined;
   try {
-    expect((await h.send("call.start", { sdpOffer: "v=0 laptop" })).ok).toBe(true);
+    expect((await h.send("call.start", { bindingGeneration: null, sdpOffer: "v=0 laptop" })).ok).toBe(true);
     const link = await h.mint();
     const ticket = await openOnPhone(h.fake, link);
     const html = new TextDecoder().decode(h.fake.objects.get(`calls/${ticket.link.id}/index.html`));
@@ -714,7 +725,7 @@ it("bug: a phone that hangs up while its media acknowledgement is in flight leav
   let releaseAcknowledgement = (): void => undefined;
   let releasePhone = (): void => undefined;
   try {
-    expect((await h.send("call.start", { sdpOffer: "v=0 laptop" })).ok).toBe(true);
+    expect((await h.send("call.start", { bindingGeneration: null, sdpOffer: "v=0 laptop" })).ok).toBe(true);
     const link = await h.mint();
     const ticket = await openOnPhone(h.fake, link);
     const html = new TextDecoder().decode(h.fake.objects.get(`calls/${ticket.link.id}/index.html`));
@@ -782,7 +793,7 @@ it("writes the laptop's SDP response before broadcasting a live call", async () 
       if (frame.type === "state" && received.at(-1) !== frame.state.call.phase) received.push(frame.state.call.phase);
     });
     await vi.waitFor(() => { expect(received).toEqual(["idle"]); });
-    socket.send(JSON.stringify({ type: "command", id: "start", name: "call.start", args: { sdpOffer: "v=0 laptop" } }));
+    socket.send(JSON.stringify({ type: "command", id: "start", name: "call.start", args: { bindingGeneration: null, sdpOffer: "v=0 laptop" } }));
     await vi.waitFor(() => { expect(received).toEqual(["idle", "connecting", "SDP answer", "live"]); });
   } finally {
     socket.terminate();

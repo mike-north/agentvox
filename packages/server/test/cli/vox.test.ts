@@ -49,7 +49,7 @@ import { ShellAgentAdapter } from "../../src/shell/adapter.js";
 import { socketFetch } from "../../src/socket-http.js";
 import { registerBridgeRoutes } from "../../src/http/bridge-api.js";
 import { registerCommandRoutes } from "../../src/http/commands-api.js";
-import { startCall } from "../http/helpers.js";
+import { pageBindingGeneration, startCall } from "../http/helpers.js";
 import { Router, sendJson } from "../../src/http/router.js";
 import {
   listenResultSchema,
@@ -3559,9 +3559,10 @@ describe("vox stop", () => {
         vi.waitFor(() => { expect(existsSync(bridgeSocketPath(TEST_HOME, bridgePort))).toBe(true); }, { timeout: 5_000 }),
         exited.then((code) => { throw new Error(`CLI exited (${String(code)}) before listening\n${stdout}${stderr}`); }),
       ]);
+      const bindingGeneration = await pageBindingGeneration(baseUrl, "shutdown-page");
       const pending = postJson(`${baseUrl}/api/surface/commands`, {
         surface: { host: "page", role: "media", id: "shutdown-page" },
-        command: { type: "command", id: "shutdown-start", name: "call.start", args: { sdpOffer: "v=0 offer" } },
+        command: { type: "command", id: "shutdown-start", name: "call.start", args: { bindingGeneration, sdpOffer: "v=0 offer" } },
       });
       // The rejection handler also covers a child that exits before the route can respond.
       void pending.catch(() => undefined);
@@ -3638,16 +3639,18 @@ describe("vox stop", () => {
         child.stderr.resume();
         const exited = new Promise<number | null>((resolve) => { child.once("exit", resolve); });
         await vi.waitFor(() => { expect(existsSync(bridgeSocketPath(TEST_HOME, bridgePort))).toBe(true); }, { timeout: 5_000 });
-        const offer = postJson(`http://127.0.0.1:${String(bridgePort)}/api/surface/commands`, {
+        const baseUrl = `http://127.0.0.1:${String(bridgePort)}`;
+        const bindingGeneration = await pageBindingGeneration(baseUrl, "shutdown-page");
+        const offer = postJson(`${baseUrl}/api/surface/commands`, {
           surface: { host: "page", role: "media", id: "shutdown-page" },
-          command: { type: "command", id: "shutdown-start", name: "call.start", args: { sdpOffer: "v=0 offer" } },
+          command: { type: "command", id: "shutdown-start", name: "call.start", args: { bindingGeneration, sdpOffer: "v=0 offer" } },
         });
         void offer.catch(() => undefined);
         await creating;
         if (scenario === "stalled start with a queued start") {
           const queued = postJson(`http://127.0.0.1:${String(bridgePort)}/api/surface/commands`, {
             surface: { host: "page", role: "media", id: "queued-page" },
-            command: { type: "command", id: "queued-start", name: "call.start", args: { sdpOffer: "v=0 offer" } },
+            command: { type: "command", id: "queued-start", name: "call.start", args: { bindingGeneration, sdpOffer: "v=0 offer" } },
           });
           void queued.catch(() => undefined);
           await expect(Promise.race([

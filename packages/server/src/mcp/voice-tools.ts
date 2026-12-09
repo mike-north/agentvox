@@ -233,9 +233,9 @@ export function createVoiceToolsServer(
         "Use only when the user asks to talk or for a voice call. Gets an Agent Vox call ready for this session: binds the voice bridge here when no call is up or starting anywhere, and brings up the companion page. It never starts a call; the user presses Call on the page. If a call is up elsewhere it changes nothing and says where.",
       inputSchema: readyInputSchema,
     },
-    async () => {
+    async (_args, { signal }) => {
       if (target.portRefusal !== undefined) return textResult(target.portRefusal, true);
-      const outcome = await readyCall(target.port, target.sessionId, { fetch: fetchImpl, open: openPage });
+      const outcome = await readyCall(target.port, target.sessionId, { fetch: fetchImpl, open: openPage }, signal);
       return textResult(outcome.text, !outcome.ok);
     },
   );

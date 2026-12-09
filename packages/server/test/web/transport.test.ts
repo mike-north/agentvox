@@ -75,7 +75,7 @@ describe("localTransport", () => {
     const { bridge, sent } = fakeBridge(() => Promise.resolve({ ok: true, rev: 1, result: { sdpAnswer: "v=0 a" } }));
     const answer = await localTransport("tab-1", null, bridge).exchange("v=0\r\n", "tab-1", new AbortController().signal);
     expect(answer).toEqual({ sdp: "v=0 a" });
-    expect(sent).toEqual([{ name: "call.start", args: { sdpOffer: "v=0\r\n" } }]);
+    expect(sent).toEqual([{ name: "call.start", args: { bindingGeneration: null, sdpOffer: "v=0\r\n" } }]);
   });
 
   it("names the call's user in call.start when the page has one", async () => {
@@ -83,7 +83,7 @@ describe("localTransport", () => {
     const t = localTransport("tab-1", "Ada", bridge);
     expect(t.userName).toBe("Ada");
     await t.exchange("v=0 offer", "tab-1", new AbortController().signal);
-    expect(sent).toEqual([{ name: "call.start", args: { sdpOffer: "v=0 offer", user: "Ada" } }]);
+    expect(sent).toEqual([{ name: "call.start", args: { bindingGeneration: null, sdpOffer: "v=0 offer", user: "Ada" } }]);
   });
 
   it("rejects with the bridge's message when call.start is refused", async () => {

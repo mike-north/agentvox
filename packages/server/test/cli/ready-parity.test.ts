@@ -17,7 +17,7 @@ import { delimiter, join } from "node:path";
 import { promisify } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BoundSession } from "../../src/claude/bound-session.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import { SURFACE_COMMANDS_PATH } from "../../src/http/commands-api.js";
@@ -33,6 +33,7 @@ let openedLog: string;
 let server: AgentVoxServer;
 let port: number;
 let client: Client | null;
+let resolveBound: (id: string) => Promise<BoundSession>;
 
 function sessionFor(sessionId: string): BoundSession {
   return { sessionId, socketPath: `/tmp/cc-socks/${sessionId}.sock`, token: "tok-test-not-real", label: `proj-${sessionId}`, cwd: `/x/proj-${sessionId}`, interrupt: { kind: "none" } };
@@ -40,6 +41,7 @@ function sessionFor(sessionId: string): BoundSession {
 
 beforeEach(async () => {
   client = null;
+  resolveBound = (id) => Promise.resolve(sessionFor(id));
   home = mkdtempSync(join(tmpdir(), "vh-"));
   workdir = mkdtempSync(join(tmpdir(), "agentvox-work-"));
   mkdirSync(join(home, ".agentvox"));
@@ -47,7 +49,16 @@ beforeEach(async () => {
   openedLog = join(openerBin, "opened.log");
   for (const name of ["open", "xdg-open"]) {
     const script = join(openerBin, name);
-    writeFileSync(script, `#!/bin/sh\nprintf '%s\\n' "$*" >> '${openedLog}'\n`);
+    writeFileSync(script, `#!/bin/sh
+if [ -n "$VOX_TEST_OPENER_GATE" ]; then
+  for attempt in 1 2 3 4 5 6 7 8 9 10; do
+    [ -e "$VOX_TEST_OPENER_GATE" ] && break
+    sleep 0.1
+  done
+  [ -e "$VOX_TEST_OPENER_GATE" ] || exit 1
+fi
+printf '%s\\n' "$*" >> '${openedLog}'
+`);
     chmodSync(script, 0o755);
   }
   server = new AgentVoxServer({
@@ -55,7 +66,7 @@ beforeEach(async () => {
     publicDir: mkdtempSync(join(tmpdir(), "agentvox-public-")),
     home,
     socketValidationSupported: () => Promise.resolve(true),
-    resolveBoundSession: (id) => Promise.resolve(sessionFor(id)),
+    resolveBoundSession: (id) => resolveBound(id),
     presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
   });
   port = await server.listen();
@@ -87,11 +98,11 @@ async function cliReady(extra: Record<string, string> = {}, args: string[] = [])
   }
 }
 
-async function mcpReady(extra: Record<string, string> = {}): Promise<{ isError: boolean; text: string }> {
+async function mcpReady(extra: Record<string, string> = {}, signal?: AbortSignal): Promise<{ isError: boolean; text: string }> {
   const host = new Client({ name: "uat-host", version: "0.0.0" }, { capabilities: {} });
   client = host;
   await host.connect(new StdioClientTransport({ command: process.execPath, args: [MCP_BUNDLE], cwd: workdir, env: env(extra), stderr: "pipe" }));
-  const result = await host.callTool({ name: "ready", arguments: {} });
+  const result = await host.callTool({ name: "ready", arguments: {} }, undefined, signal === undefined ? undefined : { signal });
   return { isError: result.isError === true, text: (result.content as { text: string }[]).map((c) => c.text).join("\n") };
 }
 
@@ -109,15 +120,18 @@ describe("ready on both agent surfaces", () => {
     expect(res).toEqual({ code: 0, stdout: `${READY_TEXT(url)}\n`, stderr: "" });
     expect(server.stateStore.state.session?.id).toBe("s-thread");
     expect(server.stateStore.state.call).toMatchObject({ phase: "idle", placement: null });
-    expect(opened()).toEqual([url]);
+    await vi.waitFor(() => { expect(opened()).toEqual([url]); });
   });
 
-  it("the MCP tool says the same, binds the same way and opens the same page", async () => {
-    const res = await mcpReady({ CLAUDE_CODE_SESSION_ID: "s-thread" });
+  it("observes the MCP opener completing after the tool result arrives", async () => {
+    const gate = join(openerBin, "release");
+    const res = await mcpReady({ CLAUDE_CODE_SESSION_ID: "s-thread", VOX_TEST_OPENER_GATE: gate });
     const url = `http://127.0.0.1:${String(port)}/`;
     expect(res).toEqual({ isError: false, text: READY_TEXT(url) });
     expect(server.stateStore.state.session?.id).toBe("s-thread");
-    expect(opened()).toEqual([url]);
+    expect(opened()).toEqual([]);
+    writeFileSync(gate, "");
+    await vi.waitFor(() => { expect(opened()).toEqual([url]); });
   });
 
   it("both refuse, binding nothing, outside a Claude Code session", async () => {
@@ -150,14 +164,62 @@ describe("ready on both agent surfaces", () => {
     expect(res.stderr).toContain("vox: ready takes no arguments (got s-other)");
     expect(server.stateStore.state.session).toBeNull();
   });
+
+  it.each(["MCP", "CLI"])("%s abandonment disconnects ready during session lookup and opens nothing", async (surface) => {
+    let release = (): void => undefined;
+    const lookup = new Promise<BoundSession>((resolve) => {
+      release = () => { resolve(sessionFor("s-thread")); };
+    });
+    let enter = (): void => undefined;
+    const entered = new Promise<void>((resolve) => { enter = resolve; });
+    resolveBound = () => {
+      enter();
+      return lookup;
+    };
+    const ready = vi.spyOn(server, "readyCall");
+    const caller = new AbortController();
+    const extra = { CLAUDE_CODE_SESSION_ID: "s-thread" };
+    const request = surface === "MCP"
+      ? mcpReady(extra, caller.signal)
+      : run(process.execPath, [CLI_BUNDLE, "ready"], { cwd: workdir, env: env(extra), signal: caller.signal });
+    const settled = request.catch((err: unknown) => err);
+    try {
+      await entered;
+      caller.abort();
+      expect(await settled).toBeInstanceOf(Error);
+      await vi.waitFor(() => { expect(ready.mock.calls[0]?.[1]?.aborted).toBe(true); });
+    } finally {
+      release();
+    }
+    expect(await ready.mock.results[0]?.value).toMatchObject({ outcome: "unavailable" });
+    expect(server.stateStore.state.session).toBeNull();
+    expect(opened()).toEqual([]);
+  });
 });
 
-describe("ready with no bridge", () => {
-  it("both say Agent Vox is not running on that port", async () => {
-    await server.close();
-    const [cli, mcp] = await Promise.all([cliReady({ CLAUDE_CODE_SESSION_ID: "s-thread" }), mcpReady({ CLAUDE_CODE_SESSION_ID: "s-thread" })]);
-    const text = `Not readied: Agent Vox is not running on port ${String(port)}. Ask the user to start it (vox start), then try again.`;
+describe("ready without a reachable private socket", () => {
+  it("both report a missing socket even with a TCP listener and suggest vox doctor", async () => {
+    const env = { CLAUDE_CODE_SESSION_ID: "s-thread", HOME: mkdtempSync(join(tmpdir(), "vh-missing-")) };
+    const [cli, mcp] = await Promise.all([cliReady(env), mcpReady(env)]);
+    const text = `Not readied: No Agent Vox bridge is reachable on the private socket for port ${String(port)}. Run vox doctor to check the bridge.`;
     expect(cli).toEqual({ code: 1, stdout: "", stderr: `vox: ${text}\n` });
     expect(mcp).toEqual({ isError: true, text });
+    expect(server.stateStore.state.session).toBeNull();
+    expect(opened()).toEqual([]);
+  });
+
+  it("both point a private socket permission refusal to the exact-command sandbox setup", async () => {
+    const runDir = join(home, ".agentvox", "run");
+    chmodSync(runDir, 0o000);
+    try {
+      const env = { CLAUDE_CODE_SESSION_ID: "s-thread" };
+      const [cli, mcp] = await Promise.all([cliReady(env), mcpReady(env)]);
+      expect(mcp.isError).toBe(true);
+      expect(mcp.text).toContain("docs/configuration.md#ready-with-the-sandbox-on");
+      expect(cli).toEqual({ code: 1, stdout: "", stderr: `vox: ${mcp.text}\n` });
+      expect(opened()).toEqual([]);
+    } finally {
+      chmodSync(runDir, 0o700);
+    }
   });
 });

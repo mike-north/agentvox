@@ -3,4 +3,4 @@
 "@agtvox/plugin": minor
 ---
 
-Claude can now get a voice call ready for its own session when you ask for one where there is no Call button, such as a Claude project thread running on your machine. `vox ready` and the MCP `ready` tool bind Agent Vox to that session when no call is up or starting anywhere, and open the companion page; the call starts only when you press Call. If a call is up or starting in another session, nothing changes and the answer names it. This lets an agent move an idle binding away from another session that has no call. The plugin adds a `ready-call` skill telling Claude to use it only when you ask.
+Ask for a voice call from a session without a Call button. `vox ready` and the MCP `ready` tool bind an idle Agent Vox bridge to the asking session and open the companion page. If a call is already up or starting elsewhere, Ready names that session and leaves the call alone. Press Call on the page to start. If the binding changes while the browser is preparing the call, press Call again to confirm the session now shown. If the private socket is unreachable, Ready directs you to `vox doctor`.

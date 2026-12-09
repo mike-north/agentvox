@@ -17,7 +17,7 @@
  * bridge could not raise an existing page tab, this client opens the page in the default
  * browser, on the machine both run on.
  *
- * It does not start a bridge: with none running it says so, and the person starts one.
+ * An unreachable private socket is diagnosed separately with `vox doctor`.
  *
  * Exit status of `vox ready`: 0 when the call is ready (or already up here); 1 when nothing was
  * readied (busy elsewhere, unknown session, unavailable, no bridge, no session id); 2 for a usage
@@ -58,6 +58,9 @@ export function parseReadyArgs(argv: readonly string[]): { readonly help: boolea
  * binding before the caller gives up waiting.
  */
 const READY_TIMEOUT_MS = 20_000;
+
+/** Setup for allowing the single `vox ready` command to reach the private socket. */
+const READY_SANDBOX_SETUP = "https://github.com/mike-north/agentvox/blob/main/docs/configuration.md#ready-with-the-sandbox-on";
 
 /** What `ready` did, worded once for both surfaces; `ok` is false when nothing was readied. */
 export interface ReadyOutcome {
@@ -100,49 +103,53 @@ function describe(result: ReadyResult, opened: string | null): ReadyOutcome {
 }
 
 /**
- * Why the bridge could not be asked, told apart by the socket error behind a failed fetch: no
- * bridge (nothing at the socket, or nothing listening behind it), a socket this process may not
- * open (Claude Code's sandbox, or wrong permissions), or no answer in time.
+ * Whether a failed request reflects private-socket reachability, permission or a deadline.
  */
 function unreachable(err: unknown, port: number): string {
-  if (err instanceof DOMException && (err.name === "TimeoutError" || err.name === "AbortError")) {
+  if (err instanceof DOMException && err.name === "TimeoutError") {
     return "Agent Vox did not answer in time. It gives up binding before this wait ends, so nothing should have changed; try again.";
   }
   if (err instanceof TypeError && isConnectionFailure(err)) {
     const cause: unknown = err.cause;
     const code = cause instanceof Error && "code" in cause ? cause.code : undefined;
     if (code === "EACCES" || code === "EPERM") {
-      return "this process may not open Agent Vox's private socket. If Claude Code's sandbox is on, use the MCP ready tool, or run vox ready outside the sandbox.";
+      return `this process may not open Agent Vox's private socket. If the Bash sandbox is on, use the MCP ready tool or follow the vox ready sandbox setup at ${READY_SANDBOX_SETUP}.`;
     }
-    return `Agent Vox is not running on port ${String(port)}. Ask the user to start it (vox start), then try again.`;
+    return `No Agent Vox bridge is reachable on the private socket for port ${String(port)}. Run vox doctor to check the bridge.`;
   }
   return errorMessage(err);
 }
 
 /**
  * Asks the bridge on `port` to get a call ready for `sessionId`, opening the page when the bridge
- * could not raise one. `sessionId` null means the caller is not a Claude Code session.
+ * could not raise one. The request deadline bounds the wait on both surfaces. A caller that
+ * supplies its own lifetime can also abandon the request and suppress the browser launch.
  */
-export async function readyCall(port: number, sessionId: string | null, deps: ReadyDeps): Promise<ReadyOutcome> {
+export async function readyCall(port: number, sessionId: string | null, deps: ReadyDeps, caller?: AbortSignal): Promise<ReadyOutcome> {
   if (sessionId === null) {
     return { ok: false, text: "Not readied: this must run inside a Claude Code session (CLAUDE_CODE_SESSION_ID is not set)." };
   }
+  const timeout = AbortSignal.timeout(READY_TIMEOUT_MS);
+  const signal = caller === undefined ? timeout : AbortSignal.any([caller, timeout]);
   let result: ReadyResult;
   try {
+    signal.throwIfAborted();
     const res = await deps.fetch(`http://127.0.0.1:${String(port)}/api/tools/ready`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ sessionId }),
-      signal: AbortSignal.timeout(READY_TIMEOUT_MS),
+      signal,
     });
     if (res.status === 404) {
       return { ok: false, text: "Not readied: the running Agent Vox bridge is older than this vox and has no ready. Ask the user to restart it." };
     }
     if (!res.ok) return { ok: false, text: `Not readied: the bridge answered ${String(res.status)}.` };
     const parsed = readyResultSchema.safeParse(await res.json());
+    signal.throwIfAborted();
     if (!parsed.success) return { ok: false, text: "Not readied: the bridge's answer was not understood." };
     result = parsed.data;
   } catch (err) {
+    if (caller?.aborted === true) return { ok: false, text: "Not readied: the request was cancelled." };
     return { ok: false, text: `Not readied: ${unreachable(err, port)}` };
   }
   let opened: string | null = null;

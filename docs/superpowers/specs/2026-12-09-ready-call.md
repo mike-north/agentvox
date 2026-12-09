@@ -52,11 +52,11 @@ over), no placement, no shell call and no outstanding phone invitation, since a 
 retire an unused link. The bridge checks this on entry and again just before binding, because
 the session lookup yields. It binds only a session whose id is exactly the caller's (a listing
 lookup also matches names). The route gives the decision a 12-second deadline and stops when the
-caller disconnects, and the clients wait 20 seconds, so a caller that gave up never finds the
-bridge bound afterwards. Raising the page is bounded to 3 seconds, and a binding another `ready`
-replaced meanwhile is not reported as ready.
+caller disconnects, and the clients wait 20 seconds. An abandoned lookup releases the
+session-choice queue and its late result cannot bind. Raising the page is bounded to 3 seconds,
+and a binding another `ready` replaced meanwhile is not reported as ready.
 
-With no bridge running, `ready` says so and the person starts one (`vox start`). Starting a
+When the private socket is unreachable, `ready` directs the caller to `vox doctor`. Starting a
 bridge for the agent is left for later: from a Bash tool the session's inbox and token are not
 known to be in the environment the way the plugin's start script relies on. With no session id
 (not a Claude Code session), the client refuses without asking the bridge.
@@ -64,7 +64,9 @@ known to be in the environment the way the plugin's start script relies on. With
 Opening the page: the bridge raises an existing page tab (`focusPage`, macOS only); when that
 does not work, the caller opens the page URL in the default browser (the same `openBrowser` the CLI uses). The page
 does not start a call on its own: `ready` never creates a `call.placement`, so the page shows
-Call, bound to this session, and waits.
+Call, bound to this session, and waits. The page retains that binding's generation when Call
+is pressed. If the binding changes before the offer reaches the bridge, the bridge refuses
+the offer and asks for a new press.
 
 The result text tells the agent what to say: for `ready`, "Agent Vox is open and ready; press
 Call when you want to talk". For `busy`, the other session's label and that the person can hang
