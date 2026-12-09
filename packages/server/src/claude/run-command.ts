@@ -15,10 +15,10 @@ import { execFile, spawn, type ChildProcess } from "node:child_process";
 
 /**
  * Runs `file` with `args` (no shell) and resolves with its stdout.
- * Rejects when the binary is missing, exits non-zero, or exceeds the timeout; callers decide
+ * Rejects when cancelled, the binary is missing, exits non-zero, or exceeds the timeout; callers decide
  * whether that failure is fatal or just means "capability unavailable".
  */
-export type RunCommand = (file: string, args: readonly string[]) => Promise<string>;
+export type RunCommand = (file: string, args: readonly string[], signal?: AbortSignal) => Promise<string>;
 
 /** Variables a child may inherit by exact name: where to find programs, the user and their terminal. */
 const CHILD_ENV_NAMES: ReadonlySet<string> = new Set([
@@ -71,7 +71,7 @@ export function scrubbedEnv(
 export const COMMAND_TIMEOUT_MS = 10_000;
 
 /** Production {@link RunCommand} backed by `node:child_process` `execFile`. */
-export const execRunCommand: RunCommand = (file, args) =>
+export const execRunCommand: RunCommand = (file, args, signal) =>
   new Promise((resolve, reject) => {
     execFile(
       file,
@@ -81,6 +81,7 @@ export const execRunCommand: RunCommand = (file, args) =>
         maxBuffer: 8 * 1024 * 1024,
         encoding: "utf8",
         env: scrubbedEnv(),
+        ...(signal === undefined ? {} : { signal, killSignal: "SIGKILL" }),
       },
       (error, stdout) => {
         if (error) reject(new Error(`${file} failed: ${error.message}`, { cause: error }));
@@ -129,8 +130,9 @@ export function createCommandRunner(): CommandRunner {
     }
   >();
 
-  const run: RunCommand = (file, args) => {
+  const run: RunCommand = (file, args, signal) => {
     if (closed) return Promise.reject(new Error(`${file} not run: the command runner is closed`));
+    if (signal?.aborted === true) return Promise.reject(new Error(`${file} not run: the command was cancelled`));
     return new Promise((resolve, reject) => {
       const child = spawn(file, [...args], {
         env: scrubbedEnv(),
@@ -153,6 +155,7 @@ export function createCommandRunner(): CommandRunner {
         if (settled || !childDone || !stdoutClosed) return;
         settled = true;
         clearTimeout(timer);
+        signal?.removeEventListener("abort", abort);
         running.delete(child);
         if (failure === null) resolve(Buffer.concat(chunks).toString("utf8"));
         else reject(failure);
@@ -167,6 +170,8 @@ export function createCommandRunner(): CommandRunner {
         }
         finish();
       };
+      // A cancelled command must stop even if it could still act before a graceful exit.
+      const abort = (): void => { stop("the command was cancelled", "SIGKILL"); };
       child.stdout.on("data", (chunk: Buffer) => {
         size += chunk.length;
         if (size > MAX_COMMAND_OUTPUT_BYTES) {
@@ -201,6 +206,7 @@ export function createCommandRunner(): CommandRunner {
         }
       });
       running.set(child, { settled: ownership, stop });
+      signal?.addEventListener("abort", abort, { once: true });
     });
   };
 

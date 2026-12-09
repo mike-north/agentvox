@@ -17,6 +17,9 @@
  *    needs only the bridge on `VOX_PORT`, so it reads no settings file.
  *  - `stop [--hang-up]` asks the running bridge on `VOX_PORT` to exit and waits for its port to
  *    close (`stop-command.ts`); it refuses while a call is not idle unless `--hang-up` is given.
+ *  - `ready` gets a call ready for the Claude Code session running it: binds an idle bridge there
+ *    and brings up the page, without starting a call (`ready-command.ts`), the same as the MCP
+ *    `ready` tool.
  *  - `doctor` reports what the running bridge is doing from its state snapshot
  *    (`doctor-command.ts`), the same report as the MCP `doctor` tool.
  *    It checks the phone mailbox with this process's storage settings and points out ignored
@@ -73,6 +76,8 @@ import { CallSummarySink } from "./observability/call-summary-sink.js";
 import { companionPageUrl } from "./page-url.js";
 import { parseBridgePort } from "./bridge-port.js";
 import { DOCTOR_HELP, DoctorUsageError, inspectBridge, parseDoctorArgs } from "./doctor-command.js";
+import { READY_HELP, ReadyUsageError, parseReadyArgs, readyCall } from "./ready-command.js";
+import { socketFetch } from "./socket-http.js";
 import { STOP_HELP, StopUsageError, parseStopArgs, stopBridge } from "./stop-command.js";
 import { LINK_HELP, LinkUsageError, mintLink, parseLinkArgs } from "./link-command.js";
 import type { BoundSession } from "./claude/bound-session.js";
@@ -105,6 +110,8 @@ Usage:
   vox link [options]                  mint a link for one phone call through the running
                                       bridge and print it (vox link --help)
   vox doctor                          report what the running bridge is doing (vox doctor --help)
+  vox ready                           get a call ready for this Claude Code session, without
+                                      starting it (vox ready --help)
   vox stop [--hang-up]                stop the running bridge (vox stop --help)
 
 The bridge binds to a running interactive Claude Code session. Usually Call on the band
@@ -579,6 +586,38 @@ async function runDoctor(argv: readonly string[]): Promise<void> {
 }
 
 /**
+ * `vox ready`: gets a call ready for this Claude Code session (see `ready-command.ts`), prints
+ * what happened and sets the exit status. A usage error prints the ready usage and exits 2.
+ */
+async function runReady(argv: readonly string[]): Promise<void> {
+  let request;
+  try {
+    request = parseReadyArgs(argv);
+  } catch (err) {
+    if (!(err instanceof ReadyUsageError)) throw err;
+    process.stderr.write(`vox: ${err.message}\n${READY_HELP}`);
+    process.exitCode = 2;
+    return;
+  }
+  if (request.help) {
+    process.stdout.write(READY_HELP);
+    return;
+  }
+  const port = parseBridgePort(process.env["VOX_PORT"]);
+  if (!port.ok) {
+    refuseVoxPort(port.message);
+    return;
+  }
+  const sessionId = process.env["CLAUDE_CODE_SESSION_ID"];
+  const outcome = await readyCall(port.port, sessionId === undefined || sessionId === "" ? null : sessionId, {
+    fetch: socketFetch(port.port),
+    open: (url) => { openBrowser(url); },
+  });
+  (outcome.ok ? process.stdout : process.stderr).write(`${outcome.ok ? "" : "vox: "}${outcome.text}\n`);
+  process.exitCode = outcome.ok ? 0 : 1;
+}
+
+/**
  * `vox stop`: prints what happened and sets the exit status. A usage error prints the stop usage
  * and exits 2, as `vox link`'s do.
  */
@@ -623,6 +662,10 @@ async function main(): Promise<void> {
   }
   if (argv[0] === "link") {
     await runLink(argv.slice(1));
+    return;
+  }
+  if (argv[0] === "ready") {
+    await runReady(argv.slice(1));
     return;
   }
   const parsed = parseCli(argv);

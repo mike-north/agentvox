@@ -7,7 +7,7 @@
 #    outcome. Built for speed: bash and curl only, no Node startup per spoken reply. Fields travel
 #    form-encoded (`curl --data-urlencode`), so no JSON encoding happens in the shell; the bridge
 #    validates them against the same schema the MCP tool uses.
-#  - `vox start`, `vox probe`, `vox link`, `vox doctor`, `vox stop` and `vox mcp` hand over to the Node programs in this
+#  - `vox start`, `vox probe`, `vox link`, `vox doctor`, `vox ready`, `vox stop` and `vox mcp` hand over to the Node programs in this
 #    package's `dist/` (the bridge server's CLI and the stdio MCP server). They are found relative to this
 #    script's real location, following symlinks, because the script is usually symlinked onto
 #    PATH from somewhere else.
@@ -113,12 +113,13 @@ usage() {
   vox probe [options] <text> post <text> into the session inbox and print the reply
   vox link [options]         mint a link for one phone call and print it
   vox doctor                 report what the running bridge is doing (read-only)
+  vox ready                  get a call ready for this Claude Code session, without starting it
   vox stop [--hang-up]       stop the running bridge (refuses while a call is up)
-  vox mcp                    run the stdio MCP server for `say`, `listen`, and `doctor`
+  vox mcp                    run the stdio MCP server for `say`, `listen`, `doctor` and `ready`
   vox --version              print the version
 
 Run `vox say --help`, `vox start --help`, `vox probe --help`, `vox link --help`,
-`vox doctor --help`, `vox stop --help` or `vox mcp --help` for a subcommand'\''s details.
+`vox doctor --help`, `vox ready --help`, `vox stop --help` or `vox mcp --help` for a subcommand'\''s details.
 
 For Bash-only voice, install the voice-shell-session skill with
 `npx skills add mike-north/agentvox`.
@@ -168,7 +169,7 @@ Environment: VOX_PORT (default 7331), CLAUDE_CODE_SESSION_ID (set by Claude Code
 # Registration help is available without starting Node or the stdio MCP server.
 mcp_usage() {
   printf '%s\n' 'Usage:
-  vox mcp                    run the stdio MCP server for `say`, `listen`, and `doctor`
+  vox mcp                    run the stdio MCP server for `say`, `listen`, `doctor` and `ready`
 
 Claude Code starts this server itself; you register it once:
   claude mcp add -s user vox -- vox mcp
@@ -436,6 +437,7 @@ case ${1:-} in
   probe) shift; run_node dist/cli.js probe "$@" ;;
   link) shift; run_node dist/cli.js link "$@" ;;
   doctor) shift; run_node dist/cli.js doctor "$@" ;;
+  ready) shift; run_node dist/cli.js ready "$@" ;;
   stop) shift; run_node dist/cli.js stop "$@" ;;
   mcp)
     shift

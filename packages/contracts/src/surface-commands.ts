@@ -88,7 +88,12 @@ export type IceConnectionState = (typeof ICE_CONNECTION_STATES)[number];
 
 /** Each command's argument schema, by name. Strict, so a command cannot carry unknown fields. */
 export const commandArgsSchemas = {
-  "call.start": z.strictObject({ sdpOffer: sdpOfferSchema, user: userNameSchema.exactOptional() }),
+  "call.start": z.strictObject({
+    sdpOffer: sdpOfferSchema,
+    user: userNameSchema.exactOptional(),
+    /** The binding shown when Call was pressed or accepted. Null means the page was unbound. */
+    bindingGeneration: z.number().int().min(0).nullable(),
+  }),
   "call.setMuted": z.strictObject({ muted: z.boolean() }),
   "call.reportMicrophone": z.strictObject({ lost: z.boolean() }),
   "call.hangUp": z.strictObject({}),

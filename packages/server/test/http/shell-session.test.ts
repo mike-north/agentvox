@@ -112,7 +112,7 @@ it("bug: an ended shell session pins a laptop call whose start response disconne
   client.on("error", () => undefined);
   client.end(JSON.stringify({
     surface: { host: "page", role: "media", id: "abandoning-page" },
-    command: { type: "command", name: "call.start", id: "start", args: { sdpOffer: "v=0 offer" } },
+    command: { type: "command", name: "call.start", id: "start", args: { bindingGeneration: h.server.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 offer" } },
   }));
   await entered.promise;
   expect((await h.end()).status).toBe(200);

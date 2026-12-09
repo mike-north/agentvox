@@ -74,7 +74,7 @@ let server: RunningServer;
 
 beforeEach(async () => {
   const router = new Router();
-  registerApiRoutes(router, {
+  registerApiRoutes(router, { ready: () => Promise.resolve({ outcome: "unknown-session" as const, message: "not under test" }),
     replyToken: () => ({ token: null, handoff: null }),
     say: () => "sent",
     run: "r_test01",
