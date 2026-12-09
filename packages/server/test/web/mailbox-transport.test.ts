@@ -684,22 +684,27 @@ describe("mailboxTransport", () => {
   it("bug: a stalled acknowledgement send is abandoned, so the phone still sees the commit (one stall used up its wait)", async () => {
     const sealed = await sealRoutes(TICKET, LINK);
     const body = await sealMailboxState(CALL.callKey, CALL.id, { run: "r_1", rev: 4, state: STATE, acks: [] });
-    const { fetchFn: scripted } = scriptedFetch(200, [accepted("answer"), () => Promise.resolve(new Response(body.slice()))]);
-    let mediaPuts = 0;
+    const { fetchFn: scripted, calls } = scriptedFetch(200, [accepted("answer"), () => Promise.resolve(new Response(body.slice()))]);
     const fetchFn = ((url: string, init?: RequestInit) => {
-      if (url === CALL.mediaPutUrl && ++mediaPuts === 1) return stalled(init);
+      if (url === CALL.mediaPutUrl) {
+        calls.push({ url, init });
+        return stalled(init);
+      }
       return scripted(url, init);
     }) as typeof fetch;
     const t = mailboxTransport(TICKET, { routes: sealed, caller: null }, "phone-1", fetchFn);
     const answer = await t.exchange("offer-sdp", "phone-1", live());
-    const claim = { done: false };
-    void answer.claimCall?.(() => undefined).then(() => { claim.done = true; });
-    for (let waited = 0; !claim.done && waited <= CLAIM_REQUEST_TIMEOUT_MS + COMMIT_POLL_MS; waited += COMMIT_POLL_MS) {
-      await vi.advanceTimersByTimeAsync(COMMIT_POLL_MS);
-      await new Promise((resolve) => setImmediate(resolve));
-    }
-    expect(claim.done).toBe(true);
-    expect(mediaPuts).toBe(1);
+    const claimed = answer.claimCall?.(() => undefined);
+    // Sealing the acknowledgement uses real WebCrypto. The deadline starts when its PUT starts.
+    await requested(calls, 3);
+    const media = calls[2]?.init?.signal;
+    await vi.advanceTimersByTimeAsync(CLAIM_REQUEST_TIMEOUT_MS - 1);
+    expect(media?.aborted).toBe(false);
+    expect(calls).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(media?.aborted).toBe(true);
+    await claimed;
+    expect(calls.map((c) => c.url)).toEqual([LINK.offerPutUrl, LINK.answerGetUrl, CALL.mediaPutUrl, CALL.statusGetUrl]);
   });
 
   it("states the phone's mute, sealed under the call key, to the control URL its accepted answer carried", async () => {
