@@ -62,10 +62,11 @@ Standby is off by default. To turn it on, set `VOX_STANDBY=on` in `~/.agentvox/.
 starting the bridge. With it on, a call can pause after 60 seconds of quiet. Speak to resume.
 A call can pause while a long request is still in progress. A reply that arrives during
 standby dings and waits for you to speak. After the call resumes, a terminal reply stays
-marked as waiting until the bridge finds it in the call transcript or reports that it
-couldn't confirm it was spoken. The updated Claude Code plugin shows the latter notice
-in the terminal. The transcript can confirm speech from the service. Speaker playback
-depends on the device.
+marked as waiting until the bridge finds matching words in the call transcript or
+reports that speech was unconfirmed. The Claude Code plugin shows that notice in the
+terminal. Shell agents receive it through `listen` or by retrying `say` with the same
+request ID. A transcript match is a word-based signal. The intended meaning and speaker
+playback remain unverified.
 
 The current page shows a visual alert and plays a falling tone if the microphone
 disconnects. A compatible older page without these cues keeps the call active and uses

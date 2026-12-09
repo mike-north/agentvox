@@ -618,7 +618,9 @@ export class AgentVoxServer {
         if (!this.#waitingNoteIds.delete(id)) return;
         if (outcome !== "voiced") {
           this.#undeliveredNotes += 1;
-          if (reply !== undefined) {
+          if (reply?.reportUnconfirmed !== undefined) {
+            reply.reportUnconfirmed();
+          } else if (reply !== undefined) {
             this.#publishSayNotice({ sessionId: this.boundSession?.sessionId ?? null, text: reply.text }, outcome, reply.requestId);
           }
         }
@@ -2206,7 +2208,8 @@ export class AgentVoxServer {
         ? shell.completion(call.requestId) : undefined;
       if (completed !== undefined) return completed;
       if (this.#stopping || listener !== "socket" || !shell.matches(call.shellSessionId ?? null)) return "not-bound-session";
-      return shell.reply(call.requestId, (origin, requestId) => this.#deliverShellReplyOrHold(origin, requestId, call.text), signal);
+      return shell.reply(call.requestId, (origin, requestId) =>
+        this.#deliverShellReplyOrHold(origin, requestId, call.text, () => { shell.replyNotHeard(requestId); }), signal);
     }
     if (call.shellSessionId !== undefined) return "not-bound-session";
     // After the session filter: no call means nothing to speak into, which is what Claude needs to
@@ -2244,8 +2247,8 @@ export class AgentVoxServer {
    * once the call takes it, even if the agent never retries. Text holding a trigger phrase is
    * never held: the voice agent would act on it, and the agent is told to reword it on retry.
    */
-  #deliverShellReplyOrHold(origin: symbol | undefined, requestId: string, text: string): SayOutcome {
-    const outcome = this.#deliverShellReply(origin, text);
+  #deliverShellReplyOrHold(origin: symbol | undefined, requestId: string, text: string, reportUnconfirmed: () => void): SayOutcome {
+    const outcome = this.#deliverShellReply(origin, text, reportUnconfirmed);
     if (outcome === "reply-unavailable" && origin !== undefined && !containsTriggerPhrase(text, null)) {
       this.#owedSpeech.hold(origin, requestId, text);
     } else {
@@ -2264,7 +2267,9 @@ export class AgentVoxServer {
     if (live !== null && call === this.#shellCall) {
       const closing = this.#closeRequests.get(live);
       if (closing === undefined) {
-        return live.canAppend && this.#delegation.speakHeldShellReply(requestId, text) ? "spoken" : "refused";
+        const shell = this.#shell;
+        return live.canAppend && this.#delegation.speakHeldShellReply(requestId, text, () => { shell?.replyNotHeard(requestId); })
+          ? "spoken" : "refused";
       }
       if (this.#callOwner !== null && endingLeavesReply(closing)) return "refused";
     }
@@ -2275,13 +2280,13 @@ export class AgentVoxServer {
   }
 
   /** A sideband can refuse while the originating call still owns the request. */
-  #deliverShellReply(origin: symbol | undefined, text: string): SayOutcome {
+  #deliverShellReply(origin: symbol | undefined, text: string, reportUnconfirmed: () => void): SayOutcome {
     if (origin === undefined) return "no-live-call";
     const live = this.#live;
     if (live !== null && origin === this.#shellCall) {
       const closing = this.#closeRequests.get(live);
       if (closing === undefined) {
-        const outcome = this.#delegation.acceptSay(text);
+        const outcome = this.#delegation.acceptSay(text, undefined, reportUnconfirmed);
         return outcome === "no-live-call" ? "reply-unavailable" : outcome;
       }
       if (this.#callOwner !== null && endingLeavesReply(closing)) return "reply-unavailable";

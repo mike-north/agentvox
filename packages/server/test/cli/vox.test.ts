@@ -98,6 +98,8 @@ import { own, ownPidFile } from "../support/owned-children.js";
 import { privateHome } from "../support/private-home.js";
 import { CLI_BUNDLE, MCP_BUNDLE } from "../support/server-build.js";
 import { FORMER_BUILT_IN_USER_NAME } from "../support/former-user-name.js";
+import { startBridge } from "../conformance/bridge-fixture.js";
+import { DEFAULT_REPLY_HEARD_WINDOW_MS } from "../../src/core/reply-tracker.js";
 
 const SCRIPT = fileURLToPath(new URL("../../bin/vox", import.meta.url));
 let shellAdapter: ShellAgentAdapter | null = null;
@@ -469,6 +471,68 @@ process.stdout.write = (text, callback) => {
     expect((await run(["listen", "--session", id], { env: { VOX_PORT: String(unused) } })).code).toBe(4);
   }, 20_000);
 });
+it.each(["CLI", "MCP"] as const)("tells a waiting shell agent when its standby reply goes unheard (%s)", async (surface) => {
+  const shellId = "10000000-0000-4000-8000-000000000001";
+  const requestId = "d_standby";
+  const reply = "The build is ready for review.";
+  const notHeard = "Speech not confirmed for this reply. Put your reply in the terminal. The request is complete. Do not send it again.";
+  const h = await startBridge(0, { home: TEST_HOME, standbyEnabled: true });
+  const env = { ...NODE_SUBCOMMAND_ENV, HOME: TEST_HOME, VOX_PORT: String(h.port), VOX_SESSION: shellId };
+  const client = new Client({ name: "standby-parity-test", version: "1" });
+  const cli = installFixture({ built: true });
+  try {
+    if (surface === "MCP") {
+      await client.connect(new StdioClientTransport({ command: process.execPath, args: [MCP_BUNDLE], env, stderr: "pipe" }));
+    }
+    expect(await h.server.startShellSession(shellId)).toBe(true);
+    await h.server.createVoiceSession({ sdpOffer: "v=0 offer", clientId: "tab-1", userName: null, standbyCues: true });
+    h.voiceEvent({ event_id: "ready", type: "session.started", session: { id: "live_1" } });
+    h.voiceEvent({ event_id: "input", type: "session.input_transcript.delta", delta: "Check the build", start_ms: 1000, end_ms: 1500 });
+    h.voiceEvent({ event_id: "delegate", type: "session.delegation.created", offset_ms: 1600, delegation: { id: requestId, target: "client", type: "delegation" } });
+    await expect.poll(() => h.server.shellStatus()?.queued).toBe(1);
+
+    const waitForReply = (timeout: number, expected: object) => surface === "CLI"
+      ? run(["listen", "--json", "--timeout", String(timeout)], { command: cli, env }).then(({ code, stdout }) => {
+        expect(code).toBe(0);
+        expect(JSON.parse(stdout)).toMatchObject(expected);
+      })
+      : client.callTool({ name: "listen", arguments: { timeout } }).then((result) => {
+        expect(result).toMatchObject({ isError: false, structuredContent: expected });
+      });
+    const sayReply = (expected: string) => surface === "CLI"
+      ? run(["say", "--request", requestId, reply], { command: cli, env }).then((result) => {
+        expect(result).toEqual({ code: 0, stdout: expected + "\n", stderr: "" });
+      })
+      : client.callTool({ name: "say", arguments: { requestId, text: reply } }).then((result) => {
+        expect(result).toMatchObject({ isError: false, content: [{ type: "text", text: expected }] });
+      });
+
+    await waitForReply(0, { outcome: "request", request: { id: requestId } });
+    h.voiceEvent({ event_id: "paused", type: "session.paused" });
+    await sayReply("Sent to the voice agent.");
+    const notice = waitForReply(6, { outcome: "reply-not-heard", requestId });
+    // Cleanup owns the call even if the listener disconnects or the assertions fail.
+    void notice.catch(() => undefined);
+    await expect.poll(() => h.server.shellStatus()?.waiting, { timeout: 5_000 }).toBe(true);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      h.voiceEvent({ event_id: "resumed", type: "session.resumed" });
+      await vi.advanceTimersByTimeAsync(DEFAULT_REPLY_HEARD_WINDOW_MS);
+      expect(h.server.shellStatus()?.waiting).toBe(true);
+      await vi.advanceTimersByTimeAsync(DEFAULT_REPLY_HEARD_WINDOW_MS);
+    } finally {
+      vi.useRealTimers();
+    }
+    await notice;
+    await sayReply(notHeard);
+    expect(h.voiceSends().filter((event) => event.type === "session.commentary.append" && event.content.includes(reply))).toHaveLength(2);
+  } finally {
+    await client.close();
+    await h.server.endVoice(null);
+    await h.server.close();
+  }
+}, 15_000);
+
 describe("vox listen --follow", () => {
   const id = "10000000-0000-4000-8000-000000000001";
   const otherId = "10000000-0000-4000-8000-000000000002";
@@ -547,6 +611,23 @@ describe("vox listen --follow", () => {
     await expect.poll(stream.output, poll).toBe(line);
     expect(stream.child.kill("SIGINT")).toBe(true);
     expect(await stream.exited).toEqual({ code: 6, stdout: line, stderr: "" });
+  }, 20_000);
+
+  it("prints a reply notice and keeps following the request queue", async () => {
+    const adapter = shellAdapter = new ShellAgentAdapter(id);
+    const stream = startFollowing(["--json"]);
+    const earlier = { id: "earlier", exchange: request.exchange };
+    await adapter.post(earlier);
+    const lines = (): unknown[] => stream.output().split("\n").slice(0, -1).map((line) => JSON.parse(line) as unknown);
+    const offered = (entry: typeof request) => ({ outcome: "request", request: entry });
+    await expect.poll(lines, poll).toMatchObject([offered(earlier)]);
+    expect(adapter.reply(earlier.id, () => "sent")).toBe("sent");
+    adapter.replyNotHeard(earlier.id);
+    adapter.replyNotHeard(earlier.id);
+    await adapter.post(request);
+    await expect.poll(lines, poll).toMatchObject([offered(earlier), { outcome: "reply-not-heard", requestId: earlier.id }, offered(request)]);
+    expect(stream.child.kill("SIGINT")).toBe(true);
+    expect(await stream.exited).toMatchObject({ code: 6, stderr: "" });
   }, 20_000);
 
   it("exits 5 for the wrong session", async () => {

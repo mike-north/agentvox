@@ -317,6 +317,8 @@ interface HeldSay {
   readonly askedWith: string;
   readonly heldAt: number;
   readonly settled: ((fate: HeldSayFate) => void) | undefined;
+  /** Preserves the shell origin if the offer has to wait for a permission to settle. */
+  readonly reportUnconfirmed?: () => void;
 }
 
 /**
@@ -2365,7 +2367,7 @@ export class DelegationRouter {
    * for the user's answer the reply is held, and `settled` is told how it ends (handed to the
    * voice model or dropped); it is not called for a reply that is not held.
    */
-  acceptSay(text: string, settled?: (fate: HeldSayFate) => void): SayDisposition {
+  acceptSay(text: string, settled?: (fate: HeldSayFate) => void, reportUnconfirmed?: () => void): SayDisposition {
     if (this.#isClosed()) return "no-live-call";
     this.#lastSessionActivityAt = this.#now();
     if (containsTriggerPhrase(text, this.#pending?.codeword ?? null)) {
@@ -2391,6 +2393,7 @@ export class DelegationRouter {
         askedWith: target === null ? "" : (this.#requestWords.get(target) ?? ""),
         heldAt: this.#now(),
         settled,
+        ...optional({ reportUnconfirmed }),
       });
       this.#emit({
         level: "info",
@@ -2401,7 +2404,7 @@ export class DelegationRouter {
       });
       return "held-for-permission";
     }
-    return this.#speak(text) ? "sent" : "no-live-call";
+    return this.#speak(text, undefined, reportUnconfirmed) ? "sent" : "no-live-call";
   }
 
   /**
@@ -2410,11 +2413,11 @@ export class DelegationRouter {
    * the one the request came from. False when the voice transport refused it again, or when a
    * permission question is waiting (a reply beside it could steer the answer): it stays held.
    */
-  speakHeldShellReply(requestId: string, text: string): boolean {
+  speakHeldShellReply(requestId: string, text: string, reportUnconfirmed?: () => void): boolean {
     if (this.#isClosed() || this.#pending !== null) return false;
     this.#lastSessionActivityAt = this.#now();
     this.#newerReplySent();
-    return this.#speak(text, { requestId });
+    return this.#speak(text, { requestId }, reportUnconfirmed);
   }
 
   /** Records a reply refused unspoken; its words are not logged. */
@@ -2435,7 +2438,7 @@ export class DelegationRouter {
   #playHeldSays(): void {
     for (const held of this.#heldReoffers.splice(0)) this.#reoffer(held.reply, held.reason);
     for (const held of this.#heldSays.splice(0)) {
-      if (this.#speak(held.text, { requestId: held.requestId, askedWith: held.askedWith })) {
+      if (this.#speak(held.text, { requestId: held.requestId, askedWith: held.askedWith }, held.reportUnconfirmed)) {
         held.settled?.({ kind: "sent" });
       } else {
         this.#sayDropped(held, "no-live-call");
@@ -2506,7 +2509,7 @@ export class DelegationRouter {
    * model says only what still applies. Every reply is then followed until it is visibly spoken
    * (`core/reply-tracker.ts`).
    */
-  #speak(text: string, held?: { readonly requestId: string | null; readonly askedWith?: string }): boolean {
+  #speak(text: string, held?: { readonly requestId: string | null; readonly askedWith?: string }, reportUnconfirmed?: () => void): boolean {
     const current = this.#attributionTarget();
     const requestId: string | null = held === undefined ? (current?.id ?? null) : held.requestId;
     const askedWith: string = held?.askedWith ?? (requestId === null ? "" : (this.#requestWords.get(requestId) ?? ""));
@@ -2535,6 +2538,7 @@ export class DelegationRouter {
       staleSince: stale ? saidSince : null,
       askedWith,
       quotedSince: "",
+      ...optional({ reportUnconfirmed }),
       ...(append.id === null ? {} : { originalAppendId: append.id }),
     }, { clientEventId: append.id });
     if (requestId !== null) {
@@ -3600,7 +3604,11 @@ export class DelegationRouter {
  * its first, and it was written for the request it was attributed to when it was held.
  */
 function heldSayAsReply(held: HeldSay): TrackedReply {
-  return { requestId: held.requestId, text: held.text, reoffer: false, staleSince: null, askedWith: held.askedWith, quotedSince: "", offeredAt: held.heldAt };
+  return {
+    requestId: held.requestId, text: held.text, reoffer: false, staleSince: null,
+    askedWith: held.askedWith, quotedSince: "", offeredAt: held.heldAt,
+    ...optional({ reportUnconfirmed: held.reportUnconfirmed }),
+  };
 }
 
 /**

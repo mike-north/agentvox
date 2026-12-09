@@ -28,7 +28,7 @@ import { inspectBridge } from "../doctor-command.js";
 import { openBrowser } from "../open-browser.js";
 import { readyCall } from "../ready-command.js";
 import { socketFetch } from "../socket-http.js";
-import { checkDelivery, confirmOutput, listenDeadline, listenRequest, writeListenOutput, type ListenRequest, type ListenResult } from "../shell/listen-client.js";
+import { checkDelivery, confirmOutput, listenDeadline, listenRequest, replyNotHeardText, writeListenOutput, type ListenRequest, type ListenResult } from "../shell/listen-client.js";
 
 /** How long to wait for the local server before giving up on a tool call. */
 const REQUEST_TIMEOUT_MS = 5000;
@@ -136,8 +136,9 @@ interface PendingListenOutput {
   readonly forget: () => void;
 }
 
-function failedListen(result: Exclude<ListenResult, ListenRequest>, port: number): CallToolResult {
+function listenWithoutRequest(result: Exclude<ListenResult, ListenRequest>, port: number): CallToolResult {
   switch (result.outcome) {
+    case "reply-not-heard": return listenToolResult(result, replyNotHeardText(result.requestId));
     case "timeout": return listenToolResult(result, "Timed out waiting for a spoken request.");
     case "wrong-session": return listenToolResult(result, "wrong or ended shell session", true);
     case "bridge-unavailable": return listenToolResult(result, bridgeNotRunningMessage(port), true);
@@ -168,8 +169,8 @@ export function createVoiceToolsServer(
   server.registerTool(
     "listen",
     {
-      title: "Wait for a spoken request",
-      description: "Wait for the next spoken request in a shell session and return its request ID and distinct user and voice model lines. Delivery is at least once. Skip a request ID you already handled and resend its saved reply until the request completes. Set the host tool deadline above the requested timeout plus seven seconds when using a longer wait.",
+      title: "Wait for a spoken request or reply notice",
+      description: "Wait for a spoken request or a reply notice in a shell session. A request includes its ID and distinct user and voice model lines. Delivery is at least once. Skip a request ID you already handled and resend its saved reply until the request completes. A reply-not-heard notice refers to a completed request. Report its saved reply in the terminal and listen again. Set the host tool deadline above the requested timeout plus seven seconds when using a longer wait.",
       inputSchema: listenInputSchema,
     },
     async ({ session, timeout, claimId }, { signal }) => {
@@ -201,7 +202,7 @@ export function createVoiceToolsServer(
             return listenToolResult(result, text);
           }
         }
-        return failedListen(result, target.port);
+        return listenWithoutRequest(result, target.port);
       } catch (err) {
         if (signal.aborted) return listenToolResult({ outcome: "cancelled" }, "cancelled", true);
         if (isConnectionFailure(err) || deadline.aborted) return listenToolResult({ outcome: "bridge-unavailable" }, bridgeNotRunningMessage(target.port), true);
@@ -257,12 +258,12 @@ export async function main(): Promise<void> {
     const { deliveryId, expiresAt } = content.data;
     const pending = pendingOutput.get(deliveryId);
     if (pending === undefined) {
-      return send({ ...message, result: failedListen({ outcome: "delivery-expired" }, target.port) });
+      return send({ ...message, result: listenWithoutRequest({ outcome: "delivery-expired" }, target.port) });
     }
     pending.forget();
     const encoded = `${JSON.stringify(message)}\n`;
     const result = await checkDelivery(target.port, pending.sessionId, pending.request, pending.deadline, "output");
-    if (result.outcome !== "request") return send({ ...message, result: failedListen(result, target.port) });
+    if (result.outcome !== "request") return send({ ...message, result: listenWithoutRequest(result, target.port) });
     const remaining = expiresAt - Date.now();
     if (remaining <= 0) {
       return send({ ...message, result: listenToolResult({ outcome: "delivery-expired" }, "delivery-expired", true) });

@@ -140,6 +140,8 @@ export interface SpokenSentence {
 
 /** A reply being followed. */
 export interface TrackedReply {
+  /** Reports an unconfirmed standby reply to its originating shell request, even across a reoffer. */
+  readonly reportUnconfirmed?: () => void;
   /** The first append of this offer, shared by its retry so a standby cue follows both attempts. */
   readonly originalAppendId?: string;
   /** The spoken request it answers, or null for an unattributed reply. */

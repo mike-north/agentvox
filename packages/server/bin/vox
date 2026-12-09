@@ -390,6 +390,7 @@ cmd_say() {
   # any other body keeps the legacy sent result, including an older bridge with no outcome.
   case ${RESPONSE_BODY} in
     *'"outcome":"no-live-call"'*) echo "${NO_LIVE_CALL}" ;;
+    *'"outcome":"not-heard"'*) echo "Speech not confirmed for this reply. Put your reply in the terminal. The request is complete. Do not send it again." ;;
     *'"outcome":"reply-unavailable"'*) echo "Not spoken yet: the call could not accept this reply. Keep it pending and retry the same request ID and saved reply." ;;
     *'"outcome":"not-bound-session"'*) echo "${NOT_BOUND}" ;;
     *'"outcome":"wrong-request"'*) echo "Not spoken: give the request ID from listen for the current shell turn." ;;

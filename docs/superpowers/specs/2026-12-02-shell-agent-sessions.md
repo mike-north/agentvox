@@ -105,7 +105,10 @@ call, and a retry returns `sent` once the bridge has spoken it. A committed phon
 reconnect from the media surface whose call dropped can continue that call. The reply stays
 retryable during the interruption. A reply for a call that ended with a hang-up or replacement
 returns terminal `no-live-call` even if another caller is connected. Retries of a completed
-request return its original outcome without speaking again.
+request return its latest outcome without speaking again. A standby reply whose speech cannot
+be confirmed updates that outcome to `not-heard`. The session's listener receives
+`reply-not-heard` with the completed request's ID and can give the saved reply in the terminal.
+The notice carries no request lease and leaves the request FIFO unchanged.
 
 Both commands and `session end` accept `VOX_SESSION` as the default session ID. MCP `listen` and
 `say` share validation and outcomes with the CLI. MCP listen returns structured outcomes as well

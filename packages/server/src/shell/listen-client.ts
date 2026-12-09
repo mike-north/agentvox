@@ -3,12 +3,17 @@
  * the request to an agent and bound the stdout flush by that same lease. The queue retains the
  * request until say completes the turn.
  */
-import { listenResultSchema } from "@agtvox/contracts";
+import { listenResultSchema, SAY_RESULT_TEXT } from "@agtvox/contracts";
 import type { z } from "zod";
 import { socketFetch } from "../socket-http.js";
 
 export type ListenResult = z.infer<typeof listenResultSchema>;
 export type ListenRequest = Extract<ListenResult, { outcome: "request" }>;
+
+/** The same notice text on CLI and MCP; quoting keeps a request ID on one output line. */
+export function replyNotHeardText(requestId: string): string {
+  return `Reply for request ${JSON.stringify(requestId)}. ${SAY_RESULT_TEXT["not-heard"]}`;
+}
 
 export function shellPost(port: number, path: string, body: object, signal: AbortSignal, fetchImpl = socketFetch(port)): Promise<Response> {
   return fetchImpl(`http://127.0.0.1:${String(port)}${path}`, {

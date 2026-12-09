@@ -15,7 +15,7 @@ import { DEFAULT_LISTEN_TIMEOUT, listenInputSchema, shellEndResultSchema, shellS
 import { parseBridgePort } from "../bridge-port.js";
 import { companionPageUrl } from "../page-url.js";
 import { agentToolEnvironment, PHONE_LINK_REFUSAL } from "../link-command.js";
-import { bridgeReady, checkDelivery, confirmOutput, listenDeadline, listenRequest, shellPost, writeListenOutput, writeOutput, type ListenRequest, type ListenResult } from "./listen-client.js";
+import { bridgeReady, checkDelivery, confirmOutput, listenDeadline, listenRequest, replyNotHeardText, shellPost, writeListenOutput, writeOutput, type ListenRequest, type ListenResult } from "./listen-client.js";
 
 const EXIT = {
   success: 0,
@@ -74,7 +74,7 @@ const EXIT_HELP = {
 
 const LISTEN_HELP = `Usage: vox listen [--session id] [--timeout seconds] [--claim id] [--follow] [--json]
 
-Wait for one spoken request (default wait: ${String(DEFAULT_LISTEN_TIMEOUT)} seconds). VOX_SESSION supplies the session ID.
+Wait for a spoken request or reply notice (default wait: ${String(DEFAULT_LISTEN_TIMEOUT)} seconds). VOX_SESSION supplies the session ID.
 Delivery is at least once. Skip work for an ID you already handled and resend its saved reply.
 Reuse --claim with the same UUID to recover an attempt that has yet to receive
 permission to publish. After permission is granted, retry after the lease expires.
@@ -96,6 +96,7 @@ function formatRequest(result: ListenRequest, json: boolean, follow: boolean): s
 
 function listenExit(result: ListenResult): ExitCode {
   switch (result.outcome) {
+    case "reply-not-heard":
     case "request": return EXIT.success;
     case "timeout": return EXIT.timeout;
     case "bridge-unavailable": return problem("bridge is not running or did not respond", EXIT.noBridge);
@@ -129,6 +130,12 @@ async function runListen(port: number, sessionId: string, timeout: number, json:
           if (!follow) return EXIT.success;
           continue;
         }
+      }
+      if (result.outcome === "reply-not-heard") {
+        const text = json ? JSON.stringify(result) : replyNotHeardText(result.requestId);
+        await writeOutput(`${text}\n`, { ms: 2000, onTimeout: () => process.exit(isStopping() ? EXIT.busyOrCancelled : EXIT.blockedOutput) });
+        if (!follow) return EXIT.success;
+        continue;
       }
       if (isStopping()) {
         return EXIT.busyOrCancelled;

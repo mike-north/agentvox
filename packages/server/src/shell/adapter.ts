@@ -18,6 +18,7 @@ import { reportedText } from "../openai/prompt.js";
 
 export type ListenResult =
   | { readonly outcome: "request"; readonly deliveryId: string; readonly expiresAt: number; readonly request: DelegatedRequest }
+  | { readonly outcome: "reply-not-heard"; readonly requestId: string }
   | { readonly outcome: "timeout" | "wrong-session" | "already-listening" | "cancelled" };
 
 const answerLocation = "the host transport";
@@ -25,7 +26,7 @@ const answerLocation = "the host transport";
 export type ShellDelivery = "queued" | "uncertain" | "handed-off";
 
 /** How a request completed: what a retry of its reply is answered with. */
-export type ShellCompletion = "sent" | "no-live-call" | "held-for-call";
+export type ShellCompletion = "sent" | "no-live-call" | "held-for-call" | "not-heard";
 
 /** How long one delivery attempt owns the oldest request, and how long a refused reply stays the agent's to retry. */
 export const SHELL_DELIVERY_LEASE_MS = 10_000;
@@ -39,6 +40,8 @@ export class ShellAgentAdapter implements AgentAdapter {
   #waiting: ((outcome: "timeout" | "cancelled" | "wrong-session" | "available") => void) | null = null;
   #lease: { deliveryId: string; claimId: string; expiresAt: number; publishing: boolean; release: () => void } | null = null;
   readonly #completed = new Map<string, ShellCompletion>();
+  /** Completion changes for this session's next listener, in the order they became known. */
+  readonly #replyNotices: string[] = [];
   #seen = false;
   #closed = false;
 
@@ -112,8 +115,8 @@ export class ShellAgentAdapter implements AgentAdapter {
     }
     if (!this.matches(id)) return { outcome: "wrong-session" };
     if (cancelled()) return { outcome: "cancelled" };
-    const first = this.#queue.values().next();
-    if (!first.done) return this.#reserve(first.value.request, claimId, signal);
+    const available = this.#available(claimId, signal);
+    if (available !== undefined) return available;
     if (timeoutMs === 0) return { outcome: "timeout" };
     return new Promise((resolve) => {
       const finish = (outcome: "timeout" | "cancelled" | "wrong-session" | "available"): void => {
@@ -121,16 +124,21 @@ export class ShellAgentAdapter implements AgentAdapter {
         this.#waiting = null;
         clearTimeout(timer);
         signal?.removeEventListener("abort", abort);
-        const next = this.#queue.values().next();
-        resolve(outcome === "available"
-          ? next.done ? { outcome: "timeout" } : this.#reserve(next.value.request, claimId, signal)
-          : { outcome });
+        resolve(outcome === "available" ? this.#available(claimId, signal) ?? { outcome: "timeout" } : { outcome });
       };
       const abort = (): void => { finish("cancelled"); };
       const timer = setTimeout(() => { finish("timeout"); }, timeoutMs);
       this.#waiting = finish;
       signal?.addEventListener("abort", abort, { once: true });
     });
+  }
+
+  /** A disposition leaves the request FIFO and its delivery leases alone. */
+  #available(claimId: string, signal?: AbortSignal): ListenResult | undefined {
+    const requestId = this.#replyNotices.shift();
+    if (requestId !== undefined) return { outcome: "reply-not-heard", requestId };
+    const next = this.#queue.values().next();
+    return next.done ? undefined : this.#reserve(next.value.request, claimId, signal);
   }
 
   deliveryStatus(requestId: string): ShellDelivery {
@@ -295,6 +303,16 @@ export class ShellAgentAdapter implements AgentAdapter {
     if (this.#completed.get(requestId) === "held-for-call") this.#completed.set(requestId, "sent");
   }
 
+  /** Updates retry evidence and wakes the listener without re-opening the completed request. */
+  replyNotHeard(requestId: string): void {
+    const outcome = this.#completed.get(requestId);
+    if (outcome !== "sent" && outcome !== "held-for-call") return;
+    this.#completed.set(requestId, "not-heard");
+    if (this.#closed) return;
+    this.#replyNotices.push(requestId);
+    this.#waiting?.("available");
+  }
+
   /** The outcome a completed request's reply was given; it outlives the session for retries. */
   completion(requestId: string | undefined): ShellCompletion | undefined {
     return requestId === undefined ? undefined : this.#completed.get(requestId);
@@ -304,6 +322,7 @@ export class ShellAgentAdapter implements AgentAdapter {
     this.#waiting?.("wrong-session");
     this.#lease?.release();
     this.#closed = true;
+    this.#replyNotices.length = 0;
     this.#queue.clear();
     // A cut already in progress still consumes its capture to report a rebind.
     // Delivery settlement consumes captures separately when it reports drop notices.
