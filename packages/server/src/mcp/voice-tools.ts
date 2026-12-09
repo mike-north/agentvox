@@ -28,6 +28,7 @@ import { inspectBridge } from "../doctor-command.js";
 import { openBrowser } from "../open-browser.js";
 import { readyCall } from "../ready-command.js";
 import { startBridgeForReady } from "../ready-startup.js";
+import { stopBridge } from "../stop-command.js";
 import { socketFetch } from "../socket-http.js";
 import { checkDelivery, confirmOutput, listenDeadline, listenRequest, writeListenOutput, type ListenRequest, type ListenResult } from "../shell/listen-client.js";
 
@@ -240,6 +241,7 @@ export function createVoiceToolsServer(
         fetch: fetchImpl,
         open: openPage,
         start: (startupSignal) => startBridgeForReady(fileURLToPath(new URL("../cli.js", import.meta.url)), target.port, startupSignal),
+        stop: () => stopBridge(target.port, false, { fetchImpl }),
       }, signal);
       return textResult(outcome.text, !outcome.ok);
     },

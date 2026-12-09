@@ -20,6 +20,12 @@
  * A missing or stale socket permits a detached bridge start. Startup leaves binding to the
  * normal Ready request, which can wait for the plugin's first inbox report to the new bridge.
  *
+ * A bridge older than this client answers without a Ready route. `ready` then replaces it itself,
+ * so the person never has to stop and start anything: it asks that bridge to stop without hanging
+ * up (the bridge refuses while a call is up, starting or ending, so a call is never cut), starts
+ * this version, and asks again. Only when the old bridge refuses or cannot be stopped is the
+ * reason passed back, worded by `vox stop`.
+ *
  * Exit status of `vox ready`: 0 when the call is ready (or already up here); 1 when nothing was
  * readied (busy elsewhere, unknown session, unavailable, no bridge, no session id); 2 for a usage
  * error or a `VOX_PORT` that is not a port.
@@ -30,13 +36,14 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { readyResultSchema, type ReadyResult } from "@agtvox/contracts";
 import { isConnectionFailure } from "./bridge-port.js";
 import { companionPageUrl } from "./page-url.js";
+import type { StopOutcome } from "./stop-command.js";
 import { errorMessage } from "./util/error-message.js";
 
 /** `vox ready --help`. */
 export const READY_HELP = `usage: vox ready
 
-Gets a voice call ready for this Claude Code session. It starts the bridge if needed,
-binds it here when no call is up or starting anywhere, and brings up the companion page.
+Gets a voice call ready for this Claude Code session. It starts the bridge if needed
+(replacing an older idle one), binds it here when no call is up or starting anywhere, and brings up the companion page.
 It never starts a call. The user presses Call when they want to talk. Use it only when the
 user asks for a call.
 
@@ -82,6 +89,11 @@ export interface ReadyDeps {
   readonly fetch: typeof fetch;
   /** Starts the selected bridge, returning a refusal if it could not listen. */
   readonly start: (signal: AbortSignal) => Promise<string | null>;
+  /**
+   * Asks the selected bridge to stop without hanging up, as `vox stop` does: it refuses while a
+   * call is up, starting or ending.
+   */
+  readonly stop: () => Promise<StopOutcome>;
   /** Opens `url` in the user's browser, best effort. */
   readonly open: (url: string) => void;
 }
@@ -162,24 +174,37 @@ export async function readyCall(port: number, sessionId: string | null, deps: Re
   try {
     signal.throwIfAborted();
     let waitForReportUntil = 0;
+    const startAndAsk = async (): Promise<Response> => {
+      const refusal = await deps.start(lifetime);
+      lifetime.throwIfAborted();
+      signal = deadline();
+      // A concurrent launch may have won the port. Only an answer over the socket can ready it.
+      const answer = await ask().catch((retryError: unknown) => {
+        if (refusal !== null && canStartBridge(retryError)) throw new Error(refusal);
+        throw retryError;
+      });
+      waitForReportUntil = performance.now() + FIRST_REPORT_WAIT_MS;
+      return answer;
+    };
     let res: Response;
     try {
       res = await ask();
     } catch (err) {
       if (!canStartBridge(err)) throw err;
-      const refusal = await deps.start(lifetime);
+      res = await startAndAsk();
+    }
+    if (res.status === 404) {
+      const stopped = await deps.stop();
       lifetime.throwIfAborted();
-      signal = deadline();
-      // A concurrent launch may have won the port. Only an answer over the socket can ready it.
-      res = await ask().catch((retryError: unknown) => {
-        if (refusal !== null && canStartBridge(retryError)) throw new Error(refusal);
-        throw retryError;
-      });
-      waitForReportUntil = performance.now() + FIRST_REPORT_WAIT_MS;
+      if (stopped.code !== 0) {
+        const reason = stopped.stderr.trim().replace(/^vox: /, "");
+        return { ok: false, text: `Not readied: the running Agent Vox bridge is older than this vox and has no ready, and it was not replaced: ${reason}` };
+      }
+      res = await startAndAsk();
     }
     for (;;) {
       if (res.status === 404) {
-        return { ok: false, text: "Not readied: the running Agent Vox bridge is older than this vox and has no ready. Ask the user to restart it." };
+        return { ok: false, text: "Not readied: the Agent Vox bridge that answered is older than this vox and has no ready, even after replacing the old one. Run vox doctor to see which bridge is listening." };
       }
       if (!res.ok) return { ok: false, text: `Not readied: the bridge answered ${String(res.status)}.` };
       const parsed = readyResultSchema.safeParse(await res.json());

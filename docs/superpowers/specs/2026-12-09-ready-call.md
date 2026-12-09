@@ -25,6 +25,8 @@ phone alone, which needs a trusted device, comes later and is out of scope.
    relaxation of "only a person moves the binding", limited to a bridge with no call up or placed.
 4. One bound session per bridge is how the bridge works today, not a promise this capability
    makes. Nothing here may depend on it, so a later bridge can hold several.
+5. The person never has to stop or start Agent Vox to get a call ready. A bridge too old to know
+   `ready` is replaced by `ready` itself when it has no call; one carrying a call is left alone.
 
 ## Capability: `ready`
 
@@ -78,6 +80,14 @@ creates the OpenAI session, and the mailbox needs a separate phone-link action b
 its bucket. A sandbox permission error keeps its setup instructions and leaves the bridge alone.
 Without a session id the client refuses before reaching the socket.
 
+When the bridge answers without a Ready route (HTTP 404), it predates this client, as after an
+upgrade of `vox` while the old bridge keeps running. `ready` replaces it rather than asking the
+person to: it asks that bridge to stop without hanging up, exactly as `vox stop` does, then starts
+this version as above and asks again. The stop route refuses while a call is up, starting or
+ending, so a call is never cut. If the old bridge refuses, or is too old to be stopped that way,
+nothing is started and the result carries `vox stop`'s reason, which tells the agent what it can
+do next.
+
 On macOS, `focusPage` can raise an existing companion tab. It skips duplicate tabs and tabs
 showing a final call notice, including “Call moved to your phone.” Idle `ready` requires a tab
 that confirms it offers Call. If none can be raised, including when only pre-upgrade tabs are
@@ -116,6 +126,8 @@ request said so (a relayed voice request is already on a call).
   that was bound but not on a call). Its next Call press then reaches the agent's session instead.
   The band there shows it is no longer bound.
 - A misled agent could open the page uninvited. No cost, but an interruption.
+- After an upgrade, `ready` stops an old idle bridge and starts the new one without asking.
+  Any page open on the old bridge ends with its restart notice; no call is affected.
 - Principles: 9 (no spend until Call), 2 (consent still only from a person's press), 8 and 6.
 
 ## Tests

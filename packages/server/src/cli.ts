@@ -640,6 +640,7 @@ async function runReady(argv: readonly string[]): Promise<void> {
   const outcome = await readyCall(port.port, sessionId === undefined || sessionId === "" ? null : sessionId, {
     fetch: socketFetch(port.port),
     start: (signal) => startBridgeForReady(fileURLToPath(import.meta.url), port.port, signal),
+    stop: () => stopBridge(port.port, false),
     open: (url) => { openBrowser(url); },
   });
   (outcome.ok ? process.stdout : process.stderr).write(`${outcome.ok ? "" : "vox: "}${outcome.text}\n`);

@@ -12,8 +12,10 @@ result asked for one: a spoken request already comes from a live call.
 
 1. Call the `ready` tool (it may appear as `mcp__vox__ready`). Where the `vox` MCP server is not
    installed, run `vox ready` on its own in Bash instead. Neither takes arguments: they always get
-   the call ready for this session. Ready starts the bridge if needed, then opens the page once
-   the session is ready for Call.
+   the call ready for this session. Ready starts the bridge if needed, replacing one too old to
+   know `ready` when it has no call, then opens the page once the session is ready for Call.
+   Never ask the user to stop or start Agent Vox themselves; when ready cannot replace a bridge,
+   act on the reason it gives.
 2. Relay the result in one line:
    - **Ready:** the Agent Vox page is up, bound to this session, and no call has started. Tell the
      user to press Call on the page when they want to talk. Nothing is spent until they do.
