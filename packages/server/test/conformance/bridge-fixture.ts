@@ -20,6 +20,8 @@ import { privateHome } from "../support/private-home.js";
 
 /** What a bridge needs beyond its port: remote links over a fake store, and where events go. */
 export interface BridgeExtras {
+  /** Allows tests to exercise unanswered pickup without waiting for the production deadline. */
+  readonly placementWaitMs?: () => number;
   readonly mailbox?: { readonly store: MailboxStore; readonly timings?: Partial<MailboxTimings> };
   readonly emit?: EventSink;
   /** Gives the bridge a stop route; the hook is what the process would do to exit. */
@@ -165,6 +167,7 @@ export async function startBridge(port: number, extras: BridgeExtras = {}): Prom
     ...(extras.validateSessionSocket === undefined ? {} : { validateSessionSocket: extras.validateSessionSocket }),
     ...(extras.commands === undefined ? {} : { commands: extras.commands }),
     ...(extras.setupReconnectMs === undefined ? {} : { setupReconnectMs: extras.setupReconnectMs }),
+    ...(extras.placementWaitMs === undefined ? {} : { placementWaitMs: extras.placementWaitMs }),
     ...(extras.listingSocketDir === undefined ? {} : { listingSocketDir: extras.listingSocketDir }),
     ...(extras.resolveListedSession === undefined ? {} : { resolveListedSession: extras.resolveListedSession }),
   });

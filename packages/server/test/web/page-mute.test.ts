@@ -302,6 +302,26 @@ it("keeps a reloaded tab open when the other tab's ending arrives before idle", 
   expect(h.close).not.toHaveBeenCalled();
 });
 
+it("offers pickup on a tab that stayed open after its prior call ended", async () => {
+  const h = bootPage();
+  h.page.onBridgeState(IDLE, 1, "run");
+  const starting = h.page.voice.start();
+  h.page.onBridgeState(CONNECTING, 2, "run");
+  await starting;
+  h.channel().message({ type: "session.started" });
+  h.page.onBridgeState(LIVE, 3, "run");
+  h.page.onBridgeEvent({ kind: "call.ended", by: "page" });
+  h.channel().message({ type: "session.closed" });
+  h.page.onBridgeState(IDLE, 4, "run");
+  expect(h.elements.get("notice")?.hidden).toBe(false);
+  const ring = { id: "later-ring", status: "waiting", expiresAt: 400_000 } as const;
+  h.page.onBridgeState({ ...IDLE, call: { ...IDLE.call, placement: ring } }, 5, "run");
+  expect(h.elements.get("notice")?.hidden).toBe(true);
+  expect(h.elements.get("start-hint")?.textContent).toContain("5:00");
+  expect(h.elements.get("start")?.hidden).toBe(false);
+  expect(h.acquireMicrophone).toHaveBeenCalledTimes(1);
+});
+
 it("keeps a forgotten transcript empty when a bridge caption arrives after the media closes", async () => {
   const h = bootPage();
   h.page.onBridgeState(IDLE, 1, "run");

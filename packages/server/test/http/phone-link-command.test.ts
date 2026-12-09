@@ -115,6 +115,24 @@ async function listingFixture() {
 }
 
 describe("the session-command invitation capability through the real router", () => {
+  it("preserves an unused person-minted link through an unanswered ring on an unbound bridge", async () => {
+    await fixture(true, undefined, { placementWaitMs: () => 40 });
+    const launched = server;
+    if (launched === undefined) throw new Error("fixture did not start");
+    const socket = requireSocket(launched.socketPath);
+    const mint = await postSocketJson(socket, "/api/surface/commands", {
+      surface: { host: "cli", role: "launcher", id: "person" },
+      command: { type: "command", id: "person-link", name: "remoteLink.mint", args: {} },
+    });
+    expect(mint.body).toMatchObject({ type: "ack" });
+    const link = launched.stateStore.state.remoteLink;
+    expect(link).not.toBeNull();
+    expect((await postSocketJson(socket, "/api/tools/ring", { sessionId: HERE })).status).toBe(200);
+    expect(launched.stateStore.state.remoteLink).toEqual(link);
+    await vi.waitFor(() => { expect(launched.stateStore.state.call.placement?.status).toBe("lapsed"); });
+    expect(launched.stateStore.state.session).toBeNull();
+    expect(launched.stateStore.state.remoteLink).toEqual(link);
+  });
   it("each invitation fixture owns an independent listener", async () => {
     await fixture();
     const first = server;

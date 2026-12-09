@@ -521,6 +521,8 @@ export class AgentVoxServer {
   #placementBindingGeneration: number | null = null;
   /** An occupied idle binding stays put until the page accepts a ring targeting another session. */
   #ringTarget: SessionChoice | null = null;
+  /** Cold ring startup can resolve an inbox before listening without binding it before pickup is requested. */
+  #ringStartupSession: SessionChoice | null = null;
 
   /**
    * Whether shutdown is being committed, either by an accepted stop or {@link close}. No new call
@@ -985,6 +987,12 @@ export class AgentVoxServer {
   get boundSession(): BoundSession | null {
     const session = this.#adapter?.session ?? null;
     return session?.sessionId && this.#sessionReports.isRetired(session.sessionId) ? null : session;
+  }
+
+  /** Records a startup inbox for the first matching ring, subject to subsequent binding changes. */
+  prepareRingStartup(session: BoundSession, listingBased: boolean): void {
+    const generation = this.#bindingGeneration;
+    this.#ringStartupSession = { session, listingBased, current: () => this.#bindingGeneration === generation };
   }
 
   /** Binds a fresh shell identity only while no call is up or starting. */
@@ -2437,8 +2445,11 @@ export class AgentVoxServer {
       // Hosts without the band can resolve their exact live inbox through the session listing.
       // A known retired identity cannot be revived by a listing.
       const generation = this.#bindingGeneration;
-      const listed = this.#sessionReports.get(sessionId) === null && this.#opts.resolveBoundSession === undefined;
-      const selection = listed ? null : await this.#selectSessionForAction(sessionId);
+      const hasReport = this.#sessionReports.get(sessionId) !== null;
+      const startup = this.#ringStartupSession;
+      const prepared = !hasReport && startup?.session.sessionId === sessionId && startup.current() ? startup : null;
+      const listed = prepared === null && !hasReport && this.#opts.resolveBoundSession === undefined;
+      const selection = prepared ?? (listed ? null : await this.#selectSessionForAction(sessionId));
       const session = selection?.session ?? await this.#resolveListedForAction(sessionId);
       if (listed && await this.#socketValidationSupported()) await this.#checkInbox(session.socketPath);
       this.#requirePlacementAllowed();
@@ -2448,12 +2459,15 @@ export class AgentVoxServer {
         throw new CommandRefusal("not-allowed-now", "Can't ring: the invoking session is no longer available.");
       }
       const listingBased = selection?.listingBased ?? true;
-      if (this.#adapter !== null || this.#shell !== null) {
+      // Defer binding on a phone-capable bridge as a mint can still be in flight and can rely
+      // on its current generation. An unanswered ring must never retire that invitation.
+      if (this.#adapter !== null || this.#shell !== null || this.#mailbox !== null) {
         target = { session, listingBased, current: selection?.current ?? (() => true) };
       } else {
         this.bindSession(session, { listingBased });
         temporaryBinding = true;
       }
+      if (prepared !== null && temporaryBinding) this.#ringStartupSession = null;
     }
     const id = this.#startPlacement("ring", false, temporaryBinding, target);
     const show = this.#opts.showRingPage;

@@ -434,6 +434,9 @@ async function runServer(cli: ParsedCli): Promise<void> {
   const { socketValidationSupported } = await import("./claude/session-report.js");
   const moduleReported = process.env["VOX_SESSION_HANDOFF"] === "1" && await socketValidationSupported() &&
     Boolean(process.env["CLAUDE_CODE_MESSAGING_SOCKET"] && process.env["CLAUDE_CODE_MESSAGING_TOKEN"]);
+  const ringStartup = process.env["VOX_RING_STARTUP"] === "1";
+  const listingBased = !moduleReported && cli.socket === undefined;
+  if (session !== null && ringStartup) server.prepareRingStartup(session, listingBased);
   let port: number;
   try {
     port = await server.listen();
@@ -462,7 +465,7 @@ async function runServer(cli: ParsedCli): Promise<void> {
     msg: `Agent Vox ${version} listening at http://127.0.0.1:${String(port)}/`,
     data: { version, port, socket, pid: process.pid },
   });
-  if (session !== null) server.bindSession(session, { moduleReported, listingBased: !moduleReported && cli.socket === undefined });
+  if (session !== null && !ringStartup) server.bindSession(session, { moduleReported, listingBased });
   const url = companionPageUrl(port, userName);
   events.emit({ level: "info", src: "cli", kind: "bridge.page-url", msg: `companion page: ${url}`, data: { url } });
   reportSettingsRead(events.emit, userEnv);

@@ -1260,6 +1260,17 @@ describe("POST /api/surface/commands: call.place (a person presses Call in a ses
     expect(sidebands).toHaveLength(0);
   });
 
+  it("releases the binding obtained from the cold-start inbox when pickup expires", async () => {
+    placementWaitMs = 30;
+    server.prepareRingStartup(boundSessionFor("s-a"), false);
+    expect(state().session).toBeNull();
+    const ring = await postSocketJson(requireSocket(server.socketPath), "/api/tools/ring", { sessionId: "s-a" });
+    expect(ring.status).toBe(200);
+    expect(state().session?.id).toBe("s-a");
+    await until(() => state().call.placement?.status === "lapsed", "cold-start ring to expire");
+    expect(state().session).toBeNull();
+  });
+
   it("looks up and validates the band-less inbox again after its temporary binding expires", async () => {
     await server.close();
     const socketDir = mkdtempSync(join(tmpdir(), "vox-ring-inbox-"));

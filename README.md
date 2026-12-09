@@ -170,15 +170,15 @@ claude mcp list        # MCP path only: "vox: vox mcp - Connected"
 
 ## Quick start
 
-In the Claude Code session you want to talk to, press **Call** on the bar above the prompt or run
-`/agentvox:vox`. The companion page opens at <http://127.0.0.1:7331> and shows a five-minute
-countdown. Press **Start call** on the page, allow microphone access, and wait for the greeting.
-If the ring expires, start a new one from your session. Use **End** on the page or **Hang up** on
-the bar to finish.
+In the Claude Code session you want to talk to, press **Call** on the bar above the prompt. You
+can also type `/agentvox:vox` in a host that can verify you typed it. The companion page at
+<http://127.0.0.1:7331> starts the call. Allow microphone access if the browser asks. Use **End**
+on the page or **Hang up** on the bar to finish.
 
-In a session without the bar, `/agentvox:vox` can ring from the current session. If the ring
-expires, run it again. `vox ring` and the `ring` tool request pickup through the running bridge.
-A call or another session's pending ring must finish before you can ring.
+Without the command hook, `/agentvox:vox` rings from the current session. `vox ring` and the
+`ring` tool also request pickup through the running bridge. Press **Start call** on the page
+before the five-minute countdown ends. If the ring expires, you can ring again. A call or
+another session's pending ring must finish before you can ring.
 
 Without the plugin, start Claude Code, then run `vox start` in another terminal in the same
 directory (or `vox start --session <name|id|pid>`). It binds to that session and opens the page.

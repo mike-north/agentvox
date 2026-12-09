@@ -920,13 +920,13 @@ async function showPage(
 }
 
 /**
- * Starts Agent Vox bound to this session with no browser page when none answers. Null once it answers, else why it did
- * not start, in the start script's words (which say what to do).
+ * Starts Agent Vox with no browser page when none answers. A ring startup prepares the inbox
+ * without binding it. Returns null once the bridge answers, or the start script's refusal.
  */
-async function startAgentVox($: EngineInterface, sessionId: string): Promise<string | null> {
+async function startAgentVox($: EngineInterface, sessionId: string, ringOnly: boolean): Promise<string | null> {
   try {
     const result = await $.process.run(
-      ["bash", `${$.plugin.root}/scripts/start-bridge.sh`, sessionId, await $.session.cwd()],
+      ["bash", `${$.plugin.root}/scripts/start-bridge.sh`, sessionId, await $.session.cwd(), ...(ringOnly ? ["--for-ring"] : [])],
       { env: { VOX_PORT: String(BRIDGE_PORT) }, timeoutMs: START_TIMEOUT_MS },
     );
     if (result.exitCode === 0) return null;
@@ -947,11 +947,12 @@ async function prepareAgentVox(
   link: BandLink,
   sessionId: string,
   onStarting?: () => Promise<void>,
+  ringOnly = false,
 ): Promise<string | null> {
   if (link.reachable !== true) await poll($, link);
   if (link.reachable !== true) {
     if (onStarting !== undefined) await onStarting();
-    const notStarted = await startAgentVox($, sessionId);
+    const notStarted = await startAgentVox($, sessionId, ringOnly);
     if (notStarted !== null) return notStarted;
     await poll($, link);
   }
@@ -962,7 +963,7 @@ async function prepareAgentVox(
 /** Program-origin invocations get the same non-replacing ring capability as the CLI and MCP. */
 async function ringFromBand($: EngineInterface, link: BandLink): Promise<string> {
   const sessionId = await $.session.id();
-  const notStarted = await prepareAgentVox($, link, sessionId);
+  const notStarted = await prepareAgentVox($, link, sessionId, undefined, true);
   if (notStarted !== null) return `Can't ring: ${notStarted}`;
   const response = await fetchBridge($, link, `${BRIDGE_ORIGIN}/api/tools/ring`, {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId }),

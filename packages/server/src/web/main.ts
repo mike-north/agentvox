@@ -608,7 +608,13 @@ function onConfirmedMute(muted: boolean, rev: number): void {
 
 function onBridgeState(state: BridgeState, rev: number, run: string): void {
   if (facts.endedHow === "moved" || !pageSession.acceptsState(run, rev)) return;
-  update({ bridge: { stream: facts.bridge?.stream ?? "open", state } });
+  // A browser may leave a manually opened tab in place after window.close(). A new placement
+  // makes that tab useful again, while a repeated snapshot of the old call leaves its notice up.
+  const placement = state.call.placement;
+  const newCall = facts.page === "ended" && placement?.status === "waiting" &&
+    placement.id !== facts.bridge?.state?.call.placement?.id;
+  update({ bridge: { stream: facts.bridge?.stream ?? "open", state },
+    ...(newCall ? { page: "active", endedHow: null, endedDetail: null } : {}) });
   renderRemoteLink(state);
   onConfirmedMute(state.muted, rev);
   decide({ type: "state", run, rev, state });

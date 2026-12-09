@@ -2953,7 +2953,7 @@ describe("vox start, naming the user in the page address", () => {
     expect(stderr).toContain(`vox: VOX_USER_NAME in ~/.agentvox/.env not used: contains a square bracket ([); ${NAME_RULE}\n`);
   });
 
-  it("starts the bridge through Call's own path with a VOX_USER_NAME the page cannot use", async () => {
+  it.each([false, true])("starts through the session script with an unusable page name (ring only: %s)", async (ringOnly) => {
     // Regression: Call and /agentvox:vox run start-bridge.sh, which runs `vox start --no-open` with
     // the session's environment; a refused VOX_USER_NAME made the bridge exit, so Call failed with
     // only "did not start; see the log". The bridge runs on a free test port with a throwaway HOME.
@@ -2992,21 +2992,28 @@ describe("vox start, naming the user in the page address", () => {
     writeFileSync(join(fakeBin, "claude"), "#!/bin/sh\necho '[]'\n", { mode: 0o755 });
     const script = fileURLToPath(new URL("../../../../agent-plugins/agentvox/scripts/start-bridge.sh", import.meta.url));
     try {
-      const res = await run([script, "session-1", work], {
+      const env = {
+        ...NODE_SUBCOMMAND_ENV, HOME: home, PATH: `${fakeBin}:${NODE_PATH}`,
+        VOX_PORT: String(bridgePort), VOX_BIN: voxBin, VOX_USER_NAME: 'Robert "Bob" Smith',
+        OPENAI_API_KEY: "test-key-not-real", OPENAI_PROJECT_ID: "test-project", CLAUDE_CODE_SESSION_ID: "session-1",
+      };
+      const res = await run([script, "session-1", work, ...(ringOnly ? ["--for-ring"] : [])], {
         command: "bash",
-        env: {
-          ...NODE_SUBCOMMAND_ENV,
-          HOME: home,
-          PATH: `${fakeBin}:${NODE_PATH}`,
-          VOX_PORT: String(bridgePort),
-          VOX_BIN: voxBin,
-          VOX_USER_NAME: 'Robert "Bob" Smith',
-        },
+        env,
       });
 
       expect(res.stderr).toBe("");
       expect(res.stdout).toContain("vox: Agent Vox started");
       expect(res.code).toBe(0);
+      if (ringOnly) {
+        const local = socketFetch(bridgePort, home);
+        const base = `http://127.0.0.1:${String(bridgePort)}`;
+        const snapshot = () => local(`${base}/api/surface/snapshot?host=cli&role=launcher&surfaceId=test`);
+        expect(await (await snapshot()).json()).toMatchObject({ state: { session: null } });
+        const ring = await run(["ring"], { command: installFixture({ built: true }), env });
+        expect(ring).toMatchObject({ code: 0 });
+        expect(await (await snapshot()).json()).toMatchObject({ state: { session: { id: "session-1" }, call: { placement: { status: "waiting" } } } });
+      }
       expect(readFileSync(join(home, ".agentvox", "server.log"), "utf8")).toContain(
         `vox: VOX_USER_NAME not used: contains a double quote ("); ${NAME_RULE}\n`,
       );
