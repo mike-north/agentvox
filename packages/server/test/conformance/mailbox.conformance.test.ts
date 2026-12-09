@@ -131,9 +131,12 @@ describe("mailbox transport: cases of its own", () => {
     await harness.startCall();
     const phone = await harness.connect(PHONE);
     const band = await harness.connect(BAND);
-    const phoneState = await phone.next("state");
-    const bandState = await band.next("state");
-    expect(Object.hasOwn(phoneState.state, "remoteLink")).toBe(false);
+    // The mailbox may still hold the committed connecting snapshot when the band sees a live call.
+    const phoneState = await phone.next("state", (frame) => {
+      expect(Object.hasOwn(frame.state, "remoteLink")).toBe(false);
+      return frame.state.call.phase === "live";
+    });
+    const bandState = await band.next("state", (frame) => frame.state.call.phase === "live");
     expect(Object.hasOwn(bandState.state, "remoteLink")).toBe(true);
     const { standby, ...call } = phoneState.state.call;
     expect(standby?.enabled).toBe(false);
