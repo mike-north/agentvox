@@ -442,6 +442,7 @@ process.stdout.write = (text, callback) => {
         VOX_MAILBOX_BUCKET: "synthetic-start-bucket",
         AWS_REGION: "us-east-1",
         AWS_ENDPOINT_URL: s3.endpoint,
+        NODE_EXTRA_CA_CERTS: s3.certificatePath,
         AWS_ACCESS_KEY_ID: "not-real",
         AWS_SECRET_ACCESS_KEY: "not-real",
       });
@@ -2131,10 +2132,20 @@ describe("vox link", () => {
   });
 
   it("prints the bridge's credential diagnosis for a failed link", async () => {
-    mintHandler = () => Promise.reject(new CommandRefusal("failed", "Phone links need AWS credentials, and the bridge's have expired or are missing. Sign in to AWS again, then try the link."));
+    mintHandler = () => Promise.reject(new CommandRefusal("failed", "The bridge's storage credentials are missing, invalid or expired. Check the credentials configured for phone links, then try again."));
     const res = await link([]);
     expect(res.code).toBe(1);
-    expect(res.stderr).toContain("Phone links need AWS credentials, and the bridge's have expired or are missing. Sign in to AWS again, then try the link.");
+    expect(res.stderr).toContain("The bridge's storage credentials are missing, invalid or expired. Check the credentials configured for phone links, then try again.");
+  });
+
+  it("reports that the bridge refused its endpoint, using the bridge's settings", async () => {
+    mintHandler = () => Promise.reject(new CommandRefusal(
+      "unavailable", "VOX_MAILBOX_ENDPOINT must be an HTTPS origin with no path, query, fragment or user information.",
+    ));
+    const res = await link([], { VOX_MAILBOX_ENDPOINT: "https://fake-caller-endpoint.example" });
+    expect(res.code).toBe(1);
+    expect(res.stdout).toBe("");
+    expect(res.stderr).toBe("vox: remote links are off. VOX_MAILBOX_ENDPOINT must be an HTTPS origin with no path, query, fragment or user information.\n");
   });
 
   it("reports a mint refused for now, such as while a phone holds the call", async () => {
@@ -2384,6 +2395,7 @@ describe("vox doctor", () => {
         VOX_MAILBOX_BUCKET: "pin-test-bucket",
         AWS_REGION: "us-east-1",
         AWS_ENDPOINT_URL: s3.endpoint,
+        NODE_EXTRA_CA_CERTS: s3.certificatePath,
         AWS_ACCESS_KEY_ID: "not-real",
         AWS_SECRET_ACCESS_KEY: "not-real",
         ...extra,
@@ -2396,6 +2408,7 @@ describe("vox doctor", () => {
       const res = await bucketDoctor();
 
       expect(res.code).toBe(0);
+      expect(res.stdout).toContain("Note: phone link bucket checks use this process's storage settings and credentials.");
       expect(bucketLines(res)).toEqual([
         "Phone link bucket versioning: enabled",
         "Phone link bucket lifecycle rules: applied",
@@ -2404,12 +2417,109 @@ describe("vox doctor", () => {
       expect([...s3.requests].sort()).toEqual(["GET /pin-test-bucket/?lifecycle=", "GET /pin-test-bucket/?versioning="]);
     });
 
+    it("reads a gateway with the endpoint and profile from the settings file and flags unverified version cleanup", async () => {
+      const file = join(TEST_HOME, ".agentvox", ".env");
+      const credentials = join(TEST_HOME, "fake-credentials");
+      const config = join(TEST_HOME, "fake-config");
+      writeFileSync(file, `VOX_MAILBOX_ENDPOINT=${s3.endpoint}\nVOX_MAILBOX_PROFILE=fake-mailbox\n`, { mode: 0o600 });
+      writeFileSync(credentials, "[fake-mailbox]\naws_access_key_id=fake-mailbox-id\naws_secret_access_key=fake-mailbox-secret\n", { mode: 0o600 });
+      writeFileSync(config, "[profile fake-mailbox]\nendpoint_url = https://fake-profile-host.example\n");
+      s3.answers = {
+        versioning: { error: "NotImplemented", status: 501 },
+        lifecycle: lifecycleAnswer([{ id: "expire-calls", prefix: "calls/", expirationDays: 1 }]),
+      };
+      const res = await bucketDoctor({
+        AWS_REGION: "auto",
+        AWS_ENDPOINT_URL_S3: "http://ignored-endpoint.example",
+        AWS_SHARED_CREDENTIALS_FILE: credentials,
+        AWS_CONFIG_FILE: config,
+        AWS_ACCESS_KEY_ID: "",
+        AWS_SECRET_ACCESS_KEY: "",
+        AWS_EC2_METADATA_DISABLED: "true",
+      });
+      expect(res.code).toBe(0);
+      expect(res.stdout).toContain("Note: phone link bucket checks use this process's storage settings and credentials.");
+      expect(bucketLines(res)).toEqual([
+        "Phone link bucket versioning: could not be read (the bucket setting could not be read)",
+        "Phone link bucket lifecycle rules: current-object expiry applied; version cleanup could not be checked",
+      ]);
+      expect(s3.signingKeyIds).toEqual(["fake-mailbox-id", "fake-mailbox-id"]);
+      for (const value of ["pin-test-bucket", "fake-mailbox", s3.endpoint]) expect(res.stdout).not.toContain(value);
+    });
+
+    it("diagnoses an invalid local endpoint without reaching storage, even when remote links are off", async () => {
+      snapshotAnswer = snapshotOf(bridgeState());
+      const res = await doctor([], {
+        VOX_MAILBOX_BUCKET: "pin-test-bucket",
+        AWS_REGION: "auto",
+        VOX_MAILBOX_ENDPOINT: "https://fake-user:fake-secret@fake-account.r2.cloudflarestorage.com",
+        AWS_ENDPOINT_URL: s3.endpoint,
+      });
+      expect(res.code).toBe(0);
+      expect(res.stdout).toContain("Remote links: not configured");
+      expect(res.stdout).toContain("Note: this process's mailbox settings are invalid. VOX_MAILBOX_ENDPOINT must be an HTTPS origin with no path, query, fragment or user information.");
+      for (const value of ["pin-test-bucket", "fake-secret", "fake-account"]) expect(res.stdout).not.toContain(value);
+      expect(s3.requests).toEqual([]);
+    });
+
+    it("uses the endpoint and profile in a writable settings target without changing its mode", async () => {
+      const target = join(TEST_HOME, "linked-settings");
+      writeFileSync(target, `VOX_MAILBOX_ENDPOINT=${s3.endpoint}\nVOX_MAILBOX_PROFILE=file-mailbox\n`);
+      chmodSync(target, 0o664);
+      symlinkSync(target, join(TEST_HOME, ".agentvox", ".env"));
+      const credentials = join(TEST_HOME, "test-credentials");
+      writeFileSync(credentials, "[file-mailbox]\naws_access_key_id=fake-file-id\naws_secret_access_key=fake-file-secret\n");
+      const res = await bucketDoctor({
+        AWS_ENDPOINT_URL: s3.endpoint,
+        AWS_SHARED_CREDENTIALS_FILE: credentials,
+        AWS_CONFIG_FILE: "/dev/null",
+      });
+      expect(res.code).toBe(0);
+      expect(s3.signingKeyIds).toEqual(["fake-file-id", "fake-file-id"]);
+      expect(statSync(target).mode & 0o777).toBe(0o664);
+      for (const value of ["file-mailbox", s3.endpoint]) {
+        expect(res.stdout + res.stderr).not.toContain(value);
+      }
+    });
+
+    it("cannot confirm version cleanup when the gateway sends a bare 501", async () => {
+      s3.answers = {
+        versioning: { status: 501 },
+        lifecycle: lifecycleAnswer([{ id: "expire-calls", prefix: "calls/", expirationDays: 1 }]),
+      };
+      expect(bucketLines(await bucketDoctor())).toEqual([
+        "Phone link bucket versioning: could not be read (the bucket setting could not be read)",
+        "Phone link bucket lifecycle rules: current-object expiry applied; version cleanup could not be checked",
+      ]);
+    });
+
+    it("says R2 rejected the credentials without exposing the provider's message", async () => {
+      const revoked = { error: "Unauthorized", status: 401, message: "fake-provider-internal-value" };
+      s3.answers = { versioning: revoked, lifecycle: revoked };
+      const result = await bucketDoctor();
+      expect(bucketLines(result)).toEqual([
+        "Phone link bucket versioning: could not be read (storage credentials are missing, invalid or expired)",
+        "Phone link bucket lifecycle rules: could not be read (storage credentials are missing, invalid or expired)",
+      ]);
+      expect(result.stdout + result.stderr).not.toContain(revoked.message);
+    });
+
+    it("reports a rejected request signature without exposing the provider's message", async () => {
+      const rejected = { error: "SignatureDoesNotMatch", status: 403, message: "fake-provider-internal-value" };
+      s3.answers.lifecycle = rejected;
+      const result = await bucketDoctor();
+      expect(bucketLines(result)).toContain(
+        "Phone link bucket lifecycle rules: could not be read (storage rejected the request signature. Check the secret key)",
+      );
+      expect(result.stdout + result.stderr).not.toContain(rejected.message);
+    });
+
     it("says a never-versioned bucket leaves the page unpinned, and that no rules are applied", async () => {
       const res = await bucketDoctor();
 
       expect(bucketLines(res)).toEqual([
         'Phone link bucket versioning: never enabled, so its phone page is not pinned: anyone who can write to the bucket could swap the page under a link; turn versioning on once (docs/phone-link.md, "Pin the phone page")',
-        'Phone link bucket lifecycle rules: none are applied; apply lifecycle.json so call objects and older versions expire (docs/phone-link.md, "Bucket setup")',
+        "Phone link bucket lifecycle rules: none are applied; configure call objects under calls/ to expire after one day (docs/phone-link.md)",
       ]);
     });
 
@@ -2452,8 +2562,8 @@ describe("vox doctor", () => {
       const res = await bucketDoctor();
 
       expect(bucketLines(res)).toEqual([
-        "Phone link bucket versioning: could not be read (AccessDenied; the bridge's policy needs s3:GetBucketVersioning on the bucket)",
-        "Phone link bucket lifecycle rules: could not be read (AccessDenied; the bridge's policy needs s3:GetLifecycleConfiguration on the bucket)",
+        "Phone link bucket versioning: could not be read (AccessDenied; storage refused s3:GetBucketVersioning on the bucket)",
+        "Phone link bucket lifecycle rules: could not be read (AccessDenied; storage refused s3:GetLifecycleConfiguration on the bucket)",
       ]);
       expect(res.stdout).not.toContain("not-real");
       expect(res.stdout).not.toContain("pin-test-bucket");
@@ -2470,7 +2580,7 @@ describe("vox doctor", () => {
       ]);
     });
 
-    it("says there are no AWS credentials, without blaming the policy", async () => {
+    it("says storage credentials are missing, invalid or expired, without blaming the policy", async () => {
       const res = await bucketDoctor({
         AWS_ACCESS_KEY_ID: "",
         AWS_SECRET_ACCESS_KEY: "",
@@ -2480,8 +2590,8 @@ describe("vox doctor", () => {
       });
 
       expect(bucketLines(res)).toEqual([
-        "Phone link bucket versioning: could not be read (no AWS credentials in this environment)",
-        "Phone link bucket lifecycle rules: could not be read (no AWS credentials in this environment)",
+        "Phone link bucket versioning: could not be read (storage credentials are missing, invalid or expired)",
+        "Phone link bucket lifecycle rules: could not be read (storage credentials are missing, invalid or expired)",
       ]);
     });
 
@@ -2496,7 +2606,7 @@ describe("vox doctor", () => {
       expect(Date.now() - started).toBeLessThan(8_000);
       expect(bucketLines(res)).toHaveLength(2);
       for (const line of bucketLines(res)) {
-        expect(line).toMatch(/\(could not reach S3\)/);
+        expect(line).toMatch(/\(could not reach the storage service\)/);
         expect(line).not.toContain("policy");
       }
     });
@@ -2511,8 +2621,8 @@ describe("vox doctor", () => {
       expect(s3.peakHanging).toBe(2);
       expect(s3.requests).toHaveLength(2);
       expect(bucketLines(res)).toEqual([
-        "Phone link bucket versioning: could not be read (could not reach S3)",
-        "Phone link bucket lifecycle rules: could not be read (could not reach S3)",
+        "Phone link bucket versioning: could not be read (could not reach the storage service)",
+        "Phone link bucket lifecycle rules: could not be read (could not reach the storage service)",
       ]);
     }, 12_000);
 
@@ -2854,14 +2964,14 @@ describe("vox start, naming the user in the page address", () => {
   }
 
   /**
-   * Runs `vox start` with `args` until it prints the companion page line, then stops it; resolves
-   * to that address and what it wrote to stderr by then. `VOX_USER_NAME` defaults to empty so a
+   * Runs `vox start` with `args` through the remote-link status line, then stops it; resolves
+   * to the page address and the startup output. `VOX_USER_NAME` defaults to empty so a
    * developer's own `.env` cannot leak in.
    */
   async function startUntilPage(
     args: readonly string[],
     env: Record<string, string | undefined> = {},
-  ): Promise<{ address: string; stderr: string }> {
+  ): Promise<{ address: string; stdout: string; stderr: string }> {
     const bridgePort = await freePort();
     // VOX_USER_NAME is set empty unless the case sets it; a case gives undefined to leave it unset.
     const childEnv: Record<string, string> = { ...NODE_SUBCOMMAND_ENV, VOX_USER_NAME: "" };
@@ -2885,15 +2995,23 @@ describe("vox start, naming the user in the page address", () => {
       { cwd: SCRATCH_CWD, env: childEnv },
     ));
     try {
-      return await new Promise<{ address: string; stderr: string }>((resolve, reject) => {
+      return await new Promise<{ address: string; stdout: string; stderr: string }>((resolve, reject) => {
         let stdout = "";
         let stderr = "";
+        const ready = (): void => {
+          const line = /companion page: (\S+)/.exec(stdout);
+          if (line?.[1] !== undefined && /remote links: .*\n/.test(stdout + stderr)) {
+            resolve({ address: line[1], stdout, stderr });
+          }
+        };
         child.stdout.on("data", (c: Buffer) => {
           stdout += c.toString("utf8");
-          const line = /companion page: (\S+)/.exec(stdout);
-          if (line?.[1] !== undefined) resolve({ address: line[1], stderr });
+          ready();
         });
-        child.stderr.on("data", (c: Buffer) => (stderr += c.toString("utf8")));
+        child.stderr.on("data", (c: Buffer) => {
+          stderr += c.toString("utf8");
+          ready();
+        });
         child.on("close", (code) => {
           reject(
             new Error(`vox start exited (${String(code)}) before printing the page: ${stderr}`),
@@ -2904,6 +3022,46 @@ describe("vox start, naming the user in the page address", () => {
       child.kill("SIGTERM");
     }
   }
+
+  it.each(["", "https://fake-account.r2.cloudflarestorage.com"])("reports enabled storage without printing the endpoint or profile (%s)", async (endpoint) => {
+    const { stdout, stderr } = await startUntilPage([], {
+      VOX_MAILBOX_BUCKET: "fake-bucket",
+      AWS_REGION: endpoint === "" ? "us-east-1" : "auto",
+      VOX_MAILBOX_ENDPOINT: endpoint,
+      VOX_MAILBOX_PROFILE: "fake-private-profile",
+    });
+    expect(stdout).toContain("remote links: enabled");
+    expect(stdout + stderr).not.toContain("fake-account");
+    expect(stdout + stderr).not.toContain("fake-private-profile");
+  });
+
+  it("keeps the local page available while refusing an invalid mailbox endpoint", async () => {
+    const { address, stdout, stderr } = await startUntilPage([], {
+      VOX_MAILBOX_BUCKET: "fake-bucket",
+      AWS_REGION: "auto",
+      VOX_MAILBOX_ENDPOINT: "http://fake-user:fake-secret@fake-storage.example",
+    });
+    expect(new URL(address).hostname).toBe("127.0.0.1");
+    expect(stdout + stderr).toContain(
+      "remote links: off. VOX_MAILBOX_ENDPOINT must be an HTTPS origin with no path, query, fragment or user information.",
+    );
+    expect(stdout + stderr).not.toContain("fake-secret");
+    expect(stdout + stderr).not.toContain("remote links: enabled");
+  });
+
+  it("reports a writable settings target and validates the mailbox endpoint it supplies", async () => {
+    const home = privateHome();
+    mkdirSync(join(home, ".agentvox"), { mode: 0o700 });
+    const target = join(home, "linked-settings");
+    writeFileSync(target, "VOX_MAILBOX_ENDPOINT=http://file-endpoint.example\nVOX_MAILBOX_PROFILE=file-profile\n");
+    chmodSync(target, 0o666);
+    symlinkSync(target, join(home, ".agentvox", ".env"));
+    const { stdout, stderr } = await startUntilPage([], { HOME: home, VOX_MAILBOX_BUCKET: "fake-bucket", AWS_REGION: "us-east-1" });
+    expect(stdout + stderr).toContain("other users may still be able to read it because permissions could not be narrowed");
+    expect(stdout + stderr).toContain("remote links: off. VOX_MAILBOX_ENDPOINT must be an HTTPS origin");
+    expect(stdout + stderr).not.toContain("file-endpoint.example");
+    expect(stdout + stderr).not.toContain("file-profile");
+  });
 
   it("prints the page with ?user=Ada for --user Ada", async () => {
     const address = new URL(await pageAddress(["--user", "Ada"]));
@@ -3098,6 +3256,26 @@ describe("vox start refusing an unsafe private socket", () => {
     });
   }
 
+  /**
+   * Starts a bridge expected to come up, on a port nothing else holds. `freePort` only finds a
+   * port that was free a moment ago, and another test's process can bind it before this bridge
+   * does; that start then fails with the bridge's own refusal for a taken port, which says nothing
+   * about the behavior under test, so it is retried on a fresh port. Another test's bridge on that
+   * port answers as an older Agent Vox would, so that refusal counts as a taken port too. Any other
+   * failure is returned.
+   */
+  async function startOnFreePort(home: string, eventsDir = EVENTS_DIR): Promise<Awaited<ReturnType<typeof start>> & { port: number }> {
+    for (let attempt = 1; ; attempt += 1) {
+      const port = await freePort();
+      const result = await start(home, port, eventsDir);
+      const taken = !result.started && result.code === 1 && [
+        `Port ${String(port)} is already in use.`,
+        `Port ${String(port)} is held by what appears to be an older Agent Vox;`,
+      ].some((refusal) => result.stderr.includes(refusal));
+      if (!taken || attempt === 3) return { ...result, port };
+    }
+  }
+
   /** Creates `dir` with exactly `mode`, by clearing the umask for the one call. */
   function mkdirWithMode(dir: string, mode: number): void {
     const previous = process.umask(0);
@@ -3162,9 +3340,9 @@ describe("vox start refusing an unsafe private socket", () => {
     const state = join(home, ".agentvox");
     mkdirWithMode(state, 0o755);
     symlinkSync(state, join(state, "events"));
-    const result = await start(home, await freePort(), "");
+    const result = await startOnFreePort(home, "");
     try {
-      expect(result.started).toBe(true);
+      expect(result.started, result.stderr).toBe(true);
       expect(statSync(state).mode & 0o777).toBe(0o755);
     } finally {
       await result.stop();
@@ -3175,9 +3353,9 @@ describe("vox start refusing an unsafe private socket", () => {
     const home = privateHome();
     const state = join(home, ".agentvox");
     mkdirWithMode(state, 0o755);
-    const result = await start(home, await freePort());
+    const result = await startOnFreePort(home);
     try {
-      expect(result.started).toBe(true);
+      expect(result.started, result.stderr).toBe(true);
       expect(statSync(state).mode & 0o777).toBe(0o755);
     } finally {
       await result.stop();
@@ -3216,10 +3394,10 @@ describe("vox start refusing an unsafe private socket", () => {
 
   it("exits 1 saying Agent Vox is already running when a bridge holds the port's socket, and leaves it serving", async () => {
     const home = privateHome();
-    const bridgePort = await freePort();
-    const first = await start(home, bridgePort);
+    const first = await startOnFreePort(home);
+    const bridgePort = first.port;
     try {
-      expect(first.started).toBe(true);
+      expect(first.started, first.stderr).toBe(true);
       const second = await start(home, bridgePort);
       expect(second.started).toBe(false);
       expect(second.code).toBe(1);
@@ -3298,10 +3476,10 @@ describe("vox start refusing an unsafe private socket", () => {
 
   it("starts with no refusal on a fresh home, binding its socket under that home", async () => {
     const home = privateHome();
-    const bridgePort = await freePort();
-    const res = await start(home, bridgePort);
+    const res = await startOnFreePort(home);
+    const bridgePort = res.port;
     try {
-      expect(res.started).toBe(true);
+      expect(res.started, res.stderr).toBe(true);
       expect(res.stderr).not.toContain("won't start");
       expect(lstatSync(join(home, ".agentvox", "run", `${String(bridgePort)}.sock`)).isSocket()).toBe(true);
     } finally {

@@ -101,12 +101,21 @@ importers:
       '@aws-sdk/client-s3':
         specifier: ^3.1161.0
         version: 3.1161.0
+      '@aws-sdk/credential-provider-ini':
+        specifier: ^3.973.25
+        version: 3.973.25
+      '@aws-sdk/nested-clients':
+        specifier: ^3.997.54
+        version: 3.997.54
       '@aws-sdk/s3-request-presigner':
         specifier: ^3.1161.0
         version: 3.1161.0
       '@modelcontextprotocol/sdk':
         specifier: ^1.26.0
         version: 1.32.2(supports-color@8.1.1)(zod@4.6.7)
+      '@smithy/node-http-handler':
+        specifier: ^4.14.1
+        version: 4.14.1
       openai:
         specifier: ^7.45.1
         version: 7.45.1(@aws-sdk/credential-provider-node@3.972.92)(@smithy/signature-v4@5.7.5)(undici@7.30.1)(ws@8.22.0)(zod@4.6.7)

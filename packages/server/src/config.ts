@@ -2,7 +2,7 @@
  * Runtime configuration for the Agent Vox bridge server. Values come from CLI flags and the
  * environment; this module only defines the shape and defaults so every component agrees.
  */
-import type { S3StoreOptions } from "./mailbox/s3-store.js";
+import type { S3StoreOptions } from "./mailbox/settings.js";
 
 /** Default TCP port for the local HTTP server (companion page, hooks, MCP tool proxy). */
 export const DEFAULT_PORT = 7331;
@@ -30,6 +30,8 @@ export interface ServerConfig {
    * local page can mint a disposable link that lets a phone join the call from anywhere.
    */
   readonly mailbox: S3StoreOptions | null;
+  /** Phone links are disabled because the supplied endpoint failed validation at startup. */
+  readonly mailboxEndpointInvalid?: boolean;
   /**
    * Whether the event log records spoken text in full: what the user asked for, what Claude had
    * spoken and what the voice model said. False (`VOX_LOG_TRANSCRIPT=off`) keeps only lengths.
