@@ -114,16 +114,18 @@ The bridge that step 1 starts runs inside the same sandbox as the agent's comman
 It needs to write to `~/.agentvox`, where its private socket and logs live, and to use the
 network, for its loopback port and for OpenAI and S3. The other commands need only the network,
 to reach the bridge's socket. When the sandbox refuses the bridge, start exits 4 and says which
-one the system refused. Do not retry in a loop: ask the user to approve running that one start
-command outside the sandbox, or to change the sandbox. For Codex's `workspace-write` sandbox, the
-user turns on network access in `~/.codex/config.toml`, and either approves the start outside the
-sandbox or also lets commands write to the bridge's folder:
+one the system refused. Do not retry in a loop. If network access is refused, ask the user to
+turn it on; for Codex's `workspace-write` sandbox that is this setting in `~/.codex/config.toml`:
 
 ```toml
 [sandbox_workspace_write]
 network_access = true
-writable_roots = ["~/.agentvox"]
 ```
+
+If the folder is refused, request approval to run that one start command outside the sandbox, once
+per session; the user approves it. Only if the user would rather not approve each start, they can
+add `writable_roots = ["~/.agentvox"]` to that table instead, which lets every command the agent
+runs change that folder.
 
 ## Voice limits
 

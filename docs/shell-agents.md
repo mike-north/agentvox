@@ -64,20 +64,19 @@ loopback port and reaches OpenAI and, for a phone link, S3. `vox listen`, `vox s
 refuses the bridge either one, `vox session start` exits 4 and names what was refused.
 
 Codex's default `workspace-write` sandbox refuses both. Turn on its network access in
-`~/.codex/config.toml`, then choose how the bridge gets its folder:
-
-- **Approve the start outside the sandbox.** When start fails, approve running that one command
-  without the sandbox. Every other command stays sandboxed, and nothing else the agent runs can
-  write to `~/.agentvox`.
-- **Let the sandbox write to `~/.agentvox`.** No approval is needed, but every command the agent
-  runs can then change that folder, including the bridge's `.env` settings.
+`~/.codex/config.toml`:
 
 ```toml
 [sandbox_workspace_write]
 network_access = true
-# Only for the second choice:
-writable_roots = ["~/.agentvox"]
 ```
+
+Then approve running `vox session start` outside the sandbox when Codex asks, once per session.
+Every other command stays sandboxed, and nothing else the agent runs can write to `~/.agentvox`.
+
+If you would rather not approve each start, you can instead let the sandbox write to the bridge's
+folder by adding `writable_roots = ["~/.agentvox"]` to that table. No approval is needed then, but
+every command the agent runs can change that folder, including the bridge's `.env` settings.
 
 Network access applies to every command the agent runs in the sandbox, not only to `vox`.
 
