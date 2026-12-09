@@ -731,6 +731,7 @@ export class AgentVoxServer {
       this.#bindingGeneration += 1;
       this.#adapter?.retireSession();
       this.#mailbox?.retireInvalidInvitation();
+      this.#publishStatus();
     });
     registerRequestRoutes(this.#router, {
       claim: ({ sessionId }) => this.#adapter?.claim(sessionId) ?? null,
@@ -2717,9 +2718,10 @@ export class AgentVoxServer {
   #commandHandlers(): CommandHandlers {
     return {
       "call.start": async (surface, { sdpOffer, user, bindingGeneration }, response) => {
-        // Reserving the call below is synchronous. Until then an idle binding may change while
-        // the page gets its microphone and prepares the offer.
-        if (bindingGeneration !== (this.#stateStore.state.session?.bindingGeneration ?? null)) {
+        // Call consent applies to the binding at the press. A session can retire before that
+        // change reaches the page, so check the live binding before synchronously reserving the call.
+        const currentGeneration = this.#shell !== null || this.boundSession !== null ? this.#bindingGeneration : null;
+        if (bindingGeneration !== currentGeneration) {
           throw new CommandRefusal("not-allowed-now", "The selected session changed. Press Call again.");
         }
         try {

@@ -48,17 +48,18 @@ What the bridge decides, atomically:
 | `unavailable`     | voice settings missing, a shell call holds the binding, or the bridge is stopping | nothing changes                           |
 
 Idle means no call in any phase (including a laptop call still closing while a phone takes it
-over), no placement, no shell call and no outstanding phone invitation, since a rebind would
-retire an unused link. The bridge checks this on entry and again just before binding, because
-the session lookup yields. It binds only a session whose id is exactly the caller's (a listing
-lookup also matches names). Ready checks that the inbox still exists after interrupt discovery,
-before the final freshness and idle checks. If the inbox has vanished, an otherwise idle bridge
-returns `unknown-session`. Ready reuses an existing binding only when the session id, inbox
-socket path, and inbox credentials all match. The route gives the decision a 12-second deadline,
-including time spent waiting for an earlier choice, and stops when the caller disconnects. The
-clients wait 20 seconds. An expired choice returns `unavailable` and cannot bind later. An abandoned lookup
-releases the session-choice queue. Raising the page is bounded to 3 seconds. A binding replaced
-by another `ready` during that time yields `unavailable`.
+over), no placement, no shell call and no outstanding phone invitation. An invitation is
+outstanding while its link is unused or its offer is uncommitted and uncancelled. Once the phone
+call ends, its remaining status uploads do not prevent Ready. Since the session lookup yields,
+the bridge checks this on entry and again just before binding. It binds only a session whose id
+is exactly the caller's (a listing lookup also matches names). Ready checks that the inbox still
+exists after interrupt discovery, before the final freshness and idle checks. If the inbox has
+vanished, an otherwise idle bridge returns `unknown-session`. Ready reuses an existing binding
+only when the session id, inbox socket path, and inbox credentials all match. The route gives the
+decision a 12-second deadline, including time spent waiting for an earlier choice, and stops when
+the caller disconnects. The clients wait 20 seconds. An expired choice returns `unavailable` and
+cannot bind later. An abandoned lookup releases the session-choice queue. Raising the page is
+bounded to 3 seconds. A binding replaced by another `ready` during that time yields `unavailable`.
 
 When the private socket is unreachable, `ready` directs the caller to `vox doctor`. Starting a
 bridge for the agent is left for later: from a Bash tool the session's inbox and token are not
@@ -75,9 +76,11 @@ waiting for the Call press.
 
 The page disables Call until the first bridge snapshot establishes the binding, including an
 explicitly unbound session state. It retains the displayed binding's generation when Call is
-pressed. If the binding changes before the offer reaches the bridge, the bridge refuses the offer
-and asks for a new press. The bridge refuses offers without a generation and shows a reload
-instruction beneath Call through the existing command rejection message.
+pressed. The bridge checks the offer against its current binding. If that binding changed or
+retired, the bridge refuses the offer and asks for a new press. When a binding retires without a
+successor, the bridge promptly publishes an unbound session state. It refuses offers without a
+generation and shows a reload instruction beneath Call through the existing command rejection
+message.
 
 The result text tells the agent what to say: for `ready`, "Agent Vox is open and ready; press
 Call when you want to talk". For `busy`, the other session's label and that the person can hang

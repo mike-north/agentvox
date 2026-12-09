@@ -75,6 +75,7 @@ async function start(openaiApiKey = "test-key-not-real"): Promise<void> {
     home,
     liveSessionDeps: deps,
     socketValidationSupported: () => Promise.resolve(true),
+    validateSessionSocket: () => Promise.resolve(process.pid),
     resolveBoundSession: (id) => resolveBound(id),
     rereadVoiceSettings: () => ({ openaiApiKey, openaiProjectId: "test-project" }),
     presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
@@ -137,6 +138,26 @@ describe("POST /api/tools/ready", () => {
     });
     expect(current.body).toMatchObject({ type: "ack" });
     expect(state().call.phase).toBe("live");
+  });
+
+  it("bug: a delayed Call offer cannot start after its selected binding retires", async () => {
+    const selected = sessionFor("s-original");
+    expect((await ready("s-original")).body).toMatchObject({ outcome: "ready" });
+    const bindingGeneration = state().session?.bindingGeneration;
+    expect(bindingGeneration).toBeTypeOf("number");
+
+    // The retirement completes while the page still holds the generation captured at the press.
+    const retirement = await postSocketJson(socketPath, "/api/session-retirement", {
+      sessionId: selected.sessionId, socketPath: selected.socketPath, sequence: 1,
+    });
+    expect(retirement.status).toBe(200);
+    expect(server.boundSession).toBeNull();
+    expect.soft(state().session).toBeNull();
+
+    const stale = await send(PAGE, "call.start", { sdpOffer: "v=0 offer\r\n", bindingGeneration });
+    expect(stale.body).toMatchObject({ type: "rejected", reason: "not-allowed-now", message: "The selected session changed. Press Call again." });
+    expect(state().call.phase).toBe("idle");
+    expect(sidebands).toHaveLength(0);
   });
 
   it("answers ready again, changing nothing, when already bound here with no call", async () => {
