@@ -1763,24 +1763,22 @@ describe("a start OpenAI refused over the key or project reads .env again on the
   });
 });
 
-// Reports describe the device's state without asking for spoken output.
+// The report from a page without local cues follows the legacy spoken warning path.
 describe("call.reportMicrophone", () => {
   function speechAppends(sideband: FakeSideband | undefined): unknown[] {
     return (sideband?.sent ?? []).filter((event) => event.type === "session.commentary.append");
   }
 
-  it.each([false, true])("accepts loss, duplicate and recovery without speech (paused: %s)", async (paused) => {
+  it("warns once per loss from a legacy page even when the call is muted", async () => {
     await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     await send(P1, "call.setMuted", { muted: true });
     const sideband = sidebands[0];
     if (sideband === undefined) throw new Error("no sideband");
     sideband.start();
-    if (paused) sideband.receive({ type: "session.paused", event_id: "pause-1" });
     for (const lost of [true, true, false, true]) {
       expect((await send(P1, "call.reportMicrophone", { lost })).body).toMatchObject({ type: "ack" });
     }
-    if (paused) sideband.receive({ type: "session.resumed", event_id: "resume-1" });
-    expect(speechAppends(sideband)).toEqual([]);
+    expect(speechAppends(sideband)).toHaveLength(2);
   });
 
   it("refuses a report from a page that does not hold the call, and says nothing", async () => {

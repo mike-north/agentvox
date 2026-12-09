@@ -16,8 +16,9 @@ import { z } from "zod";
  * `reply-token-refused` means a call was live but the say did not carry its reply token, so
  * something in the session tried to speak and was stopped. `append-rejected` corrects an earlier
  * handoff when the voice transport later reports that it refused a waiting standby note.
+ * `not-heard` means the bridge could not confirm that a cued reply was spoken.
  */
-export const SAY_NOTICE_OUTCOMES = ["sent", "no-live-call", "kept-for-next-call", "reply-token-refused", "append-rejected"] as const;
+export const SAY_NOTICE_OUTCOMES = ["sent", "no-live-call", "kept-for-next-call", "reply-token-refused", "append-rejected", "not-heard"] as const;
 export type SayNoticeOutcome = (typeof SAY_NOTICE_OUTCOMES)[number];
 
 /** One hand-off: the text the bridge held for the attempt, the outcome, and whose it is. */

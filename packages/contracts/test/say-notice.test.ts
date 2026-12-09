@@ -16,6 +16,7 @@ it("reports handoff and delivery failures without claiming playout", () => {
     "kept-for-next-call",
     "reply-token-refused",
     "append-rejected",
+    "not-heard",
   ]);
   expect(sayNoticeSchema.safeParse(RECORD).success).toBe(true);
   expect(sayNoticeSchema.safeParse({ ...RECORD, outcome: "kept-for-next-call" }).success).toBe(true);

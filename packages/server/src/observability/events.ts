@@ -13,7 +13,7 @@
  *
  * @see ../../../../docs/superpowers/specs/2026-11-02-observability-design.md (§3.2, the event log)
  */
-import type { CallStandbySavings, MailboxFailureCause, PhoneLinkFailureCause } from "@agtvox/contracts";
+import type { CallStandbySavings, MailboxFailureCause, PhoneLinkFailureCause, SayNoticeOutcome } from "@agtvox/contracts";
 import type { CallEndedBy, ContextFallbackReason, CorrelationIds, IceConnectionState, PeerConnectionState, RejectReason, SayOutcome, SurfaceRole, VoiceCommand } from "@agtvox/contracts";
 import type { HookName } from "./event-types.js";
 import type { EarlyOutcomeTerm } from "./early-outcome-words.js";
@@ -364,7 +364,7 @@ export interface EventCatalogue {
   "conversation.resumed": NoData;
 
   /** The bridge issued an unspoken reply notice to the bound session, without a display receipt. */
-  "request.notice-issued": { readonly reason: "no-live-call" | "reply-token-refused" | "kept-for-next-call" | "append-rejected" };
+  "request.notice-issued": { readonly reason: Exclude<SayNoticeOutcome, "sent"> };
   /** This call records the facts used by the call summary. */
   "call.summary-coverage": NoData;
 
@@ -385,10 +385,8 @@ export interface EventCatalogue {
   /** GPT-Live reported waking inference (session.resumed). The envelope stamps receipt time. */
   "voice.resumed": { readonly eventId: string; readonly clientEventId: string | null };
 
-  /** A recent commentary remained unacknowledged when standby arrived. */
+  /** Commentary was still unacknowledged or had only just been acknowledged when standby arrived. */
   "voice.append-crossed-pause": { readonly clientEventId: string; readonly purpose: string };
-  /** An older commentary lacked an acknowledgement at standby and kept its original timing. */
-  "voice.append-ack-missing-at-pause": { readonly clientEventId: string; readonly purpose: string; readonly ageMs: number };
   /** Hardware state reported by the person’s audio device. */
   "call.microphone": { readonly lost: boolean };
   /** Final savings calculated at the call boundary, with no conversation content. */

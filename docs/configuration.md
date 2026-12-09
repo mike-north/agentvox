@@ -43,10 +43,15 @@ stops and says so; start Claude Code and press Call (or run `/agentvox:vox`) the
 Standby is off by default. To turn it on, set `VOX_STANDBY=on` in `~/.agentvox/.env` before
 starting the bridge. With it on, a call can pause after 60 seconds of quiet. Speak to resume.
 A call can pause while a long request is still in progress. A reply that arrives during
-standby dings and waits until you speak. If the call refuses that reply, the page shows
-that it wasn't delivered. A compatible page without standby cues keeps the call active.
-Reload an older tab before calling to get the current call protocol and microphone
-disconnect tone. A disconnected microphone also shows a visual alert.
+standby dings and waits for you to speak. After the call resumes, a terminal reply stays
+marked as waiting until the bridge finds it in the call transcript or reports that it
+couldn't confirm it was spoken. The updated Claude Code plugin shows the latter notice
+in the terminal. The transcript can confirm speech from the service. Speaker playback
+depends on the device.
+
+The current page shows a visual alert and plays a falling tone if the microphone
+disconnects. A compatible older page without these cues keeps the call active and uses
+the spoken microphone warning. Reload older tabs to use the current call protocol and cues.
 
 The companion page and call summary show the savings at the published rates of $0.05 per
 active minute and $0.02 per standby minute. A pause still open when the connection is lost

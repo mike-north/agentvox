@@ -140,6 +140,8 @@ export interface SpokenSentence {
 
 /** A reply being followed. */
 export interface TrackedReply {
+  /** The first append of this offer, shared by its retry so a standby cue follows both attempts. */
+  readonly originalAppendId?: string;
   /** The spoken request it answers, or null for an unattributed reply. */
   readonly requestId: string | null;
   /** The author named when the reply needs additional voice framing. */
@@ -193,7 +195,8 @@ export type ReplyVerdict =
 export interface ReplyTrackerDeps {
   readonly now: () => number;
   readonly setTimer: (fn: () => void, ms: number) => () => void;
-  readonly onVerdict: (verdict: ReplyVerdict) => void;
+  /** A transcript match is stronger than a verdict based on partial speech followed by quiet. */
+  readonly onVerdict: (verdict: ReplyVerdict, appendId: string | null, transcriptMatched: boolean) => void;
   /** Defaults to {@link DEFAULT_REPLY_HEARD_WINDOW_MS}. */
   readonly windowMs?: number;
   /**
@@ -365,7 +368,7 @@ export class ReplyTracker {
       }
       const wasBegun = entry.begun;
       if (this.#voiced(counts, entry)) {
-        this.#settle(entry, this.#voicedVerdict(entry));
+        this.#settle(entry, this.#voicedVerdict(entry), entry.words.all.size > 0);
       } else {
         this.#arm(entry);
       }
@@ -495,11 +498,15 @@ export class ReplyTracker {
     return held;
   }
 
+  /** Identifies the reply the provider is acknowledging, independently of its original append. */
+  replyForAppend(clientEventId: string): TrackedReply | undefined {
+    return this.#pending.find((candidate) => candidate.clientEventId === clientEventId)?.reply;
+  }
+
   /** An explicit rejection settles the correlated offer even while inference is paused. */
-  rejectAppend(clientEventId: string, code: string): TrackedReply | undefined {
+  rejectAppend(clientEventId: string, code: string): void {
     const entry = this.#pending.find((candidate) => candidate.clientEventId === clientEventId);
     if (entry !== undefined) this.#settle(entry, { kind: "unheard", reply: entry.reply, why: "append-rejected", code });
-    return entry?.reply;
   }
 
   /** The call ended: nothing pending can be heard now. */
@@ -573,11 +580,11 @@ export class ReplyTracker {
     }, this.#deps.windowMs ?? DEFAULT_REPLY_HEARD_WINDOW_MS);
   }
 
-  #settle(entry: Pending, verdict: ReplyVerdict): void {
+  #settle(entry: Pending, verdict: ReplyVerdict, transcriptMatched = false): void {
     if (!this.#pending.includes(entry)) return;
     entry.cancel();
     this.#pending = this.#pending.filter((p) => p !== entry);
-    this.#deps.onVerdict(verdict);
+    this.#deps.onVerdict(verdict, entry.clientEventId, transcriptMatched);
   }
 }
 

@@ -4216,20 +4216,42 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
       expect(h.voice).toHaveLength(1);
     });
 
-    it("keeps the original heard window when an older append loses its acknowledgement", () => {
+    it("holds an older unacknowledged reply until wake even after the pause race window", () => {
       const h = harness({ correlateAppends: true });
       h.router.acceptSay(REPLY);
       const original = h.timers.find((timer) => timer.ms === REPLY_WINDOW_MS);
       h.nowMs += 2_001;
       h.router.onVoiceStandby(true);
-      expect(original?.cancelled).toBe(false);
-      expect(kinds(h, "voice.append-crossed-pause")).toEqual([]);
-      expect(kinds(h, "voice.append-ack-missing-at-pause").map((event) => event.data)).toEqual([
-        { clientEventId: "vc_1", purpose: "say", ageMs: 2_001 },
+      expect(original?.cancelled).toBe(true);
+      expect(kinds(h, "voice.append-crossed-pause")).toMatchObject([
+        { data: { clientEventId: "vc_1", purpose: "say" } },
       ]);
-      h.nowMs += REPLY_WINDOW_MS - 2_001;
+      expect(kinds(h, "request.reply-reoffered")).toHaveLength(0);
+    });
+
+    it("keeps a rejected append in the default call's usual reoffer path", () => {
+      const h = harness({ correlateAppends: true });
+      h.router.acceptSay(REPLY);
+      h.router.onVoiceAppendSettled("vc_1", { code: "invalid_event" });
+      expect(kinds(h, "request.reply-unheard")).toEqual([]);
       replyWindowRunsOut(h);
       expect(kinds(h, "request.reply-reoffered")).toHaveLength(1);
+    });
+
+    it("does not recover a rejected standby reply after a newer correction was voiced", () => {
+      const h = harness({ correlateAppends: true });
+      h.router.onVoiceStandby(true);
+      h.router.acceptSay("The build failed.");
+      h.router.onVoiceAppendSettled("vc_1", { code: "invalid_event" });
+      h.router.onVoiceStandby(false);
+      h.nowMs += 1;
+      h.router.acceptSay("The build passed.");
+      h.router.onOutputTranscript(outputDelta("The build passed. ", 1000, 2000));
+      expect(kinds(h, "request.reply-voiced")).toHaveLength(1);
+      h.router.onVoiceEnded({ dropped: true });
+      h.router.onVoiceStarted(h.nowMs + 30_000, null);
+      h.router.onVoiceReady();
+      expect(kinds(h, "request.reply-kept")).toHaveLength(0);
     });
 
     it("keeps a standby reply tracked across a same-session rebind", () => {
@@ -4256,6 +4278,7 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
       await speak(h, "d_a");
       h.router.onAgentEvent({ kind: "request.dropped", requestId: "d_a", reason: "the request expired" });
       expect(h.voice.at(-1)?.content).toContain("never started");
+      h.nowMs += 3_000;
       h.router.onVoiceStandby(true);
       expect(cue).toHaveBeenCalledTimes(1);
     });

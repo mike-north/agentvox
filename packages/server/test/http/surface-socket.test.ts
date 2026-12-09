@@ -227,6 +227,28 @@ describe("the surface socket on the assembled bridge", () => {
     expect(requestedStandby).toBe(supportsCues ? 60 : undefined);
   });
 
+  it.each([false, true])("warns aloud only when the current page lacks a microphone cue (%s)", async (supportsCues) => {
+    await startBridge(undefined, { standbyEnabled: true });
+    const page = await TestClient.open(supportsCues ? `${wsUrl}?standby=1` : wsUrl);
+    clients.push(page);
+    page.hello(P1);
+    const { state } = await page.next("state");
+    page.command("start", "call.start", { bindingGeneration: state.session?.bindingGeneration ?? null, sdpOffer: "v=0 offer" });
+    await page.next("state", (frame) => frame.state.call.phase === "live");
+    const sideband = sidebands[0];
+    if (sideband === undefined) throw new Error("no sideband");
+    sideband.receive({ type: "session.started", event_id: "ready", session: { id: "live_1" } });
+    if (supportsCues) sideband.receive({ type: "session.paused", event_id: "pause" });
+    for (const [i, lost] of [true, true, false, true].entries()) {
+      const id = `mic-${String(i)}`;
+      page.command(id, "call.reportMicrophone", { lost });
+      await page.next("ack", (frame) => frame.commandId === id);
+    }
+    const commentary = sideband.sent.flatMap((event) => event.type === "session.commentary.append" ? [event.content] : []);
+    expect(commentary).toHaveLength(supportsCues ? 0 : 2);
+    for (const note of commentary) expect(note).toContain("I've lost your microphone.");
+  });
+
   it("sends standby status only to a page that opts into it", async () => {
     await startBridge();
     const older = await connect(P1);

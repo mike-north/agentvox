@@ -69,7 +69,7 @@ import { providerErrorRedactor, redact } from "./observability/redact.js";
 import { STANDBY_IDLE_TIMEOUT_S, type ServerConfig, type VoiceSettings } from "./config.js";
 import { DelegationRouter } from "./core/delegation-router.js";
 import { StandbySavings } from "./core/standby-savings.js";
-import type { CallStandby, CallStandbySavings } from "@agtvox/contracts";
+import type { CallStandby, CallStandbySavings, SayNoticeOutcome } from "@agtvox/contracts";
 import type { SettlementNotice } from "./bridge/agent-adapter.js";
 import { claudePhrasebook } from "./claude/phrasebook.js";
 import { unboundDelivery } from "./claude/delivery-policy.js";
@@ -574,7 +574,9 @@ export class AgentVoxServer {
   #standbyPaused = false;
   /** Standby requires both the operator preference and a page that can present its cues. */
   #callStandbyEnabled: boolean | null = null;
-  /** Only correlated notes can be removed from the current waiting count by a refusal. */
+  /** The microphone owner can produce the disconnect tone locally. */
+  #callHasCues = false;
+  /** Correlated notes stay visible across wake until the router can report their disposition. */
   readonly #waitingNoteIds = new Set<string>();
   #undeliveredNotes = 0;
   #waitingNotes = 0;
@@ -611,11 +613,13 @@ export class AgentVoxServer {
         this.#publishStatus();
       },
       onStandbyNote: (id) => { this.#noteWaiting(id); },
-      onStandbyNoteRejected: (id, reply) => {
-        this.#waitingNoteIds.delete(id);
-        this.#undeliveredNotes += 1;
-        if (reply !== undefined) {
-          this.#publishSayNotice({ sessionId: this.boundSession?.sessionId ?? null, text: reply.text }, "append-rejected", reply.requestId);
+      onStandbyNoteSettled: (id, outcome, reply) => {
+        if (!this.#waitingNoteIds.delete(id)) return;
+        if (outcome !== "voiced") {
+          this.#undeliveredNotes += 1;
+          if (reply !== undefined) {
+            this.#publishSayNotice({ sessionId: this.boundSession?.sessionId ?? null, text: reply.text }, outcome, reply.requestId);
+          }
         }
         this.#publishStatus();
       },
@@ -1795,7 +1799,9 @@ export class AgentVoxServer {
     setup.closingLaptop = false;
     this.#live = live;
     this.#callStandbyEnabled = standbyEnabled;
-    const savings = new StandbySavings(standbyEnabled, performance.now());
+    this.#callHasCues = call.standbyCues;
+    const startedAt = performance.now();
+    const savings = new StandbySavings(standbyEnabled, startedAt);
     this.#standbySavings = savings;
     this.#lastStandbySavings = null;
     this.#waitingNotes = 0;
@@ -1821,6 +1827,7 @@ export class AgentVoxServer {
     this.#clearOwnerGoneTimer();
     // The provider session's 0 ms is close to now, when it returned its SDP answer.
     this.#delegation.onVoiceStarted(Date.now(), userName, instructions, standbyEnabled);
+    savings.requestPending(this.#delegation.requestsInFlight().length > 0, startedAt);
     const onReady = (): void => {
       const sinceCreateMs = Date.now() - createStartedAt;
       this.#emit({
@@ -1851,8 +1858,9 @@ export class AgentVoxServer {
         savings.transition(paused, performance.now());
         this.#standbyPaused = paused;
         if (!paused) {
+          // These shell dispositions have no transcript tracker.
+          this.#undeliveredNotes += this.#waitingNotes;
           this.#waitingNotes = 0;
-          this.#waitingNoteIds.clear();
         }
         this.#delegation.onVoiceStandby(paused);
         this.#publishStatus();
@@ -1925,8 +1933,8 @@ export class AgentVoxServer {
       this.#lastStandbySavings = finalSavings;
       this.#standbySavings = null;
       this.#standbyPaused = false;
+      this.#undeliveredNotes += this.#waitingNotes;
       this.#waitingNotes = 0;
-      this.#waitingNoteIds.clear();
       this.#live = null;
       this.#voidUnwrittenAnswer(live);
       this.#awaitingAnswer = null;
@@ -2284,7 +2292,7 @@ export class AgentVoxServer {
   }
 
   /** Records only notices actually issued, with the request attribution captured at the say. */
-  #publishSayNotice(call: { readonly sessionId: string | null; readonly text: string }, outcome: "sent" | "no-live-call" | "reply-token-refused" | "kept-for-next-call" | "append-rejected", requestId: string | null): void {
+  #publishSayNotice(call: { readonly sessionId: string | null; readonly text: string }, outcome: SayNoticeOutcome, requestId: string | null): void {
     if (!this.#sayNotices.publish(call, outcome) || outcome === "sent") return;
     this.#emit({ level: "debug", src: "bridge", kind: "request.notice-issued", msg: "unspoken reply notice issued", ids: optional({ request: requestId }, true), data: { reason: outcome } });
   }
@@ -2860,6 +2868,7 @@ export class AgentVoxServer {
         const refusal = this.#refusalUnlessHolding(surface, { phonesOnly: false });
         if (refusal !== null) return Promise.reject(refusal);
         this.#emit({ level: "info", src: "bridge", kind: "call.microphone", msg: lost ? "microphone lost" : "microphone restored", data: { lost } });
+        if (!this.#callHasCues) this.#delegation.onLegacyMicrophoneReport(lost);
         return Promise.resolve(undefined);
       },
       "call.hangUp": async (surface) => {

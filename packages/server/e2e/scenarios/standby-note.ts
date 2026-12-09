@@ -1,4 +1,4 @@
-/** A terminal note produces a local ding in standby and is available on speech wake. */
+/** A waiting terminal note is confirmed by speech after wake or reported unconfirmed. */
 import { join } from "node:path";
 import { replyTokenAnswerSchema, SAY_RESULT_TEXT } from "@agtvox/contracts";
 import { socketFetch } from "../../src/socket-http.js";
@@ -8,6 +8,7 @@ import { deviceTrapScript } from "../harness/lost-microphone.js";
 import { exec } from "../harness/system.js";
 
 const NOTE = "The latest build is ready.";
+const UNSPOKEN = "The maintenance window starts tomorrow.";
 
 /** Sends a terminal note using the scratch call's own reply token and the packaged CLI. */
 export async function sendTerminalNote(
@@ -40,7 +41,7 @@ export async function sendTerminalNote(
 
 const scenario: Scenario = {
   name: "standby-note",
-  summary: "A quiet opted-in call pauses, dings for a terminal note and resumes when the caller speaks.",
+  summary: "A quiet call dings for waiting notes and reports any note that was not confirmed after wake.",
   tiers: ["A"],
   standbyEnabled: true,
   utterance: "Hello, can you hear me?",
@@ -65,18 +66,31 @@ const scenario: Scenario = {
     await standIn.waitFor("the terminal note to reach the paused call", () =>
       standIn.record.commands.find((command) => command.type === "session.commentary.append" && command.content === NOTE), 3_000);
     ctx.check("the waiting note reached the call", true, NOTE);
-    await ctx.chrome.waitUntil("a waiting note", "document.getElementById('standby-status')?.textContent === 'Note waiting. Speak to hear it.'");
+    await ctx.chrome.waitUntil("a waiting note", "document.getElementById('standby-status')?.textContent === 'Note waiting. Speak to resume.'");
     await ctx.chrome.waitUntil("a two-pitch cue", "window.__cueFrequencies?.length === 2");
     const observed = await ctx.chrome.page.evaluate("window.__cueFrequencies");
     const tones = Array.isArray(observed) ? observed.filter((value: unknown): value is number => typeof value === "number") : [];
     ctx.check("one rising ding while the note waits", tones.length === 2 && (tones[0] ?? 0) < (tones[1] ?? 0), JSON.stringify(tones));
     ctx.check("the call is still paused before speech", !standIn.record.sent.includes("session.resumed"), "no resume during the cue");
+    await sendTerminalNote({
+      checkout: ctx.checkout, cwd: ctx.sessionCwd, home: ctx.session.bridgeHome,
+      port: ctx.bridge.port, sessionId: ctx.session.sessionId,
+    }, UNSPOKEN);
+    await standIn.waitForCommand("the second standby note", (command) => command.type === "session.commentary.append" && command.content === UNSPOKEN);
     standIn.userSays("Go ahead.");
-    await ctx.chrome.waitUntil("the call resumed", "document.getElementById('standby-status')?.textContent?.startsWith('Standby on')");
-    standIn.voiceSays(NOTE);
+    standIn.voiceSays("Hello again.");
+    await ctx.chrome.waitUntil("the resumed call still waiting for its notes", "document.getElementById('standby-status')?.textContent === 'Waiting for a note to be spoken.'");
     ctx.check("speech resumed the call", standIn.record.sent.includes("session.resumed"), "speech triggered a resume");
+    for (const text of [NOTE, UNSPOKEN]) {
+      await standIn.waitForCommand("a note to be reoffered after it was omitted", (command) =>
+        command.type === "session.commentary.append" && command.content !== text && (command.content?.includes(text) ?? false), 15_000);
+    }
+    standIn.voiceSays(NOTE + " ");
     await ctx.chrome.waitUntil("the delivered note in the page transcript", `document.getElementById('transcript')?.textContent?.includes(${JSON.stringify(NOTE)})`);
-    ctx.check("the page received the note after wake", true, NOTE);
+    await ctx.chrome.waitUntil("the omitted note to be reported on the page", "document.getElementById('standby-not-delivered')?.textContent === 'Couldn’t confirm a note was spoken.'", 15_000);
+    await ctx.chrome.waitUntil("both notes to settle", "document.getElementById('standby-status')?.textContent?.startsWith('Standby on')");
+    const omittedFromTranscript = await ctx.chrome.page.evaluate(`!document.getElementById('transcript')?.textContent?.includes(${JSON.stringify(UNSPOKEN)})`);
+    ctx.check("the page reported exactly the omitted note after wake", omittedFromTranscript === true, UNSPOKEN);
     await ctx.hangUp();
   },
 };

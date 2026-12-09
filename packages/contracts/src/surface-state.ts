@@ -140,9 +140,9 @@ export type CallStandbySavings = z.infer<typeof callStandbySavingsSchema>;
 export const callStandbySchema = z.strictObject({
   enabled: z.boolean(),
   paused: z.boolean(),
-  /** Count of notes sent during the current pause and still waiting for speech to wake the call. */
+  /** Number of cued notes still waiting for wake or for a delivery disposition after wake. */
   waitingNotes: z.number().int().nonnegative(),
-  /** Notes refused after the page may already have notified the caller. */
+  /** Number of cued notes the bridge could not confirm from the call transcript. */
   undeliveredNotes: z.number().int().positive().exactOptional(),
   savings: callStandbySavingsSchema.nullable(),
 });

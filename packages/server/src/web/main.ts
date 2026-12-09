@@ -259,13 +259,14 @@ function render(): void {
   const standby = facts.bridge?.state?.call.standby;
   standbyStatus.hidden = standby === undefined;
   standbyStatus.textContent = standby === undefined ? "" : standby.paused
-    ? (standby.waitingNotes > 0 ? "Note waiting. Speak to hear it." : "Standby. Speak to resume.")
-    : standby.enabled ? "Standby on · pauses after 60 seconds of quiet" : "Standby off";
+    ? (standby.waitingNotes > 0 ? "Note waiting. Speak to resume." : "Standby. Speak to resume.")
+    : standby.waitingNotes > 0 ? "Waiting for a note to be spoken."
+      : standby.enabled ? "Standby on · pauses after 60 seconds of quiet" : "Standby off";
   const undelivered = standby?.undeliveredNotes ?? 0;
   standbyNotDelivered.hidden = undelivered === 0;
   standbyNotDelivered.textContent = undelivered === 0 ? "" : undelivered === 1
-    ? "A note wasn’t delivered. Check the terminal."
-    : `${String(undelivered)} notes weren’t delivered. Check the terminal.`;
+    ? "Couldn’t confirm a note was spoken."
+    : `Couldn’t confirm ${String(undelivered)} notes were spoken.`;
   const savings = standby?.savings ?? null;
   standbySavings.hidden = savings === null;
   if (savings !== null) {

@@ -53,9 +53,21 @@
  * beside outside text. The instructions' "Names in quotes" section, kept apart from the stop and
  * hang-up rules so a name never sits beside its phrase, tells the model to say a name as written.
  *
+ * A lost microphone is the one note about the call itself rather than the terminal: the bridge
+ * sends it as commentary once per loss (`core/microphone-notes.ts`), and the instructions describe
+ * it by the same phrases, so the model says the one line plainly and nothing more, after finishing
+ * any sentence it is in the middle of.
+ *
+ * Progress notes are silent background: GPT-Live's `session.thinking.append` "does not directly
+ * request speech, but can influence later speech", so the instructions, not the API, keep the model
+ * from voicing them unprompted or repeating a stock status.
+ *
+ * @see https://developers.openai.com/api/docs/guides/live-prompting
+ * @see https://developers.openai.com/api/docs/guides/live-delegation
  */
 
 import type { AgentPhrasebook } from "../bridge/agent-adapter.js";
+import { MICROPHONE_NOTE_PHRASES } from "../core/microphone-notes.js";
 import { nameTriggerPhrases } from "../core/triggers.js";
 import { nameForModels, voiceAddressee, type Addressee } from "../core/user-name.js";
 import { estimateSayTokens, maskReplyTokens, SAY_TOKEN_LIMIT } from "@agtvox/contracts";
@@ -197,6 +209,7 @@ export function buildInstructions(ctx: InstructionContext, phrases: AgentPhraseb
   } = phrases.instructions(user);
   const terminalAgentPossessive = `${terminalAgent}'s`;
   const agentDescription = `${agent}, a coding agent working in the project ${project}${where}`;
+  const microphone = MICROPHONE_NOTE_PHRASES;
 
   return md`
 You are ${agent}, speaking with ${user.name} out loud. The reasoning, file edits, and commands happen in ${workspace}, run by ${agentDescription}; you are its voice, and its work is your work. Always speak as "I": say "I'll check" and "I changed the parser", never "I'll have ${terminalAgent} look". ${user.nameAtStart} is talking to one assistant.
@@ -277,6 +290,9 @@ While ${terminalAgent} works, notes arrive as thinking about the step it just to
 - If ${user.name} asked to be told only when it is done, or to be left alone, stay silent until ${terminalAgentPossessive} result arrives, whatever notes come in.
 - If ${user.name} asks how it is going, answer with the latest step actually named in the notes, in your own words, as a step and not an outcome. With no step named, say you have no detail yet. ${queuedProgress}
 - Never use a stock status phrase, and never repeat a status you already gave unless the step has changed.
+
+# A lost microphone
+Commentary that begins "${microphone.lost}" means ${user.possessive} microphone stopped working and you can no longer hear them; they may not be looking at the screen. Say exactly "${microphone.spokenLine}" once, plainly, and nothing more about it: ask nothing and wait for no answer, since none can be heard. ${microphone.finishSentence} Never say it again unless another such note arrives, and never at any other time.
 
 # Stop rule
 ${stopRule}

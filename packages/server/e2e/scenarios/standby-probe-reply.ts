@@ -4,11 +4,10 @@
  *
  * @see https://developers.openai.com/api/docs/guides/live-conversations
  */
-import { join } from "node:path";
 import type { Scenario } from "../harness/scenario.js";
 import { at, beginProbe, firstEvent, letters, observedThrough, recordClip, standbyScenario, until } from "../harness/standby-probe.js";
 import type { StandbySideband } from "../harness/standby-sideband.js";
-import { exec } from "../harness/system.js";
+import { sendTerminalNote } from "./standby-note.js";
 
 const REPLY = "The terminal probe is a cobalt lighthouse.";
 const MARKER = "cobalt lighthouse";
@@ -17,9 +16,9 @@ const FOLLOWUP_OFFSET_MS = SILENCE_MS + 500;
 const FOLLOWUP_OBSERVATION_MS = 6_000;
 
 /** Reports first transcript receipt and onset of an output segment containing the terminal reply's distinctive words. */
-function output(probe: StandbySideband, marker: string, start: number, end: number, append: number): string {
+function output(probe: StandbySideband, marker: string, start: number, end: number, append: number): { matched: boolean; summary: string } {
   const deltas = probe.received.flatMap(({ at: received, event }) =>
-    event.type === "session.output_transcript.delta" && received >= append && received < end && event.delta.trim() !== ""
+    event.type === "session.output_transcript.delta" && received >= start && received < end && event.delta.trim() !== ""
       ? [{ received, event }] : []);
   const segments: { first: number; endMs: number; text: string }[] = [];
   for (const { received, event } of deltas) {
@@ -31,9 +30,12 @@ function output(probe: StandbySideband, marker: string, start: number, end: numb
       last.text += event.delta;
     }
   }
-  const reply = segments.find(({ first, text }) => first >= start && letters(text).includes(letters(marker)));
-  const first = deltas.find(({ received }) => received >= start);
-  return `first output transcript delta ${first === undefined ? "absent" : `+${String(first.received - append)} ms`}; transcript segment naming the terminal marker ${reply === undefined ? "absent" : `started +${String(reply.first - append)} ms`} from append`;
+  const reply = segments.find(({ text }) => letters(text).includes(letters(marker)));
+  const first = deltas[0];
+  return {
+    matched: reply !== undefined,
+    summary: `first output transcript delta ${first === undefined ? "absent" : `+${String(first.received - append)} ms`}; transcript segment naming the terminal marker ${reply === undefined ? "absent" : `started +${String(reply.first - append)} ms`} from append`,
+  };
 }
 
 const scenario: Scenario = {
@@ -65,12 +67,11 @@ const scenario: Scenario = {
     }
     const beforeSendSeq = ctx.bridge.events.at(-1)?.seq ?? pause.seq;
     const sentFromTerminalAt = Date.now();
-    await exec(join(ctx.checkout, "packages/server/bin/vox"), ["say", REPLY], {
-      cwd: ctx.sessionCwd,
-      // The runner itself can be launched from Claude Code. This command is a terminal caller.
-      env: { ...process.env, HOME: ctx.session.bridgeHome, VOX_PORT: String(ctx.bridge.port), CLAUDE_CODE_SESSION_ID: "" },
-      timeoutMs: 3_000,
-    });
+    await sendTerminalNote({
+      checkout: ctx.checkout, cwd: ctx.sessionCwd, home: ctx.session.bridgeHome,
+      port: ctx.bridge.port, sessionId: ctx.session.sessionId,
+    }, REPLY);
+    await firstEvent(ctx, (e) => e.seq > beforeSendSeq && e.kind === "voice.append-while-paused", sentFromTerminalAt + 3_000);
     const append = probe.commentary.find(({ at, event }) => at >= sentFromTerminalAt && letters(event.content).includes(letters(MARKER)));
     const sent = append === undefined ? undefined : await firstEvent(ctx, (e) => e.seq > beforeSendSeq
       && e.kind === "voice.command.sent" && (e.data as { clientEventId?: unknown }).clientEventId === append.event.event_id,
@@ -86,7 +87,7 @@ const scenario: Scenario = {
     await until(ctx, append.at + FOLLOWUP_OFFSET_MS);
     const resumed = ctx.bridge.events.find((e) => e.seq > sent.seq && e.kind === "voice.resumed" && at(e) < silentEnd);
     ctx.note(`Append at ${new Date(append.at).toISOString()}; session.resumed in the 30 s silent window: ${resumed === undefined ? "absent" : `+${String(at(resumed) - append.at)} ms (${resumed.ts})`}.`);
-    ctx.note(`Silent window: ${output(probe, MARKER, append.at, silentEnd, append.at)}. Timing is sideband transcript receipt; the probe does not sample speaker playback.`);
+    ctx.note(`Silent window: ${output(probe, MARKER, append.at, silentEnd, append.at).summary}. Timing is sideband transcript receipt; the probe does not sample speaker playback.`);
     const unexpectedSpeech = probe.received.some(({ at: received, event }) =>
       received >= append.at && received < silentEnd && event.type === "session.input_transcript.delta");
     if (ctx.capReached() || !observedThrough(ctx, Date.now())) {
@@ -100,15 +101,19 @@ const scenario: Scenario = {
     const followupWords = probe.received.flatMap(({ at: received, event }) =>
       received >= followupAt && received < end && event.type === "session.input_transcript.delta" ? [event.delta] : []).join("");
     const heardFollowup = letters(followupWords).includes("areyouthere");
-    const otherReply = probe.commentary.some((command) => command !== append && command.at >= append.at && command.at < end);
+    const otherReply = probe.commentary.some(({ at: received, event }) =>
+      received >= append.at && received < end && !letters(event.content).includes(letters(MARKER)));
     const accepted = probe.acceptedAppend(append.event.event_id, "commentary", append.at, silentEnd, end);
     const followupResume = ctx.bridge.events.find((e) => e.kind === "voice.resumed" && at(e) >= followupAt && at(e) < end);
-    ctx.note(`Correlated append accepted during silence: ${String(accepted)}. Output between the window and follow-up: ${output(probe, MARKER, silentEnd, followupAt, append.at)}.`);
-    ctx.note(`Follow-up played +${String(followupAt - append.at)} ms from append; follow-up transcribed: ${String(heardFollowup)}; session.resumed after follow-up: ${followupResume?.ts ?? "absent"}; ${output(probe, MARKER, followupAt, end, append.at)}.`);
-    if (lastTransition?.seq !== pause.seq || !accepted || unexpectedSpeech || !heardFollowup || otherReply || !observedThrough(ctx, end)) {
-      ctx.noVerdict("the standby observation completed", "confounded", `uninterrupted standby before append: ${String(lastTransition?.seq === pause.seq)}; append accepted: ${String(accepted)}; input transcript during silence: ${String(unexpectedSpeech)}; follow-up transcribed: ${String(heardFollowup)}; other commentary append: ${String(otherReply)}; call outlasted window: ${String(observedThrough(ctx, end))}`);
+    const afterWake = output(probe, MARKER, followupAt, end, append.at);
+    ctx.note(`Correlated append accepted during silence: ${String(accepted)}. Output between the window and follow-up: ${output(probe, MARKER, silentEnd, followupAt, append.at).summary}.`);
+    ctx.note(`Follow-up played +${String(followupAt - append.at)} ms from append; follow-up transcribed: ${String(heardFollowup)}; session.resumed after follow-up: ${followupResume?.ts ?? "absent"}; ${afterWake.summary}.`);
+    if (lastTransition?.seq !== pause.seq || unexpectedSpeech || !heardFollowup || otherReply || !observedThrough(ctx, end)) {
+      ctx.noVerdict("the standby observation completed", "confounded", `uninterrupted standby before append: ${String(lastTransition?.seq === pause.seq)}; input transcript during silence: ${String(unexpectedSpeech)}; follow-up transcribed: ${String(heardFollowup)}; other commentary append: ${String(otherReply)}; call outlasted window: ${String(observedThrough(ctx, end))}`);
     } else {
-      ctx.check("measured a terminal reply append in standby with silence and follow-up speech", true, "observed 30 s of silence and 6 s from the follow-up clip");
+      ctx.check("the terminal append left the call paused during silence", resumed === undefined, resumed?.ts ?? "no resume observed");
+      ctx.check("follow-up speech resumed the call", followupResume !== undefined, followupResume?.ts ?? "no resume observed");
+      ctx.check("the post-wake transcript contains the terminal note", afterWake.matched, afterWake.summary);
     }
     await ctx.hangUp();
   },
