@@ -5,7 +5,6 @@
  * Only storage and voice transport are fake; no real session or mailbox is contacted.
  *
  * @see ../../../../docs/superpowers/specs/2026-11-01-mailbox-remote-design.md
- * @see ../../../../docs/superpowers/specs/2026-12-09-ready-call.md
  */
 import { bridgeEnvelopeSchema, commandResultSchemas } from "@agtvox/contracts";
 import { afterEach, expect, it, vi } from "vitest";
@@ -47,8 +46,6 @@ interface OfferOptions {
   readonly credentials?: ReturnType<typeof gate>;
   readonly refusalWrite?: ReturnType<typeof gate>;
   readonly answerWrite?: ReturnType<typeof gate>;
-  /** Holds status publication after the bridge commits the first phone offer. */
-  readonly committedStatusWrite?: ReturnType<typeof gate>;
   readonly rejectAnswerWrite?: boolean;
   readonly manualPhoneMedia?: boolean;
   /** Holds voice creation after signing, when the accepted call is still starting. */
@@ -123,10 +120,6 @@ async function heldOffer(options: OfferOptions = {}) {
       await waitForCredentials();
       return fake.store.credentialExpiry();
     }, async putObject(key, body, contentType) {
-      if (options.committedStatusWrite !== undefined && key.endsWith("/status") && key === `calls/${firstMailboxId}/status`) {
-        options.committedStatusWrite.enter();
-        await options.committedStatusWrite.waiting;
-      }
       if (key.endsWith("/answer") && key === `calls/${firstMailboxId}/answer`) {
         if (options.refusalWrite !== undefined) {
           options.refusalWrite.enter();
@@ -165,7 +158,6 @@ async function heldOffer(options: OfferOptions = {}) {
     options.credentials?.release();
     options.refusalWrite?.release();
     options.answerWrite?.release();
-    options.committedStatusWrite?.release();
     releaseLaptopClose?.();
     await server.close();
     await laptop?.catch(() => undefined);
@@ -798,24 +790,6 @@ it("bug: ready cannot retire an accepted phone offer while it is being prepared"
   h.signing.release();
   expect(await h.exchange).toBe(FAKE_SDP_ANSWER);
   expect(h.server.boundSession?.sessionId).toBe("original-session");
-});
-
-it("bug: an ended phone call with a stalled committed status cannot block ready", async () => {
-  const committedStatusWrite = gate();
-  const h = await heldOffer({ committedStatusWrite });
-  h.signing.release();
-  expect(await h.exchange).toBe(FAKE_SDP_ANSWER);
-  await committedStatusWrite.entered;
-  const ready = () => postSocketJson(requireSocket(h.server.socketPath), "/api/tools/ready", { sessionId: "later-session" });
-  expect((await ready()).body).toEqual({ outcome: "busy", starting: true, session: { label: "original-project" } });
-
-  expect(await h.send("call.hangUp")).toMatchObject({ type: "ack" });
-  expect(h.server.stateStore.state.call.phase).toBe("idle");
-  expect(h.server.stateStore.state.remoteLink).toBeNull();
-  expect((await ready()).body).toMatchObject({ outcome: "ready", session: { label: "later-session" } });
-  expect(h.server.boundSession?.sessionId).toBe("later-session");
-  expect(h.server.stateStore.state.call.phase).toBe("idle");
-  expect(h.voiceCreates()).toBe(1);
 });
 
 it("bug: ready cannot retire a phone link nobody has used yet", async () => {

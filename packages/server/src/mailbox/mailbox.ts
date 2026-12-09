@@ -437,7 +437,7 @@ export class MailboxService {
   readonly #now: () => number;
   readonly #timings: MailboxTimings;
   #pending: PendingMailbox | null = null;
-  /** Accepted offers retain their binding check until commit, then carry null while status publication settles. */
+  /** Accepted offers preparing their channel or opening their voice session: already starting calls. */
   readonly #preparing = new Map<ReservedPhoneCall, (() => boolean) | null>();
   /**
    * The mailbox whose accepted voice call is still current, even while its answer upload
@@ -1303,12 +1303,12 @@ export class MailboxService {
   }
 
   /**
-   * Whether rebinding would retire an unused phone link or an uncommitted, uncancelled offer.
-   * A committed offer is protected by the call phase for as long as its call is active.
+   * Whether a phone invitation is outstanding: a link not yet used, or an offer being prepared
+   * from one. Moving the binding would retire it, so an agent's `ready` leaves the bridge alone
+   * while this holds.
    */
   holdsInvitation(): boolean {
-    return (this.#pending !== null && !this.#pending.closed) ||
-      [...this.#preparing].some(([reservation, current]) => current !== null && !reservation.cancellation.aborted);
+    return (this.#pending !== null && !this.#pending.closed) || this.#preparing.size > 0;
   }
 
   /** Retires invitations and releases uncommitted offers whose issuing binding ended. */

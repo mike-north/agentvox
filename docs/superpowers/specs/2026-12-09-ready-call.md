@@ -48,10 +48,9 @@ What the bridge decides, atomically:
 | `unavailable`     | voice settings missing, a shell call holds the binding, or the bridge is stopping | nothing changes                           |
 
 Idle means no call in any phase (including a laptop call still closing while a phone takes it
-over), no placement, no shell call and no outstanding phone invitation. An invitation is
-outstanding while its link is unused or its offer is uncommitted and uncancelled. Once the phone
-call ends, its remaining status uploads do not prevent Ready. Since the session lookup yields,
-the bridge checks this on entry and again just before binding. It binds only a session whose id
+over), no placement, no shell call and no outstanding phone invitation, since a rebind would
+retire an unused link. The bridge checks this on entry and again just before binding, because
+the session lookup yields. It binds only a session whose id
 is exactly the caller's (a listing lookup also matches names). Ready checks that the inbox still
 exists after interrupt discovery, before the final freshness and idle checks. If the inbox has
 vanished, an otherwise idle bridge returns `unknown-session`. Ready reuses an existing binding
