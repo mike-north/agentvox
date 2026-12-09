@@ -186,8 +186,10 @@ This dedicated key avoids daily sign-in. A long-lived key is acceptable here bec
 is limited to one bucket. Rotate it and never reuse it for anything else. Presigned links signed
 with it are not cut short by a session expiry.
 
-SSO and other temporary credentials also work, but expire, typically daily. Once they expire,
-link creation fails until you sign in again.
+With an [IAM Identity Center profile that uses `sso-session`](https://docs.aws.amazon.com/sdkref/latest/guide/feature-sso-credentials.html),
+the AWS SDK can refresh temporary credentials automatically. Run `aws sso login --profile <profile>`
+again when the SSO session itself can no longer refresh, typically at the end of its configured
+session length. Each phone link can last only as long as the credentials that signed it.
 
 ## Cloudflare R2
 
@@ -230,14 +232,17 @@ link creation fails until you sign in again.
    and `list` commands. See [Cloudflare's R2 data location guide](https://developers.cloudflare.com/r2/reference/data-location/#jurisdictional-restrictions).
 
    The phone page and its signed offer and answer URLs use the bucket's HTTPS origin
-   (for example, `<bucket>.<account-id>.r2.cloudflarestorage.com`). If `vox doctor` reports that the token cannot
-   read the bucket-level lifecycle configuration, verify the rule in the dashboard or with
-   `npx wrangler r2 bucket lifecycle list my-agentvox-mailbox` using your administration access.
-   Keep the bridge's token scoped to the bucket's objects.
+   (for example, `<bucket>.<account-id>.r2.cloudflarestorage.com`). A bucket-scoped
+   **Object Read & Write** token cannot read lifecycle rules. If `vox doctor` reports a refusal
+   and phone links also fail, check that the bridge token is scoped to the configured bucket.
+   To see the rules, run `npx wrangler r2 bucket lifecycle list <bucket>` with bucket administration
+   access. For a jurisdiction-specific endpoint, `vox doctor` includes the matching
+   `--jurisdiction` flag.
 
-R2 does not support object versioning, so a phone link never pins the page. Any writer can replace
-the page behind a link and gain access to the call. Keep the bucket dedicated to phone links and
-give write access only to the bridge's bucket-scoped token. See Cloudflare's
+R2 cannot serve an object by version. The bridge treats R2 writes as unversioned even when an upload
+returns a version ID, so the phone link reads the page by key. Any writer can replace the page behind
+a link and gain access to the call. Keep the bucket dedicated to phone links and give write access
+only to the bridge's bucket-scoped token. See Cloudflare's
 [S3 credential setup](https://developers.cloudflare.com/r2/get-started/s3/) and
 [S3 API compatibility](https://developers.cloudflare.com/r2/api/s3/api/).
 
@@ -310,8 +315,8 @@ mailbox profile and no explicit endpoint, the bridge uses the regional S3 endpoi
 requests and presigned links require HTTPS. See [settings](configuration.md#settings) for how
 the bridge selects mailbox settings and credentials.
 
-When an R2 S3 endpoint answers the versioning check with `NotImplemented`, `vox doctor` checks
-current-object expiry only. The same reply from another service leaves version cleanup unverified.
+For an R2 endpoint, `vox doctor` reports that phone pages are unpinned without reading bucket
+versioning. When it can read the lifecycle rules, it checks current-object expiry only.
 
 ## Using it
 

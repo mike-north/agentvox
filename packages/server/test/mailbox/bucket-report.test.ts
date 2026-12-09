@@ -6,6 +6,8 @@
  *
  * @see ../../../../docs/phone-link.md ("Bucket setup")
  * @see https://developers.cloudflare.com/r2/api/s3/api/ (GetBucketVersioning)
+ * @see https://developers.cloudflare.com/r2/api/tokens/#s3-api-credentials
+ * @see https://developers.cloudflare.com/workers/wrangler/commands/r2/#r2-bucket-lifecycle-list
  * @see https://docs.aws.amazon.com/AmazonS3/latest/userguide/intro-lifecycle-rules.html
  */
 import { readFileSync } from "node:fs";
@@ -48,9 +50,10 @@ const asRule = (g: GuideRule): LifecycleRule => ({
   ...(g.NoncurrentVersionExpiration === undefined ? {} : { noncurrentDays: g.NoncurrentVersionExpiration.NoncurrentDays }),
 });
 
-/** An offline SDK client for a store with current-object expiry and a refused versioning read. */
-function versioningRefusal(endpoint: string, code = "NotImplemented"): S3Client {
-  return new S3Client({
+/** Serves bucket settings through the real SDK without sending storage requests over the network. */
+function bucketClient(endpoint: string, lifecycleError?: { readonly status: number; readonly code?: string }) {
+  const queries: string[] = [];
+  const client = new S3Client({
     region: "auto",
     endpoint,
     maxAttempts: 1,
@@ -58,15 +61,18 @@ function versioningRefusal(endpoint: string, code = "NotImplemented"): S3Client 
     requestHandler: {
       handle: (request: Parameters<NodeHttpHandler["handle"]>[0]) => {
         const versioning = Object.hasOwn(request.query, "versioning");
-        const xml = versioning
-          ? `<Error><Code>${code}</Code><Message>fake service response</Message></Error>`
-          : '<LifecycleConfiguration><Rule><Status>Enabled</Status><Filter><Prefix>calls/</Prefix></Filter><Expiration><Days>1</Days></Expiration></Rule></LifecycleConfiguration>';
+        queries.push(versioning ? "versioning" : "lifecycle");
+        const failure = versioning ? { status: 501, code: "NotImplemented" } : lifecycleError;
+        const xml = failure === undefined
+          ? '<LifecycleConfiguration><Rule><Status>Enabled</Status><Filter><Prefix>calls/</Prefix></Filter><Expiration><Days>1</Days></Expiration></Rule></LifecycleConfiguration>'
+          : `<Error>${failure.code === undefined ? "" : `<Code>${failure.code}</Code>`}<Message>fake-bucket at ${endpoint}</Message></Error>`;
         return Promise.resolve({
-          response: { statusCode: versioning ? 501 : 200, headers: {}, body: Readable.from([Buffer.from(xml)]) },
+          response: { statusCode: failure?.status ?? 200, headers: {}, body: Readable.from([Buffer.from(xml)]) },
         });
       },
     },
   });
+  return { client, queries };
 }
 
 describe("missingLifecycleRules", () => {
@@ -127,6 +133,9 @@ describe("missingLifecycleRules, per action", () => {
 });
 
 describe("bucketReportLines", () => {
+  const r2VersioningLine = "Phone link bucket versioning: this storage does not keep object versions, so phone pages are not pinned; keep the bucket to a single writer (docs/phone-link.md)";
+  const r2LifecycleRefusalLine = "Phone link bucket lifecycle rules: the storage token cannot read bucket settings. This is expected for an object-only token scoped to this bucket. If phone links also fail, check that the token is scoped to the configured bucket. Run npx wrangler r2 bucket lifecycle list <bucket> with bucket administration access to see the rules.";
+  const options = { bucket: "fake-bucket", region: "auto" };
   const applied: BucketSettings["lifecycle"] = { ok: true, value: guideRules().map(asRule) };
   const currentOnly: BucketSettings["lifecycle"] = {
     ok: true, value: [{ enabled: true, prefix: "calls/", expirationDays: 1 }],
@@ -146,29 +155,59 @@ describe("bucketReportLines", () => {
   });
 
   it.each(["https://account.r2.cloudflarestorage.com", "https://account.eu.r2.cloudflarestorage.com"])(
-    "reports unpinned storage and accepts current-object expiry when R2 at %s declines versioning",
+    "skips versioning on R2 at %s but reads it on a non-R2 host",
     async (endpoint) => {
-      const client = versioningRefusal(endpoint);
-      const settings = await readBucketSettings({ bucket: "fake-bucket", region: "auto" }, { client });
-      expect(bucketReportLines(settings)).toEqual([
-        "Phone link bucket versioning: this storage does not keep object versions, so phone pages are not pinned; keep the bucket to a single writer (docs/phone-link.md)",
+      const r2 = bucketClient(endpoint);
+      const other = bucketClient("https://gateway.example");
+      const [r2Settings, otherSettings] = await Promise.all([
+        readBucketSettings(options, r2),
+        readBucketSettings(options, other),
+      ]);
+      expect(other.queries.toSorted()).toEqual(["lifecycle", "versioning"]);
+      expect(otherSettings.versioning.ok).toBe(false);
+      expect(r2.queries).toEqual(["lifecycle"]);
+      expect(bucketReportLines(r2Settings)).toEqual([
+        r2VersioningLine,
         "Phone link bucket lifecycle rules: applied",
       ]);
     },
   );
 
   it.each([
-    ["https://gateway.example", "NotImplemented"],
-    ["https://account.r2.cloudflarestorage.com.example", "NotImplemented"],
-    ["https://account.not-r2.cloudflarestorage.com", "NotImplemented"],
-    ["https://account.r2.cloudflarestorage.com", "OtherFailure"],
-  ])("leaves version cleanup unverified for %s returning %s", async (endpoint, code) => {
-    const client = versioningRefusal(endpoint, code);
-    const settings = await readBucketSettings({ bucket: "fake-bucket", region: "auto" }, { client });
+    "https://account.r2.cloudflarestorage.com.example",
+    "https://account.not-r2.cloudflarestorage.com",
+  ])("leaves version cleanup unverified when the non-R2 host %s returns NotImplemented", async (endpoint) => {
+    const settings = await readBucketSettings(options, bucketClient(endpoint));
     expect(bucketReportLines(settings)).toEqual([
       "Phone link bucket versioning: could not be read (the bucket setting could not be read)",
       "Phone link bucket lifecycle rules: current-object expiry applied; version cleanup could not be checked",
     ]);
+  });
+
+  it.each(["AccessDenied", "Forbidden", undefined])("explains that an R2 lifecycle refusal (%s) can also mean the token is scoped to the wrong bucket", async (code) => {
+    const failure = { status: 403, ...(code === undefined ? {} : { code }) };
+    const settings = await readBucketSettings(options, bucketClient("https://account.r2.cloudflarestorage.com", failure));
+    expect(bucketReportLines(settings)).toEqual([r2VersioningLine, r2LifecycleRefusalLine]);
+  });
+
+  it.each(["eu", "fedramp", "us"])("includes the resolved R2 jurisdiction %s in the Wrangler command", async (jurisdiction) => {
+    const settings = await readBucketSettings(
+      options,
+      bucketClient(`https://account.${jurisdiction}.r2.cloudflarestorage.com`, { status: 403, code: "AccessDenied" }),
+    );
+    expect(bucketReportLines(settings)[1]).toContain(
+      `npx wrangler r2 bucket lifecycle list <bucket> --jurisdiction ${jurisdiction} with bucket administration access`,
+    );
+  });
+
+  it.each([
+    ["https://gateway.example", { status: 403, code: "AccessDenied" }, "AccessDenied; storage refused s3:GetLifecycleConfiguration on the bucket"],
+    ["https://account.r2.cloudflarestorage.com", { status: 403, code: "SignatureDoesNotMatch" }, "storage rejected the request signature. Check the secret key"],
+    ["https://account.r2.cloudflarestorage.com", { status: 403, code: "ExpiredRequest" }, "the bucket setting could not be read"],
+    ["https://account.r2.cloudflarestorage.com", { status: 500, code: "InternalError" }, "the bucket setting could not be read"],
+  ] as const)("preserves the lifecycle failure wording for %s returning %j", async (endpoint, failure, reason) => {
+    const settings = await readBucketSettings(options, bucketClient(endpoint, failure));
+    expect(bucketReportLines(settings)[1]).toBe(`Phone link bucket lifecycle rules: could not be read (${reason})`);
   });
 
   it("accepts a current-object expiry rule on a bucket that was never versioned", () => {

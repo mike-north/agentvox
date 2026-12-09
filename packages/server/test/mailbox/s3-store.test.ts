@@ -262,6 +262,46 @@ describe("the SDK's mailbox endpoint and profile", () => {
     expect(url.searchParams.get("X-Amz-SignedHeaders")).toBe("content-type;host");
   });
 
+  it.each([
+    {
+      endpoint: "https://fake-account.r2.cloudflarestorage.com",
+      sdkEndpoint: undefined,
+      hostname: "phone-bucket.fake-account.r2.cloudflarestorage.com",
+      version: null,
+    },
+    {
+      endpoint: undefined,
+      sdkEndpoint: "https://fake-account.eu.r2.cloudflarestorage.com",
+      hostname: "phone-bucket.fake-account.eu.r2.cloudflarestorage.com",
+      version: null,
+    },
+    {
+      endpoint: undefined,
+      sdkEndpoint: undefined,
+      hostname: "phone-bucket.s3.us-west-2.amazonaws.com",
+      version: "ver-1",
+    },
+  ])("keeps the upload version for $hostname only when it can serve a version", async ({ endpoint, sdkEndpoint, hostname, version }) => {
+    sharedProfiles("");
+    vi.stubEnv("AWS_ENDPOINT_URL_S3", sdkEndpoint);
+    // R2 can send the same header as S3 even though a versioned GET on R2 fails.
+    const send = vi.spyOn(NodeHttpHandler.prototype, "handle").mockResolvedValue({
+      response: { statusCode: 200, headers: { "x-amz-version-id": "ver-1" } },
+    });
+    const opts = storeFromEnv({ VOX_MAILBOX_BUCKET: "phone-bucket", AWS_REGION: "us-west-2", VOX_MAILBOX_ENDPOINT: endpoint });
+    if (opts === null) throw new Error("the mailbox is configured");
+    const store = createS3Store(opts);
+    const key = "calls/x/index.html";
+    const pageVersion = await store.putObject(key, new TextEncoder().encode("<!doctype html>"), "text/html");
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0]?.[0]).toMatchObject({ protocol: "https:", hostname, method: "PUT", path: `/${key}` });
+    const url = new URL(await store.presign("GET", key, 60_000, undefined, pageVersion ?? undefined));
+    expect(url.origin).toBe(`https://${hostname}`);
+    expect(url.pathname).toBe(`/${key}`);
+    expect.soft(pageVersion).toBe(version);
+    expect(url.searchParams.get("versionId")).toBe(version);
+  });
+
   it("refuses to presign a plaintext endpoint inherited from the SDK environment", async () => {
     vi.stubEnv("AWS_PROFILE", undefined);
     vi.stubEnv("AWS_ACCESS_KEY_ID", "fake-id");

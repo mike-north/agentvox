@@ -4,8 +4,8 @@
  * leftover call objects and, where applicable, older versions expire). This module formats the
  * results without loading the SDK. `s3-store.ts` handles storage requests.
  *
- * The lines name settings and refused operations. They never carry credentials or identifying
- * details about the bucket or its storage account.
+ * The lines name settings and explain what the operator can verify. They never carry credentials
+ * or identifying details about the bucket or its storage account.
  *
  * @see ../../../../docs/phone-link.md ("Bucket setup", "Pin the phone page")
  * @see https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetBucketLifecycleConfiguration.html
@@ -13,7 +13,7 @@
 
 import { classifyMailboxFailure, describeMailboxFailure, InsecureMailboxEndpointError } from "./link-failure.js";
 
-/** Whether a bucket keeps object versions. Unsupported means R2 confirmed it has no versioning API. */
+/** Whether a bucket keeps object versions. Unsupported is known from the R2 host without a probe. */
 export type BucketVersioning = "Enabled" | "Suspended" | "Unversioned" | "Unsupported";
 
 /** One lifecycle rule reduced to the fields the documented rules are judged by. */
@@ -46,10 +46,22 @@ export function describeReadFailure(err: unknown, operation: string): string {
   }
 }
 
-/** The bucket settings `doctor` reports; a null rule list means the bucket has no lifecycle configuration at all. */
+/**
+ * The named R2 jurisdictions an operator can pass to Wrangler. Keeping these explicit prevents
+ * the report from treating an account or bucket label as a jurisdiction.
+ * @see https://developers.cloudflare.com/r2/reference/data-location/#available-jurisdictions
+ * @internal
+ */
+export type R2Jurisdiction = "eu" | "fedramp" | "us";
+
+/** A null rule list means no lifecycle configuration. An R2 refusal calls for a separate settings check in the bucket's jurisdiction. */
+type LifecycleRead = SettingRead<readonly LifecycleRule[] | null> |
+  { readonly ok: false; readonly r2AccessDenied: true; readonly jurisdiction: R2Jurisdiction | null };
+
+/** The bucket settings `doctor` reports. */
 export interface BucketSettings {
   readonly versioning: SettingRead<BucketVersioning>;
-  readonly lifecycle: SettingRead<readonly LifecycleRule[] | null>;
+  readonly lifecycle: LifecycleRead;
 }
 
 /** The prefix under which the bridge keeps every mailbox object, and so where the rules must apply. */
@@ -100,8 +112,12 @@ function versioningLine(read: SettingRead<BucketVersioning>): string {
   }
 }
 
-/** Reports applicable rules only. An unreadable versioning state leaves version cleanup unverified. */
-function lifecycleLine(read: SettingRead<readonly LifecycleRule[] | null>, versioning: SettingRead<BucketVersioning>): string {
+/** Reports applicable rules only. A refusal leaves the rules and the bridge token's bucket scope unverified. */
+function lifecycleLine(read: LifecycleRead, versioning: SettingRead<BucketVersioning>): string {
+  if ("r2AccessDenied" in read) {
+    const jurisdictionFlag = read.jurisdiction === null ? "" : ` --jurisdiction ${read.jurisdiction}`;
+    return `Phone link bucket lifecycle rules: the storage token cannot read bucket settings. This is expected for an object-only token scoped to this bucket. If phone links also fail, check that the token is scoped to the configured bucket. Run npx wrangler r2 bucket lifecycle list <bucket>${jurisdictionFlag} with bucket administration access to see the rules.`;
+  }
   if (!read.ok) return unreadable("lifecycle rules", read.reason);
   const needsVersionCleanup = versioning.ok && (versioning.value === "Enabled" || versioning.value === "Suspended");
   const missing = missingLifecycleRules(read.value, needsVersionCleanup);

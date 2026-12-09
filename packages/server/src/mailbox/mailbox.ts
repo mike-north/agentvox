@@ -503,9 +503,9 @@ export class MailboxService {
       signal?.throwIfAborted();
       const pageVersion = await store.putObject(pageKey(id), new TextEncoder().encode(page), "text/html; charset=utf-8", signal);
       signal?.throwIfAborted();
-      // On a versioned bucket the page's link names the exact version just written, so a later write
-      // to the key cannot swap the page under the link. An unversioned bucket gives no version to
-      // name, and the link is minted unpinned.
+      // A readable version pins the page to this write, so a later write to the key cannot swap it.
+      // Stores that cannot serve a version, including R2, report an unversioned write and the link
+      // reads the page by key.
       const pageUrl = await store.presign("GET", pageKey(id), ttlMs, undefined, pageVersion ?? undefined);
       return { id, key, ticket, pageUrl, ttlMs };
     };

@@ -29,9 +29,10 @@ import {
   type BucketSettings,
   type BucketVersioning,
   type LifecycleRule,
+  type R2Jurisdiction,
   type SettingRead,
 } from "./bucket-report.js";
-import { InsecureMailboxEndpointError } from "./link-failure.js";
+import { classifyMailboxFailure, InsecureMailboxEndpointError } from "./link-failure.js";
 import type { S3StoreOptions } from "./settings.js";
 
 export { storeFromEnv, type S3StoreOptions } from "./settings.js";
@@ -39,9 +40,9 @@ export { storeFromEnv, type S3StoreOptions } from "./settings.js";
 /** Narrow view of the S3 operations the mailbox needs; implemented by the SDK and by test fakes. */
 export interface MailboxStore {
   /**
-   * Writes `body` at `key`, replacing any existing object. Resolves the version id S3 assigned to
-   * what was written, or null when the bucket keeps no versions (S3 returns none, or the literal
-   * `null`, for a bucket that was never versioned or has suspended it).
+   * Writes `body` at `key`, replacing any existing object. Resolves the version id of the written
+   * object when it can be read by version, or null for an unversioned write. R2 cannot serve an
+   * object by version, so its writes are unversioned even when the response carries a version id.
    */
   putObject(key: string, body: Uint8Array, contentType: string, signal?: AbortSignal): Promise<string | null>;
   /**
@@ -87,39 +88,31 @@ export interface BucketReadOptions {
   readonly timeoutMs?: number;
 }
 
+/** Identifies R2 by hostname, including virtual-hosted and jurisdictional endpoints. */
+function isR2Host(hostname: unknown): boolean {
+  return typeof hostname === "string" && /\.r2\.cloudflarestorage\.com\.?$/i.test(hostname);
+}
+
 /**
- * Reads whether `bucket` keeps object versions using `GetBucketVersioning`. R2 does not keep
- * versions. When its S3 endpoint reports NotImplemented, current-object expiry is sufficient.
- * A refused probe anywhere else leaves versioning unknown. One bounded attempt covers both
- * credential lookup and the request.
- * @see https://developers.cloudflare.com/r2/api/s3/api/ (GetBucketVersioning)
+ * A named R2 jurisdiction sits between the account label and the service suffix, with or without
+ * a bucket label at the front. Only a known jurisdiction can appear in the doctor's command.
+ * @see https://developers.cloudflare.com/r2/api/tokens/#s3-api-credentials
+ */
+function r2Jurisdiction(hostname: string | undefined): R2Jurisdiction | null {
+  const label = hostname?.toLowerCase().match(/^.+\.([^.]+)\.r2\.cloudflarestorage\.com\.?$/)?.[1];
+  return label === "eu" || label === "fedramp" || label === "us" ? label : null;
+}
+
+/**
+ * Reads whether a bucket keeps versions, on stores that implement GetBucketVersioning.
  */
 export async function bucketVersioning(
   opts: S3StoreOptions,
   options: BucketReadOptions = {},
 ): Promise<BucketVersioning> {
-  return boundedRead(opts, options, async (client) => {
-    const command = new GetBucketVersioningCommand({ Bucket: opts.bucket });
-    const probe = { hostname: "" };
-    command.middlewareStack.add((next) => (args) => {
-      // Identify the service answering the probe, including endpoints resolved by the SDK.
-      const host = isRecord(args.request) ? args.request["hostname"] : undefined;
-      if (typeof host === "string") probe.hostname = host;
-      return next(args);
-    }, { step: "deserialize", name: "identifyVersioningService" });
-    try {
-      const res = await client.send(command);
-      return res.Status === "Enabled" || res.Status === "Suspended" ? res.Status : "Unversioned";
-    } catch (err) {
-      if (
-        /\.r2\.cloudflarestorage\.com\.?$/i.test(probe.hostname) &&
-        isRecord(err) && (err["name"] === "NotImplemented" || err["code"] === "NotImplemented")
-      ) {
-        return "Unsupported";
-      }
-      throw err;
-    }
-  });
+  const command = new GetBucketVersioningCommand({ Bucket: opts.bucket });
+  const { Status } = await boundedRead(opts, options, (client) => client.send(command));
+  return Status === "Enabled" || Status === "Suspended" ? Status : "Unversioned";
 }
 
 /**
@@ -142,25 +135,43 @@ async function boundedRead<T>(
 }
 
 /**
- * Reads `bucket`'s lifecycle rules, or null when it has no lifecycle configuration at all
- * (`NoSuchLifecycleConfiguration`). Needs `s3:GetLifecycleConfiguration`; any other failure
- * rejects with the SDK's error. Read-only, and bounded like {@link bucketVersioning}.
+ * An R2 lifecycle refusal may come back as a bare 403. A more specific error code keeps its own
+ * diagnosis even on a 403.
+ * @see https://developers.cloudflare.com/r2/api/error-codes/#authentication-and-authorization-errors
+ */
+function isBucketSettingsRefusal(error: unknown): boolean {
+  const cause = classifyMailboxFailure(error);
+  if (cause !== "unknown") return cause === "access-denied";
+  if (!isRecord(error)) return false;
+  const metadata = error["$metadata"];
+  const code = error["Code"] ?? error["code"] ?? error["name"];
+  const generic = [undefined, "403", "Forbidden", "Unknown", "UnknownError", "Error"].some((value) => code === value);
+  return generic && isRecord(metadata) && metadata["httpStatusCode"] === 403;
+}
+
+/**
+ * Reads the lifecycle rules, or null when the bucket has no lifecycle configuration. The resolved
+ * host is available to the caller before the request goes out, even for SDK-configured endpoints.
  */
 export async function bucketLifecycleRules(
   opts: S3StoreOptions,
   options: BucketReadOptions = {},
+  onHost?: (hostname: unknown) => void,
 ): Promise<LifecycleRule[] | null> {
-  return boundedRead(opts, options, async (client) => {
-    try {
-      const res = await client.send(new GetBucketLifecycleConfigurationCommand({ Bucket: opts.bucket }));
-      return (res.Rules ?? []).map(toLifecycleRule);
-    } catch (err) {
-      if (typeof err === "object" && err !== null && (err as { name?: unknown }).name === "NoSuchLifecycleConfiguration") {
-        return null;
-      }
-      throw err;
-    }
-  });
+  const command = new GetBucketLifecycleConfigurationCommand({ Bucket: opts.bucket });
+  if (onHost !== undefined) {
+    command.middlewareStack.add((next) => (args) => {
+      onHost(isRecord(args.request) ? args.request["hostname"] : undefined);
+      return next(args);
+    }, { step: "build", name: "identifyLifecycleService" });
+  }
+  try {
+    const { Rules } = await boundedRead(opts, options, (client) => client.send(command));
+    return (Rules ?? []).map(toLifecycleRule);
+  } catch (err) {
+    if (isRecord(err) && err["name"] === "NoSuchLifecycleConfiguration") return null;
+    throw err;
+  }
 }
 
 /** One SDK lifecycle rule reduced to the fields the documented rules are judged by. */
@@ -189,27 +200,44 @@ function toLifecycleRule(rule: LifecycleRuleShape): LifecycleRule {
   };
 }
 
-/** Runs one read, keeping only a safe description of any storage failure. */
-async function settled<T>(read: () => Promise<T>, permission: string): Promise<SettingRead<T>> {
+/** A refused versioning read leaves versioning unknown. */
+async function readVersioning(opts: S3StoreOptions, options: BucketReadOptions): Promise<SettingRead<BucketVersioning>> {
   try {
-    return { ok: true, value: await read() };
+    return { ok: true, value: await bucketVersioning(opts, options) };
   } catch (err) {
-    return { ok: false, reason: describeReadFailure(err, permission) };
+    return { ok: false, reason: describeReadFailure(err, "s3:GetBucketVersioning") };
   }
 }
 
 /**
- * Reads the settings `vox doctor` reports about `opts`' bucket, versioning and lifecycle rules,
- * read-only and bounded, in parallel so one refused setting does not hide the other.
+ * Collects the settings `vox doctor` reports. R2 cannot serve objects by version, so its
+ * versioning is known from the host. Elsewhere, the two bounded reads can run in parallel.
+ * @see https://developers.cloudflare.com/r2/api/s3/api/ (GetBucketVersioning)
  */
 export async function readBucketSettings(
   opts: S3StoreOptions,
   options: BucketReadOptions = {},
 ): Promise<BucketSettings> {
-  const [versioning, lifecycle] = await Promise.all([
-    settled(() => bucketVersioning(opts, options), "s3:GetBucketVersioning"),
-    settled(() => bucketLifecycleRules(opts, options), "s3:GetLifecycleConfiguration"),
-  ]);
+  // An explicit R2 origin establishes the service even when credentials fail before request creation.
+  const endpoint = options.client === undefined && opts.endpoint !== undefined ? URL.parse(opts.endpoint) : null;
+  let hostname = endpoint?.hostname;
+  let versioningRead: Promise<SettingRead<BucketVersioning>> | undefined;
+  let lifecycle: BucketSettings["lifecycle"];
+  try {
+    const value = await bucketLifecycleRules(opts, options, (resolvedHost) => {
+      hostname = typeof resolvedHost === "string" ? resolvedHost : undefined;
+      if (!isR2Host(hostname)) versioningRead ??= readVersioning(opts, options);
+    });
+    lifecycle = { ok: true, value };
+  } catch (err) {
+    lifecycle = isR2Host(hostname) && isBucketSettingsRefusal(err)
+      ? { ok: false, r2AccessDenied: true, jurisdiction: r2Jurisdiction(hostname) }
+      : { ok: false, reason: describeReadFailure(err, "s3:GetLifecycleConfiguration") };
+  }
+  // If lifecycle failed before resolving the host, other stores still get an independent read.
+  const versioning: SettingRead<BucketVersioning> = isR2Host(hostname)
+    ? { ok: true, value: "Unsupported" }
+    : await (versioningRead ?? readVersioning(opts, options));
   return { versioning, lifecycle };
 }
 
@@ -326,12 +354,16 @@ export function createS3Store(opts: S3StoreOptions, client: S3Client = createMai
   const { bucket } = opts;
   return {
     async putObject(key, body, contentType, abortSignal) {
-      const res = await client.send(
-        new PutObjectCommand({ Bucket: bucket, Key: key, Body: body, ContentType: contentType }),
-        optional({ abortSignal }),
-      );
+      const command = new PutObjectCommand({ Bucket: bucket, Key: key, Body: body, ContentType: contentType });
+      const destination = { isR2: false };
+      command.middlewareStack.add((next) => (args) => {
+        destination.isR2 = isR2Host(isRecord(args.request) ? args.request["hostname"] : undefined);
+        return next(args);
+      }, { step: "deserialize", name: "identifyWriteService" });
+      const res = await client.send(command, optional({ abortSignal }));
       const id = res.VersionId;
-      return id === undefined || id === "" || id === "null" ? null : id;
+      // A page link can name a version only when the service can serve it by version.
+      return destination.isR2 || id === undefined || id === "" || id === "null" ? null : id;
     },
     async getObject(key, maxBytes) {
       try {

@@ -16,12 +16,10 @@
  * reports the last classified mint failure, without exposing provider details. It also reports
  * the mailbox bucket, read-only and bounded, using the inspector's storage settings and
  * credentials. The caller's shell takes precedence over `~/.agentvox/.env` for those settings.
- * The bucket lines explain
- * whether it keeps object versions (`s3:GetBucketVersioning`; only a versioned bucket lets a phone
- * link pin its page) and whether the lifecycle rules the setup guide documents are applied
- * (`s3:GetLifecycleConfiguration`), naming any applicable rules that are missing. A setting that
- * cannot be read gets one plain line naming the class of failure. See
- * `mailbox/bucket-report.ts`.
+ * The bucket lines explain whether the store supports pinning a phone page to an object version
+ * and whether the applicable lifecycle rules are in place. The R2 host establishes versioning
+ * support without a request. If the R2 token cannot read lifecycle rules, the report points to
+ * the operator's separate bucket settings access. See `mailbox/bucket-report.ts`.
  *
  * It also says when the configured `VOX_USER_NAME` (the environment it runs in, the session's for
  * both surfaces, else `~/.agentvox/.env`, read as `vox start` reads it but without narrowing it)
