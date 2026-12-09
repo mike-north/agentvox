@@ -42,7 +42,9 @@ completes successfully for a push to `main`, checks out exactly the commit CI te
 nothing if CI failed or was cancelled, or if `main` has already moved on to a newer commit (that
 commit's own CI run releases it). The version and publish steps check the tip of `main` again
 right before they act, so a run that waited (for example for approval of the `npm` environment)
-while `main` moved on does nothing either. A broken `main` therefore never versions or publishes.
+while `main` moved on does nothing either. Only a commit whose CI passed is ever versioned or
+published; a push that lands in the few seconds between that last check and the publish can
+still race it.
 
 `pnpm changeset status --verbose` shows what the next release will contain.
 

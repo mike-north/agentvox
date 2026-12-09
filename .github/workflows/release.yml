@@ -6,7 +6,9 @@
 # published. If main has already moved past the tested commit, the run does nothing: the newer
 # commit's own CI run releases it, and if that CI fails nothing is released. The version and
 # publish steps check main's live tip again right before they act, because a run can wait (for a
-# concurrency slot, or for approval of the npm environment) while main moves on. To release after a
+# concurrency slot, or for approval of the npm environment) while main moves on. That check is not
+# atomic: a push landing in the seconds between it and the Changesets step can still race it, and
+# the commit released is then still one whose CI passed. To release after a
 # flaky failure, re-run the failed CI jobs on the tip of main; a successful re-run starts Release.
 #
 # A workflow_run workflow always runs from the default branch's copy of this file, so a change
@@ -44,12 +46,14 @@ permissions: {}
 
 concurrency:
   # GitHub keeps one pending run per group, and a newer pending run replaces it. Only runs that
-  # can release share the group; any other CI completion on main (failed, cancelled, not a push)
-  # gets a group of its own, so it can never displace a queued release before its jobs skip.
+  # can release share the group; any other CI completion on main (failed, cancelled, not a push,
+  # or a re-run for a commit main has moved past) gets a group of its own, so it can never
+  # displace a queued release before its jobs skip.
   group: >-
     ${{ github.workflow }}-${{ (github.event.workflow_run.conclusion == 'success' &&
     github.event.workflow_run.event == 'push' &&
-    github.event.workflow_run.head_repository.full_name == github.repository) &&
+    github.event.workflow_run.head_repository.full_name == github.repository &&
+    github.event.workflow_run.head_sha == github.sha) &&
     github.ref || github.run_id }}
   # Never cancel a release midway; a newer push waits for the current run instead.
   cancel-in-progress: false
