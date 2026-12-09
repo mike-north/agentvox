@@ -1,6 +1,6 @@
 # Ready a call from the asking session
 
-Status: accepted (Mike, 2026-12-09): an agent may bind an idle bridge to its own session and open
+Status: accepted 2026-12-09. An agent may bind an idle bridge to its own session and open
 the page, never start, place, move or end a call.
 
 ## Problem
