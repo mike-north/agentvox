@@ -3244,14 +3244,19 @@ describe("vox start refusing an unsafe private socket", () => {
   /**
    * Starts a bridge expected to come up, on a port nothing else holds. `freePort` only finds a
    * port that was free a moment ago, and another test's process can bind it before this bridge
-   * does; that start then fails with the bridge's own port-in-use refusal, which says nothing about
-   * the behavior under test, so it is retried on a fresh port. Any other failure is returned.
+   * does; that start then fails with the bridge's own refusal for a taken port, which says nothing
+   * about the behavior under test, so it is retried on a fresh port. Another test's bridge on that
+   * port answers as an older Agent Vox would, so that refusal counts as a taken port too. Any other
+   * failure is returned.
    */
   async function startOnFreePort(home: string, eventsDir = EVENTS_DIR): Promise<Awaited<ReturnType<typeof start>> & { port: number }> {
     for (let attempt = 1; ; attempt += 1) {
       const port = await freePort();
       const result = await start(home, port, eventsDir);
-      const taken = !result.started && result.stderr.includes(`Port ${String(port)} is already in use.`);
+      const taken = !result.started && result.code === 1 && [
+        `Port ${String(port)} is already in use.`,
+        `Port ${String(port)} is held by what appears to be an older Agent Vox;`,
+      ].some((refusal) => result.stderr.includes(refusal));
       if (!taken || attempt === 3) return { ...result, port };
     }
   }
