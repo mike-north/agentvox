@@ -2600,6 +2600,9 @@ export class AgentVoxServer {
    */
   async #hangUp(surface: SurfaceIdentity): Promise<void> {
     const idle = this.#callPhase() === "idle";
+    // A leaving page can repeat its old hang-up after a new placement was made. While idle,
+    // no media surface holds that placement; the terminal can still cancel it explicitly.
+    if (idle && this.#placement !== null && (surface.role === "media" || surface.role === "remote-media")) return;
     const owner = this.#currentOwner();
     const ownsLiveCall = this.#live !== null && this.#callOwner === surface.id;
     if (!idle && surface.role === "media" && owner !== null && owner !== surface.id && !ownsLiveCall) {

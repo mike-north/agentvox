@@ -1341,6 +1341,15 @@ describe("POST /api/surface/commands: call.place (a person presses Call in a ses
     expect(state().call.placement?.status).toBe("waiting");
   });
 
+  it("keeps a new placement when the old page's navigation repeats its hang-up", async () => {
+    await liveCallOn("s-a", "old-session");
+    expect((await send(P1, "call.hangUp")).body).toMatchObject({ type: "ack" });
+    const placement = placeResult(await send(BAND, "call.place", { sessionId: "s-b" })) as { call: string };
+    expect((await send(P1, "call.hangUp")).body).toMatchObject({ type: "ack" });
+    expect(state().call.placement).toMatchObject({ id: placement.call, status: "waiting", startOnArrival: true });
+    expect((await send(P2, "call.start", { sdpOffer: "v=0 offer" })).body).toMatchObject({ type: "ack" });
+  });
+
   it("ends the placement when a page starts the call, keeping its call id", async () => {
     const { call } = placeResult(await send(BAND, "call.place", { sessionId: "s-a" })) as { call: string };
     await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });

@@ -196,7 +196,7 @@ export const bridgeStateSchema = z.strictObject({
       expiresAt: z.number().int().positive().exactOptional(),
       startOnArrival: z.boolean().exactOptional(),
       sessionId: z.string().exactOptional(),
-    }).refine((ring) => ring.sessionId === undefined || ring.status === "lapsed").nullable(),
+    }).nullable(),
     dropped: z.enum(["connection-lost", "expired", "unknown"]).exactOptional(),
     tokenGeneration: z.number().int().min(0).exactOptional(),
   }),
