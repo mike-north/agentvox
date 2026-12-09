@@ -152,8 +152,9 @@ async function cliReady(extra: Record<string, string> = {}, args: string[] = [])
 /**
  * Runs `vox ready` inside a process group of its own whose leader, a shell, stays alive after
  * ready returns, as an agent's background shell task does. Stopping the agent's task signals the
- * whole group, so a bridge left in it would stop with the task. `stop` signals that group, which
- * still exists because its leader is waiting, and resolves once the leader has gone.
+ * whole group, so a bridge left in it would stop with the task. The leader waits on its stdin,
+ * so the group cannot empty and have its id reused before `stop` signals it; `stop` resolves once
+ * the leader has gone and does nothing if it already has.
  */
 function cliReadyInLiveGroup(extra: Record<string, string>): {
   result: Promise<{ code: number; stdout: string; stderr: string }>;
@@ -161,23 +162,28 @@ function cliReadyInLiveGroup(extra: Record<string, string>): {
   group: number | null;
   stop: () => Promise<void>;
 } {
-  // fd 3 carries ready's exit status, so its own stdout and stderr stay exactly what it printed.
-  const leader = own(spawn("/bin/sh", ["-c", '"$0" "$1" ready; echo "$?" >&3; exec sleep 60', process.execPath, CLI_BUNDLE], {
-    cwd: workdir, env: env(extra), detached: true, stdio: ["ignore", "pipe", "pipe", "pipe"],
+  // Ready's output goes to files read only after its exit status arrives on fd 3, so no output
+  // chunk can arrive after the status on a separate pipe.
+  const outDir = mkdtempSync(join(tmpdir(), "vh-ready-out-"));
+  const outFile = join(outDir, "stdout");
+  const errFile = join(outDir, "stderr");
+  const leader = own(spawn("/bin/sh", ["-c", '"$0" "$1" ready >"$2" 2>"$3"; echo "$?" >&3; exec cat', process.execPath, CLI_BUNDLE, outFile, errFile], {
+    cwd: workdir, env: env(extra), detached: true, stdio: ["pipe", "ignore", "ignore", "pipe"],
   }));
+  const alive = (): boolean => leader.exitCode === null && leader.signalCode === null;
   const gone = new Promise<void>((resolve) => { leader.once("close", () => { resolve(); }); });
-  let stdout = "";
-  let stderr = "";
-  leader.stdout?.setEncoding("utf8").on("data", (chunk: string) => { stdout += chunk; });
-  leader.stderr?.setEncoding("utf8").on("data", (chunk: string) => { stderr += chunk; });
   const status = leader.stdio[3] as Readable;
   const result = new Promise<{ code: number; stdout: string; stderr: string }>((resolve, reject) => {
     leader.once("error", reject);
-    status.setEncoding("utf8").once("data", (code: string) => { resolve({ code: Number(code.trim()), stdout, stderr }); });
+    status.setEncoding("utf8").once("data", (code: string) => {
+      resolve({ code: Number(code.trim()), stdout: readFileSync(outFile, "utf8"), stderr: readFileSync(errFile, "utf8") });
+    });
     void gone.then(() => { reject(new Error("vox ready's shell ended before ready returned")); });
   });
+  // Awaited later; a failure before then must not surface as an unhandled rejection.
+  result.catch(() => undefined);
   const stop = async (): Promise<void> => {
-    if (leader.pid === undefined) throw new Error("vox ready's shell did not start");
+    if (leader.pid === undefined || !alive()) return;
     process.kill(-leader.pid, "SIGTERM");
     await gone;
   };
@@ -613,6 +619,7 @@ describe("ready without a reachable private socket", () => {
         expect(after.status).toBe(200);
       }
     } finally {
+      await caller?.stop();
       await new Promise<void>((resolve) => { inbox.close(() => { resolve(); }); });
       await pending;
     }
