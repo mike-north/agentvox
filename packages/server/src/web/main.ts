@@ -211,6 +211,7 @@ const remoteLinkControl = new RemoteLinkControl({
 
 function render(): void {
   const screen = view.screen;
+  const bridgeState = facts.bridge?.state ?? null;
   const onNotice = screen.kind === "ended" || screen.kind === "duplicate";
   callView.hidden = onNotice;
   notice.hidden = !onNotice;
@@ -227,12 +228,14 @@ function render(): void {
     goToTabButton.hidden = !screen.canRaise;
   } else {
     const callable = screen.kind === "start" && screen.label === "Start call" &&
-      facts.bridge?.stream === "open" && facts.bridge.state?.call.phase === "idle";
+      facts.bridge?.stream === "open" && bridgeState?.call.phase === "idle";
     document.title = callable ? CALLABLE_TITLE : PAGE_TITLE;
   }
 
   const starting = screen.kind === "start";
   startButton.hidden = !starting;
+  // Only a snapshot can establish the destination of a local Call press.
+  startButton.disabled = starting && screen.label === "Start call" && isLocal && bridgeState === null;
   viz.hidden = starting;
   if (starting) {
     startButton.dataset["kind"] = screen.label === "Start call" ? "call" : "audio";
@@ -851,10 +854,16 @@ const pageSession = new PageSession({ now: () => Date.now() });
 
 /** Captures the displayed binding before microphone permission and SDP preparation can yield. */
 function startCall(): void {
-  void voice.start(transport.mode === "local" ? {
+  if (transport.mode !== "local") {
+    void voice.start();
+    return;
+  }
+  const state = facts.bridge?.state ?? null;
+  if (state === null) return;
+  void voice.start({
     run: localBridgeRun,
-    bindingGeneration: facts.bridge?.state?.session?.bindingGeneration ?? null,
-  } : undefined);
+    bindingGeneration: state.session?.bindingGeneration ?? null,
+  });
 }
 
 /** Feeds one input to {@link PageSession} and carries out its effects, in order. */

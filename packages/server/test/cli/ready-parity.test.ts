@@ -15,13 +15,18 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileS
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { promisify } from "node:util";
+import { bridgeSocketPath } from "@agtvox/contracts";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BoundSession } from "../../src/claude/bound-session.js";
+import { validateSessionSocket } from "../../src/claude/session-report.js";
+import { SessionResolutionError } from "../../src/claude/sessions.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
+import { READY_SERVER_DEADLINE_MS } from "../../src/http/api.js";
 import { SURFACE_COMMANDS_PATH } from "../../src/http/commands-api.js";
 import { AgentVoxServer } from "../../src/server.js";
+import { postSocketJson } from "../http/helpers.js";
 import { CLI_BUNDLE, MCP_BUNDLE } from "../support/server-build.js";
 
 const run = promisify(execFile);
@@ -35,6 +40,8 @@ let port: number;
 let client: Client | null;
 let resolveBound: (id: string) => Promise<BoundSession>;
 let browserTabTitle: string | null;
+let checkInbox: (path: string) => Promise<number>;
+let runBrowserCommand: ((file: string, args: readonly string[], signal?: AbortSignal) => Promise<string>) | undefined;
 
 function sessionFor(sessionId: string): BoundSession {
   return { sessionId, socketPath: `/tmp/cc-socks/${sessionId}.sock`, token: "tok-test-not-real", label: `proj-${sessionId}`, cwd: `/x/proj-${sessionId}`, interrupt: { kind: "none" } };
@@ -66,6 +73,8 @@ beforeEach(async () => {
   client = null;
   resolveBound = (id) => Promise.resolve(sessionFor(id));
   browserTabTitle = null;
+  checkInbox = () => Promise.resolve(123);
+  runBrowserCommand = undefined;
   home = mkdtempSync(join(tmpdir(), "vh-"));
   workdir = mkdtempSync(join(tmpdir(), "agentvox-work-"));
   mkdirSync(join(home, ".agentvox"));
@@ -77,7 +86,8 @@ beforeEach(async () => {
     publicDir: mkdtempSync(join(tmpdir(), "agentvox-public-")),
     home,
     commands: {
-      run: (file, args) => {
+      run: (file: string, args: readonly string[], signal?: AbortSignal) => {
+        if (runBrowserCommand !== undefined) return runBrowserCommand(file, args, signal);
         if (file === "pgrep" && args[1] === "Google Chrome" && browserTabTitle !== null) {
           return Promise.resolve("123\n");
         }
@@ -91,6 +101,7 @@ beforeEach(async () => {
       close: () => Promise.resolve(),
     },
     socketValidationSupported: () => Promise.resolve(true),
+    validateSessionSocket: (path) => checkInbox(path),
     resolveBoundSession: (id) => resolveBound(id),
     presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
   });
@@ -135,6 +146,14 @@ function opened(): string[] {
   return existsSync(openedLog) ? readFileSync(openedLog, "utf8").trim().split("\n") : [];
 }
 
+/** Holds a lookup or browser command until the test chooses how it settles. */
+function gate<T>(): { promise: Promise<T>; resolve: (value: T) => void; reject: (error: Error) => void } {
+  let resolve!: (value: T) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail; });
+  return { promise, resolve, reject };
+}
+
 const READY_TEXT = (url: string): string =>
   `Ready: Agent Vox is set to talk to this session (proj-s-thread). Asked the browser to open the Agent Vox page; if it did not appear, the user can open ${url}. No call has started; tell the user to press Call there when they want to talk.`;
 
@@ -148,20 +167,128 @@ describe("ready on both agent surfaces", () => {
     await vi.waitFor(() => { expect(opened()).toEqual([url]); });
   });
 
-  it("keeps the MCP opener gated despite environment scrubbing until the tool result arrives", async () => {
+  it.each(["MCP", "CLI"] as const)("%s returns while its browser opener is still blocked", async (surface) => {
     const gate = { release: join(openerBin, "release"), waiting: join(openerBin, "waiting") };
     installOpener(gate);
     const url = `http://127.0.0.1:${String(port)}/`;
+    const extra = { CLAUDE_CODE_SESSION_ID: "s-thread" };
+    const finished = vi.fn();
+    const pending = (surface === "MCP" ? mcpReady(extra) : cliReady(extra)).then((result) => { finished(result); });
     try {
-      const res = await mcpReady({ CLAUDE_CODE_SESSION_ID: "s-thread" });
-      expect(res).toEqual({ isError: false, text: READY_TEXT(url) });
+      await vi.waitFor(() => { expect(existsSync(gate.waiting)).toBe(true); }, 8_000);
+      await vi.waitFor(() => {
+        expect(finished).toHaveBeenCalledWith(surface === "MCP"
+          ? { isError: false, text: READY_TEXT(url) }
+          : { code: 0, stdout: `${READY_TEXT(url)}\n`, stderr: "" });
+      }, 8_000);
       expect(server.stateStore.state.session?.id).toBe("s-thread");
-      await vi.waitFor(() => { expect(existsSync(gate.waiting)).toBe(true); });
       expect(opened()).toEqual([]);
     } finally {
       writeFileSync(gate.release, "");
+      await pending;
+    }
+    await vi.waitFor(() => { expect(opened()).toEqual([url]); }, 8_000);
+  }, 26_000);
+
+  it.each(["MCP", "CLI"] as const)("%s receives the Ready deadline refusal while an earlier choice still holds the queue", async (surface) => {
+    const entered = gate<undefined>();
+    const lookup = gate<BoundSession>();
+    const resolveSession = vi.fn((id: string) => {
+      if (id !== "s-earlier") return Promise.resolve(sessionFor(id));
+      entered.resolve(undefined);
+      return lookup.promise;
+    });
+    resolveBound = resolveSession;
+    const choosing = fetch(`http://127.0.0.1:${String(port)}${SURFACE_COMMANDS_PATH}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ surface: { host: "claude-code", role: "control", id: "band-1" }, command: { type: "command", id: "c1", name: "call.place", args: { sessionId: "s-earlier" } } }),
+    });
+    await entered.promise;
+    const deadline = new AbortController();
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    const timeoutSpy = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) =>
+      ms === READY_SERVER_DEADLINE_MS ? deadline.signal : timeout(ms));
+    const readyCall = vi.spyOn(server, "readyCall");
+    const finished = vi.fn();
+    const extra = { CLAUDE_CODE_SESSION_ID: "s-thread" };
+    const pending = (surface === "MCP" ? mcpReady(extra) : cliReady(extra)).then((result) => { finished(result); });
+    try {
+      await vi.waitFor(() => { expect(readyCall).toHaveBeenCalledOnce(); }, 8_000);
+      deadline.abort();
+      const text = "Not readied: The request ended before Agent Vox could ready this session; nothing changed.";
+      await vi.waitFor(() => {
+        expect(finished).toHaveBeenCalledWith(surface === "MCP"
+          ? { isError: true, text }
+          : { code: 1, stdout: "", stderr: `vox: ${text}\n` });
+      }, 8_000);
+    } finally {
+      timeoutSpy.mockRestore();
+      lookup.reject(new SessionResolutionError("Earlier session is gone."));
+      await (await choosing).json();
+      await pending;
+      await server.readyCall("s-barrier");
+    }
+    expect(resolveSession).not.toHaveBeenCalledWith("s-thread");
+    expect(server.stateStore.state.session?.id).toBe("s-barrier");
+    expect(opened()).toEqual([]);
+  }, 26_000);
+
+  it.skipIf(process.platform !== "darwin").each(["MCP", "CLI"] as const)("%s cancels the stalled tab search before opening a fresh page", async (surface) => {
+    const scriptEntered = gate<undefined>();
+    const script = gate<string>();
+    let scriptSignal: AbortSignal | undefined;
+    const browserCommand = vi.fn((file: string, _args: readonly string[], signal?: AbortSignal) => {
+      if (file === "pgrep") return Promise.resolve("123\n");
+      scriptSignal = signal;
+      signal?.addEventListener("abort", () => { script.reject(new Error("Tab search cancelled.")); }, { once: true });
+      scriptEntered.resolve(undefined);
+      return script.promise;
+    });
+    runBrowserCommand = browserCommand;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const extra = { CLAUDE_CODE_SESSION_ID: "s-thread" };
+    const pending = surface === "MCP" ? mcpReady(extra) : cliReady(extra);
+    const url = `http://127.0.0.1:${String(port)}/`;
+    try {
+      await scriptEntered.promise;
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(await pending).toEqual(surface === "MCP"
+        ? { isError: false, text: READY_TEXT(url) }
+        : { code: 0, stdout: `${READY_TEXT(url)}\n`, stderr: "" });
+      expect(scriptSignal?.aborted).toBe(true);
+      expect(browserCommand.mock.calls.map(([file]) => file)).toEqual(["pgrep", "osascript"]);
+    } finally {
+      script.resolve("focused\n");
+      vi.useRealTimers();
     }
     await vi.waitFor(() => { expect(opened()).toEqual([url]); });
+  }, 15_000);
+
+  it.each(["vanished", "unexpected"] as const)("returns the correct refusal on both surfaces when inbox verification fails (%s)", async (failure) => {
+    server.bindSession(sessionFor("s-other"));
+    const socketDir = mkdtempSync(join(tmpdir(), "agentvox-inbox-"));
+    const socket = bridgeSocketPath(home, port);
+    const report = { sessionId: "s-thread", cwd: workdir, socketPath: join(socketDir, "123.sock"), token: "fake-token", sequence: 1 };
+    expect((await postSocketJson(socket, "/api/session-report", report)).status).toBe(200);
+    checkInbox = failure === "vanished"
+      ? (path) => validateSessionSocket(path, { socketDir, platform: "darwin", lsofPath: process.execPath })
+      : () => Promise.reject(new Error("Unexpected verifier error."));
+    const extra = { CLAUDE_CODE_SESSION_ID: "s-thread" };
+    const cli = await cliReady(extra);
+    // A failed verification drops the report, so register it again before the other surface asks.
+    const failedCheck = checkInbox;
+    checkInbox = () => Promise.resolve(123);
+    expect((await postSocketJson(socket, "/api/session-report", { ...report, sequence: 2 })).status).toBe(200);
+    checkInbox = failedCheck;
+    const mcp = await mcpReady(extra);
+    const text = failure === "vanished"
+      ? "Not readied: Agent Vox can't find this session. Can't verify this session's inbox. Check that the session is still running."
+      : "Not readied: the bridge answered 500.";
+    expect(cli).toEqual({ code: 1, stdout: "", stderr: `vox: ${text}\n` });
+    expect(mcp).toEqual({ isError: true, text });
+    expect(server.stateStore.state.session?.id).toBe("s-other");
+    expect(opened()).toEqual([]);
   });
 
   it.skipIf(process.platform !== "darwin").each(["MCP", "CLI"] as const)("%s ready opens a fresh page when the only tab has ended", async (surface) => {

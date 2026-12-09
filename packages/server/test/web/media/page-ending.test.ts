@@ -3,6 +3,7 @@
  * first and the browser declines to close its tab. The real entry, media client, lifecycle and
  * view run together; browser edges are inert and no network or microphone is accessed.
  * @see ../../../../../docs/superpowers/specs/2026-11-01-companion-page-brief.md (dead state)
+ * @see ../../../../../docs/superpowers/specs/2026-12-09-ready-call.md (first Call press)
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -114,6 +115,29 @@ const LIVE: BridgeState = {
   features: { remoteLinks: false, voice: { missing: [] } },
 };
 const IDLE: BridgeState = { ...LIVE, call: { phase: "idle", media: null, placement: null } };
+
+it.each([7, null])("keeps Call disabled until the first snapshot, then sends its binding generation %s on the first press", async (generation) => {
+  const h = bootPage();
+  const button = h.elements.get("start");
+  h.page.onBridgeLink("open");
+  expect(button?.disabled).toBe(true);
+  expect(h.documentTitle).toBe("Agent Vox");
+  button?.dispatchEvent(new Event("click"));
+  expect(h.microphoneTracks).toHaveLength(0);
+
+  const session = generation === null ? null : {
+    agent: "test", id: "s-ready", bindingGeneration: generation, label: "Ready session", cwd: null, reachable: true, activitySeen: true,
+  };
+  h.page.onBridgeState({ ...IDLE, session }, 1, "run");
+  expect(button?.disabled).toBe(false);
+  expect(h.documentTitle).toBe("Agent Vox · ready to call");
+  button?.dispatchEvent(new Event("click"));
+  await vi.waitFor(() => {
+    expect(h.commands.filter(({ name }) => name === "call.start")).toEqual([
+      { name: "call.start", args: { sdpOffer: "v=0 offer", bindingGeneration: generation } },
+    ]);
+  });
+});
 
 it("sends the binding shown at the Call press even if a new binding arrives before the SDP offer", async () => {
   const h = bootPage();

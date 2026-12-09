@@ -55,7 +55,7 @@ import { basename, join } from "node:path";
 import { CLAUDE_CODE_PLATFORM, ClaudeCodeAdapter, sayReceivedEvent } from "./claude/adapter.js";
 import { ShellAgentAdapter, type ListenResult } from "./shell/adapter.js";
 import { renderCallStartRow } from "./claude/envelope.js";
-import { SessionReports, socketValidationSupported, validateSessionSocket } from "./claude/session-report.js";
+import { InboxVerificationError, SessionReports, socketValidationSupported, validateSessionSocket } from "./claude/session-report.js";
 import { postToSession } from "./claude/inbox.js";
 import { registerSessionReportRoute, registerSessionRetirementRoute } from "./http/session-report-api.js";
 import { registerHookRoutes } from "./claude/hooks-receiver.js";
@@ -2021,9 +2021,9 @@ export class AgentVoxServer {
   }
 
   /** Raises a usable companion tab for this bridge. Idle Ready needs one that offers Call. */
-  focusPage(callableOnly = false): Promise<boolean> {
+  focusPage(callableOnly = false, signal?: AbortSignal): Promise<boolean> {
     if (this.#port === null) return Promise.resolve(false);
-    return focusPage(`http://127.0.0.1:${String(this.#port)}`, this.#commands.run, process.platform, callableOnly);
+    return focusPage(`http://127.0.0.1:${String(this.#port)}`, this.#commands.run, process.platform, callableOnly, signal);
   }
 
   /**
@@ -2503,32 +2503,31 @@ export class AgentVoxServer {
    * and a binding that changed meanwhile is not reported as ready.
    */
   async readyCall(sessionId: string, signal: AbortSignal = new AbortController().signal): Promise<ReadyResult> {
+    const unavailable = { outcome: "unavailable", message: READY_ABANDONED } as const;
     const abandoned = (): boolean => signal.aborted;
-    const decided = await this.#choosingSession(async (): Promise<ReadyResult | { readonly label: string; readonly bound: true }> => {
-      if (abandoned()) return { outcome: "unavailable", message: READY_ABANDONED };
+    if (abandoned()) return unavailable;
+    let onAbort!: () => void;
+    const cancelled = new Promise<typeof unavailable>((resolve) => {
+      onAbort = () => { resolve(unavailable); };
+    });
+    signal.addEventListener("abort", onAbort, { once: true });
+    const choice = this.#choosingSession(async (): Promise<ReadyResult | { readonly label: string; readonly bound: true }> => {
+      if (abandoned()) return unavailable;
       const refusal = this.#readyRefusal(sessionId);
       if (refusal !== null) return refusal;
       const missing = this.#voiceMissingAfterReread();
       if (missing.length > 0) return { outcome: "unavailable", message: cantCallMessage(missing) };
       // Discovery only returns a candidate. Only this queued choice may commit it.
-      let onAbort = (): void => undefined;
-      const cancelled = new Promise<null>((resolve) => {
-        onAbort = () => { resolve(null); };
-        signal.addEventListener("abort", onAbort, { once: true });
-        if (abandoned()) onAbort();
-      });
       let selection;
       try {
         selection = await Promise.race([this.#selectSessionForAction(sessionId), cancelled]);
       } catch (err) {
-        if (abandoned()) return { outcome: "unavailable", message: READY_ABANDONED };
-        if (!(err instanceof CommandRefusal)) throw err;
+        if (abandoned()) return unavailable;
+        if (!(err instanceof CommandRefusal) && !(err instanceof InboxVerificationError)) throw err;
         return this.#readyRefusal(sessionId) ?? { outcome: "unknown-session", message: err.message };
-      } finally {
-        signal.removeEventListener("abort", onAbort);
       }
       // The lookup yielded: anything may have started, and the caller may have gone.
-      if (selection === null || abandoned()) return { outcome: "unavailable", message: READY_ABANDONED };
+      if ("outcome" in selection || abandoned()) return unavailable;
       const late = this.#readyRefusal(sessionId);
       if (late !== null) return late;
       // A listing lookup matches names too; only the caller's own session may be bound.
@@ -2540,13 +2539,25 @@ export class AgentVoxServer {
       }
       return { label: selection.session.label, bound: true };
     });
+    // A preceding choice may hold the queue past this caller's deadline. The queued check above
+    // still guards the binding when that earlier choice eventually finishes.
+    const decided = await Promise.race([choice, cancelled])
+      .finally(() => { signal.removeEventListener("abort", onAbort); });
     if ("outcome" in decided && decided.outcome !== "here") return decided;
-    if (signal.aborted) return { outcome: "unavailable", message: READY_ABANDONED };
+    if (abandoned()) return unavailable;
     const generation = this.#bindingGeneration;
+    const focus = new AbortController();
+    let cancelFocusDeadline!: CancelTimer;
+    const focusExpired = new Promise<false>((resolve) => {
+      cancelFocusDeadline = unrefTimer(() => {
+        focus.abort();
+        resolve(false);
+      }, READY_FOCUS_MS);
+    });
     const pageRaised = await Promise.race([
-      this.focusPage("bound" in decided).catch(() => false),
-      new Promise<boolean>((resolve) => { unrefTimer(() => { resolve(false); }, READY_FOCUS_MS); }),
-    ]);
+      this.focusPage("bound" in decided, focus.signal).catch(() => false),
+      focusExpired,
+    ]).finally(cancelFocusDeadline);
     if ("outcome" in decided) return { ...decided, pageRaised };
     if (this.#bindingGeneration !== generation || this.boundSession?.sessionId !== sessionId) {
       return { outcome: "unavailable", message: "Another session was readied meanwhile, so this one is not bound now." };

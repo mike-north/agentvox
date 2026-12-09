@@ -44,17 +44,18 @@ What the bridge decides, atomically:
 | `ready`           | idle (below); the caller's exact session resolves                                 | binds this session; page is opened/raised |
 | `here`            | a call is up or placed on this session already                                    | nothing changes; page is raised           |
 | `busy`            | a call is up or placed on another session                                         | nothing changes; names that session       |
-| `unknown-session` | the bridge cannot resolve the session                                             | nothing changes                           |
+| `unknown-session` | the bridge cannot resolve the session or verify its reported inbox                | nothing changes                           |
 | `unavailable`     | voice settings missing, a shell call holds the binding, or the bridge is stopping | nothing changes                           |
 
 Idle means no call in any phase (including a laptop call still closing while a phone takes it
 over), no placement, no shell call and no outstanding phone invitation, since a rebind would
 retire an unused link. The bridge checks this on entry and again just before binding, because
 the session lookup yields. It binds only a session whose id is exactly the caller's (a listing
-lookup also matches names). The route gives the decision a 12-second deadline and stops when the
-caller disconnects, and the clients wait 20 seconds. An abandoned lookup releases the
-session-choice queue and its late result cannot bind. Raising the page is bounded to 3 seconds,
-and a binding another `ready` replaced meanwhile is not reported as ready.
+lookup also matches names). The route gives the decision a 12-second deadline, including time
+spent waiting for an earlier choice, and stops when the caller disconnects. The clients wait 20
+seconds. An expired choice returns `unavailable` and cannot bind later. An abandoned lookup
+releases the session-choice queue. Raising the page is bounded to 3 seconds. A binding replaced
+by another `ready` during that time yields `unavailable`.
 
 When the private socket is unreachable, `ready` directs the caller to `vox doctor`. Starting a
 bridge for the agent is left for later: from a Bash tool the session's inbox and token are not
@@ -64,13 +65,16 @@ known to be in the environment the way the plugin's start script relies on. With
 On macOS, `focusPage` can raise an existing companion tab. It skips duplicate tabs and tabs
 showing a final call notice, including “Call moved to your phone.” Idle `ready` requires a tab
 that confirms it offers Call. If none can be raised, including when only pre-upgrade tabs are
-open, the caller opens a fresh page in the default browser. `ready` leaves the page at Call,
-bound to this session, and waits for the press.
+open, either interface asks the default browser to open a fresh page and returns independently of
+the browser opener. At the focus deadline the bridge cancels the active browser command and ends
+the search before falling back to a fresh page. `ready` leaves the page bound to this session,
+waiting for the Call press.
 
-The page retains the displayed binding's generation when Call is pressed. If the binding changes
-before the offer reaches the bridge, the bridge refuses the offer and asks for a new press. The
-bridge refuses offers without a generation and shows a reload instruction beneath Call through
-the existing command rejection message.
+The page disables Call until the first bridge snapshot establishes the binding, including an
+explicitly unbound session state. It retains the displayed binding's generation when Call is
+pressed. If the binding changes before the offer reaches the bridge, the bridge refuses the offer
+and asks for a new press. The bridge refuses offers without a generation and shows a reload
+instruction beneath Call through the existing command rejection message.
 
 The result text tells the agent what to say: for `ready`, "Agent Vox is open and ready; press
 Call when you want to talk". For `busy`, the other session's label and that the person can hang

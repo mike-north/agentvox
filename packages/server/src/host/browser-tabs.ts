@@ -93,38 +93,44 @@ end run`;
  * cannot be asked. A browser refusing automation also yields `false` if no other browser succeeds.
  * With `callableOnly`, the tab must announce that it can start a call. Pre-upgrade pages cannot
  * make that promise, even if they show the ordinary title.
+ * Abandoning the search cancels the active command and prevents any later browser from being raised.
  */
 export async function focusPage(
   bridgeOrigin: string,
   run: RunCommand,
   platform: NodeJS.Platform = process.platform,
   callableOnly = false,
+  signal?: AbortSignal,
 ): Promise<boolean> {
   if (platform !== "darwin") return false;
   const pageUrl = `${bridgeOrigin}/`;
   const tabTitles = [DUPLICATE_TITLE, ENDED_TITLE, callableOnly ? CALLABLE_TITLE : ""];
   for (const app of CHROMIUM_APPS) {
-    if (!(await isRunning(app, run))) continue;
-    if (await succeeds(run, ["-e", CHROMIUM_SCRIPT, app, pageUrl, ...tabTitles])) return true;
+    if (signal?.aborted === true) return false;
+    if (!(await isRunning(app, run, signal))) continue;
+    if (await succeeds(run, ["-e", CHROMIUM_SCRIPT, app, pageUrl, ...tabTitles], signal)) return true;
   }
-  if (await isRunning("Safari", run)) {
-    if (await succeeds(run, ["-e", SAFARI_SCRIPT, pageUrl, ...tabTitles])) return true;
+  if (await isRunning("Safari", run, signal)) {
+    if (await succeeds(run, ["-e", SAFARI_SCRIPT, pageUrl, ...tabTitles], signal)) return true;
   }
   return false;
 }
 
-async function isRunning(app: string, run: RunCommand): Promise<boolean> {
+async function isRunning(app: string, run: RunCommand, signal?: AbortSignal): Promise<boolean> {
   try {
-    await run("pgrep", ["-x", app]);
+    signal?.throwIfAborted();
+    await run("pgrep", ["-x", app], signal);
     return true;
   } catch {
     return false;
   }
 }
 
-async function succeeds(run: RunCommand, args: readonly string[]): Promise<boolean> {
+async function succeeds(run: RunCommand, args: readonly string[], signal?: AbortSignal): Promise<boolean> {
   try {
-    return (await run("osascript", args)).includes("focused");
+    signal?.throwIfAborted();
+    const result = await run("osascript", args, signal);
+    return !signal?.aborted && result.includes("focused");
   } catch {
     return false;
   }
