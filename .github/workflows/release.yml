@@ -1,4 +1,14 @@
-# Versions and publishes released packages with Changesets on every push to main.
+# Versions and publishes released packages with Changesets once CI passes on a push to main.
+#
+# Release never runs on a commit CI has not passed. It starts when the CI workflow completes
+# successfully for a push to main in this repository, and every job checks out exactly the commit
+# CI tested. A commit whose CI fails, is cancelled or is still running is never versioned or
+# published. If main has already moved past the tested commit, the run does nothing: the newer
+# commit's own CI run releases it, and if that CI fails nothing is released. To release after a
+# flaky failure, re-run the failed CI jobs on the tip of main; a successful re-run starts Release.
+#
+# A workflow_run workflow always runs from the default branch's copy of this file, so a change
+# here takes effect once it is on main.
 #
 # The flow is the one Changesets recommends for npm trusted publishing, split into jobs so that
 # only the final publish job can mint an npm OIDC token:
@@ -21,8 +31,11 @@
 # @see https://docs.npmjs.com/trusted-publishers
 name: Release
 
+# @see https://docs.github.com/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run
 on:
-  push:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
     branches: [main]
 
 permissions: {}
@@ -35,6 +48,15 @@ concurrency:
 jobs:
   select-mode:
     name: select-mode
+    # Only a successful CI run for a push to this repository's main, and only while that commit
+    # is still the tip of main (github.sha is main's tip when the event fired). The second
+    # condition keeps every action that reads github.sha pointed at the commit CI tested.
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.head_sha == github.sha
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -43,9 +65,10 @@ jobs:
       mode: ${{ steps.select-mode.outputs.mode }}
       publish-plan-artifact-id: ${{ steps.select-mode.outputs.publish-plan-artifact-id }}
     steps:
-      - name: Check out repo
+      - name: Check out the commit CI tested
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.workflow_run.head_sha }}
           persist-credentials: false
 
       - name: Set up pnpm (version from packageManager)
@@ -77,9 +100,10 @@ jobs:
       # Full history: `changeset version` looks up the commit that added each changeset for the
       # changelog, and in a shallow clone it would try to fetch more history, which fails without
       # persisted credentials.
-      - name: Check out repo
+      - name: Check out the commit CI tested
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.workflow_run.head_sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -129,9 +153,10 @@ jobs:
     outputs:
       pack-dir-artifact-id: ${{ steps.pack.outputs.pack-dir-artifact-id }}
     steps:
-      - name: Check out repo
+      - name: Check out the commit CI tested
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.workflow_run.head_sha }}
           persist-credentials: false
 
       - name: Set up pnpm (version from packageManager)
@@ -171,9 +196,10 @@ jobs:
       contents: write
       id-token: write
     steps:
-      - name: Check out repo
+      - name: Check out the commit CI tested
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.workflow_run.head_sha }}
           persist-credentials: false
 
       - name: Set up pnpm (version from packageManager)
