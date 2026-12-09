@@ -55,14 +55,14 @@ import { basename, join } from "node:path";
 import { CLAUDE_CODE_PLATFORM, ClaudeCodeAdapter, sayReceivedEvent } from "./claude/adapter.js";
 import { ShellAgentAdapter, type ListenResult } from "./shell/adapter.js";
 import { renderCallStartRow } from "./claude/envelope.js";
-import { SessionReports, socketValidationSupported, validateSessionSocket } from "./claude/session-report.js";
+import { InboxVerificationError, SessionReports, socketValidationSupported, validateSessionSocket } from "./claude/session-report.js";
 import { postToSession } from "./claude/inbox.js";
 import { registerSessionReportRoute, registerSessionRetirementRoute } from "./http/session-report-api.js";
 import { registerHookRoutes } from "./claude/hooks-receiver.js";
 import { createCommandRunner, type CommandRunner } from "./claude/run-command.js";
 import { detectInterruptCapability, sendEscape } from "./claude/interrupt.js";
 import { focusPage } from "./host/browser-tabs.js";
-import { watchSessionPresence, type WatchPresenceOptions } from "./claude/session-presence.js";
+import { SYSTEM_PROBE, watchSessionPresence, type WatchPresenceOptions } from "./claude/session-presence.js";
 import { SessionResolutionError } from "./claude/sessions.js";
 import { OpenAiCreateError, startFailureHint } from "./openai/start-failure.js";
 import { providerErrorRedactor, redact } from "./observability/redact.js";
@@ -74,7 +74,7 @@ import { unboundDelivery } from "./claude/delivery-policy.js";
 import { reportShellNotice, shellDispositionNotice, shellRefusal, type NoticeOutcome } from "./shell/disposition.js";
 import { OWED_SPEECH_RETRY_MS, OwedSpeech, SHELL_STOP_WRITABLE_WAIT_MS, type OwedAttempt } from "./shell/owed-speech.js";
 import { containsTriggerPhrase } from "./core/triggers.js";
-import type { ShellEndCallerNotice } from "@agtvox/contracts";
+import type { ReadyResult, ShellEndCallerNotice } from "@agtvox/contracts";
 import { HookArrivals } from "./observability/hook-arrivals.js";
 import type { SayCall } from "./http/api.js";
 import { VoiceUnavailableError, registerApiRoutes } from "./http/api.js";
@@ -260,6 +260,22 @@ class VoiceCreateTimeoutError extends Error {
 
 /** The reason a call start or placement is refused once the bridge has agreed to stop. */
 const BRIDGE_STOPPING_REASON = "The bridge is stopping.";
+
+/**
+ * The name the event log gives an agent's `ready` where a surface's id would go: `ready` arrives
+ * on a tool route, not from a surface, and this keeps a bind it made distinguishable from a
+ * person's Call.
+ */
+const READY_SURFACE_ID = "agent-ready";
+
+/** What `ready` answers when its caller went away or its deadline passed before anything bound. */
+const READY_ABANDONED = "The request ended before Agent Vox could ready this session; nothing changed.";
+
+/**
+ * How long `ready` waits for the browser to raise an existing page tab before answering without
+ * it; the caller then opens the page. Short, so a slow AppleScript cannot hold the answer.
+ */
+const READY_FOCUS_MS = 3000;
 
 /**
  * A call start refused because the bridge has agreed to stop: a call that came up now would be cut
@@ -715,6 +731,7 @@ export class AgentVoxServer {
       this.#bindingGeneration += 1;
       this.#adapter?.retireSession();
       this.#mailbox?.retireInvalidInvitation();
+      this.#publishStatus();
     });
     registerRequestRoutes(this.#router, {
       claim: ({ sessionId }) => this.#adapter?.claim(sessionId) ?? null,
@@ -729,6 +746,7 @@ export class AgentVoxServer {
     registerApiRoutes(this.#router, {
       say: (call, listener, signal) => this.#say(call, listener, signal),
       replyToken: (sessionId) => this.#replyTokenFor(sessionId),
+      ready: (sessionId, signal) => this.readyCall(sessionId, signal),
       run: this.#stateStore.run,
     });
     registerShellRoutes(this.#router, {
@@ -2003,10 +2021,10 @@ export class AgentVoxServer {
     });
   }
 
-  /** Raises the browser tab showing this bridge's page, if a browser on this machine has one. */
-  focusPage(): Promise<boolean> {
+  /** Raises a usable companion tab for this bridge. Idle Ready needs one that offers Call. */
+  focusPage(callableOnly = false, signal?: AbortSignal): Promise<boolean> {
     if (this.#port === null) return Promise.resolve(false);
-    return focusPage(`http://127.0.0.1:${String(this.#port)}`, this.#commands.run);
+    return focusPage(`http://127.0.0.1:${String(this.#port)}`, this.#commands.run, process.platform, callableOnly, signal);
   }
 
   /**
@@ -2471,6 +2489,115 @@ export class AgentVoxServer {
   }
 
   /**
+   * The asking agent's `ready` (see `readyResultSchema` in the contracts package): gets a call
+   * ready for that agent's own session, for the person to start by pressing Call. Runs as one
+   * session choice, so it cannot race Call, `session.bind` or a phone offer. It may bind an idle
+   * bridge, moving the binding off a session that has no call; it never starts, places, moves or
+   * ends a call, and so never spends anything.
+   *
+   * "Idle" is checked by {@link #readyRefusal} on entry and again immediately before binding,
+   * since the session lookup yields: no call in any phase (including a laptop call closing while a
+   * phone takes it over), no placement, no shell call and no outstanding phone invitation, which a
+   * rebind would retire. `signal` ends when the caller has gone or its deadline passed; nothing is
+   * bound after that, and abandoned discovery no longer occupies the queue. The page is raised
+   * after the choice commits, within {@link READY_FOCUS_MS},
+   * and a binding that changed meanwhile is not reported as ready.
+   */
+  async readyCall(sessionId: string, signal: AbortSignal = new AbortController().signal): Promise<ReadyResult> {
+    const unavailable = { outcome: "unavailable", message: READY_ABANDONED } as const;
+    const abandoned = (): boolean => signal.aborted;
+    if (abandoned()) return unavailable;
+    let onAbort!: () => void;
+    const cancelled = new Promise<typeof unavailable>((resolve) => {
+      onAbort = () => { resolve(unavailable); };
+    });
+    signal.addEventListener("abort", onAbort, { once: true });
+    const choice = this.#choosingSession(async (): Promise<ReadyResult | { readonly label: string; readonly bound: true }> => {
+      if (abandoned()) return unavailable;
+      const refusal = this.#readyRefusal(sessionId);
+      if (refusal !== null) return refusal;
+      const missing = this.#voiceMissingAfterReread();
+      if (missing.length > 0) return { outcome: "unavailable", message: cantCallMessage(missing) };
+      // Discovery only returns a candidate. Only this queued choice may commit it.
+      let selection;
+      try {
+        const discovery = this.#selectSessionForAction(sessionId).then(async (candidate) => {
+          // Interrupt discovery can outlive the inbox even when the session report stays current.
+          const probe = this.#opts.presence?.probe ?? SYSTEM_PROBE;
+          if (!(await probe.socketExists(candidate.session.socketPath))) throw new InboxVerificationError();
+          return candidate;
+        });
+        selection = await Promise.race([discovery, cancelled]);
+      } catch (err) {
+        if (abandoned()) return unavailable;
+        if (!(err instanceof CommandRefusal) && !(err instanceof InboxVerificationError)) throw err;
+        return this.#readyRefusal(sessionId) ?? { outcome: "unknown-session", message: err.message };
+      }
+      // The lookup yielded: anything may have started, and the caller may have gone.
+      if ("outcome" in selection || abandoned()) return unavailable;
+      const late = this.#readyRefusal(sessionId);
+      if (late !== null) return late;
+      // A listing lookup matches names too; only the caller's own session may be bound.
+      if (selection.session.sessionId !== sessionId || this.#sessionReports.isRetired(sessionId) || !selection.current()) {
+        return { outcome: "unknown-session", message: "Agent Vox can't find this exact session. Try again." };
+      }
+      // A resumed session can keep its id while changing where or how it accepts messages.
+      const bound = this.boundSession;
+      if (bound?.sessionId !== sessionId || bound.socketPath !== selection.session.socketPath || bound.token !== selection.session.token) {
+        this.bindSession(selection.session, { surfaceId: READY_SURFACE_ID, listingBased: selection.listingBased, moduleReported: !selection.listingBased });
+      }
+      return { label: selection.session.label, bound: true };
+    });
+    // A preceding choice may hold the queue past this caller's deadline. The queued check above
+    // still guards the binding when that earlier choice eventually finishes.
+    const decided = await Promise.race([choice, cancelled])
+      .finally(() => { signal.removeEventListener("abort", onAbort); });
+    if ("outcome" in decided && decided.outcome !== "here") return decided;
+    if (abandoned()) return unavailable;
+    const generation = this.#bindingGeneration;
+    const focus = new AbortController();
+    let cancelFocusDeadline!: CancelTimer;
+    const focusExpired = new Promise<false>((resolve) => {
+      cancelFocusDeadline = unrefTimer(() => {
+        focus.abort();
+        resolve(false);
+      }, READY_FOCUS_MS);
+    });
+    const pageRaised = await Promise.race([
+      this.focusPage("bound" in decided, focus.signal).catch(() => false),
+      focusExpired,
+    ]).finally(cancelFocusDeadline);
+    if ("outcome" in decided) return { ...decided, pageRaised };
+    if (this.#bindingGeneration !== generation || this.boundSession?.sessionId !== sessionId) {
+      return { outcome: "unavailable", message: "Another session was readied meanwhile, so this one is not bound now." };
+    }
+    return { outcome: "ready", session: { label: decided.label }, pageRaised };
+  }
+
+  /**
+   * Why `ready` for `sessionId` must change nothing now, or null when the bridge is idle enough to
+   * bind: stopping, a shell call holding the binding, a call in any phase or a placement (`here`
+   * when it is the asking session's, `busy` otherwise), or an outstanding phone invitation.
+   */
+  #readyRefusal(sessionId: string): ReadyResult | null {
+    if (this.#stopping) return { outcome: "unavailable", message: BRIDGE_STOPPING_REASON };
+    if (this.#shell !== null && this.#shellBindingReserved()) {
+      return { outcome: "unavailable", message: "A call is active in a shell session; it has to end before another session can be readied." };
+    }
+    const phase = this.#callPhase();
+    if (phase !== "idle" || this.#callUpOrPlaced()) {
+      const bound = this.boundSession;
+      return bound !== null && bound.sessionId === sessionId
+        ? { outcome: "here", session: { label: bound.label }, pageRaised: false }
+        : { outcome: "busy", starting: phase === "connecting" || phase === "idle", session: { label: bound?.label ?? "another session" } };
+    }
+    if (this.#mailbox?.holdsInvitation() === true) {
+      return { outcome: "unavailable", message: "A phone link is waiting to be used; use it or cancel it on the page before readying another session." };
+    }
+    return null;
+  }
+
+  /**
    * What a hang-up from `surface` does, whether pressed as Hang up or agreed to by placing a call
    * elsewhere: cancels any call set-up and placement and ends the live call. It ends the call
    * only: the session's own work goes on.
@@ -2590,7 +2717,13 @@ export class AgentVoxServer {
   /** What each surface command does; see the architecture plan's Task 10 handler table. */
   #commandHandlers(): CommandHandlers {
     return {
-      "call.start": async (surface, { sdpOffer, user }, response) => {
+      "call.start": async (surface, { sdpOffer, user, bindingGeneration }, response) => {
+        // Call consent applies to the binding at the press. A session can retire before that
+        // change reaches the page, so check the live binding before synchronously reserving the call.
+        const currentGeneration = this.#shell !== null || this.boundSession !== null ? this.#bindingGeneration : null;
+        if (bindingGeneration !== currentGeneration) {
+          throw new CommandRefusal("not-allowed-now", "The selected session changed. Press Call again.");
+        }
         try {
           const { sdpAnswer } = await this.createVoiceSession({ sdpOffer, clientId: surface.id, userName: user ?? null }, response);
           return { sdpAnswer };

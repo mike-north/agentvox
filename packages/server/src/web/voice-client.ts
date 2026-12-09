@@ -45,7 +45,7 @@ import { DefaultMicrophoneFollower } from "./default-microphone.js";
 import type { MicrophoneSwitchProblem } from "./microphone-problem.js";
 import type { TranscriptRole } from "./transcript.js";
 import type { SdpExchange } from "./transport.js";
-import type { SdpExchangeAnswer } from "./transport-types.js";
+import type { CallSelection, SdpExchangeAnswer } from "./transport-types.js";
 import { parseVoiceChannelEvent, type VoiceChannelCommand } from "./voice-events.js";
 import type { VoiceState } from "./voice-state.js";
 
@@ -169,8 +169,11 @@ export class VoiceClient {
     return this.#state;
   }
 
-  /** Begins a conversation. Must be called from a user gesture (microphone permission, autoplay). */
-  async start(): Promise<void> {
+  /**
+   * Begins a conversation from a user gesture (microphone permission, autoplay). The selection
+   * belongs to this attempt even if the displayed binding changes during negotiation.
+   */
+  async start(selection?: CallSelection): Promise<void> {
     if (this.#state !== "idle") return;
     this.#setState("connecting");
     const attempt = new AbortController();
@@ -291,7 +294,7 @@ export class VoiceClient {
       const sdp = connection.localDescription?.sdp;
       if (sdp === undefined || sdp === "") throw new Error("The browser produced no SDP offer.");
 
-      const answer = await this.#exchange(sdp, this.#clientId, attempt.signal);
+      const answer = await this.#exchange(sdp, this.#clientId, attempt.signal, selection);
       if (attempt !== this.#attempt) return; // ended while negotiating
       if (answer.claimCall !== undefined) {
         readiness.claimCall = answer.claimCall;

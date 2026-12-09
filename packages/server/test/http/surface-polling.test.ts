@@ -130,7 +130,7 @@ describe("the polling surface transport", () => {
 
     it("sends the full new state to a caller holding an older rev", async () => {
       const first = await poll(base, BAND);
-      await post(base, PAGE, "call.start", { sdpOffer: SDP_OFFER });
+      await post(base, PAGE, "call.start", { bindingGeneration: server.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: SDP_OFFER });
       const next = await poll(base, BAND, { run: first.body.run, since: "0" });
       expect(next.body.rev).toBe(server.stateStore.rev);
       expect(next.body.rev).toBeGreaterThan(0);
@@ -183,7 +183,7 @@ describe("the polling surface transport", () => {
 
   describe("POST /api/surface/commands with answer: poll", () => {
     it("answers 202, then the next poll carries one sequenced ack and the new state; seen removes it", async () => {
-      await post(base, PAGE, "call.start", { sdpOffer: SDP_OFFER });
+      await post(base, PAGE, "call.start", { bindingGeneration: server.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: SDP_OFFER });
       const first = await poll(base, BAND);
       const res = await post(base, BAND, "call.setMuted", { muted: true }, { answer: "poll" }, "mute-1");
       expect(res).toEqual({ status: 202, body: { ok: true } });
@@ -248,7 +248,7 @@ describe("the polling surface transport", () => {
     });
 
     it("queues call.start as not-allowed and no response ever carries the SDP", async () => {
-      const res = await post(base, PAGE, "call.start", { sdpOffer: SDP_OFFER }, { answer: "poll" }, "start-1");
+      const res = await post(base, PAGE, "call.start", { bindingGeneration: server.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: SDP_OFFER }, { answer: "poll" }, "start-1");
       expect(res).toEqual({ status: 202, body: { ok: true } });
       const polled = await poll(base, PAGE);
       expect(polled.body.answers).toHaveLength(1);

@@ -331,7 +331,7 @@ class ClaudeCodeHarness implements AgentHarness {
       delivered: (report) => adapter.delivered(report),
       dropped: (report) => adapter.dropped(report),
     });
-    registerApiRoutes(http, { replyToken: () => ({ token: null, handoff: null }), say: (call) => adapter.acceptSay(call, () => router.acceptSay(call.text)), run: "r_test01" });
+    registerApiRoutes(http, { ready: () => Promise.resolve({ outcome: "unknown-session" as const, message: "not under test" }), replyToken: () => ({ token: null, handoff: null }), say: (call) => adapter.acceptSay(call, () => router.acceptSay(call.text)), run: "r_test01" });
     const server = await listen(http);
     const composition: Composition = {
       adapter,

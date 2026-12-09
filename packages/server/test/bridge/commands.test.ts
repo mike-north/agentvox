@@ -292,7 +292,7 @@ describe("CommandDispatcher", () => {
     expect(calls["remoteLink.mint"]).toBe(0);
     const start = await dispatcher.dispatch(
       PAGE,
-      { id: "c2", name: "call.start", args: { sdpOffer: "v=0\r\n" } },
+      { id: "c2", name: "call.start", args: { bindingGeneration: null, sdpOffer: "v=0\r\n" } },
       "stored",
     );
     expect(start).toMatchObject({ type: "rejected", reason: "not-allowed" });
@@ -364,10 +364,10 @@ describe("CommandDispatcher", () => {
     const dispatcher = new CommandDispatcher({ handlers, currentRev: () => 0 });
     await dispatcher.dispatch(
       PAGE,
-      { id: "c1", name: "call.start", args: { sdpOffer: "v=0\r\n", user: " Ada " } },
+      { id: "c1", name: "call.start", args: { bindingGeneration: null, sdpOffer: "v=0\r\n", user: " Ada " } },
       "connection",
     );
-    expect(seen).toEqual([PAGE, { sdpOffer: "v=0\r\n", user: "Ada" }]);
+    expect(seen).toEqual([PAGE, { bindingGeneration: null, sdpOffer: "v=0\r\n", user: "Ada" }]);
   });
 
   it("runs a repeated (surface, command id) once, even while the first is running, and answers both alike", async () => {
@@ -419,7 +419,7 @@ describe("CommandDispatcher", () => {
     const gate = deferred<{ sdpAnswer: string }>();
     const { handlers, calls } = fakeHandlers({ "call.start": () => gate.promise });
     const dispatcher = new CommandDispatcher({ handlers, currentRev: () => 3, rememberCommands: 2 });
-    const start = { id: "start", name: "call.start", args: { sdpOffer: "v=0\r\n" } };
+    const start = { id: "start", name: "call.start", args: { bindingGeneration: null, sdpOffer: "v=0\r\n" } };
     const first = dispatcher.dispatch(PAGE, start, "connection");
     for (const id of ["m1", "m2", "m3"]) {
       const answer = await dispatcher.dispatch(PAGE, { id, name: "call.setMuted", args: { muted: true } }, "connection");
@@ -511,7 +511,7 @@ describe("CommandDispatcher", () => {
     const dispatcher = new CommandDispatcher({ handlers, currentRev: () => 1, emit });
     const start = await dispatcher.dispatch(
       PAGE,
-      { id: "c1", name: "call.start", args: { sdpOffer: "v=0\r\nsecret-sdp" } },
+      { id: "c1", name: "call.start", args: { bindingGeneration: null, sdpOffer: "v=0\r\nsecret-sdp" } },
       "connection",
     );
     const mint = await dispatcher.dispatch(PAGE, { id: "c2", name: "remoteLink.mint", args: {} }, "connection");
@@ -531,7 +531,7 @@ describe("CommandDispatcher", () => {
     const dispatcher = new CommandDispatcher({ handlers, currentRev: () => 1, emit });
     await dispatcher.dispatch(
       PAGE,
-      { id: "c1", name: "call.start", args: { sdpOffer: "v=0\r\nsecret-sdp", extra: "secret-extra" } },
+      { id: "c1", name: "call.start", args: { bindingGeneration: null, sdpOffer: "v=0\r\nsecret-sdp", extra: "secret-extra" } },
       "connection",
     );
     const serialized = JSON.stringify(events);

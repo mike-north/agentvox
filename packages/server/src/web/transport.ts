@@ -53,9 +53,13 @@ function abortReason(signal: AbortSignal): Error {
  * A superseded exchange rejects locally. Once settled, its cleanup cannot hang up the new holder.
  */
 function bridgeExchange(bridge: BridgeLink, userName: string | null): SdpExchange {
-  return (sdp, _clientId, signal) => {
+  return (sdp, _clientId, signal, selection) => {
     if (signal.aborted) return Promise.reject(abortReason(signal));
-    const outcome = bridge.send("call.start", userName === null ? { sdpOffer: sdp } : { sdpOffer: sdp, user: userName });
+    const outcome = bridge.send("call.start", {
+      sdpOffer: sdp,
+      bindingGeneration: selection?.bindingGeneration ?? null,
+      ...(userName === null ? {} : { user: userName }),
+    });
     return new Promise((resolve, reject) => {
       const onAbort = (): void => {
         void bridge.send("call.hangUp", {});

@@ -181,7 +181,7 @@ describe("the session-command invitation capability through the real router", ()
         method: "POST", headers: { "content-type": "application/json", connection: "close" },
         body: JSON.stringify({ surface: phase === "live" ? { host: "page", role: "media", id: "other-page" } : BAND,
           command: { type: "command", id: "other-call", name: phase === "live" ? "call.start" : "call.place",
-            args: phase === "live" ? { sdpOffer: "v=0 synthetic offer" } : { sessionId: "other-session" } } }),
+            args: phase === "live" ? { bindingGeneration: server?.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 synthetic offer" } : { sessionId: "other-session" } } }),
       });
       expect(await response.json()).toMatchObject({ type: "ack" });
       const before = structuredClone(server?.stateStore.state);
@@ -210,7 +210,7 @@ describe("the session-command invitation capability through the real router", ()
       const response = await fetch(`${baseUrl}/api/surface/commands`, {
         method: "POST", headers: { "content-type": "application/json", connection: "close" },
         body: JSON.stringify({ surface: { host: "page", role: "media", id: "other-page" },
-          command: { type: "command", id: "racing-call", name: "call.start", args: { sdpOffer: "v=0 synthetic offer" } } }),
+          command: { type: "command", id: "racing-call", name: "call.start", args: { bindingGeneration: server?.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 synthetic offer" } } }),
       });
       expect(await response.json()).toMatchObject({ type: "ack" });
       const before = structuredClone(server?.stateStore.state);
@@ -275,7 +275,7 @@ describe("the session-command invitation when socket ownership validation is uns
         method: "POST", headers: { "content-type": "application/json", connection: "close" },
         body: JSON.stringify({ surface: phase === "live" ? { host: "page", role: "media", id: "other-page" } : BAND,
           command: { type: "command", id: "other-call", name: phase === "live" ? "call.start" : "call.place",
-            args: phase === "live" ? { sdpOffer: "v=0 synthetic offer" } : { sessionId: "other-session" } } }),
+            args: phase === "live" ? { bindingGeneration: server?.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 synthetic offer" } : { sessionId: "other-session" } } }),
       });
       expect(await response.json()).toMatchObject({ type: "ack" });
       const before = structuredClone(server?.stateStore.state);

@@ -764,3 +764,56 @@ it("an agreed replacement cancels an offer accepted during lookup and the phone 
   expect(h.server.stateStore.state.call.phase).toBe("idle");
   expect(h.server.boundSession?.sessionId).toBe("later-session");
 });
+
+// `ready` (an agent getting a call ready for its own session) may only bind an idle bridge; a
+// phone invitation in use or a laptop call closing for a phone takeover is not idle.
+// @see ../../../../docs/superpowers/specs/2026-12-09-ready-call.md
+it("bug: ready cannot move the binding while a laptop call is closing for a phone takeover", async () => {
+  const h = await heldOffer({ laptop: true });
+  const releaseClose = h.holdLaptopClose();
+  h.signing.release();
+  await vi.waitFor(() => { expect(h.server.stateStore.state.call.phase).toBe("ending"); });
+  const result = await h.server.readyCall("later-session");
+  expect(result).toEqual({ outcome: "busy", starting: false, session: { label: "original-project" } });
+  expect(h.server.boundSession?.sessionId).toBe("original-session");
+  releaseClose();
+  await h.exchange;
+  await vi.waitFor(() => { expect(h.moves).toContain("call.moved-to-phone"); });
+  expect(h.server.boundSession?.sessionId).toBe("original-session");
+});
+
+it("bug: ready cannot retire an accepted phone offer while it is being prepared", async () => {
+  const h = await heldOffer();
+  // The accepted offer is a call starting on the original session.
+  expect(await h.server.readyCall("later-session")).toEqual({ outcome: "busy", starting: true, session: { label: "original-project" } });
+  expect(h.server.boundSession?.sessionId).toBe("original-session");
+  h.signing.release();
+  expect(await h.exchange).toBe(FAKE_SDP_ANSWER);
+  expect(h.server.boundSession?.sessionId).toBe("original-session");
+});
+
+it("bug: ready cannot retire a phone link nobody has used yet", async () => {
+  const fake = fakeStore();
+  const resolveSession = (sessionId: string) => Promise.resolve({ sessionId, socketPath: "/tmp/synthetic-handshake.sock",
+    token: null, label: sessionId, cwd: "/synthetic-handshake", interrupt: { kind: "none" as const } });
+  const { server, port } = await startBridge(0, {
+    socketValidationSupported: () => Promise.resolve(false),
+    resolveBoundSession: resolveSession,
+    resolveListedSession: resolveSession,
+    mailbox: { store: fake.store, timings: FAST_MAILBOX_TIMINGS },
+  });
+  cleanups.push(() => server.close());
+  server.bindSession({ sessionId: "original-session", socketPath: "/tmp/synthetic-handshake.sock", token: null,
+    label: "original-project", cwd: "/original-project", interrupt: { kind: "none" } });
+  const minted = await fetch(`http://127.0.0.1:${String(port)}/api/surface/commands`, {
+    method: "POST", headers: { "content-type": "application/json", connection: "close" },
+    body: JSON.stringify({ surface: { host: "cli", role: "launcher", id: "link-cli" }, command: { type: "command", id: "mint-1", name: "remoteLink.mint", args: {} } }),
+  });
+  expect(bridgeEnvelopeSchema.parse(await minted.json())).toMatchObject({ type: "ack" });
+  const pendingLink = server.stateStore.state.remoteLink;
+  expect(pendingLink).not.toBeNull();
+
+  expect(await server.readyCall("later-session")).toMatchObject({ outcome: "unavailable" });
+  expect(server.boundSession?.sessionId).toBe("original-session");
+  expect(server.stateStore.state.remoteLink).toEqual(pendingLink);
+});

@@ -207,7 +207,7 @@ function holdResolution(): { readonly entered: Promise<void>; readonly release: 
 
 /** Starts a call from the page without waiting for it to finish setting up. */
 function startCallUnawaited(): Promise<{ status: number; body: unknown }> {
-  return command(PAGE, "call.start", { sdpOffer: "v=0 offer" });
+  return command(PAGE, "call.start", { bindingGeneration: server.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 offer" });
 }
 
 describe("POST /api/bridge/stop", () => {
@@ -392,7 +392,7 @@ describe("POST /api/bridge/stop", () => {
     holdClose = true;
     const stopping = postStop({ hangUp: true });
     await until(async () => (await phase()) === "ending", "ending");
-    expect((await command({ host: "page", role: "media", id: "second-page" }, "call.start", { sdpOffer: "v=0 offer" })).body).toMatchObject({
+    expect((await command({ host: "page", role: "media", id: "second-page" }, "call.start", { bindingGeneration: server.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 offer" })).body).toMatchObject({
       type: "rejected",
       reason: "not-allowed-now",
     });

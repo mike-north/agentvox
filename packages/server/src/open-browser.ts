@@ -8,24 +8,24 @@
  * The process spawner is a parameter so tests can observe what would be run and with what
  * environment without opening a browser.
  */
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import { scrubbedEnv } from "./claude/run-command.js";
 
 /** Starts `file` with `args`; the opener's environment is `options.env`. Outcome is ignored. */
 export type OpenerSpawn = (file: string, args: readonly string[], options: { readonly env: Record<string, string> }) => void;
 
-/** The production spawner: `execFile`, with its result ignored. */
-const execOpener: OpenerSpawn = (file, args, options) => {
-  execFile(file, [...args], options, () => {
-    // best effort
-  });
+/** The desktop owns the opener's lifetime, which may include waiting for the browser to exit. */
+const launchOpener: OpenerSpawn = (file, args, options) => {
+  const child = spawn(file, args, { ...options, detached: true, stdio: "ignore", windowsHide: true });
+  child.once("error", () => { /* The caller already has the page address. */ });
+  child.unref();
 };
 
 /** Opens `url` with the opener for `platform`, started with a scrubbed environment. */
 export function openBrowser(
   url: string,
   platform: NodeJS.Platform = process.platform,
-  spawn: OpenerSpawn = execOpener,
+  launch: OpenerSpawn = launchOpener,
 ): void {
   const [file, args] =
     platform === "darwin"
@@ -33,5 +33,5 @@ export function openBrowser(
       : platform === "win32"
         ? ["cmd", ["/c", "start", "", url]]
         : ["xdg-open", [url]];
-  spawn(file, args, { env: scrubbedEnv() });
+  launch(file, args, { env: scrubbedEnv() });
 }
