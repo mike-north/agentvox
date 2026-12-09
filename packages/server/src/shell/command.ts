@@ -53,7 +53,7 @@ const EXIT_HELP = {
     [EXIT.blockedOutput, "Output could not flush in time."],
   ],
   listen: [
-    [EXIT.success, "Request printed (one-shot)."],
+    [EXIT.success, "Request or reply notice printed (one-shot)."],
     [EXIT.failed, "Unexpected listen or output failure."],
     [EXIT.usage, "Invalid arguments."],
     [EXIT.timeout, "Wait timed out (one-shot)."],
