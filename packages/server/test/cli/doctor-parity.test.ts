@@ -241,7 +241,7 @@ describe("doctor on both agent surfaces", () => {
     port = await server.listen();
     const [cli, mcp] = await Promise.all([cliReport(), mcpReport()]);
     expect(cli.stdout).toBe(`${mcp}\n`);
-    expect(mcp).toContain("Phone link signing: AWS credentials have expired or are missing");
+    expect(mcp).toContain("Phone link signing: storage credentials are missing, invalid or expired");
     expect(mcp).not.toContain("sensitive upstream detail");
   });
 
@@ -282,7 +282,8 @@ describe("doctor on both agent surfaces", () => {
       writeFileSync(settingsFile, "VOX_MAILBOX_BUCKET=parity-bucket\nAWS_REGION=us-east-1\n");
       chmodSync(settingsFile, 0o644);
       const bucketEnv = {
-        AWS_ENDPOINT_URL: s3.endpoint,
+        VOX_MAILBOX_ENDPOINT: s3.endpoint,
+        NODE_EXTRA_CA_CERTS: s3.certificatePath,
         AWS_ACCESS_KEY_ID: "not-real",
         AWS_SECRET_ACCESS_KEY: "not-real",
       };
@@ -295,7 +296,7 @@ describe("doctor on both agent surfaces", () => {
           expect(output).toContain(
             "Note: ~/.agentvox/.env can be read by other users. Restrict access and treat its keys as seen.",
           );
-          expect(output).toContain("Note: phone link bucket checks use this process's AWS configuration and credentials.");
+          expect(output).toContain("Note: phone link bucket checks use this process's storage settings and credentials.");
           expect(output.split("\n").filter((line) => line.startsWith("Phone link bucket"))).toEqual([
             "Phone link bucket versioning: enabled",
             'Phone link bucket lifecycle rules: missing remove-expired-delete-markers; apply lifecycle.json so call objects and older versions expire (docs/phone-link.md, "Bucket setup")',

@@ -470,9 +470,10 @@ export class MailboxService {
   /**
    * Creates a new mailbox, replacing any pending one, and starts polling it for an offer. When
    * `userName` is given (the minting page's user), the page copy carries it sealed, so the phone's
-   * call addresses the same person. Rejects with {@link MailboxBusyError} while a phone holds the call, and with an Error when the AWS
-   * credential has already expired (the presigned URLs would be dead on arrival). A binding
-   * transaction keeps the prior invitation until its synchronous commit can install the new one.
+   * call addresses the same person. Rejects with {@link MailboxBusyError} while a phone holds the
+   * call, or with an error if the signing credentials would make the presigned URLs unusable.
+   * A binding transaction keeps the prior invitation until its synchronous commit can install the
+   * new one.
    */
   async mint(userName: string | null = null, current: () => boolean = () => true, signal?: AbortSignal, commit?: InvitationCommit): Promise<MintedLink> {
     if (this.#opts.liveCall() === "phone") throw new MailboxBusyError();
@@ -1003,14 +1004,14 @@ export class MailboxService {
     if (!expiry) return MAILBOX_URL_TTL_MS;
     const remaining = expiry.getTime() - this.#now();
     if (remaining <= 0) {
-      throw Object.assign(new Error("The AWS credential has expired"), { name: "ExpiredToken" });
+      throw Object.assign(new Error("The storage credentials have expired"), { name: "ExpiredToken" });
     }
     if (remaining < MAILBOX_URL_TTL_MS) {
       const lifetimeS = Math.floor(remaining / 1000);
       this.#emit({
         level: "warn",
         kind: "mailbox.link-shortened",
-        msg: `AWS credential expires at ${expiry.toISOString()}; mailbox link lifetime shortened to ${String(lifetimeS)}s`,
+        msg: `The storage credentials expire at ${expiry.toISOString()}. The phone link is valid for ${String(lifetimeS)}s.`,
         data: { credentialExpiresAt: expiry.toISOString(), lifetimeS },
       });
       return remaining;

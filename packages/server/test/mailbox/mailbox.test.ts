@@ -350,15 +350,16 @@ describe("MailboxService.mint", () => {
       expect.objectContaining({
         level: "warn",
         kind: "mailbox.link-shortened",
+        msg: "The storage credentials expire at 2026-11-01T10:05:00.000Z. The phone link is valid for 300s.",
         data: { credentialExpiresAt: "2026-11-01T10:05:00.000Z", lifetimeS: 300 },
       }),
     );
     await h.service.stop();
   });
 
-  it("refuses to mint when the AWS credential has already expired", async () => {
+  it("refuses to mint when the storage credentials have already expired", async () => {
     const h = harness({ fake: fakeStore({ credentialExpiry: new Date("2026-11-01T09:59:00.000Z") }) });
-    await expect(h.service.mint()).rejects.toThrow(/credential has expired/);
+    await expect(h.service.mint()).rejects.toThrow("The storage credentials have expired");
     expect(h.service.status().pending).toBeNull();
   });
 

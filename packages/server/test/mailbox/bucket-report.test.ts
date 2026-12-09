@@ -5,9 +5,13 @@
  * judged applied, and dropping either must be noticed.
  *
  * @see ../../../../docs/phone-link.md ("Bucket setup")
+ * @see https://developers.cloudflare.com/r2/api/s3/api/ (GetBucketVersioning)
  * @see https://docs.aws.amazon.com/AmazonS3/latest/userguide/intro-lifecycle-rules.html
  */
 import { readFileSync } from "node:fs";
+import { Readable } from "node:stream";
+import { S3Client } from "@aws-sdk/client-s3";
+import type { NodeHttpHandler } from "@smithy/node-http-handler";
 import { describe, expect, it } from "vitest";
 import {
   bucketReportLines,
@@ -16,6 +20,7 @@ import {
   type BucketSettings,
   type LifecycleRule,
 } from "../../src/mailbox/bucket-report.js";
+import { readBucketSettings } from "../../src/mailbox/s3-store.js";
 
 interface GuideRule {
   ID: string;
@@ -42,6 +47,27 @@ const asRule = (g: GuideRule): LifecycleRule => ({
     : { expiredObjectDeleteMarker: g.Expiration.ExpiredObjectDeleteMarker }),
   ...(g.NoncurrentVersionExpiration === undefined ? {} : { noncurrentDays: g.NoncurrentVersionExpiration.NoncurrentDays }),
 });
+
+/** An offline SDK client for a store with current-object expiry and a refused versioning read. */
+function versioningRefusal(endpoint: string, code = "NotImplemented"): S3Client {
+  return new S3Client({
+    region: "auto",
+    endpoint,
+    maxAttempts: 1,
+    credentials: { accessKeyId: "fake-id", secretAccessKey: "fake-secret" },
+    requestHandler: {
+      handle: (request: Parameters<NodeHttpHandler["handle"]>[0]) => {
+        const versioning = Object.hasOwn(request.query, "versioning");
+        const xml = versioning
+          ? `<Error><Code>${code}</Code><Message>fake service response</Message></Error>`
+          : '<LifecycleConfiguration><Rule><Status>Enabled</Status><Filter><Prefix>calls/</Prefix></Filter><Expiration><Days>1</Days></Expiration></Rule></LifecycleConfiguration>';
+        return Promise.resolve({
+          response: { statusCode: versioning ? 501 : 200, headers: {}, body: Readable.from([Buffer.from(xml)]) },
+        });
+      },
+    },
+  });
+}
 
 describe("missingLifecycleRules", () => {
   it("finds nothing missing when the guide's own rules are applied", () => {
@@ -102,6 +128,9 @@ describe("missingLifecycleRules, per action", () => {
 
 describe("bucketReportLines", () => {
   const applied: BucketSettings["lifecycle"] = { ok: true, value: guideRules().map(asRule) };
+  const currentOnly: BucketSettings["lifecycle"] = {
+    ok: true, value: [{ enabled: true, prefix: "calls/", expirationDays: 1 }],
+  };
 
   it("reports an enabled, fully configured bucket in two plain lines", () => {
     expect(bucketReportLines({ versioning: { ok: true, value: "Enabled" }, lifecycle: applied })).toEqual([
@@ -116,14 +145,67 @@ describe("bucketReportLines", () => {
     expect(line).toContain("not pinned");
   });
 
+  it.each(["https://account.r2.cloudflarestorage.com", "https://account.eu.r2.cloudflarestorage.com"])(
+    "reports unpinned storage and accepts current-object expiry when R2 at %s declines versioning",
+    async (endpoint) => {
+      const client = versioningRefusal(endpoint);
+      const settings = await readBucketSettings({ bucket: "fake-bucket", region: "auto" }, { client });
+      expect(bucketReportLines(settings)).toEqual([
+        "Phone link bucket versioning: this storage does not keep object versions, so phone pages are not pinned; keep the bucket to a single writer (docs/phone-link.md)",
+        "Phone link bucket lifecycle rules: applied",
+      ]);
+    },
+  );
+
+  it.each([
+    ["https://gateway.example", "NotImplemented"],
+    ["https://account.r2.cloudflarestorage.com.example", "NotImplemented"],
+    ["https://account.not-r2.cloudflarestorage.com", "NotImplemented"],
+    ["https://account.r2.cloudflarestorage.com", "OtherFailure"],
+  ])("leaves version cleanup unverified for %s returning %s", async (endpoint, code) => {
+    const client = versioningRefusal(endpoint, code);
+    const settings = await readBucketSettings({ bucket: "fake-bucket", region: "auto" }, { client });
+    expect(bucketReportLines(settings)).toEqual([
+      "Phone link bucket versioning: could not be read (the bucket setting could not be read)",
+      "Phone link bucket lifecycle rules: current-object expiry applied; version cleanup could not be checked",
+    ]);
+  });
+
+  it("accepts a current-object expiry rule on a bucket that was never versioned", () => {
+    expect(bucketReportLines({ versioning: { ok: true, value: "Unversioned" }, lifecycle: currentOnly })[1]).toBe(
+      "Phone link bucket lifecycle rules: applied",
+    );
+  });
+
+  it.each(["Enabled", "Suspended"] as const)("requires version cleanup when versioning is %s", (value) => {
+    expect(bucketReportLines({ versioning: { ok: true, value }, lifecycle: currentOnly })[1]).toContain(
+      "missing expire-calls, remove-expired-delete-markers",
+    );
+  });
+
+  it("does not claim the lifecycle rules are applied when versioning could not be read", () => {
+    expect(bucketReportLines({ versioning: { ok: false, reason: "the bucket setting could not be read" }, lifecycle: currentOnly })[1]).toBe(
+      "Phone link bucket lifecycle rules: current-object expiry applied; version cleanup could not be checked",
+    );
+  });
+
+  it("leaves version cleanup unverified even if the store has no current-object expiry rule", () => {
+    const lines = bucketReportLines({
+      versioning: { ok: false, reason: "the bucket setting could not be read" },
+      lifecycle: { ok: true, value: [] },
+    });
+    expect(lines[1]).toContain("version cleanup could not be checked");
+    expect(lines[1]).toContain("configure call objects under calls/ to expire after one day");
+  });
+
   it("words a failed read by its reason, as given", () => {
     const lines = bucketReportLines({
       versioning: { ok: false, reason: "NoSuchBucket; the bucket does not exist" },
-      lifecycle: { ok: false, reason: "could not reach S3" },
+      lifecycle: { ok: false, reason: "could not reach the storage service" },
     });
     expect(lines).toEqual([
       "Phone link bucket versioning: could not be read (NoSuchBucket; the bucket does not exist)",
-      "Phone link bucket lifecycle rules: could not be read (could not reach S3)",
+      "Phone link bucket lifecycle rules: could not be read (could not reach the storage service)",
     ]);
   });
 });
@@ -140,15 +222,15 @@ describe("describeReadFailure", () => {
 
   it("names the permission only when S3 refused", () => {
     expect(describeReadFailure(err("AccessDenied"), "s3:GetLifecycleConfiguration")).toBe(
-      "AccessDenied; the bridge's policy needs s3:GetLifecycleConfiguration on the bucket",
+      "AccessDenied; storage refused s3:GetLifecycleConfiguration on the bucket",
     );
   });
 
   it.each([
     [err("NoSuchBucket"), "NoSuchBucket; the bucket does not exist"],
-    [err("CredentialsProviderError"), "no AWS credentials in this environment"],
-    [err("TimeoutError"), "could not reach S3"],
-    [err("Error", "ECONNREFUSED"), "could not reach S3"],
+    [err("CredentialsProviderError"), "storage credentials are missing, invalid or expired"],
+    [err("TimeoutError"), "could not reach the storage service"],
+    [err("Error", "ECONNREFUSED"), "could not reach the storage service"],
     [err("SomethingNew"), "the bucket setting could not be read"],
   ])("words %s without the policy or the message", (error, words) => {
     const said = describeReadFailure(error, "s3:GetBucketVersioning");
