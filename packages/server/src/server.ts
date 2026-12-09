@@ -302,6 +302,8 @@ interface CallSetup {
   handover: symbol | undefined;
   /** The laptop is closing for this handover and the phone has yet to take ownership. */
   closingLaptop: boolean;
+  /** A replacement media session within the same retained phone call. */
+  readonly rejoining: boolean;
   /** Aborts when the set-up is cancelled, which also stops a phone's voice setup that has begun. */
   readonly voiceSignal: AbortSignal;
   /**
@@ -349,7 +351,7 @@ const HANG_UP_MESSAGES: Readonly<Record<HangUpSource | BridgeHangUpCause, string
  * `call.ended` event records it), a newer call replacing it, or the bridge stopping. A session
  * that closes with none of these recorded was ended by the service or its connection.
  */
-type CloseRequest = CallEndedBy | "replaced" | "bridge-stopping";
+type CloseRequest = CallEndedBy | "replaced" | "bridge-stopping" | "phone-rejoining";
 
 /**
  * Which call endings leave the reply the call ended on unheard for the next call, as a dropped
@@ -367,6 +369,9 @@ const ENDING_LEAVES_REPLY: Readonly<Record<CloseRequest, boolean>> = {
   "moved-to-phone": false,
   "page-lost": true,
   "phone-link-failed": true,
+  "phone-rejoin-expired": true,
+  "ended-from-laptop": false,
+  "phone-rejoining": true,
   replaced: false,
   "bridge-stopping": false,
 };
@@ -479,7 +484,7 @@ export class AgentVoxServer {
     spoken: (requestId) => { this.#shell?.heldReplySpoken(requestId); },
     retryNotices: () => this.#retryShellEndNotice(),
   });
-  #shellDrop: { call: symbol; owner: string } | null = null;
+  #shellDrop: { call: symbol; owner: string | null } | null = null;
   #startupUsed = false;
   #startupAbandoned: string | null = null;
   /** Distinguishes successive bindings even when they point to the same session. */
@@ -499,6 +504,11 @@ export class AgentVoxServer {
    * leaves behind): those events belong to that call, though it no longer accepts appends.
    */
   #endingCall: string | null = null;
+  /** A replacement session uses the identifier of the phone call's first media session. */
+  readonly #correlatedCalls = new WeakMap<LiveVoiceSession, string>();
+  #retainedPhoneCall: string | null = null;
+  /** Best-effort close of media left behind by a lost sideband, before starting its replacement. */
+  #detachedPhoneClose: Promise<void> | null = null;
   /**
    * Serializes call set-ups even when one fails, so they never overlap.
    */
@@ -633,6 +643,24 @@ export class AgentVoxServer {
                 release: reserved.release,
               };
             },
+            reserveRejoin: (call, mailboxId) => {
+              if (this.#stopping || this.#pendingCall() !== undefined || this.#delegation.hangUpScheduled ||
+                (this.#live !== null && this.#closeRequests.has(this.#live)) || this.#shell?.closed === true) return null;
+              if (this.#liveCall() !== "phone" && this.#mailbox?.awaitingRejoin == null) return null;
+              const reserved = this.#reserveVoiceSession(
+                { ...call, clientId: `${MAILBOX_OWNER_PREFIX}${call.clientId}` },
+                mailboxId, () => undefined, AbortSignal.timeout(PHONE_SETUP_BUDGET_MS), true,
+              );
+              return {
+                answerOffer: async (commit, publish) => (await reserved.start(commit, publish)).sdpAnswer,
+                answerWritten: reserved.answerWritten,
+                cancellation: reserved.cancellation,
+                release: reserved.release,
+              };
+            },
+            rejoinExpired: () => { this.#finishPhoneRejoin("phone-rejoin-expired", "expired"); },
+            onMinted: () => { this.#finishPhoneRejoin("ended-from-laptop", "continued"); },
+            ...optional({ rejoinMinutes: opts.config.phoneRejoinMinutes }),
             liveCall: () => this.#liveCall(),
             // The store is built just below; both are read only once a phone holds a call.
             state: () => ({
@@ -687,15 +715,18 @@ export class AgentVoxServer {
       },
     });
 
-    this.#router.on("GET", "/api/phone-link-readiness", async (_req, res, ctx) => {
+    this.#router.on("GET", "/api/phone-link-readiness", async (req, res, ctx) => {
       if (ctx.listener !== "socket") { sendJson(res, 403, { error: "private socket required" }); return; }
       if (this.#mailboxStore === null) { sendJson(res, 404, { error: "phone links not configured" }); return; }
       let credentials: PhoneLinkFailureCause | null = null;
+      let expiry: Date | null = null;
       try {
-        const expiry = await credentialExpiryWithDeadline(this.#mailboxStore);
+        expiry = await credentialExpiryWithDeadline(this.#mailboxStore);
         if (expiry !== null && expiry.getTime() <= Date.now()) credentials = "credentials";
       } catch (error) { credentials = describeLinkFailure(error).cause; }
-      sendJson(res, 200, { credentials, lastMintFailure: this.#lastMintFailure });
+      const rejoin = req.headers["x-vox-phone-rejoin"] === "1"
+        ? this.#mailbox?.rejoinReadiness(expiry, credentials === null) : undefined;
+      sendJson(res, 200, { credentials, lastMintFailure: this.#lastMintFailure, ...optional({ rejoin }) });
     });
     this.#surfaces.register(this.#router);
     registerHookRoutes(this.#router, {
@@ -787,7 +818,7 @@ export class AgentVoxServer {
    * the phone and the band see it end) before the stop is agreed to. Stops nothing itself.
    */
   async #decideStop(options: { readonly hangUp: boolean }): Promise<StopBridgeResponse> {
-    const blocking = (): "connecting" | "live" | "ending" | "placed" | null => {
+    const blocking = (): Exclude<CallPhase, "idle"> | "placed" | null => {
       const phase = this.#callPhase();
       if (phase !== "idle") return phase;
       return this.#placement?.status === "waiting" ? "placed" : null;
@@ -1434,6 +1465,7 @@ export class AgentVoxServer {
     if (response?.signal.aborted === true) throw new CallSetupCancelledError(PAGE_LOST_SETUP_MESSAGE);
     if (this.#stopping) throw new BridgeStoppingError();
     if (this.#shell?.closed === true) throw new CallSetupCancelledError("The shell session ended. Hang up its call before starting another.");
+    if (this.#finishPhoneRejoin("ended-from-laptop", "continued")) await Promise.resolve();
     const reservation = this.#reserveVoiceSession(call, undefined, response === undefined ? undefined : () => { response.abort(); });
     if (response === undefined) return reservation.start();
     // The transport keeps this signal alive until it finishes writing the answer.
@@ -1458,7 +1490,7 @@ export class AgentVoxServer {
    * A successful start transfers ownership to the live call. Preparation can no longer release it,
    * but an unanswered command can still close the exact session its setup promoted.
    */
-  #reserveVoiceSession(call: VoiceCallRequest, mailboxId?: string, voidAnswer?: () => void, deadline?: AbortSignal): {
+  #reserveVoiceSession(call: VoiceCallRequest, mailboxId?: string, voidAnswer?: () => void, deadline?: AbortSignal, rejoining = false): {
     readonly start: (commit?: (moving: boolean) => void, publishStagedAnswer?: StagedAnswerPublisher) => Promise<{ sdpAnswer: string; sessionId: string }>;
     readonly cancellation: AbortSignal;
     readonly release: (reason?: Error) => void;
@@ -1475,6 +1507,7 @@ export class AgentVoxServer {
       reservedLaptop: deadline !== undefined && this.#liveCall() === "laptop" ? this.#live : null,
       handover: undefined,
       closingLaptop: false,
+      rejoining,
       hasResponseLifetime: voidAnswer !== undefined,
       voidAnswer: voidAnswer ?? (() => undefined),
       voiceSignal: controller.signal,
@@ -1635,8 +1668,12 @@ export class AgentVoxServer {
   ): Promise<{ sdpAnswer: string; sessionId: string }> {
     const { sdpOffer, clientId, userName } = call;
     if (setup.cancellation !== undefined) throw setup.cancellation;
+    if (setup.rejoining && this.#live !== null) {
+      await this.#closeLive(this.#live, "phone-rejoining");
+    }
+    if (setup.rejoining && this.#detachedPhoneClose !== null) await this.#detachedPhoneClose;
     // A start that replaces a live call keeps the settings that call holds.
-    const missing = this.#live === null ? this.#voiceMissingAfterReread() : this.#voiceMissing();
+    const missing = this.#live === null && !setup.rejoining ? this.#voiceMissingAfterReread() : this.#voiceMissing();
     const apiKey = this.#voiceSettings.openaiApiKey;
     if (apiKey === null || apiKey === "") throw new VoiceUnavailableError(cantCallMessage(missing));
     const holder = this.#liveCall();
@@ -1645,7 +1682,7 @@ export class AgentVoxServer {
     if (movingToPhone && setup.reservedLaptop !== null && this.#live !== setup.reservedLaptop) {
       throw new Error("The laptop call changed while preparing the phone call.");
     }
-    if (isPhone && !movingToPhone && this.#pendingCall() === setup) {
+    if (isPhone && !setup.rejoining && !movingToPhone && this.#pendingCall() === setup) {
       this.#prepareCallState();
       this.#publishStatus();
     }
@@ -1771,12 +1808,16 @@ export class AgentVoxServer {
     const ownsSetupState = this.#pendingCall() === setup;
     if (movingToPhone && ownsSetupState) this.#prepareCallState();
     setup.closingLaptop = false;
+    const callIdentity = setup.rejoining ? this.#retainedPhoneCall ?? live.sessionId : live.sessionId;
+    this.#correlatedCalls.set(live, callIdentity);
+    this.#retainedPhoneCall = null;
     this.#live = live;
     if (setup.hasResponseLifetime) setup.promoted = live;
     this.#awaitingAnswer = setup.promoted === undefined ? null : { live, voidAnswer: setup.voidAnswer };
     this.#startupUsed = true;
     this.#startupAbandoned = null;
-    const continuation = setup.handover ?? (this.#shellDrop?.owner === clientId ? this.#shellDrop.call : undefined);
+    const continuation = setup.handover ??
+      (this.#shellDrop !== null && (this.#shellDrop.owner === clientId || this.#shellDrop.owner === null) ? this.#shellDrop.call : undefined);
     this.#shellDrop = null;
     const shellCall = this.#shell === null ? undefined : (continuation ?? Symbol("shell call"));
     this.#shellCall = shellCall;
@@ -1795,10 +1836,13 @@ export class AgentVoxServer {
         src: "voice",
         kind: "voice.ready",
         msg: `voice session ${live.sessionId}: session.started after ${String(sinceCreateMs)} ms`,
-        ids: { call: live.sessionId },
+        ids: { call: callIdentity },
         data: { sinceCreateMs },
       });
       this.#delegation.onVoiceReady();
+      if (setup.rejoining) {
+        live.trySend({ kind: "thinking", delegationId: null, content: "The call dropped and the user has returned. Briefly say the call reconnected, then carry on." });
+      }
       if (this.#live === live) this.#owedSpeech.flush();
       if (this.#live === live && this.#shell?.closed === true) this.#tellShellSessionEnded(live, shellCall);
     };
@@ -1861,34 +1905,48 @@ export class AgentVoxServer {
       this.#closeRequests.delete(live);
       // A close the bridge asked for (a hang-up, a replacement, a handoff) is never shown as a
       // dropped call, even when its socket closed after the bridge stopped waiting for it.
-      this.#dropped = request === null ? callDropReason(why) : null;
+      this.#endingCall = callIdentity;
+      const rejoining = (request === "phone-rejoining" ||
+        (request === null && !this.#delegation.hangUpScheduled &&
+         (why === "connection_lost" || why === "disconnected"))) &&
+        (this.#mailbox?.notePhoneDrop(request !== null ? "phone-reported" : why === "disconnected" ? "sideband" : "connection-lost") ?? false);
+      this.#retainedPhoneCall = rejoining ? callIdentity : null;
+      if (rejoining && why !== "connection_lost" && (sideband !== undefined || why === "close-timeout")) {
+        const cleanup = live.closeDetachedMedia().then((confirmed) => {
+          if (!confirmed) this.#emit({ level: "warn", src: "voice", kind: "call.phone-close-unconfirmed",
+            msg: "could not confirm the dropped phone media closed", ids: { call: callIdentity }, data: {} });
+        }).finally(() => {
+          if (this.#detachedPhoneClose === cleanup) this.#detachedPhoneClose = null;
+        });
+        this.#detachedPhoneClose = cleanup;
+      }
+      this.#dropped = request === null && !rejoining ? callDropReason(why) : null;
       this.#shellCall = undefined;
       this.#shellDrop = shellCall !== undefined && clientId !== null && endingLeavesReply(request) ? { call: shellCall, owner: clientId } : null;
-      this.#endingCall = live.sessionId;
       try {
         this.#delegation.onVoiceEnded({ dropped: endingLeavesReply(request) });
       } finally {
         this.#endingCall = null;
       }
-      this.#mailbox?.noteCallEnded();
+      if (!rejoining) this.#mailbox?.noteCallEnded();
       this.#emit({
         level: "info",
         src: "voice",
         kind: "voice.ended",
         msg: `voice session ended (${why}${sideband === undefined ? "" : `; sideband closed with code ${String(sideband.code)}`})`,
-        ids: { call: live.sessionId },
-        data:
-          sideband === undefined
-            ? { reason: why }
-            : {
-                reason: why,
+        ids: { call: callIdentity },
+        data: {
+          reason: why,
+          ...(rejoining ? { continuing: true } : {}),
+          ...(sideband === undefined ? {} : {
                 sideband: {
                   code: sideband.code,
                   closeReason: boundCloseReason(redactProviderError(sideband.reason)),
                   unsent: sideband.unsent,
                 },
                 msSinceLastVoiceActivity: lastVoiceActivityAt === null ? null : Date.now() - lastVoiceActivityAt,
-              },
+          }),
+        },
       });
       this.#publishStatus();
     };
@@ -1909,7 +1967,7 @@ export class AgentVoxServer {
         src: "voice",
         kind: "voice.closed",
         msg: `voice session ${live.sessionId} closed: ${reason}`,
-        ids: { call: live.sessionId },
+        ids: { call: callIdentity },
         data: { reason },
       });
       ended(reason);
@@ -1928,8 +1986,8 @@ export class AgentVoxServer {
       src: "voice",
       kind: "voice.started",
       msg: `voice session ${live.sessionId} started: created in ${String(createMs)} ms for page ${clientId ?? "(unidentified)"}, user ${user}, bound to ${bound?.label ?? "no session"}`,
-      ids: optional({ surface: clientId }, true),
-      data: { createMs, user, boundTo: bound?.label ?? null },
+      ids: { ...optional({ surface: clientId }, true), call: callIdentity },
+      data: { createMs, user, boundTo: bound?.label ?? null, ...(setup.rejoining ? { rejoined: true } : {}) },
     });
     this.#emit({ level: "debug", src: "bridge", kind: "call.summary-coverage", msg: "call summary facts recorded", data: {} });
     this.#forgetSetup(setup);
@@ -2045,6 +2103,7 @@ export class AgentVoxServer {
     const cancelCreateDeadline = create === null ? undefined : unrefTimer(() => { create.abort(); }, SHUTDOWN_VOICE_CREATE_DEADLINE_MS);
     this.#clearOwnerGoneTimer();
     await this.#settleShellForShutdown();
+    this.#finishPhoneRejoin("ended-from-laptop", "revoked");
     this.#owedSpeech.clear();
     clearInterval(this.#reportSweep);
     this.#cancelSetups();
@@ -2126,7 +2185,7 @@ export class AgentVoxServer {
     const deliver = (): SayOutcome => {
       if (this.#live === null) {
         // Spoken nowhere and kept for no call, but newer than a reply a dropped call left.
-        this.#delegation.onSayWithoutCall();
+        if (this.#mailbox?.awaitingRejoin == null) this.#delegation.onSayWithoutCall();
         return "no-live-call";
       }
       if (!this.#replyTokens.accepts(call.replyToken)) return "reply-token-refused";
@@ -2254,6 +2313,7 @@ export class AgentVoxServer {
       activitySeen: agent?.session.activitySeen ?? false,
       callPhase: this.#callPhase(),
       callMedia: this.#callMedia(),
+      ...(this.#mailbox?.awaitingRejoin == null ? {} : { rejoin: this.#mailbox.awaitingRejoin }),
       placement: this.#placement,
       ...(this.#dropped === null ? {} : { dropped: this.#dropped }),
       tokenGeneration: this.#replyTokens.generation,
@@ -2477,6 +2537,7 @@ export class AgentVoxServer {
     const selection = boundHere ? null : await this.#selectSessionForAction(sessionId);
     this.#requirePlacementAllowed();
     if (selection !== null && !selection.current()) throw new CommandRefusal("not-allowed-now", "This session changed. Press Call in the session you want.");
+    if (this.#finishPhoneRejoin("ended-from-laptop", "continued")) await Promise.resolve();
     const currentCallId = this.#upOrPlacedCallId();
     if (currentCallId !== null) {
       if (currentCallId !== callId) return this.#busyCallResult(currentCallId);
@@ -2609,6 +2670,11 @@ export class AgentVoxServer {
     const idle = this.#callPhase() === "idle";
     const owner = this.#currentOwner();
     const ownsLiveCall = this.#live !== null && this.#callOwner === surface.id;
+    if (this.#mailbox?.awaitingRejoin != null) {
+      const phone = surface.role === "remote-media";
+      this.#finishPhoneRejoin(phone ? "phone" : "ended-from-laptop", phone ? undefined : "revoked");
+      return;
+    }
     if (!idle && surface.role === "media" && owner !== null && owner !== surface.id && !ownsLiveCall) {
       throw new CommandRefusal("not-allowed-now", "Another page holds the call.");
     }
@@ -2622,6 +2688,26 @@ export class AgentVoxServer {
     this.#cancelSetups();
     const live = this.#live;
     if (live !== null) await this.#hangUpLive(live, hangUpSource(surface.role));
+  }
+
+  /** Releases a dropped phone's proof and pending replacement as one call ending. */
+  #finishPhoneRejoin(by: CallEndedBy, disposition: "expired" | "revoked" | "continued" | undefined): boolean {
+    if (this.#mailbox?.awaitingRejoin == null) return false;
+    this.#mailbox.noteCallEnded(disposition);
+    const call = this.#retainedPhoneCall;
+    this.#retainedPhoneCall = null;
+    if (disposition === "continued" && this.#shellDrop !== null) {
+      this.#shellDrop = { ...this.#shellDrop, owner: null };
+    } else if (disposition !== "expired") {
+      this.#shellDrop = null;
+    }
+    this.#cancelSetups({ phoneOnly: true });
+    this.#clearCallNotices();
+    this.#broadcast({ kind: "call.ended", by });
+    this.#emit({ level: "info", src: "bridge", kind: "call.ended", msg: "disconnected phone call ended",
+      ids: optional({ call }, true), data: { by, endsRetainedCall: true } });
+    this.#publishStatus();
+    return true;
   }
 
   /**
@@ -2657,6 +2743,7 @@ export class AgentVoxServer {
    * `live` or `ending`.
    */
   #callPhase(): CallPhase {
+    if (this.#mailbox?.awaitingRejoin != null) return "awaiting-rejoin";
     const pending = this.#pendingCall();
     if (pending !== undefined && !this.#keepsLaptopCall(pending)) return "connecting";
     if (pending?.closingLaptop === true) return "ending";
@@ -2668,7 +2755,7 @@ export class AgentVoxServer {
   /** Whether a call is up to mute: connecting or live. */
   #callIsUp(): boolean {
     const phase = this.#callPhase();
-    return phase === "connecting" || phase === "live";
+    return phase === "connecting" || phase === "live" || phase === "awaiting-rejoin";
   }
 
   /**
@@ -2678,7 +2765,7 @@ export class AgentVoxServer {
   #currentOwner(): string | null {
     const pending = this.#pendingCall();
     if (pending !== undefined && !this.#keepsLaptopCall(pending)) return pending.clientId;
-    return this.#live === null ? null : this.#callOwner;
+    return this.#live === null && this.#mailbox?.awaitingRejoin == null ? null : this.#callOwner;
   }
 
   #pendingCall(): CallSetup | undefined {
@@ -2795,7 +2882,8 @@ export class AgentVoxServer {
         const generation = await this.#choosingSession(async () => {
           signal.throwIfAborted();
           if (this.#stopping) throw new CommandRefusal("not-allowed-now", BRIDGE_STOPPING_REASON);
-          this.#authorizeSessionBind(surface, sessionId);
+          const fromDroppedCall = this.#mailbox?.awaitingRejoin != null;
+          if (!fromDroppedCall) this.#authorizeSessionBind(surface, sessionId);
           if (this.#callUpOrPlaced() && this.boundSession === null) {
             throw new CommandRefusal("not-allowed-now", "A call is already active without a bound session; hang it up before choosing this session.");
           }
@@ -2811,6 +2899,7 @@ export class AgentVoxServer {
             });
             signal.throwIfAborted();
             if (!selection.current()) throw new CommandRefusal("not-allowed-now", "This session changed. Type /agentvox:link in the session you want.");
+            if (fromDroppedCall && this.#finishPhoneRejoin("ended-from-laptop", "continued")) await Promise.resolve();
             this.#bindResolvedForSurface(surface, sessionId, selection.session,
               { listingBased: selection.listingBased, moduleReported: !selection.listingBased });
           }
@@ -2892,7 +2981,7 @@ export class AgentVoxServer {
       throw new CommandRefusal("not-allowed-now", "A call is active in the shell session; hang it up before binding another session.");
     }
     const bound = this.boundSession;
-    if (!this.#callUpOrPlaced() || bound === null || bound.sessionId === sessionId) return;
+    if ((!this.#callUpOrPlaced() && this.#mailbox?.awaitingRejoin == null) || bound === null || bound.sessionId === sessionId) return;
     throw new CommandRefusal(
       "not-allowed-now",
       `A call is ${this.#callPhase() === "live" ? "up" : "starting"} in ${bound.label}; hang it up before binding another session.`,
@@ -2904,10 +2993,12 @@ export class AgentVoxServer {
     this.#surfaces.broadcastEvent(event);
   }
 
-  /** The bound session's id and, when inherited, the current call's provider id. */
+  /** The bound session's id and, when inherited, the stable identity of the current call. */
   #scopeIds(inheritCall: boolean): CorrelationIds {
     const session = this.#shell?.id ?? this.#adapter?.session.sessionId ?? null;
-    const call = inheritCall ? this.#live?.sessionId ?? this.#endingCall : null;
+    const call = !inheritCall ? null : this.#live === null
+      ? this.#endingCall ?? this.#retainedPhoneCall
+      : this.#correlatedCalls.get(this.#live) ?? this.#live.sessionId;
     return { ...(session === null ? {} : { session }), ...(call === null ? {} : { call }) };
   }
 }

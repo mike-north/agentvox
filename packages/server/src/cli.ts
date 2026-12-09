@@ -78,6 +78,8 @@ import { parseBridgePort } from "./bridge-port.js";
 import { DOCTOR_HELP, DoctorUsageError, inspectBridge, parseDoctorArgs } from "./doctor-command.js";
 import { READY_HELP, ReadyUsageError, parseReadyArgs, readyCall } from "./ready-command.js";
 import { socketFetch } from "./socket-http.js";
+import { hangUpCall } from "./hang-up-command.js";
+import { LONG_REJOIN_WARNING, phoneRejoinMinutes } from "./mailbox/rejoin-policy.js";
 import { STOP_HELP, StopUsageError, parseStopArgs, stopBridge } from "./stop-command.js";
 import { LINK_HELP, LinkUsageError, mintLink, parseLinkArgs } from "./link-command.js";
 import type { BoundSession } from "./claude/bound-session.js";
@@ -349,6 +351,8 @@ async function runServer(cli: ParsedCli): Promise<void> {
   const shell = process.env;
   const userEnv = readUserEnvFile();
   const settings = resolveSettings(shell, userEnv.values);
+  const rejoinMinutes = phoneRejoinMinutes(settings.VOX_PHONE_REJOIN_MINUTES);
+  if (rejoinMinutes > 1440) process.stderr.write(`vox: ${LONG_REJOIN_WARNING}\n`);
   const userName = pageUserName(cli.user, shell, userEnv.values);
   let mailbox: S3StoreOptions | null = null;
   let mailboxEndpointInvalid = false;
@@ -373,6 +377,7 @@ async function runServer(cli: ParsedCli): Promise<void> {
       ...voiceSettingsFrom(settings),
       mailbox,
       mailboxEndpointInvalid,
+      phoneRejoinMinutes: rejoinMinutes,
       logTranscript: transcriptLoggingFromEnv(settings),
     },
     publicDir: join(PACKAGE_ROOT, "public"),
@@ -646,6 +651,33 @@ async function runStop(argv: readonly string[]): Promise<void> {
   process.exitCode = outcome.code;
 }
 
+/** Human-facing hang-up uses the launcher surface and never starts or stops the bridge. */
+async function runHangUp(argv: readonly string[]): Promise<void> {
+  const usage = "Usage: vox hang-up\nEnd the current call from your terminal.\n";
+  if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) {
+    process.stdout.write(usage);
+    return;
+  }
+  if (argv.length !== 0) {
+    process.stderr.write(usage);
+    process.exitCode = 2;
+    return;
+  }
+  if (agentToolEnvironment(process.env)) {
+    process.stderr.write("vox: run vox hang-up from your own terminal.\n");
+    process.exitCode = 1;
+    return;
+  }
+  const port = parseBridgePort(process.env["VOX_PORT"]);
+  if (!port.ok) {
+    refuseVoxPort(port.message);
+    return;
+  }
+  const result = await hangUpCall(port.port);
+  (result.ok ? process.stdout : process.stderr).write(`${result.ok ? "" : "vox: "}${result.message}\n`);
+  process.exitCode = result.ok ? 0 : 1;
+}
+
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   if (argv[0] === "session" || argv[0] === "listen") {
@@ -654,6 +686,10 @@ async function main(): Promise<void> {
   }
   if (argv[0] === "stop") {
     await runStop(argv.slice(1));
+    return;
+  }
+  if (argv[0] === "hang-up") {
+    await runHangUp(argv.slice(1));
     return;
   }
   if (argv[0] === "doctor") {

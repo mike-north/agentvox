@@ -67,6 +67,8 @@ export interface MailboxStore {
   ): Promise<string>;
   /** When the signing credentials expire, or null if they do not; rejects if they cannot be resolved. */
   credentialExpiry(): Promise<Date | null>;
+  /** Identifies the current signer inside the bridge so a credential change can renew routes. */
+  signingCredential?(): Promise<{ readonly expiresAt: Date | null; readonly identity: string }>;
 }
 
 /** How long the doctor waits for storage before reporting that it could not reach it. */
@@ -396,6 +398,10 @@ export function createS3Store(opts: S3StoreOptions, client: S3Client = createMai
     async credentialExpiry() {
       const creds = await client.config.credentials();
       return creds.expiration ?? null;
+    },
+    async signingCredential() {
+      const creds = await client.config.credentials();
+      return { expiresAt: creds.expiration ?? null, identity: creds.accessKeyId };
     },
   };
 }

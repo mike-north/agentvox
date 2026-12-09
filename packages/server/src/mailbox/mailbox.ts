@@ -51,7 +51,7 @@ import { visibleState } from "../http/surface-visibility.js";
 import type { CommandTransport } from "../bridge/allow-list.js";
 import type { CommandAnswer, IncomingCommand } from "../bridge/commands.js";
 import type { StateChange } from "../bridge/state-store.js";
-import { fromBase64Url, newKey, newMailboxId, open, seal } from "./crypto.js";
+import { fromBase64Url, newKey, newMailboxId, open, seal, toBase64Url } from "./crypto.js";
 import type { EmitInput, EventKind, EventSink } from "../observability/events.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { openDesiredState, opensAsMediaReady, sealMailboxState, type DesiredState, type MailboxAck } from "./call-objects.js";
@@ -72,6 +72,12 @@ import {
   sealRoutes,
 } from "./link.js";
 import { ObjectTooLargeError, type MailboxStore } from "./s3-store.js";
+import {
+  callRouteLifetime, DEFAULT_REJOIN_MINUTES, RejoinClaim, ROUTE_REFRESH_MARGIN_MS, STATUS_URL_TTL_MS,
+} from "./rejoin-policy.js";
+import { openRejoinOffer, sealRejoinAnswer, sealRejoinResponse } from "./rejoin-wire.js";
+import type { RejoinOffer, RejoinRefusal, RejoinResponse } from "./rejoin-wire.js";
+import type { RejoinRoutes } from "./link.js";
 import type { SurfaceIdentity, VoiceCallRequest } from "@agtvox/contracts";
 
 /** Lifetime of a minted link's presigned URLs, unless the signing credential expires sooner. */
@@ -83,7 +89,7 @@ export const MAILBOX_URL_TTL_MS = 15 * 60_000;
  * are used for the whole call, not only to set it up. Only the phone whose offer was accepted
  * receives them.
  */
-export const STATUS_URL_TTL_MS = 12 * 60 * 60_000;
+export { STATUS_URL_TTL_MS } from "./rejoin-policy.js";
 
 /**
  * How long an ended call's last status stays in the bucket before the service erases it. The
@@ -106,7 +112,7 @@ export const STOP_ERASE_WAIT_MS = 2000;
 const ERASED = new Uint8Array(0);
 
 /** A slot the service erases once it no longer needs what is in it. */
-type ErasedSlot = "status" | "offer" | "media";
+type ErasedSlot = "status" | "offer" | "media" | "rejoin";
 
 /**
  * Longest gap between writes of the bridge's object while a phone holds the call. The phone treats
@@ -182,6 +188,13 @@ export interface MailboxServiceOptions {
    * only when its `answerOffer` is called after storage preparation.
    */
   readonly reserveCall: (call: PhoneCallRequest, mailboxId: string) => ReservedPhoneCall | null;
+  /** Opens replacement media against the same call, binding and retained conversation. */
+  readonly reserveRejoin?: (call: PhoneCallRequest, mailboxId: string) => ReservedPhoneCall | null;
+  /** Ends the retained call when its continuation window passes. */
+  readonly rejoinExpired?: () => void;
+  readonly rejoinMinutes?: number;
+  /** Retires any dropped call when a usable replacement invitation is installed. */
+  readonly onMinted?: () => void;
   /**
    * Who holds the live call. A laptop call is handed to the phone whose offer arrives
    * ({@link ReservedPhoneCall.answerOffer}); a call a phone already holds is never taken over, so minting is refused
@@ -308,12 +321,22 @@ function mediaKey(id: string): string {
   return `calls/${id}/media`;
 }
 
+/** Independent slots for the continuation SDP handshake. */
+function rejoinKey(id: string): string {
+  return `calls/${id}/rejoin`;
+}
+
+function rejoinAnswerKey(id: string): string {
+  return `calls/${id}/rejoin-answer`;
+}
+
 /** Object key of an erased slot of mailbox `id`. */
 function erasedKey(id: string, slot: ErasedSlot): string {
   switch (slot) {
     case "status": return statusKey(id);
     case "offer": return offerKey(id);
     case "media": return mediaKey(id);
+    case "rejoin": return rejoinKey(id);
   }
 }
 
@@ -323,6 +346,8 @@ interface PendingMailbox {
   readonly id: string;
   readonly key: Uint8Array;
   readonly expiresAt: string;
+  /** Keeps reload URLs on the same immutable page version as the invitation. */
+  readonly pageVersion: string | null;
   poll: ReturnType<typeof setInterval> | undefined;
   expiry: CancelTimer | undefined;
   /** True while a tick is reading or answering, so slow storage never overlaps ticks. */
@@ -345,6 +370,7 @@ interface RemoteCall {
   readonly id: string;
   /** The call key this call's objects are sealed under; only the accepted phone has it. */
   readonly callKey: Uint8Array;
+  readonly rejoin: RemoteRejoin | null;
   /** The phone's surface identity: every command derived from its desired state is sent as it. */
   readonly surface: SurfaceIdentity;
   readonly heartbeat: ReturnType<typeof setInterval>;
@@ -385,6 +411,27 @@ interface RemoteCall {
    * erasure is the last write.
    */
   erasure: { readonly done: Promise<void>; readonly settle: () => void; started: boolean } | null;
+}
+
+/** Continuation credential and route delivery belong to the call, across media sessions. */
+interface RemoteRejoin {
+  readonly claim: RejoinClaim;
+  readonly request: PhoneCallRequest;
+  readonly pageVersion: string | null;
+  readonly poll: ReturnType<typeof setInterval>;
+  routes: RejoinRoutes;
+  deliveredUntil: number;
+  credentialExpiresAt: number | null;
+  credentialIdentity: string | null;
+  until: number | null;
+  expiry: ReturnType<typeof setTimeout> | null;
+  attempt: number;
+  committedAttempt: number | undefined;
+  reading: boolean;
+  refreshing: boolean;
+  ended: "expired" | "revoked" | "continued" | undefined;
+  /** Orders the final disposition after any SDP answer already going to the object store. */
+  answers: Promise<void>;
 }
 
 /**
@@ -507,9 +554,9 @@ export class MailboxService {
       // Stores that cannot serve a version, including R2, report an unversioned write and the link
       // reads the page by key.
       const pageUrl = await store.presign("GET", pageKey(id), ttlMs, undefined, pageVersion ?? undefined);
-      return { id, key, ticket, pageUrl, ttlMs };
+      return { id, key, ticket, pageUrl, ttlMs, pageVersion };
     };
-    const { id, key, ticket, pageUrl, ttlMs } = await abortable(prepare(), signal);
+    const { id, key, ticket, pageUrl, ttlMs, pageVersion } = await abortable(prepare(), signal);
     const install = (bind?: () => void): MintedLink => {
       if (generation !== this.#generation) {
         throw new Error("Mailbox mint was superseded by a newer mint");
@@ -525,6 +572,7 @@ export class MailboxService {
         id,
         key,
         expiresAt,
+        pageVersion,
         poll: undefined,
         expiry: undefined,
         inFlight: false,
@@ -535,6 +583,7 @@ export class MailboxService {
       bind?.();
       if (commit !== undefined) this.#generation += 1;
       if (!current()) throw new Error("The binding changed while minting its invitation");
+      this.#opts.onMinted?.();
       this.#close(this.#pending, false);
       pending.poll = setInterval(() => void this.#tick(pending), this.#timings.offerPollMs);
       pending.poll.unref();
@@ -589,13 +638,26 @@ export class MailboxService {
    * written once more, after the bridge has published the ended call, and erased
    * {@link ENDED_STATUS_KEPT_MS} later.
    */
-  noteCallEnded(): void {
+  noteCallEnded(rejoinEnded?: "expired" | "revoked" | "continued"): void {
     if (this.#registering !== null) {
       this.#registering.ended = true;
       // Its ending is published once the call's objects start; stop retrying its committed status.
       this.#registering.retire.abort();
     }
     const remote = this.#remote;
+    if (remote?.rejoin !== null && remote?.rejoin !== undefined) {
+      remote.rejoin.ended = rejoinEnded;
+      if (rejoinEnded !== undefined) {
+        // A phone that missed the bounded final status can still learn why its proof retired.
+        const outcome = rejoinEnded === "expired" ? { refused: "expired" as const } : {
+          refused: "revoked" as const, ...(rejoinEnded === "continued" ? { continued: true as const } : {}),
+        };
+        this.#track(this.#writeRejoinAnswer(remote, remote.rejoin, { attempt: 0, outcome }).catch(() => undefined));
+      }
+      if (rejoinEnded === "revoked" || rejoinEnded === "continued") {
+        this.#emit({ level: "info", kind: "call.rejoin-revoked", msg: "phone rejoin revoked", ids: { mailbox: remote.id }, data: {} });
+      }
+    }
     this.#endRemote();
     // The bridge publishes the ended call right after telling the service, in the same turn.
     if (remote !== null) {
@@ -614,6 +676,54 @@ export class MailboxService {
    */
   liveRemoteSurfaceId(): string | null {
     return this.#remote?.surface.id ?? null;
+  }
+
+  /** The active deadline and whether the last confirmed route set shortens it. */
+  get awaitingRejoin(): { readonly until: number; readonly limited: boolean } | null {
+    const rejoin = this.#remote?.rejoin;
+    if (rejoin?.until == null) return null;
+    return { until: rejoin.until, limited: rejoin.deliveredUntil <= rejoin.until };
+  }
+
+  /** Signs no routes and exposes no secrets while describing the available rejoin window. */
+  rejoinReadiness(credentialExpiry: Date | null, credentialsKnown: boolean): {
+    readonly configuredMinutes: number; readonly effectiveMs: number | null; readonly limited: boolean;
+  } {
+    const configuredMinutes = this.#rejoinMinutes;
+    const configuredMs = configuredMinutes * 60_000;
+    const now = this.#now();
+    const retry = this.#remote?.rejoin;
+    const routeMs = retry !== null && retry !== undefined
+      ? retry.deliveredUntil - now
+      : credentialsKnown ? callRouteLifetime(configuredMinutes, credentialExpiry === null ? null : credentialExpiry.getTime() - now) : null;
+    const availableMs = routeMs === null ? null : Math.max(0, Math.min(configuredMs, routeMs));
+    return {
+      configuredMinutes,
+      effectiveMs: this.awaitingRejoin === null ? availableMs : Math.max(0, this.awaitingRejoin.until - now),
+      limited: availableMs !== null && availableMs < configuredMs,
+    };
+  }
+
+  /** Keeps the call on this mailbox after losing its provider session. */
+  notePhoneDrop(reason: "connection-lost" | "sideband" | "phone-reported"): boolean {
+    const remote = this.#remote;
+    const retry = remote?.rejoin;
+    if (remote == null || retry == null || this.#rejoinMinutes === 0 || this.#opts.stopping()) return false;
+    if (retry.until !== null) return true;
+    const now = this.#now();
+    retry.until = Math.min(now + this.#rejoinMinutes * 60_000, retry.deliveredUntil);
+    retry.expiry = setTimeout(() => {
+      if (this.#remote !== remote || retry.until === null) return;
+      this.#emit({ level: "info", kind: "call.rejoin-expired", msg: "phone rejoin window expired", ids: { mailbox: remote.id }, data: {} });
+      this.#opts.rejoinExpired?.();
+    }, Math.max(0, retry.until - now));
+    retry.expiry.unref();
+    this.#emit({ level: "info", kind: "call.phone-dropped", msg: "phone disconnected", ids: { mailbox: remote.id }, data: { reason } });
+    return true;
+  }
+
+  get #rejoinMinutes(): number {
+    return this.#opts.rejoinMinutes ?? DEFAULT_REJOIN_MINUTES;
   }
 
   /** Tells the service the bridge's state changed; a phone holding the call is sent it. */
@@ -659,15 +769,35 @@ export class MailboxService {
    * stopped while the answer was being delivered. `warnedWrite` says a write failure was already
    * logged for this call (its committed status), so a persistent failure still logs once.
    */
-  #startRemote(p: PendingMailbox, callDrop: boolean, callKey: Uint8Array, warnedWrite: boolean): void {
+  #startRemote(p: PendingMailbox, callDrop: boolean, routes: CallRoutes, warnedWrite: boolean, request: PhoneCallRequest,
+    continuation: { readonly claim: RejoinClaim; readonly credentialExpiresAt: number | null; readonly credentialIdentity: string | null } | null): void {
     if (this.#stopped || this.#answeredMailboxId !== p.id) return;
     this.#endRemote();
     const remote: RemoteCall = {
       callDrop,
       id: p.id,
-      callKey,
+      callKey: routes.callKey,
+      rejoin: routes.rejoin === undefined || continuation === null ? null : {
+        ...continuation,
+        request,
+        pageVersion: p.pageVersion,
+        poll: setInterval(() => void this.#readRejoin(remote), this.#timings.offerPollMs),
+        routes: routes.rejoin.routes,
+        deliveredUntil: routes.rejoin.routes.expiresAt,
+        until: null,
+        expiry: null,
+        attempt: 0,
+        committedAttempt: undefined,
+        reading: false,
+        refreshing: false,
+        ended: undefined,
+        answers: Promise.resolve(),
+      },
       surface: { host: "phone", role: "remote-media", id: p.id },
-      heartbeat: setInterval(() => void this.#writeState(remote), this.#timings.statusHeartbeatMs),
+      heartbeat: setInterval(() => {
+        void this.#writeState(remote);
+        void this.#refreshRoutes(remote);
+      }, this.#timings.statusHeartbeatMs),
       controlPoll: setInterval(() => void this.#readDesired(remote), this.#timings.controlPollMs),
       applied: ANSWERED_CALL,
       acks: [],
@@ -683,6 +813,7 @@ export class MailboxService {
     };
     remote.heartbeat.unref();
     remote.controlPoll.unref();
+    remote.rejoin?.poll.unref();
     this.#remote = remote;
     void this.#writeState(remote);
   }
@@ -693,7 +824,107 @@ export class MailboxService {
     remote.ended = true;
     clearInterval(remote.heartbeat);
     clearInterval(remote.controlPoll);
+    if (remote.rejoin !== null) {
+      remote.rejoin.claim.discard();
+      clearInterval(remote.rejoin.poll);
+      if (remote.rejoin.expiry !== null) clearTimeout(remote.rejoin.expiry);
+    }
     this.#remote = null;
+  }
+
+  /** Publishes fresh URLs through the old status route before its signature stops working. */
+  async #refreshRoutes(remote: RemoteCall): Promise<void> {
+    const retry = remote.rejoin;
+    if (retry === null || retry.refreshing || remote.ended || retry.until !== null) return;
+    retry.refreshing = true;
+    try {
+      const { credentialExpiresAt, credentialIdentity } = await this.#signer();
+      const now = this.#now();
+      const changed = credentialExpiresAt !== retry.credentialExpiresAt || credentialIdentity !== retry.credentialIdentity;
+      if (!changed && retry.routes.expiresAt - now > ROUTE_REFRESH_MARGIN_MS) return;
+      const lifetime = callRouteLifetime(this.#rejoinMinutes, credentialExpiresAt === null ? null : credentialExpiresAt - now);
+      const expiresAt = now + Math.floor(lifetime / 1000) * 1000;
+      if (expiresAt <= now || (!changed && expiresAt <= retry.routes.expiresAt)) return;
+      const routes = await this.#signRejoinRoutes(remote.id, retry.pageVersion, now, expiresAt, retry.routes.revision + 1);
+      if (hasEnded(remote) || this.awaitingRejoin !== null) return;
+      retry.routes = routes;
+      retry.credentialExpiresAt = credentialExpiresAt;
+      retry.credentialIdentity = credentialIdentity;
+      await this.#writeState(remote);
+    } catch {
+      // The last signed set remains authoritative if the signer cannot refresh it.
+    } finally {
+      retry.refreshing = false;
+    }
+  }
+
+  /** Consumes the one-slot request before doing any work with its reply key. */
+  async #readRejoin(remote: RemoteCall): Promise<void> {
+    const retry = remote.rejoin;
+    if (retry === null || retry.reading || remote.ended || this.#rejoinMinutes === 0) return;
+    retry.reading = true;
+    try {
+      const body = await this.#opts.store.getObject(rejoinKey(remote.id), MAX_OFFER_BYTES);
+      if (body === null || body.byteLength === 0 || hasEnded(remote)) return;
+      await this.#erase(remote.id, "rejoin");
+      const offer = await openRejoinOffer(remote.callKey, remote.id, body).catch(() => null);
+      if (offer !== null) await this.#answerRejoin(remote, retry, offer);
+    } catch {
+      // A later poll can make progress after a transient store failure.
+    } finally {
+      retry.reading = false;
+    }
+  }
+
+  /** Validates continuity before replacing any media, then commits the proof with that media. */
+  async #answerRejoin(remote: RemoteCall, retry: RemoteRejoin, offer: RejoinOffer): Promise<void> {
+    const { attempt } = offer;
+    const refuse = async (reason: RejoinRefusal): Promise<void> => {
+      this.#emit({ level: "info", kind: "call.rejoin-refused", msg: "phone rejoin refused", ids: { mailbox: remote.id }, data: { reason } });
+      await this.#writeRejoinAnswer(remote, retry, { attempt, outcome: { refused: reason } });
+    };
+    if (remote.ended || this.#opts.stopping()) return refuse(retry.ended === "expired" ? "expired" : "revoked");
+    if (this.#now() >= (retry.until ?? retry.deliveredUntil)) return refuse("expired");
+    if (!retry.claim.matches(offer.claim)) return refuse("bad-claim");
+    if (attempt <= retry.attempt) return;
+    retry.attempt = attempt;
+    const reservation = this.#opts.reserveRejoin?.({ ...retry.request, sdpOffer: offer.sdp }, remote.id);
+    if (reservation == null) return refuse("busy");
+    this.#emit({ level: "info", kind: "call.phone-dropped", msg: "phone reconnect diagnostics", ids: { mailbox: remote.id },
+      data: { reason: offer.reason ?? "phone-reported", transitions: offer.transitions ?? [] } });
+    const next = newKey();
+    try {
+      await reservation.answerOffer(() => {
+        if (this.#now() >= (retry.until ?? retry.deliveredUntil) || remote.ended) throw new Error("Phone rejoin expired.");
+        retry.claim.rotate(next);
+        retry.until = null;
+        if (retry.expiry !== null) clearTimeout(retry.expiry);
+        retry.expiry = null;
+        retry.committedAttempt = attempt;
+      }, async (sdp, signal) => {
+        const accepted = await sealRejoinAnswer(fromBase64Url(offer.replyKey), remote.id, attempt, { sdp, claim: toBase64Url(next) });
+        await abortable(this.#writeRejoinAnswer(remote, retry, { attempt, outcome: { accepted } }, signal), signal);
+        await this.#waitForPhoneMedia(remote, signal, attempt);
+      });
+      reservation.answerWritten();
+      this.#emit({ level: "info", kind: "call.phone-rejoined", msg: "phone call rejoined", ids: { mailbox: remote.id }, data: {} });
+    } catch {
+      if (!hasEnded(remote)) await refuse("failed-start");
+    } finally {
+      reservation.release();
+    }
+  }
+
+  /** Attempt zero is the call-wide disposition, readable after its short final status is erased. */
+  #writeRejoinAnswer(remote: RemoteCall, retry: RemoteRejoin, response: RejoinResponse, signal?: AbortSignal): Promise<void> {
+    const write = retry.answers.then(async () => {
+      if (response.attempt !== 0 && remote.ended) return;
+      const body = await sealRejoinResponse(remote.callKey, remote.id, response);
+      signal?.throwIfAborted();
+      await this.#opts.store.putObject(rejoinAnswerKey(remote.id), body, "application/octet-stream", signal);
+    });
+    retry.answers = write.catch(() => undefined);
+    return write;
   }
 
   /** Erases `remote`'s ended status once its phone has had {@link ENDED_STATUS_KEPT_MS} to read it. */
@@ -785,6 +1016,9 @@ export class MailboxService {
         if (change === null) return;
         const body = await sealMailboxState(remote.callKey, remote.id, {
           ...change, state: visibleState(change.state, "remote-media", { callDrop: remote.callDrop }), acks: remote.acks,
+          ...(remote.rejoin === null ? {} : remote.ended ? {
+            rejoinEnded: remote.rejoin.ended,
+          } : { routes: remote.rejoin.routes, rejoinAttempt: remote.rejoin.committedAttempt }),
         });
         if (isSilenced(remote)) return;
         try {
@@ -868,6 +1102,10 @@ export class MailboxService {
    * from the `seq`, so a repeated read of one object is the same command to the dispatcher.
    */
   async #applyDesired(remote: RemoteCall, desired: DesiredState): Promise<void> {
+    const rejoin = remote.rejoin;
+    if (rejoin !== null && desired.routesRevision === rejoin.routes.revision) {
+      rejoin.deliveredUntil = rejoin.routes.expiresAt;
+    }
     const outcomes: MailboxAck["outcomes"] = [];
     let { muted, call, microphoneLost } = remote.applied;
     if (desired.muted !== muted) {
@@ -913,15 +1151,39 @@ export class MailboxService {
     return { id: p.id, callKey: newKey(), statusGetUrl, controlPutUrl, mediaPutUrl };
   }
 
+  /** Uses the same signing lifetime on either supported object store. */
+  async #signRejoinRoutes(id: string, pageVersion: string | null, now: number, expiresAt: number, revision: number): Promise<RejoinRoutes> {
+    const { store } = this.#opts;
+    const ttlMs = expiresAt - now;
+    const type = "application/octet-stream";
+    const [status, control, media, rejoin, rejoinAnswer, page] = await Promise.all([
+      store.presign("GET", statusKey(id), ttlMs),
+      store.presign("PUT", controlKey(id), ttlMs, type),
+      store.presign("PUT", mediaKey(id), ttlMs, type),
+      store.presign("PUT", rejoinKey(id), ttlMs, type),
+      store.presign("GET", rejoinAnswerKey(id), ttlMs),
+      store.presign("GET", pageKey(id), ttlMs, undefined, pageVersion ?? undefined),
+    ]);
+    return { status, control, media, rejoin, rejoinAnswer, page, expiresAt, revision };
+  }
+
+  /** The credential identifier never reaches a status, answer, or diagnostic. */
+  async #signer(): Promise<{ readonly credentialExpiresAt: number | null; readonly credentialIdentity: string | null }> {
+    const { store } = this.#opts;
+    const signer = await store.signingCredential?.();
+    const expiry = signer === undefined ? await store.credentialExpiry() : signer.expiresAt;
+    return { credentialExpiresAt: expiry?.getTime() ?? null, credentialIdentity: signer?.identity ?? null };
+  }
+
   /**
    * Waits until the phone that holds `routes` acknowledges its media. Only that phone has the call
    * key, so only it can. A hang-up in its desired state always wins: the acknowledgement is read
    * first and the desired state after it, so an ending the phone stated before the bridge's read
    * refuses the call even when its acknowledgement landed later.
    */
-  async #waitForPhoneMedia(routes: CallRoutes, signal: AbortSignal): Promise<void> {
+  async #waitForPhoneMedia(routes: Pick<CallRoutes, "id" | "callKey">, signal: AbortSignal, attempt?: number): Promise<void> {
     try {
-      await this.#pollPhoneMedia(routes, signal);
+      await this.#pollPhoneMedia(routes, signal, attempt);
     } finally {
       // Read or not, the acknowledgement means nothing once this wait ends; a later call on this
       // link has another call key, so it could never open there.
@@ -930,12 +1192,12 @@ export class MailboxService {
   }
 
   /** {@link #waitForPhoneMedia}'s polls of the phone's acknowledgement and desired state. */
-  async #pollPhoneMedia(routes: CallRoutes, signal: AbortSignal): Promise<void> {
+  async #pollPhoneMedia(routes: Pick<CallRoutes, "id" | "callKey">, signal: AbortSignal, attempt: number | undefined): Promise<void> {
     const { store } = this.#opts;
     while (!signal.aborted) {
       const acknowledged = await abortable((async () => {
         const body = await store.getObject(mediaKey(routes.id), MAX_MEDIA_BYTES);
-        return body !== null && await opensAsMediaReady(routes.callKey, routes.id, body);
+        return body !== null && await opensAsMediaReady(routes.callKey, routes.id, body, attempt);
       })().catch(() => false), signal);
       const desired = await abortable((async () => {
         const body = await store.getObject(controlKey(routes.id), MAX_CONTROL_BYTES);
@@ -1138,7 +1400,31 @@ export class MailboxService {
       this.#preparing.set(acceptedOffer, p.current);
       cancellation.throwIfAborted();
       // Storage must still succeed before an existing laptop call is handed over.
-      const routes = await abortable(this.#callRoutes(p, cancellation), cancellation);
+      const prepareRoutes = async () => {
+        if (offer.rejoin !== true) {
+          return { routes: await this.#callRoutes(p, cancellation), continuation: null };
+        }
+        const { credentialExpiresAt, credentialIdentity } = await this.#signer();
+        const now = this.#now();
+        const windowMs = this.#rejoinMinutes * 60_000;
+        const lifetime = callRouteLifetime(this.#rejoinMinutes, credentialExpiresAt === null ? null : credentialExpiresAt - now);
+        const ttlMs = Math.floor(lifetime / 1000) * 1000;
+        if (ttlMs < 1000) throw new Error("The storage credentials have expired.");
+        cancellation.throwIfAborted();
+        const signed = await this.#signRejoinRoutes(p.id, p.pageVersion, now, now + ttlMs, 1);
+        const claim = new RejoinClaim();
+        if (ttlMs < windowMs) {
+          this.#emit({ level: "warn", kind: "mailbox.rejoin-window-limited",
+            msg: `Phone rejoin is limited to ${String(Math.floor(ttlMs / 1000))} seconds by signed route expiry. Use long-lived credentials such as an IAM user key or Cloudflare R2.`,
+            ids: { mailbox: p.id }, data: { effectiveMs: ttlMs } });
+        }
+        const routes: CallRoutes = {
+          id: p.id, callKey: newKey(), statusGetUrl: signed.status, controlPutUrl: signed.control,
+          mediaPutUrl: signed.media, rejoin: { claim: claim.proof, routes: signed, windowMs },
+        };
+        return { routes, continuation: { claim, credentialExpiresAt, credentialIdentity } };
+      };
+      const { routes, continuation } = await abortable(prepareRoutes(), cancellation);
       // Again after the presign: a `--hang-up` stop agreed meanwhile is still ending the laptop's
       // call, and handing that call over would tell the laptop page it moved to this phone.
       if (this.#opts.stopping()) {
@@ -1152,7 +1438,9 @@ export class MailboxService {
         return;
       }
       const uploadAnswer = async (sdp: string, signal?: AbortSignal): Promise<void> => {
-        const accepted = await sealClaimantAnswer(replyKey, p.id, offer.attempt, { sdp, call: callChannelOf(routes) });
+        const accepted = await sealClaimantAnswer(replyKey, p.id, offer.attempt, {
+          sdp, call: callChannelOf(routes), ...(routes.rejoin === undefined ? {} : { claim: routes.rejoin.claim }),
+        });
         signal?.throwIfAborted();
         await this.#putAnswer(p, { attempt: offer.attempt, to: offer.clientId, outcome: { accepted } }, signal);
       };
@@ -1211,7 +1499,7 @@ export class MailboxService {
         ids: { mailbox: p.id, surface: call.clientId },
         data: {},
       });
-      this.#startRemote(p, offer.callDrop === true, routes.callKey, warnedWrite);
+      this.#startRemote(p, offer.callDrop === true, routes, warnedWrite, call, continuation);
       // An ending the bridge reported before the objects started is published to the phone now.
       if (registering.ended) this.noteCallEnded();
     } catch (err) {

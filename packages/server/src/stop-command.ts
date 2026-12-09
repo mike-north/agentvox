@@ -168,6 +168,7 @@ function shownSocketErrorCode(err: unknown): string {
 const PHASE_WORDS: Readonly<Record<StopBlockingPhase, string>> = {
   connecting: "starting",
   live: "up",
+  "awaiting-rejoin": "waiting for the phone to reconnect",
   ending: "ending",
   placed: "placed and waiting for its page",
 };

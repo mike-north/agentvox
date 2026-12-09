@@ -1971,6 +1971,30 @@ describe("vox ready", () => {
  * The invitation and expiry are printed together. Refusals belong on stderr with exit status 1;
  * usage errors exit 2, as `vox say`'s do. Agent-tool calls must refuse before contacting a bridge.
  */
+describe("vox hang-up", () => {
+  const hangUp = (args: readonly string[], env: Record<string, string> = {}) => run(["hang-up", ...args], {
+    command: installFixture({ built: true }), env: { ...NODE_SUBCOMMAND_ENV, ...env },
+  });
+
+  it("reports an acknowledged hang-up and exits successfully", async () => {
+    expect(await hangUp([])).toEqual({ code: 0, stdout: "Call ended.\n", stderr: "" });
+  });
+
+  it("refuses inherited tool invocations and invalid arguments", async () => {
+    expect(await hangUp([], { CLAUDECODE: "1" })).toEqual({
+      code: 1, stdout: "", stderr: "vox: run vox hang-up from your own terminal.\n",
+    });
+    expect((await hangUp(["unexpected"])).code).toBe(2);
+  });
+
+  it("fails if the private socket is absent", async () => {
+    const unused = await freePort();
+    const result = await hangUp([], { VOX_PORT: String(unused) });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("Agent Vox");
+  });
+});
+
 describe("vox link", () => {
   const link = (args: readonly string[], env: Record<string, string> = {}): Promise<RunResult> =>
     run(["link", ...args], {

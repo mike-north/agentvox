@@ -29,6 +29,31 @@ function sequence(middle: LoggedEvent[]): LoggedEvent[] {
 }
 
 describe("call summaries", () => {
+  it("keeps one call across media replacement and ends it when its final media ends", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "summary-rejoin-"));
+    const events = [
+      event("voice.started", 1, {}, call),
+      event("call.summary-coverage", 2, {}, call),
+      event("voice.ended", 3, { reason: "connection_lost", continuing: true }, call),
+      event("voice.started", 4, { rejoined: true }, call),
+      event("call.ended", 5, { by: "phone" }, call),
+      event("voice.ended", 6, { reason: "close_requested" }, call),
+    ];
+    const sink = new CallSummarySink(join(dir, "summaries"));
+    for (const item of events.slice(0, 3)) sink.record(item);
+    await sink.flush();
+    expect(summarizeCall(events.slice(0, 3), "r_test", "live_test").endedAt).toBeNull();
+    for (const item of events.slice(3)) sink.record(item);
+    await sink.flush();
+    const [file] = await readdir(join(dir, "summaries"));
+    if (file === undefined) throw new Error("summary missing");
+    expect(JSON.parse(await readFile(join(dir, "summaries", file), "utf8"))).toMatchObject({
+      startedAt: events[0]?.ts, endedAt: events[5]?.ts,
+    });
+    await writeFile(join(dir, "bridge-2026-11-10.jsonl"), events.map((item) => JSON.stringify(item)).join("\n") + "\n");
+    expect((await readCallSpan(dir, "2026-11-10", "2026-11-10")).calls).toBe(1);
+  });
+
   it("finds a clean call whose request received a spoken reply", () => {
     const result = summarizeCall(sequence([event("request.handed-over", 3, {}, request), event("request.reply-voiced", 4, {}, request)]), "r_test", "live_test");
     expect(result.requests).toEqual({ handedOver: 1, spoken: 1, noticeIssued: 0, lost: 0, open: 0, handoverPending: 0 });

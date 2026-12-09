@@ -9,4 +9,10 @@ export type PhoneLinkFailureCause = z.infer<typeof phoneLinkFailureCauseSchema>;
 export const phoneLinkReadinessSchema = z.strictObject({
   credentials: phoneLinkFailureCauseSchema.nullable(),
   lastMintFailure: phoneLinkFailureCauseSchema.nullable(),
+  /** Public policy and the amount of signed route time currently available to the phone. */
+  rejoin: z.strictObject({
+    configuredMinutes: z.number().nonnegative(),
+    effectiveMs: z.number().nonnegative().nullable(),
+    limited: z.boolean(),
+  }).exactOptional(),
 });

@@ -6,7 +6,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
-import { summarizeCall, type CallFlag } from "./call-summary.js";
+import { startsCall, summarizeCall, type CallFlag } from "./call-summary.js";
 import type { EventKind, LoggedEvent } from "./events.js";
 
 /** Event files, including rotations; derived summary files are never input. */
@@ -64,7 +64,7 @@ export async function readCallSpan(dir: string, from: string, through: string): 
     seq.sort((a, b) => a - b);
     if (seq.some((n, index) => n !== index + 1)) incomplete = true;
   }
-  const starts = events.filter((e) => e.kind === "voice.started" && e.call !== undefined && e.ts.slice(0, 10) >= from && e.ts.slice(0, 10) <= through);
+  const starts = events.filter((e) => startsCall(e) && e.call !== undefined && e.ts.slice(0, 10) >= from && e.ts.slice(0, 10) <= through);
   const summaries = starts.flatMap((e) => e.call === undefined ? [] : [summarizeCall(events, e.run, e.call)]);
   const requestsKnown = summaries.every((s) => s.requests.handedOver !== null && s.requests.spoken !== null && s.requests.lost !== null && s.requests.noticeIssued !== null && s.requests.open !== null && s.requests.handoverPending !== null);
   const turnsKnown = summaries.every((s) => s.typedTurns !== null && s.voiceTurns !== null);

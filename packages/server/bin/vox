@@ -112,6 +112,7 @@ usage() {
   vox start [options]        start the bridge and open the companion page (vox start --help)
   vox probe [options] <text> post <text> into the session inbox and print the reply
   vox link [options]         mint a link for one phone call and print it
+  vox hang-up                end the current call
   vox doctor                 report what the running bridge is doing (read-only)
   vox ready                  get a call ready for this Claude Code session, without starting it
   vox stop [--hang-up]       stop the running bridge (refuses while a call is up)
@@ -439,6 +440,7 @@ case ${1:-} in
   doctor) shift; run_node dist/cli.js doctor "$@" ;;
   ready) shift; run_node dist/cli.js ready "$@" ;;
   stop) shift; run_node dist/cli.js stop "$@" ;;
+  hang-up) shift; run_node dist/cli.js hang-up "$@" ;;
   mcp)
     shift
     case ${1:-} in -h | --help) mcp_usage; exit 0 ;; esac

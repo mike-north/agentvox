@@ -100,6 +100,7 @@ describe("readUserEnvFile", () => {
         "VOX_MAILBOX_BUCKET",
         "VOX_MAILBOX_ENDPOINT",
         "VOX_MAILBOX_PROFILE",
+        "VOX_PHONE_REJOIN_MINUTES",
         "VOX_USER_NAME",
       ].sort(),
     );
