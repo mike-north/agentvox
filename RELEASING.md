@@ -40,7 +40,9 @@ and `pnpm check` fails if they ever drift.
 The release workflow runs only after CI passes on `main`. It starts when the CI workflow
 completes successfully for a push to `main`, checks out exactly the commit CI tested, and does
 nothing if CI failed or was cancelled, or if `main` has already moved on to a newer commit (that
-commit's own CI run releases it). A broken `main` therefore never versions or publishes.
+commit's own CI run releases it). The version and publish steps check the tip of `main` again
+right before they act, so a run that waited (for example for approval of the `npm` environment)
+while `main` moved on does nothing either. A broken `main` therefore never versions or publishes.
 
 `pnpm changeset status --verbose` shows what the next release will contain.
 

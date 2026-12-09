@@ -4,7 +4,9 @@
 # successfully for a push to main in this repository, and every job checks out exactly the commit
 # CI tested. A commit whose CI fails, is cancelled or is still running is never versioned or
 # published. If main has already moved past the tested commit, the run does nothing: the newer
-# commit's own CI run releases it, and if that CI fails nothing is released. To release after a
+# commit's own CI run releases it, and if that CI fails nothing is released. The version and
+# publish steps check main's live tip again right before they act, because a run can wait (for a
+# concurrency slot, or for approval of the npm environment) while main moves on. To release after a
 # flaky failure, re-run the failed CI jobs on the tip of main; a successful re-run starts Release.
 #
 # A workflow_run workflow always runs from the default branch's copy of this file, so a change
@@ -41,7 +43,14 @@ on:
 permissions: {}
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # GitHub keeps one pending run per group, and a newer pending run replaces it. Only runs that
+  # can release share the group; any other CI completion on main (failed, cancelled, not a push)
+  # gets a group of its own, so it can never displace a queued release before its jobs skip.
+  group: >-
+    ${{ github.workflow }}-${{ (github.event.workflow_run.conclusion == 'success' &&
+    github.event.workflow_run.event == 'push' &&
+    github.event.workflow_run.head_repository.full_name == github.repository) &&
+    github.ref || github.run_id }}
   # Never cancel a release midway; a newer push waits for the current run instead.
   cancel-in-progress: false
 
@@ -133,7 +142,24 @@ jobs:
           permission-contents: write
           permission-pull-requests: write
 
+      # github.sha was main's tip when CI finished; main may have moved while this run waited.
+      - name: Check that the tested commit is still the tip of main
+        id: tip
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          current="$(gh api "repos/${REPOSITORY}/git/ref/heads/main" --jq .object.sha)"
+          if [ "$current" = "$TESTED_SHA" ]; then
+            echo "is-tip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "is-tip=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::main moved from ${TESTED_SHA} to ${current}; that commit's own CI run releases it."
+          fi
+
       - name: Version packages
+        if: steps.tip.outputs.is-tip == 'true'
         uses: changesets/action/version@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
         with:
           script: pnpm version-packages
@@ -219,7 +245,24 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      # github.sha was main's tip when CI finished; main may have moved while this run waited.
+      - name: Check that the tested commit is still the tip of main
+        id: tip
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          current="$(gh api "repos/${REPOSITORY}/git/ref/heads/main" --jq .object.sha)"
+          if [ "$current" = "$TESTED_SHA" ]; then
+            echo "is-tip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "is-tip=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::main moved from ${TESTED_SHA} to ${current}; that commit's own CI run releases it."
+          fi
+
       - name: Publish packages
+        if: steps.tip.outputs.is-tip == 'true'
         uses: changesets/action/publish@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
         with:
           pack-dir-artifact-id: ${{ needs.pack.outputs.pack-dir-artifact-id }}
