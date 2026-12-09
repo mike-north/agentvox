@@ -6,7 +6,7 @@ Read first:
 the call life cycle in `packages/server/src/server.ts` (`voice.ended`, `#publishStatus`, phone commit),
 and the repo rules in `AGENTS.md` and `.claude/rules/`.
 
-## Mike's decisions (settled, do not change)
+## Settled product decisions
 
 - The rejoin window defaults to **60 minutes**, user-configurable. Warn only when it is set
   **above 24 hours**, in words like: "If you lose physical possession of your phone for that long,
@@ -24,6 +24,7 @@ and the repo rules in `AGENTS.md` and `.claude/rules/`.
 ## Design
 
 ### Proof of continuity
+
 - When the bridge accepts a phone's offer it mints a 256-bit `claim` and returns it only inside
   the claimant answer (sealed under the reply key), next to the existing call key and routes.
   This closes #240.
@@ -32,8 +33,10 @@ and the repo rules in `AGENTS.md` and `.claude/rules/`.
 - The phone keeps the claim, call key and routes as described in "Rejoin after a page reload" below.
 
 ### New call-time objects (own concern, not reusing `offer` or `control`)
+
 The link's `offer`/`answer` URLs die after 15 minutes, so rejoin needs its own routes, presigned
 with the call-time objects and returned in the claimant answer:
+
 - `calls/<id>/rejoin`: phone PUTs `{ attempt, sdp, claim, replyKey }` sealed under the call key,
   AAD `"<id>/rejoin"`. `attempt` rises per rejoin try.
 - `calls/<id>/rejoin-answer`: bridge PUTs, phone GETs. Outer seal under the call key (AAD
@@ -49,6 +52,7 @@ with the call-time objects and returned in the claimant answer:
   Cover both S3 and R2 stores.
 
 ### Bridge: the dropped phase
+
 - When a phone-owned call's voice session ends by `connection_lost` / `disconnected` (not by
   the phone's stated hang-up, the laptop, a spoken hang-up, or `expired`), the call does not
   end. It enters a new **awaiting-rejoin** phase in the shared surface state, with `rejoinUntil`
@@ -86,6 +90,7 @@ with the call-time objects and returned in the claimant answer:
   `--hang-up`), since a person may be about to rejoin.
 
 ### Phone page
+
 - On peer `failed` (and on `disconnected` lasting more than ~5 s), on a status showing
   awaiting-rejoin, or on `online` after `offline`: show **Reconnecting…** (not the ended
   screen), keep the microphone stream (avoid a new permission prompt; send no audio), and try
@@ -100,12 +105,14 @@ with the call-time objects and returned in the claimant answer:
   network is still down.
 
 ### Configuration
+
 - `VOX_PHONE_REJOIN_MINUTES` (env or `~/.agentvox/.env`, same resolution as other settings):
   default 60, `0` turns rejoin off (a drop ends the call as today). Invalid values: refuse at
   start-up with a clear message, like other settings. Above 1440: start-up warning with the
   wording above, also in `vox doctor`. Document in README and the mailbox design doc.
 
 ### Docs and release
+
 - Update the mailbox design doc (steps 3 to 6, a new "Rejoin" step) and README's phone section.
 - `minor` changeset for `agentvox` (project stays on 0.x).
 - PR body follows `.github/pull_request_template.md`, including "User-facing ramifications and
@@ -113,6 +120,7 @@ with the call-time objects and returned in the claimant answer:
   credential for the window; the rejoin secret persists in the tab's session storage for the window).
 
 ### Tests (per `.claude/rules/testing.md`)
+
 - Unit: claim mint/compare/rotate; the dropped phase state machine with fake timers (drop,
   rejoin, expiry, revoke, rejoin-while-live, wrong claim, link holder with the link key only,
   replayed old claim, `0` disables).
@@ -122,9 +130,9 @@ with the call-time objects and returned in the claimant answer:
 - UAT `test/cli/vox.test.ts`: `vox hang-up` output, exit codes, agent-environment refusal.
 - Page: structural test for the reconnecting state markup if the page gains markup.
 - Tier A `pnpm e2e:call`: add a `phone-rejoin` scenario next to `phone-link` (LocalStack only)
-  if feasible; it will be run on Mike's Mac.
+  if feasible, for verification on a Mac with LocalStack.
 
-## Findings from Mike's drops (Dec 9 event logs), and what they add to this change
+## Findings from phone drops (Dec 9 event logs)
 
 Five phone calls in a week, none ended by a bridge restart. Three ended with OpenAI's
 `connection_lost` (the phone's WebRTC to OpenAI went away: network change, screen lock or
@@ -155,7 +163,8 @@ minutes in. Therefore this change also:
    phone peer/ICE/visibility transitions with phone-relative times (no content), logged by the
    bridge as `call.phone-dropped` detail when the rejoin lands.
 
-## Rejoin after a page reload (decision pending with Mike; build the recommended option)
+## Rejoin after a page reload (decided)
+
 iOS Safari often discards background tabs. Build the rejoin state (link id, call key, routes,
 claim, `rejoinUntil`) in one small page module, `web/rejoin-store.ts`, that keeps it in memory
 and mirrors it to `sessionStorage` (tab-scoped) under a key named by the mailbox id. It is
@@ -164,5 +173,6 @@ with no `#m` fragment but a stored, unexpired entry, the page goes straight to r
 A reload re-requests the page's address, and the link's page URL is presigned for only 15
 minutes, so the claimant answer also carries a `page` GET URL for the page copy presigned with
 the call-time lifetime; once joined, the page `history.replaceState`s to it (no fragment), so a
-reload within the window loads. Keep the mirror behind one constant so it can be turned off cleanly if Mike picks memory-only.
+reload within the window loads. The tab-scoped mirror is enabled and remains behind one
+constant so deployments can remove it cleanly if the policy changes.
 Call this out in the PR's ramifications section.
