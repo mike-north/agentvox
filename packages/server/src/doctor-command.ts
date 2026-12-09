@@ -71,7 +71,8 @@ import { grantsOthersAccess } from "./private-files.js";
 import { privateSocketSupported } from "./private-socket.js";
 import { getOverSocket, socketFetch, type SocketAnswer } from "./socket-http.js";
 import { SURFACE_SNAPSHOT_PATH } from "./http/surface-polling.js";
-import { readPackageVersion } from "./package-version.js";
+import { readPackageVersion, staleBuildNote } from "./package-version.js";
+import { isNewerVersion } from "./util/version-order.js";
 
 /** How long a diagnostic waits for the bridge: a snapshot is a cheap read. */
 const DOCTOR_TIMEOUT_MS = 5_000;
@@ -521,24 +522,6 @@ async function readBridgeIdentity(port: number, fetchImpl: typeof fetch): Promis
   }
 }
 
-/** `major.minor.patch` of a version string, or null when it does not start with one. */
-function parseVersion(version: string): readonly [number, number, number] | null {
-  const match = /^(\d+)\.(\d+)\.(\d+)/.exec(version);
-  return match === null ? null : [Number(match[1]), Number(match[2]), Number(match[3])];
-}
-
-/** Whether version `a` is strictly newer than `b`; false when either is not a version. */
-function isNewer(a: string, b: string): boolean {
-  const left = parseVersion(a);
-  const right = parseVersion(b);
-  if (left === null || right === null) return false;
-  for (const [index, part] of left.entries()) {
-    const other = right[index] ?? 0;
-    if (part !== other) return part > other;
-  }
-  return false;
-}
-
 /**
  * The names (never the values) of fields the snapshot has that this `vox`'s contract does not
  * know, as dotted paths from the snapshot (`state.call.codec`): the contract's strict state schema
@@ -588,11 +571,13 @@ function formatReport(
       `Note: the bridge build is ${bridgeIdentity.version}, but its source package is ${bridgeIdentity.sourceVersion}; rebuild and restart to run the source version`,
     );
   }
-  if (bridgeVersion !== null && isNewer(bridgeVersion, thisVersion)) {
+  if (bridgeVersion !== null && isNewerVersion(bridgeVersion, thisVersion)) {
     lines.push(
       `Note: the bridge is ${bridgeVersion}, newer than this vox (${thisVersion}); update vox to see everything it reports`,
     );
   }
+  const stale = staleBuildNote();
+  if (stale !== null) lines.push(`Note: ${stale}`);
   if (unknown.length > 0) lines.push(`Note: the snapshot has fields this vox does not know: ${namedFields(unknown)}`);
   if (nameNotUsed !== null) lines.push(`Note: ${nameNotUsed}`);
   return lines.join("\n");

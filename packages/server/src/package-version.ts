@@ -77,3 +77,13 @@ export function readPackageIdentity(): {
     ? { version, sourceVersion: source }
     : { version };
 }
+
+/**
+ * One line for a person or agent when this build is older than the package it sits in: the
+ * checkout moved on and nobody rebuilt, so what runs is not what the source says. Null when they
+ * match, when running from source, or when the source version cannot be read.
+ */
+export function staleBuildNote(identity: { readonly version: string; readonly sourceVersion?: string } = readPackageIdentity()): string | null {
+  if (identity.sourceVersion === undefined) return null;
+  return `this vox was built as ${identity.version}, but its package is now ${identity.sourceVersion}; run pnpm build to use the current code`;
+}

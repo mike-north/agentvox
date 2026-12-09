@@ -27,6 +27,7 @@ import { doctorInputSchema, listenInputSchema, readyInputSchema, listenResultSch
 import { inspectBridge } from "../doctor-command.js";
 import { openBrowser } from "../open-browser.js";
 import { readyCall } from "../ready-command.js";
+import { stopBridge } from "../stop-command.js";
 import { startBridgeForReady } from "../ready-startup.js";
 import { socketFetch } from "../socket-http.js";
 import { checkDelivery, confirmOutput, listenDeadline, listenRequest, writeListenOutput, type ListenRequest, type ListenResult } from "../shell/listen-client.js";
@@ -231,7 +232,7 @@ export function createVoiceToolsServer(
     {
       title: "Get a voice call ready",
       description:
-        "Use only when the user asks to talk or for a voice call. Gets an Agent Vox call ready for this session. It starts the bridge if needed, binds it here when no call is up or starting anywhere, and brings up the companion page. The user presses Call on the page to start the call. If a call is up elsewhere it changes nothing and says where.",
+        "Use only when the user asks to talk or for a voice call. Gets an Agent Vox call ready for this session. It starts the bridge if needed (or restarts one older than this vox while no call is up), binds it here when no call is up or starting anywhere, and brings up the companion page. The user presses Call on the page to start the call. If a call is up elsewhere it changes nothing and says where.",
       inputSchema: readyInputSchema,
     },
     async (_args, { signal }) => {
@@ -240,6 +241,7 @@ export function createVoiceToolsServer(
         fetch: fetchImpl,
         open: openPage,
         start: (startupSignal) => startBridgeForReady(fileURLToPath(new URL("../cli.js", import.meta.url)), target.port, startupSignal),
+        stop: () => stopBridge(target.port, false, { fetchImpl }),
       }, signal);
       return textResult(outcome.text, !outcome.ok);
     },

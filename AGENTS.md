@@ -192,7 +192,9 @@ these invariants serve. Weigh a change against them; only the maintainer changes
   This human entry point adds no agent-facing mint tool; any future agent-facing link capability
   must have MCP and CLI parity.
   `ready` (`ready-command.ts`) is the one agent capability that may move the binding: only to the
-  caller's own session, only while no call is up or being placed, and it never starts a call.
+  caller's own session, only while no call is up or being placed, and it never starts a call. It
+  may also start a bridge, or restart one older than itself through the bridge's own stop route,
+  which refuses while a call is not idle.
 - **Setup lets the user choose MCP or CLI (MUST).** Installation and onboarding offer an explicit,
   optional choice between MCP-tool orchestration and CLI orchestration (`vox` via Bash, with its
   permission rule). Neither is forced; the docs and any setup flow describe both paths.

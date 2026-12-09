@@ -49,7 +49,7 @@ import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
 import { sessionReportSchema } from "@agtvox/contracts";
-import { readPackageVersion } from "./package-version.js";
+import { readPackageVersion, staleBuildNote } from "./package-version.js";
 import { DEFAULT_CONFIG, missingVoiceSettings } from "./config.js";
 import {
   configuredUserName,
@@ -640,6 +640,7 @@ async function runReady(argv: readonly string[]): Promise<void> {
   const outcome = await readyCall(port.port, sessionId === undefined || sessionId === "" ? null : sessionId, {
     fetch: socketFetch(port.port),
     start: (signal) => startBridgeForReady(fileURLToPath(import.meta.url), port.port, signal),
+    stop: () => stopBridge(port.port, false),
     open: (url) => { openBrowser(url); },
   });
   (outcome.ok ? process.stdout : process.stderr).write(`${outcome.ok ? "" : "vox: "}${outcome.text}\n`);
@@ -677,6 +678,9 @@ async function runStop(argv: readonly string[]): Promise<void> {
 
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
+  // A stale checkout build is said once per command, on stderr so no result is altered.
+  const stale = staleBuildNote();
+  if (stale !== null) process.stderr.write(`vox: note: ${stale}\n`);
   if (argv[0] === "session" || argv[0] === "listen") {
     process.exitCode = await runShellCommand(argv);
     return;

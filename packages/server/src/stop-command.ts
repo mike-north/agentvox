@@ -11,7 +11,9 @@
  * or port (the pid is only checked for liveness), and it never falls back to TCP.
  *
  * Like `vox link` it is a human's command with no MCP twin: an agent may run it only with the
- * user's go-ahead.
+ * user's go-ahead. The one other caller is `ready` (`ready-command.ts`), which uses
+ * {@link stopBridge} without a hang-up to replace a bridge older than itself, so the same refusal
+ * keeps any call that is not idle up.
  *
  * Exit status: 0 when the bridge confirmed a stop; 1 when the command cannot reach or confirm the
  * bridge, it refused, cannot be stopped this way, or is still running after the wait; 2 for a

@@ -20,6 +20,13 @@
  * A missing or stale socket permits a detached bridge start. Startup leaves binding to the
  * normal Ready request, which can wait for the plugin's first inbox report to the new bridge.
  *
+ * A bridge older than this client is restarted rather than handed back to the user as a chore:
+ * one with no ready route at all, or one whose health reports an older version. The restart goes
+ * through the bridge's own stop route, exactly as `vox stop` without `--hang-up`, so the bridge
+ * still refuses while a call is up, starting, ending or placed; nothing here signals a process.
+ * When that stop is refused, an older bridge that has ready is asked as it is (it answers `busy`
+ * or `here`), and one without ready is reported as older with the bridge's own reason.
+ *
  * Exit status of `vox ready`: 0 when the call is ready (or already up here); 1 when nothing was
  * readied (busy elsewhere, unknown session, unavailable, no bridge, no session id); 2 for a usage
  * error or a `VOX_PORT` that is not a port.
@@ -28,15 +35,19 @@
  */
 import { setTimeout as sleep } from "node:timers/promises";
 import { readyResultSchema, type ReadyResult } from "@agtvox/contracts";
+import { z } from "zod";
 import { isConnectionFailure } from "./bridge-port.js";
 import { companionPageUrl } from "./page-url.js";
+import { readPackageVersion } from "./package-version.js";
+import type { StopOutcome } from "./stop-command.js";
 import { errorMessage } from "./util/error-message.js";
+import { isNewerVersion } from "./util/version-order.js";
 
 /** `vox ready --help`. */
 export const READY_HELP = `usage: vox ready
 
-Gets a voice call ready for this Claude Code session. It starts the bridge if needed,
-binds it here when no call is up or starting anywhere, and brings up the companion page.
+Gets a voice call ready for this Claude Code session. It starts the bridge if needed (or
+restarts it when it is older than this vox and no call is up), binds it here when no call is up or starting anywhere, and brings up the companion page.
 It never starts a call. The user presses Call when they want to talk. Use it only when the
 user asks for a call.
 
@@ -82,6 +93,13 @@ export interface ReadyDeps {
   readonly fetch: typeof fetch;
   /** Starts the selected bridge, returning a refusal if it could not listen. */
   readonly start: (signal: AbortSignal) => Promise<string | null>;
+  /**
+   * Asks the selected bridge to exit as `vox stop` does without `--hang-up`, waiting until it is
+   * gone; the bridge refuses while a call is not idle.
+   */
+  readonly stop: () => Promise<StopOutcome>;
+  /** This client's own version; the bridge is restarted only when it reports an older one. */
+  readonly version?: string;
   /** Opens `url` in the user's browser, best effort. */
   readonly open: (url: string) => void;
 }
@@ -140,6 +158,39 @@ function unreachable(err: unknown, port: number): string {
   return errorMessage(err);
 }
 
+/** How long the version check may take; health is answered without any work by the bridge. */
+const HEALTH_TIMEOUT_MS = 2_000;
+
+/** The part of `/api/health` that names the running bridge's build. */
+const healthVersionSchema = z.looseObject({ version: z.string().min(1) });
+
+/**
+ * The running bridge's version from its health route; null when it has none to give or cannot be
+ * read, which never triggers a restart on its own. A connection failure is rethrown so the caller
+ * can start a bridge.
+ */
+async function bridgeVersion(port: number, deps: ReadyDeps, signal: AbortSignal): Promise<string | null> {
+  let res: Response;
+  try {
+    res = await deps.fetch(`http://127.0.0.1:${String(port)}/api/health`, {
+      signal: AbortSignal.any([signal, AbortSignal.timeout(HEALTH_TIMEOUT_MS)]),
+    });
+  } catch (err) {
+    if (canStartBridge(err) || socketFailureCode(err) !== undefined) throw err;
+    signal.throwIfAborted();
+    return null;
+  }
+  if (!res.ok) return null;
+  const parsed = healthVersionSchema.safeParse(await res.json().catch(() => null));
+  return parsed.success ? parsed.data.version : null;
+}
+
+/** The bridge's reason for refusing to stop, without `vox stop`'s prefix and line ending. */
+function stopReason(outcome: StopOutcome): string {
+  const reason = outcome.stderr.trim().replace(/^vox: /, "");
+  return reason === "" ? "it would not stop" : reason;
+}
+
 /**
  * Asks the bridge on `port` to get a call ready for `sessionId`, opening the page when the bridge
  * could not raise one. A detached startup has its own deadline, so it cannot use up the time
@@ -158,28 +209,55 @@ export async function readyCall(port: number, sessionId: string | null, deps: Re
     body: JSON.stringify({ sessionId }),
     signal,
   });
+  const ownVersion = deps.version ?? readPackageVersion();
+  /** The version of the older bridge this call restarted ("older" when it could not say), or null. */
+  let restartedFrom: string | null = null;
   let result: ReadyResult;
   try {
     signal.throwIfAborted();
     let waitForReportUntil = 0;
-    let res: Response;
-    try {
-      res = await ask();
-    } catch (err) {
-      if (!canStartBridge(err)) throw err;
+    const startAndAsk = async (): Promise<Response> => {
       const refusal = await deps.start(lifetime);
       lifetime.throwIfAborted();
       signal = deadline();
+      waitForReportUntil = performance.now() + FIRST_REPORT_WAIT_MS;
       // A concurrent launch may have won the port. Only an answer over the socket can ready it.
-      res = await ask().catch((retryError: unknown) => {
+      return ask().catch((retryError: unknown) => {
         if (refusal !== null && canStartBridge(retryError)) throw new Error(refusal);
         throw retryError;
       });
-      waitForReportUntil = performance.now() + FIRST_REPORT_WAIT_MS;
+    };
+    /** Stops an older bridge; null once it is gone, else the bridge's reason for staying. */
+    const stopOlder = async (): Promise<string | null> => {
+      const stopped = await deps.stop();
+      lifetime.throwIfAborted();
+      return stopped.code === 0 ? null : stopReason(stopped);
+    };
+    let res: Response;
+    try {
+      const running = await bridgeVersion(port, deps, signal);
+      if (running !== null && isNewerVersion(ownVersion, running) && (await stopOlder()) === null) {
+        restartedFrom = running;
+        res = await startAndAsk();
+      } else {
+        res = await ask();
+      }
+    } catch (err) {
+      if (!canStartBridge(err)) throw err;
+      res = await startAndAsk();
+    }
+    if (res.status === 404 && restartedFrom === null) {
+      // Older than ready itself, so too old to say its version; a stop that works restarts it.
+      const refusal = await stopOlder();
+      if (refusal !== null) {
+        return { ok: false, text: `Not readied: the running Agent Vox is older than this vox and has no ready, and it could not be restarted: ${refusal}` };
+      }
+      restartedFrom = "older";
+      res = await startAndAsk();
     }
     for (;;) {
       if (res.status === 404) {
-        return { ok: false, text: "Not readied: the running Agent Vox bridge is older than this vox and has no ready. Ask the user to restart it." };
+        return { ok: false, text: "Not readied: the Agent Vox bridge that answered has no ready even after a restart; run vox doctor to see which one is running." };
       }
       if (!res.ok) return { ok: false, text: `Not readied: the bridge answered ${String(res.status)}.` };
       const parsed = readyResultSchema.safeParse(await res.json());
@@ -200,5 +278,8 @@ export async function readyCall(port: number, sessionId: string | null, deps: Re
     opened = companionPageUrl(port, null);
     deps.open(opened);
   }
-  return describe(result, opened);
+  const outcome = describe(result, opened);
+  if (restartedFrom === null) return outcome;
+  const was = restartedFrom === "older" ? "an older version" : `version ${restartedFrom}`;
+  return { ...outcome, text: `Restarted Agent Vox (it was ${was}; this vox is ${ownVersion}). ${outcome.text}` };
 }

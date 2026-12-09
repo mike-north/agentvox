@@ -8,6 +8,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { parseReadyArgs, readyCall, ReadyUsageError } from "../src/ready-command.js";
+import type { StopOutcome } from "../src/stop-command.js";
 
 /** A fetch that answers every request with `status` and `body`. */
 function answering(status: number, body: unknown): typeof fetch {
@@ -19,11 +20,34 @@ function failing(code: string): typeof fetch {
   return () => Promise.reject(new TypeError("fetch failed", { cause: Object.assign(new Error(code), { code }) }));
 }
 
-function run(fetchImpl: typeof fetch) {
+/** What `vox stop` reports when the bridge agreed and is gone. */
+const STOPPED: StopOutcome = { code: 0, stdout: "Agent Vox on port 4321 stopped.\n", stderr: "" };
+
+/** What `vox stop` reports when the bridge refused because a call is up. */
+const REFUSED: StopOutcome = { code: 1, stdout: "", stderr: "vox: a call is up in proj; nothing stopped.\n" };
+
+function run(fetchImpl: typeof fetch, stopOutcome: StopOutcome = REFUSED) {
   const opened: string[] = [];
   const start = vi.fn(() => Promise.resolve(null));
-  return { opened, start, result: readyCall(4321, "s-1", { fetch: fetchImpl, start, open: (url) => { opened.push(url); } }) };
+  const stop = vi.fn(() => Promise.resolve(stopOutcome));
+  return { opened, start, stop, result: readyCall(4321, "s-1", { fetch: fetchImpl, start, stop, version: "0.7.0", open: (url) => { opened.push(url); } }) };
 }
+
+/** A bridge that is replaced on stop: `before` answers until then, and `after` once restarted. */
+function restartable(before: (path: string) => Response, after: (path: string) => Response) {
+  let restarted = false;
+  const fetchImpl: typeof fetch = (input) => {
+    const path = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url).pathname;
+    return Promise.resolve((restarted ? after : before)(path));
+  };
+  return { fetchImpl, restart: () => { restarted = true; } };
+}
+
+function json(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+}
+
+const READY_HERE = { outcome: "ready", session: { label: "proj" }, pageRaised: true };
 
 describe("readyCall", () => {
   it("does not open a page that the bridge already brought to the front", async () => {
@@ -44,8 +68,61 @@ describe("readyCall", () => {
     expect(opened).toEqual([]);
   });
 
-  it("distinguishes an older bridge answering on the private socket", async () => {
-    expect((await run(answering(404, { error: "not found" })).result).text).toContain("older than this vox");
+  it("distinguishes an older bridge it could not restart, giving the bridge's own reason", async () => {
+    const { result, start } = run(answering(404, { error: "not found" }));
+    expect(await result).toEqual({
+      ok: false,
+      text: "Not readied: the running Agent Vox is older than this vox and has no ready, and it could not be restarted: a call is up in proj; nothing stopped.",
+    });
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  // Regression: an agent told the user to run vox stop and vox start when the bridge had no ready.
+  it("restarts an idle bridge too old to have ready, then gets the call ready on the new one", async () => {
+    const bridge = restartable(() => json(404, { error: "not found" }), (path) => path === "/api/health" ? json(200, { version: "0.7.0" }) : json(200, READY_HERE));
+    const opened: string[] = [];
+    const stop = vi.fn(() => { bridge.restart(); return Promise.resolve(STOPPED); });
+    const start = vi.fn(() => Promise.resolve(null));
+    const outcome = await readyCall(4321, "s-1", { fetch: bridge.fetchImpl, start, stop, version: "0.7.0", open: (url) => { opened.push(url); } });
+    expect(outcome).toEqual({
+      ok: true,
+      text: "Restarted Agent Vox (it was an older version; this vox is 0.7.0). Ready: Agent Vox is set to talk to this session (proj). The Agent Vox page is in front. No call has started; tell the user to press Call there when they want to talk.",
+    });
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(start).toHaveBeenCalledTimes(1);
+  });
+
+  it("restarts an idle bridge whose health reports an older version before asking it", async () => {
+    const asked: string[] = [];
+    const bridge = restartable(
+      (path) => { asked.push(`old ${path}`); return path === "/api/health" ? json(200, { version: "0.6.2" }) : json(200, READY_HERE); },
+      (path) => { asked.push(`new ${path}`); return json(200, READY_HERE); },
+    );
+    const stop = vi.fn(() => { bridge.restart(); return Promise.resolve(STOPPED); });
+    const outcome = await readyCall(4321, "s-1", { fetch: bridge.fetchImpl, start: vi.fn(() => Promise.resolve(null)), stop, version: "0.7.0", open: vi.fn() });
+    expect(outcome.text).toMatch(/^Restarted Agent Vox \(it was version 0\.6\.2; this vox is 0\.7\.0\)\. Ready: /);
+    expect(asked).toEqual(["old /api/health", "new /api/tools/ready"]);
+  });
+
+  it("asks an older bridge with ready as it is when it refuses to stop for a call", async () => {
+    const { result, start, stop } = run((input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      return Promise.resolve(url.endsWith("/api/health")
+        ? json(200, { version: "0.6.2" })
+        : json(200, { outcome: "busy", starting: false, session: { label: "proj" } }));
+    });
+    expect(await result).toEqual({ ok: false, text: "Not readied: a call is up in proj. Nothing changed. The user can hang that call up first and then ask again." });
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it.each(["0.7.0", "0.8.1", "unknown"])("leaves a bridge reporting %s running", async (version) => {
+    const { result, stop } = run((input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      return Promise.resolve(url.endsWith("/api/health") ? json(200, { version }) : json(200, READY_HERE));
+    }, STOPPED);
+    expect((await result).text).toMatch(/^Ready: /);
+    expect(stop).not.toHaveBeenCalled();
   });
 
   it.each(["EACCES", "EPERM"])("points %s socket refusals to the optional exact-command sandbox setup", async (code) => {
@@ -71,7 +148,7 @@ describe("readyCall", () => {
       return response;
     };
     const opened: string[] = [];
-    const outcome = await readyCall(4321, "s-1", { fetch: fetchImpl, start: vi.fn(), open: (url) => { opened.push(url); } }, controller.signal);
+    const outcome = await readyCall(4321, "s-1", { fetch: fetchImpl, start: vi.fn(), stop: vi.fn(), version: "0.7.0", open: (url) => { opened.push(url); } }, controller.signal);
     expect(outcome).toEqual({ ok: false, text: "Not readied: the request was cancelled." });
     expect(opened).toEqual([]);
   });

@@ -12,6 +12,7 @@
  */
 import { execFile } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, delimiter, join } from "node:path";
@@ -25,6 +26,7 @@ import { socketValidationSupported, validateSessionSocket } from "../../src/clau
 import { SessionResolutionError } from "../../src/claude/sessions.js";
 import { CLAUDE_SOCKET_DIR, DEFAULT_CONFIG } from "../../src/config.js";
 import { SURFACE_COMMANDS_PATH } from "../../src/http/commands-api.js";
+import { readPackageVersion } from "../../src/package-version.js";
 import { AgentVoxServer, READY_SERVER_DEADLINE_MS } from "../../src/server.js";
 import { socketFetch } from "../../src/socket-http.js";
 import { postSocketJson } from "../http/helpers.js";
@@ -471,6 +473,8 @@ describe("ready without a reachable private socket", () => {
 
   it.skipIf(process.platform === "win32").each([
     ["CLI", "plugin report"], ["MCP", "plugin report"], ["CLI", "inherited inbox"], ["MCP", "inherited inbox"],
+    // Regression: with a bridge too old to have ready, the agent told the user to restart it.
+    ["CLI", "inherited inbox, in place of an idle older bridge"], ["MCP", "inherited inbox, in place of an idle older bridge"],
   ] as const)("%s starts an idle bridge that outlives the caller and opens one page using the %s", async (surface, handoff) => {
     await server.close();
     const coldHome = mkdtempSync(join(tmpdir(), "vh-cold-"));
@@ -511,10 +515,29 @@ describe("ready without a reachable private socket", () => {
     const url = `http://127.0.0.1:${String(port)}/`;
     const socket = bridgeSocketPath(coldHome, port);
     const post = { sessionId, cwd: workdir, socketPath, token: "fake-inbox-token", sequence: 1 };
+    const older = handoff.endsWith("older bridge");
+    let olderStopped: Promise<void> = Promise.resolve();
+    if (older) {
+      // An idle bridge from before ready: no ready route and no version, but the stop route.
+      mkdirSync(join(coldHome, ".agentvox", "run"), { recursive: true, mode: 0o700 });
+      const stub = createHttpServer((req, res) => {
+        if (req.method === "POST" && req.url === "/api/bridge/stop") {
+          res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ok: true, outcome: "stopping" }), () => {
+            // As the old process exits, every connection it held goes with it.
+            stub.close();
+            stub.closeAllConnections();
+          });
+          return;
+        }
+        res.writeHead(404).end();
+      });
+      olderStopped = new Promise<void>((resolve) => { stub.once("close", resolve); });
+      await new Promise<void>((resolve, reject) => { stub.once("error", reject); stub.listen(socket, resolve); });
+    }
     const extra = {
       CLAUDE_CODE_SESSION_ID: sessionId, HOME: coldHome, VOX_PORT: `00${String(port)}`,
       NODE_OPTIONS: `--import=${preload}`,
-      ...(handoff === "inherited inbox" ? {
+      ...(handoff.startsWith("inherited inbox") ? {
         CLAUDE_CODE_MESSAGING_SOCKET: socketPath, CLAUDE_CODE_MESSAGING_TOKEN: post.token,
       } : {}),
     };
@@ -522,12 +545,13 @@ describe("ready without a reachable private socket", () => {
     writeFileSync(join(openerBin, "claude"), `#!/bin/sh\necho '${JSON.stringify([{ kind: "interactive", sessionId, cwd: post.cwd, pid: process.pid }])}'\n`, { mode: 0o755 });
     const pending = surface === "MCP" ? mcpReady(extra) : cliReady(extra);
     try {
+      await olderStopped;
       // The report that was lost while the bridge was down is sent again when its socket appears.
       await vi.waitFor(() => { expect(existsSync(socket)).toBe(true); }, 8_000);
       if (handoff === "plugin report" && await socketValidationSupported()) {
         expect((await postSocketJson(socket, "/api/session-report", post)).status).toBe(200);
       }
-      const readyText = READY_TEXT(url, basename(workdir));
+      const readyText = (older ? `Restarted Agent Vox (it was an older version; this vox is ${readPackageVersion()}). ` : "") + READY_TEXT(url, basename(workdir));
       expect(await pending).toEqual(surface === "MCP"
         ? { isError: false, text: readyText }
         : { code: 0, stdout: `${readyText}\n`, stderr: "" });
@@ -542,6 +566,36 @@ describe("ready without a reachable private socket", () => {
       await pending;
     }
   }, 30_000);
+
+  it.skipIf(process.platform === "win32")("both leave an older bridge with a call up running and say why", async () => {
+    await server.close();
+    const busyHome = mkdtempSync(join(tmpdir(), "vh-busy-"));
+    mkdirSync(join(busyHome, ".agentvox", "run"), { recursive: true, mode: 0o700 });
+    const stops: string[] = [];
+    const stub = createHttpServer((req, res) => {
+      if (req.method === "POST" && req.url === "/api/bridge/stop") {
+        stops.push(req.url);
+        res.writeHead(409, { "content-type": "application/json" })
+          .end(JSON.stringify({ ok: false, outcome: "call-not-idle", phase: "live", session: "proj" }));
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    const busySocket = bridgeSocketPath(busyHome, port);
+    await new Promise<void>((resolve, reject) => { stub.once("error", reject); stub.listen(busySocket, resolve); });
+    try {
+      const extra = { CLAUDE_CODE_SESSION_ID: "s-thread", HOME: busyHome };
+      const [cli, mcp] = await Promise.all([cliReady(extra), mcpReady(extra)]);
+      expect(mcp.isError).toBe(true);
+      expect(mcp.text).toMatch(/^Not readied: the running Agent Vox is older than this vox and has no ready, and it could not be restarted: .*proj/);
+      expect(cli).toEqual({ code: 1, stdout: "", stderr: `vox: ${mcp.text}\n` });
+      expect(stops).toHaveLength(2);
+      expect(existsSync(busySocket)).toBe(true);
+      expect(opened()).toEqual([]);
+    } finally {
+      await new Promise<void>((resolve) => { stub.close(() => { resolve(); }); });
+    }
+  });
 
   it("both point a private socket permission refusal to the exact-command sandbox setup", async () => {
     const runDir = join(home, ".agentvox", "run");
