@@ -237,7 +237,7 @@ describe("shell session CLI", () => {
 
   it("bug: top-level help omits the MCP listen and doctor tools", async () => {
     const help = (await run(["--help"])).stdout;
-    expect(help).toContain("run the stdio MCP server for `say`, `listen`, and `doctor`");
+    expect(help).toContain("run the stdio MCP server for `say`, `listen`, `doctor` and `ready`");
     expect(help).toContain("voice-shell-session skill");
     expect(help).toContain("npx skills add mike-north/agentvox");
   });
@@ -1031,7 +1031,7 @@ beforeEach(async () => {
     if (snapshotAnswer === null) sendJson(res, 404, { error: "not found" });
     else sendJson(res, snapshotAnswer.status, snapshotAnswer.body);
   });
-  registerApiRoutes(router, {
+  registerApiRoutes(router, { ready: () => Promise.resolve({ outcome: "unknown-session" as const, message: "not under test" }),
     replyToken: () => ({ token: null, handoff: null }),
     say: (e) => {
       events.push(e);
@@ -1913,6 +1913,7 @@ describe("vox usage", () => {
       "vox probe [options] <text>",
       "vox link [options]",
       "vox doctor",
+      "vox ready",
       "vox stop [--hang-up]",
       "vox mcp",
     ]) {
@@ -1929,6 +1930,7 @@ describe("vox usage", () => {
       "vox probe --help",
       "vox link --help",
       "vox doctor --help",
+      "vox ready --help",
       "vox stop --help",
       "vox mcp --help",
     ]) {
@@ -1941,6 +1943,21 @@ describe("vox usage", () => {
 
     expect(res.code).toBe(2);
     expect(res.stderr).toContain("missing command");
+  });
+});
+
+/**
+ * `vox ready`: `bin/vox` hands it to the Node CLI. Its outcomes are covered against a real bridge
+ * in `ready-parity.test.ts`; here, that the installed script reaches it and prints its help
+ * without contacting any bridge.
+ */
+describe("vox ready", () => {
+  it("prints its help, which says it never starts a call, and exits 0", async () => {
+    const res = await run(["ready", "--help"], { command: installFixture({ built: true }), env: { ...NODE_SUBCOMMAND_ENV, VOX_PORT: "1" } });
+
+    expect(res.code).toBe(0);
+    expect(res.stdout).toContain("usage: vox ready");
+    expect(res.stdout).toContain("It never starts a call");
   });
 });
 
@@ -2731,7 +2748,7 @@ describe("vox node subcommands, reached through a PATH symlink", () => {
     try {
       expect(client.getServerVersion()).toEqual({ name: "vox", version: readPackageVersion() });
       const { tools } = await client.listTools();
-      expect(tools.map((t) => t.name)).toEqual(["say", "listen", "doctor"]);
+      expect(tools.map((t) => t.name)).toEqual(["say", "listen", "doctor", "ready"]);
     } finally {
       await client.close();
     }

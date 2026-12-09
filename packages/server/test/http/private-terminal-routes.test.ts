@@ -36,7 +36,7 @@ function postSocket(socketPath: string, path: string, body: object = { sessionId
 it.each(["/api/reply-token", "/api/requests/claim"])("serves %s only on the private socket", async (path) => {
   const home = await mkdtemp(join(tmpdir(), "vox-terminal-routes-"));
   const router = new Router();
-  registerApiRoutes(router, { run: "test", say: () => "no-live-call", replyToken: () => ({ token: null, handoff: null }) });
+  registerApiRoutes(router, { ready: () => Promise.resolve({ outcome: "unknown-session" as const, message: "not under test" }), run: "test", say: () => "no-live-call", replyToken: () => ({ token: null, handoff: null }) });
   registerRequestRoutes(router, { claim: () => null, delivered: () => true, dropped: () => true });
   const tcp = await listen(router);
   const socket = await listenPrivately(router, home, Number(new URL(tcp.baseUrl).port));

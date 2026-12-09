@@ -4,7 +4,7 @@
  * answer with an outcome; `bin/vox` repeats its character limit and wording, pinned here by the
  * `vox` UAT, and leaves the token-estimate refusal (`say-tokens.ts`) to the route.
  * So the surfaces can never disagree about what a valid call looks like or what Claude is told
- * about it. `listen` and `doctor` also have shared input schemas here.
+ * about it. `listen`, `doctor` and `ready` also have shared input schemas here.
  */
 import { z } from "zod";
 import { containsReplyToken, SAY_HOLDS_REPLY_TOKEN_MESSAGE } from "./reply-token.js";
@@ -219,3 +219,44 @@ export const sayReplyUnavailableSchema = z.strictObject({
  * this one empty, strict schema and cannot drift into different options.
  */
 export const doctorInputSchema = z.strictObject({});
+
+/**
+ * The `ready` tool's input: none. `ready` gets a call ready for the asking agent's own session:
+ * it binds an idle bridge to that session and brings the companion page up, so the person only
+ * has to press Call. The session is always the caller's own (from its environment), never an
+ * argument, so neither `vox ready` nor the MCP tool can name another session.
+ */
+export const readyInputSchema = z.strictObject({});
+
+/**
+ * What `POST /api/tools/ready` carries: the asking session's id, which each agent surface reads
+ * from its own environment (`CLAUDE_CODE_SESSION_ID`). Trimmed, 1 to 128 characters, as a
+ * surface names a session in `session.bind`.
+ */
+export const readyRequestSchema = z.strictObject({
+  sessionId: z.string().trim().min(1).max(128),
+});
+
+/**
+ * What the bridge decided for a `ready`. Only `ready` changed anything (it may have bound the
+ * session); no outcome starts, places, moves or ends a call:
+ *  - `ready`: no call was up or being placed; the bridge is bound to the asking session now and
+ *    waits for the person to press Call on the page. `pageRaised` says whether an existing page
+ *    tab was brought forward (when not, the caller opens the page);
+ *  - `here`: a call is already up, or being placed, on the asking session; nothing changed;
+ *  - `busy`: a call is up (`starting` false) or being placed (`starting` true) on another
+ *    session, named by its label; nothing changed;
+ *  - `unknown-session`: the bridge cannot find the asking session; nothing changed;
+ *  - `unavailable`: the bridge cannot get a call ready now (voice settings missing, a shell call
+ *    holding the binding, or the bridge stopping), said in `message`; nothing changed.
+ */
+export const readyResultSchema = z.discriminatedUnion("outcome", [
+  z.strictObject({ outcome: z.literal("ready"), session: z.strictObject({ label: z.string() }), pageRaised: z.boolean() }),
+  z.strictObject({ outcome: z.literal("here"), session: z.strictObject({ label: z.string() }), pageRaised: z.boolean() }),
+  z.strictObject({ outcome: z.literal("busy"), starting: z.boolean(), session: z.strictObject({ label: z.string() }) }),
+  z.strictObject({ outcome: z.literal("unknown-session"), message: z.string() }),
+  z.strictObject({ outcome: z.literal("unavailable"), message: z.string() }),
+]);
+
+/** A `ready` decision, as the bridge answers it and both agent surfaces read it. */
+export type ReadyResult = z.infer<typeof readyResultSchema>;

@@ -1,0 +1,163 @@
+/**
+ * MCP and CLI parity for `ready`: `vox ready` and the MCP `ready` tool, run as real processes
+ * against the same real bridge, give the same answer, bind only the caller's own session, open
+ * the page only when it was readied, and never start a call.
+ *
+ * The browser opener is a stand-in first on `PATH` (`open` and `xdg-open`) that records the URL
+ * it was given, so no browser starts. Expected text is written by hand from `ready-command.ts`'s
+ * wording and the outcomes in `readyResultSchema`.
+ *
+ * @see ../../../../docs/superpowers/specs/2026-12-09-ready-call.md
+ * @see https://modelcontextprotocol.io/docs/concepts/tools
+ */
+import { execFile } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
+import { promisify } from "node:util";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { BoundSession } from "../../src/claude/bound-session.js";
+import { DEFAULT_CONFIG } from "../../src/config.js";
+import { SURFACE_COMMANDS_PATH } from "../../src/http/commands-api.js";
+import { AgentVoxServer } from "../../src/server.js";
+import { CLI_BUNDLE, MCP_BUNDLE } from "../support/server-build.js";
+
+const run = promisify(execFile);
+
+let home: string;
+let workdir: string;
+let openerBin: string;
+let openedLog: string;
+let server: AgentVoxServer;
+let port: number;
+let client: Client | null;
+
+function sessionFor(sessionId: string): BoundSession {
+  return { sessionId, socketPath: `/tmp/cc-socks/${sessionId}.sock`, token: "tok-test-not-real", label: `proj-${sessionId}`, cwd: `/x/proj-${sessionId}`, interrupt: { kind: "none" } };
+}
+
+beforeEach(async () => {
+  client = null;
+  home = mkdtempSync(join(tmpdir(), "vh-"));
+  workdir = mkdtempSync(join(tmpdir(), "agentvox-work-"));
+  mkdirSync(join(home, ".agentvox"));
+  openerBin = mkdtempSync(join(tmpdir(), "agentvox-opener-"));
+  openedLog = join(openerBin, "opened.log");
+  for (const name of ["open", "xdg-open"]) {
+    const script = join(openerBin, name);
+    writeFileSync(script, `#!/bin/sh\nprintf '%s\\n' "$*" >> '${openedLog}'\n`);
+    chmodSync(script, 0o755);
+  }
+  server = new AgentVoxServer({
+    config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "test-key-not-real", openaiProjectId: "test-project" },
+    publicDir: mkdtempSync(join(tmpdir(), "agentvox-public-")),
+    home,
+    socketValidationSupported: () => Promise.resolve(true),
+    resolveBoundSession: (id) => Promise.resolve(sessionFor(id)),
+    presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
+  });
+  port = await server.listen();
+});
+
+afterEach(async () => {
+  await client?.close();
+  await server.close();
+});
+
+/** The environment both surfaces run with: this bridge's home and port, and the stand-in opener. */
+function env(extra: Record<string, string>): Record<string, string> {
+  return {
+    PATH: `${openerBin}${delimiter}${process.env["PATH"] ?? "/usr/bin:/bin"}`,
+    HOME: home,
+    VOX_PORT: String(port),
+    VOX_EVENTS_DIR: mkdtempSync(join(tmpdir(), "agentvox-events-")),
+    ...extra,
+  };
+}
+
+async function cliReady(extra: Record<string, string> = {}, args: string[] = []): Promise<{ code: number; stdout: string; stderr: string }> {
+  try {
+    const { stdout, stderr } = await run(process.execPath, [CLI_BUNDLE, "ready", ...args], { cwd: workdir, env: env(extra) });
+    return { code: 0, stdout, stderr };
+  } catch (err) {
+    const failed = err as { code: number; stdout: string; stderr: string };
+    return { code: failed.code, stdout: failed.stdout, stderr: failed.stderr };
+  }
+}
+
+async function mcpReady(extra: Record<string, string> = {}): Promise<{ isError: boolean; text: string }> {
+  const host = new Client({ name: "uat-host", version: "0.0.0" }, { capabilities: {} });
+  client = host;
+  await host.connect(new StdioClientTransport({ command: process.execPath, args: [MCP_BUNDLE], cwd: workdir, env: env(extra), stderr: "pipe" }));
+  const result = await host.callTool({ name: "ready", arguments: {} });
+  return { isError: result.isError === true, text: (result.content as { text: string }[]).map((c) => c.text).join("\n") };
+}
+
+function opened(): string[] {
+  return existsSync(openedLog) ? readFileSync(openedLog, "utf8").trim().split("\n") : [];
+}
+
+const READY_TEXT = (url: string): string =>
+  `Ready: Agent Vox is set to talk to this session (proj-s-thread). Opened the Agent Vox page (${url}). No call has started; tell the user to press Call there when they want to talk.`;
+
+describe("ready on both agent surfaces", () => {
+  it("vox ready binds the caller's own session, opens the page and starts no call", async () => {
+    const res = await cliReady({ CLAUDE_CODE_SESSION_ID: "s-thread" });
+    const url = `http://127.0.0.1:${String(port)}/`;
+    expect(res).toEqual({ code: 0, stdout: `${READY_TEXT(url)}\n`, stderr: "" });
+    expect(server.stateStore.state.session?.id).toBe("s-thread");
+    expect(server.stateStore.state.call).toMatchObject({ phase: "idle", placement: null });
+    expect(opened()).toEqual([url]);
+  });
+
+  it("the MCP tool says the same, binds the same way and opens the same page", async () => {
+    const res = await mcpReady({ CLAUDE_CODE_SESSION_ID: "s-thread" });
+    const url = `http://127.0.0.1:${String(port)}/`;
+    expect(res).toEqual({ isError: false, text: READY_TEXT(url) });
+    expect(server.stateStore.state.session?.id).toBe("s-thread");
+    expect(opened()).toEqual([url]);
+  });
+
+  it("both refuse, binding nothing, outside a Claude Code session", async () => {
+    const [cli, mcp] = await Promise.all([cliReady(), mcpReady()]);
+    const text = "Not readied: this must run inside a Claude Code session (CLAUDE_CODE_SESSION_ID is not set).";
+    expect(cli).toEqual({ code: 1, stdout: "", stderr: `vox: ${text}\n` });
+    expect(mcp).toEqual({ isError: true, text });
+    expect(server.stateStore.state.session).toBeNull();
+    expect(opened()).toEqual([]);
+  });
+
+  it("both leave a call placed from another session alone, and open nothing", async () => {
+    const placed = await fetch(`http://127.0.0.1:${String(port)}${SURFACE_COMMANDS_PATH}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ surface: { host: "claude-code", role: "control", id: "band-1" }, command: { type: "command", id: "c1", name: "call.place", args: { sessionId: "s-other" } } }),
+    });
+    expect(placed.status).toBe(200);
+    const [cli, mcp] = await Promise.all([cliReady({ CLAUDE_CODE_SESSION_ID: "s-thread" }), mcpReady({ CLAUDE_CODE_SESSION_ID: "s-thread" })]);
+    const text = "Not readied: a call is starting in proj-s-other. Nothing changed. The user can hang that call up first and then ask again.";
+    expect(cli).toEqual({ code: 1, stdout: "", stderr: `vox: ${text}\n` });
+    expect(mcp).toEqual({ isError: true, text });
+    expect(server.stateStore.state.session?.id).toBe("s-other");
+    expect(opened()).toEqual([]);
+  });
+
+  it("vox ready takes no arguments", async () => {
+    const res = await cliReady({ CLAUDE_CODE_SESSION_ID: "s-thread" }, ["s-other"]);
+    expect(res.code).toBe(2);
+    expect(res.stderr).toContain("vox: ready takes no arguments (got s-other)");
+    expect(server.stateStore.state.session).toBeNull();
+  });
+});
+
+describe("ready with no bridge", () => {
+  it("both say Agent Vox is not running on that port", async () => {
+    await server.close();
+    const [cli, mcp] = await Promise.all([cliReady({ CLAUDE_CODE_SESSION_ID: "s-thread" }), mcpReady({ CLAUDE_CODE_SESSION_ID: "s-thread" })]);
+    const text = `Not readied: Agent Vox is not running on port ${String(port)}. Ask the user to start it (vox start), then try again.`;
+    expect(cli).toEqual({ code: 1, stdout: "", stderr: `vox: ${text}\n` });
+    expect(mcp).toEqual({ isError: true, text });
+  });
+});

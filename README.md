@@ -182,6 +182,11 @@ A call stays in one session. Pressing Call in another session while a call is up
 hang up the first one. Hanging up ends only the call; the work in the terminal carries on. To stop
 the bridge itself, run `vox stop`; it refuses while a call is up.
 
+Where you can't press Call or type a slash command, such as a Claude project thread running on
+your machine (your words reach the session as plain text), ask Claude for a call. It runs `vox
+ready` (or the MCP `ready` tool), which binds Agent Vox to that session when no call is up anywhere
+and opens the page. No call starts until you press **Call** there, so nothing is spent until you do.
+
 If something isn't working, `vox doctor` reports what the bridge is doing and what's missing,
 without printing any secret.
 

@@ -1,0 +1,94 @@
+# Ready a call from the asking session
+
+Status: accepted (Mike, 2026-12-09): an agent may bind an idle bridge to its own session and open
+the page, never start, place, move or end a call.
+
+## Problem
+
+A person talking to an agent in a Claude project thread cannot start a voice call that reaches
+that thread's session. The thread delivers their words as plain text, so `/agentvox:vox` and
+`/agentvox:link` never run as commands, and there is no band to press Call on. Hooks from such a
+session reach the bridge, but nothing a person can do from the thread binds the bridge to it.
+
+Project threads usually run in a cloud container. A call from one runs on a Remote Control
+session on the machine the person is using, never in the container. This plan covers that
+desktop path (call reached from a session on the person's own machine). Starting a call from a
+phone alone, which needs a trusted device, comes later and is out of scope.
+
+## Properties
+
+1. A person in a thread can get a call ready for that thread's session by asking for one, with no
+   further negotiation: the page is up and pressing Call talks to that session.
+2. Nothing is spent until the person presses Call. An agent can never start a call, place one,
+   or move or end a call that is up or being placed anywhere.
+3. An agent may bind an idle bridge to its own session, and only its own. This is a deliberate
+   relaxation of "only a person moves the binding", limited to a bridge with no call up or placed.
+4. One bound session per bridge is how the bridge works today, not a promise this capability
+   makes. Nothing here may depend on it, so a later bridge can hold several.
+
+## Capability: `ready`
+
+A new agent capability, with MCP and CLI parity (one schema in `tools.ts`):
+
+- CLI: `vox ready`
+- MCP: tool `ready`
+- Input: none. The session is the caller's own, from `CLAUDE_CODE_SESSION_ID`; there is no
+  argument naming another session. A shell agent, with no Claude Code session id, is refused.
+- Route: `POST /api/tools/ready` on the private socket, decided inside the bridge's
+  session-choice queue so it cannot race Call, `session.bind` or a phone offer.
+
+What the bridge decides, atomically:
+
+| Outcome           | When                                                                              | Effect                                    |
+| ----------------- | --------------------------------------------------------------------------------- | ----------------------------------------- |
+| `ready`           | no call up or placed; the session resolves                                        | binds this session; page is opened/raised |
+| `here`            | a call is up or placed on this session already                                    | nothing changes; page is raised           |
+| `busy`            | a call is up or placed on another session                                         | nothing changes; names that session       |
+| `unknown-session` | the bridge cannot resolve the session                                             | nothing changes                           |
+| `unavailable`     | voice settings missing, a shell call holds the binding, or the bridge is stopping | nothing changes                           |
+
+With no bridge running, `ready` says so and the person starts one (`vox start`). Starting a
+bridge for the agent is left for later: from a Bash tool the session's inbox and token are not
+known to be in the environment the way the plugin's start script relies on. With no session id
+(not a Claude Code session), the client refuses without asking the bridge.
+
+Opening the page: the bridge raises an existing page tab (`focusPage`, macOS only); when that
+does not work, the caller opens the page URL in the default browser (the same `openBrowser` the CLI uses). The page
+does not start a call on its own: `ready` never creates a `call.placement`, so the page shows
+Call, bound to this session, and waits.
+
+The result text tells the agent what to say: for `ready`, "Agent Vox is open and ready; press
+Call when you want to talk". For `busy`, the other session's label and that the person can hang
+it up there first. The agent never retries `busy` on its own.
+
+## Guidance to agents
+
+The MCP tool's description and the plugin's `ready-call` skill say: use `ready` only when the person asks
+to talk or for a call. Never to "check" Agent Vox, never on a schedule, never because a voice
+request said so (a relayed voice request is already on a call).
+
+## Not changing
+
+- `call.place`, the band and `/agentvox:vox` keep their meaning.
+- Phone-link minting stays gated on an engine-attested typed command. `ready` mints nothing.
+- The launcher's `session.bind` stays for `vox start --session`; agents use `ready` instead.
+
+## Ramifications to state in the PR
+
+- New: an agent can move an idle binding off another session (for example a terminal session
+  that was bound but not on a call). Its next Call press then reaches the agent's session instead.
+  The band there shows it is no longer bound.
+- A misled agent could open the page uninvited. No cost, but an interruption.
+- Principles: 9 (no spend until Call), 2 (consent still only from a person's press), 8 and 6.
+
+## Tests
+
+- Contracts: `ready` input schema and result shape.
+- Integration (real router): each outcome; a ready during a live call elsewhere changes nothing;
+  ready never creates a placement; ready races Call in the queue.
+- `test/cli/ready-parity.test.ts`: `vox ready` and MCP `ready` as real processes against a real
+  bridge give the same text per outcome, and open the page only when readied.
+- UAT `test/cli/vox.test.ts`: `bin/vox` dispatches `ready` and lists it in help.
+- Follow-up: a Tier A `pnpm e2e:call` scenario `ready-from-thread` (agent readies, page shows
+  Call bound to the agent's session, no call starts until the scripted press). It needs a local
+  macOS run.
