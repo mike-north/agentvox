@@ -144,11 +144,17 @@ const REQUEST_WAIT_MS = 2000;
  * shift the one-second polls and the one-minute deadline these tests measure exactly.
  */
 async function requested(calls: readonly Call[], count: number): Promise<void> {
+  await inRealTime(() => calls.length >= count, () => `expected ${String(count)} requests within ${String(REQUEST_WAIT_MS)} ms, saw ${String(calls.length)}`);
+}
+
+/**
+ * Waits in real time, without moving the fake clock, until `reached` holds, for the same reason
+ * as {@link requested}: work behind WebCrypto settles outside the fake clock.
+ */
+async function inRealTime(reached: () => boolean, failure: () => string): Promise<void> {
   const giveUp = performance.now() + REQUEST_WAIT_MS;
-  while (calls.length < count) {
-    if (performance.now() > giveUp) {
-      throw new Error(`expected ${String(count)} requests within ${String(REQUEST_WAIT_MS)} ms, saw ${String(calls.length)}`);
-    }
+  while (!reached()) {
+    if (performance.now() > giveUp) throw new Error(failure());
     await new Promise<void>((resolve) => {
       setImmediate(resolve);
     });
@@ -693,11 +699,13 @@ describe("mailboxTransport", () => {
     const answer = await t.exchange("offer-sdp", "phone-1", live());
     const claim = { done: false };
     void answer.claimCall?.(() => undefined).then(() => { claim.done = true; });
-    for (let waited = 0; !claim.done && waited <= CLAIM_REQUEST_TIMEOUT_MS + COMMIT_POLL_MS; waited += COMMIT_POLL_MS) {
-      await vi.advanceTimersByTimeAsync(COMMIT_POLL_MS);
-      await new Promise((resolve) => setImmediate(resolve));
-    }
-    expect(claim.done).toBe(true);
+    // Sealing and opening use WebCrypto, which settles in real time whatever the fake clock says,
+    // so wait for the stalled send itself before moving the clock, and for the claim after it.
+    await inRealTime(() => mediaPuts === 1, () => "expected the acknowledgement to be sent");
+    // Exactly one request bound later the stall is abandoned; the status read then sees the
+    // commit without any further fake time passing.
+    await vi.advanceTimersByTimeAsync(CLAIM_REQUEST_TIMEOUT_MS);
+    await inRealTime(() => claim.done, () => "expected the claim to see the commit one request bound after the stall");
     expect(mediaPuts).toBe(1);
   });
 
