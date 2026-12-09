@@ -229,7 +229,8 @@ function render(): void {
   } else {
     const callable = screen.kind === "start" && screen.label === "Start call" &&
       facts.bridge?.stream === "open" && bridgeState?.call.phase === "idle";
-    document.title = callable ? CALLABLE_TITLE : PAGE_TITLE;
+    document.title = bridgeState?.call.placement?.status === "waiting" && facts.bridge?.stream === "open"
+      ? PLACEMENT_TITLE : callable ? CALLABLE_TITLE : PAGE_TITLE;
   }
 
   const starting = screen.kind === "start";
@@ -824,6 +825,8 @@ const DUPLICATE_TITLE = "Agent Vox · see other tab";
 const ENDED_TITLE = "Agent Vox · call ended";
 /** Title that confirms the connected tab offers Call and can be raised by idle Ready. */
 const CALLABLE_TITLE = "Agent Vox · ready to call";
+/** A connected tab has read the placement and can render its pickup state. */
+const PLACEMENT_TITLE = "Agent Vox · incoming call";
 
 /**
  * Shows that another tab already holds the call (see {@link PageSession}). This tab must not
@@ -1164,8 +1167,10 @@ function renderRing(): void {
     startHint.textContent = "Ring expired. You can start a new call.";
   } else {
     expiredRing = null;
+    const session = ring?.sessionLabel ?? facts.bridge?.state?.session?.label;
+    const destination = session === undefined ? "Ringing" : `Ringing from ${session}`;
     startHint.textContent = ring?.startOnArrival === true ? "Starting call…"
-      : `Ringing · pick up within ${String(Math.floor(seconds / 60))}:${String(seconds % 60).padStart(2, "0")}`;
+      : `${destination} · pick up within ${String(Math.floor(seconds / 60))}:${String(seconds % 60).padStart(2, "0")}`;
   }
 }
 

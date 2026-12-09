@@ -83,6 +83,13 @@ describe("focusPage", () => {
     expect(focusedTabs).toEqual([callable]);
   });
 
+  it.each(["Google Chrome", "Safari"])("requires a tab that observed the placement in %s", async (app) => {
+    const old = fakeRun([app], { [app]: [PAGE_URL] }, { [PAGE_URL]: "Agent Vox · ready to call" });
+    expect(await focusPage(ORIGIN, old.run, "darwin", "placement")).toBe(false);
+    const current = fakeRun([app], { [app]: [PAGE_URL] }, { [PAGE_URL]: "Agent Vox · incoming call" });
+    expect(await focusPage(ORIGIN, current.run, "darwin", "placement")).toBe(true);
+  });
+
   it.each(["Google Chrome", "Safari"])("skips a tab on a different bridge with a shared port prefix in %s", async (app) => {
     const companionTab = `${PAGE_URL}?user=Ada`;
     const { run, focusedTabs } = fakeRun([app], { [app]: ["http://127.0.0.1:47001/", companionTab] });

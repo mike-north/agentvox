@@ -219,6 +219,10 @@ function sessionNode(f: CallFacts): PipelineNode {
   // The node shows only whether the session is connected: bound and still running. Whether Claude
   // is working is the thinking wheel's job.
   const session = state.session;
+  const placement = state.call.placement;
+  if (placement?.status === "waiting" && placement.sessionLabel !== undefined) {
+    return { ...base, state: "connecting", description: `Claude session: ${placement.sessionLabel}, waiting for pickup` };
+  }
   if (session === null) return { ...base, state: "off", description: "Claude session: none bound" };
   if (!session.reachable) {
     return { ...base, state: "warning", description: `Claude session: ${session.label}, disconnected` };

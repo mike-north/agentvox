@@ -32,6 +32,8 @@ export interface CallPlacement {
   readonly startOnArrival?: boolean;
   /** Session that requested pickup, when different from the current binding or after expiry. */
   readonly sessionId?: string;
+  /** Display name of a deferred destination when it differs from the current binding. */
+  readonly sessionLabel?: string;
 }
 
 /** Why a call ended unexpectedly, without service payloads or transcript text. @public */
@@ -196,6 +198,7 @@ export const bridgeStateSchema = z.strictObject({
       expiresAt: z.number().int().positive().exactOptional(),
       startOnArrival: z.boolean().exactOptional(),
       sessionId: z.string().exactOptional(),
+      sessionLabel: z.string().exactOptional(),
     }).nullable(),
     dropped: z.enum(["connection-lost", "expired", "unknown"]).exactOptional(),
     tokenGeneration: z.number().int().min(0).exactOptional(),

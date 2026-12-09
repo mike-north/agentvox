@@ -173,6 +173,7 @@ async function startBridge(setupReconnectMs: number, bandless?: { socketDir: str
       onEvent?.(event);
     },
     socketValidationSupported: () => Promise.resolve(true),
+    validateSessionSocket: () => Promise.resolve(9999),
     ...(bandless === undefined ? { resolveBoundSession: (sessionId: string) => resolveBound(sessionId) }
       : { commands: { run: bandless.run, close: () => Promise.resolve() }, listingSocketDir: bandless.socketDir, validateSessionSocket: bandless.check }),
     placementWaitMs: () => placementWaitMs,
@@ -1269,6 +1270,26 @@ describe("POST /api/surface/commands: call.place (a person presses Call in a ses
     expect(state().session?.id).toBe("s-a");
     await until(() => state().call.placement?.status === "lapsed", "cold-start ring to expire");
     expect(state().session).toBeNull();
+  });
+
+  it.each([false, true])("expires a temporary ring binding after /clear (retirement first: %s)", async (retireFirst) => {
+    placementWaitMs = 220;
+    const socket = requireSocket(server.socketPath);
+    expect((await postSocketJson(socket, "/api/tools/ring", { sessionId: "s-a" })).status).toBe(200);
+    const original = state().call.placement;
+    const bindingGeneration = state().session?.bindingGeneration;
+    if (retireFirst) {
+      expect((await postSocketJson(socket, "/api/session-retirement", { sessionId: "s-a", socketPath: FAKE_SOCKET, sequence: 1 })).status).toBe(200);
+    }
+    expect((await postSocketJson(socket, "/api/session-report", {
+      sessionId: "s-b", socketPath: FAKE_SOCKET, cwd: "/work/replacement", token: FAKE_TOKEN, sequence: 2,
+    })).status).toBe(200);
+    expect(state().session?.id).toBe("s-b");
+    expect(state().call.placement).toMatchObject({ status: "waiting", expiresAt: original?.expiresAt });
+    expect((await send(P1, "call.start", { sdpOffer: "v=0 stale", bindingGeneration })).body).toMatchObject({ type: "rejected" });
+    await until(() => state().call.placement?.status === "lapsed", "the original ring deadline");
+    expect(state().session).toBeNull();
+    expect(createCount).toBe(0);
   });
 
   it("looks up and validates the band-less inbox again after its temporary binding expires", async () => {

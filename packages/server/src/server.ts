@@ -535,6 +535,8 @@ export class AgentVoxServer {
   #placement: CallPlacement | null = null;
   /** The binding that a waiting ring invites the page to answer. */
   #placementBindingGeneration: number | null = null;
+  /** A waiting ring can own the adapter across a session clear, without extending its deadline. */
+  #temporaryPlacementBinding = false;
   /** An occupied idle binding stays put until the page accepts a ring targeting another session. */
   #ringTarget: SessionChoice | null = null;
   /** Cold ring startup can resolve an inbox before listening without binding it before pickup is requested. */
@@ -727,13 +729,14 @@ export class AgentVoxServer {
       const bound = this.#adapter?.session;
       if (bound?.sessionId && bound.sessionId !== report.sessionId &&
           (retired.includes(bound.sessionId) || bound.socketPath === report.socketPath)) {
-        this.#lapseRingForBindingChange();
+        if (!this.#temporaryPlacementBinding) this.#lapseRingForBindingChange();
         this.#sessionReports.retire(bound.sessionId, bound.socketPath);
         this.#replyTokens.retire();
         if (this.#live !== null) this.#replyTokens.begin();
         this.#delegation.onSessionCleared();
         this.#adapter?.followClearedSession({ ...bound, sessionId: report.sessionId, cwd: report.cwd, token: report.token, socketPath: report.socketPath, label: basename(report.cwd) });
         this.#bindingGeneration += 1;
+        if (this.#temporaryPlacementBinding) this.#placementBindingGeneration = this.#bindingGeneration;
         this.#mailbox?.retireInvalidInvitation();
         this.#publishStatus();
       }
@@ -744,7 +747,7 @@ export class AgentVoxServer {
       const accepted = await this.#sessionReports.end(event);
       const bound = this.#adapter?.session;
       if (!accepted || bound?.sessionId !== event.sessionId || bound.socketPath !== event.socketPath) return;
-      this.#lapseRingForBindingChange();
+      if (!this.#temporaryPlacementBinding) this.#lapseRingForBindingChange();
       this.#bindingGeneration += 1;
       this.#adapter?.retireSession();
       this.#mailbox?.retireInvalidInvitation();
@@ -2059,7 +2062,7 @@ export class AgentVoxServer {
   }
 
   /** Raises a usable companion tab for this bridge. Idle Ready needs one that offers Call. */
-  focusPage(callableOnly = false, signal?: AbortSignal): Promise<boolean> {
+  focusPage(callableOnly: boolean | "placement" = false, signal?: AbortSignal): Promise<boolean> {
     if (this.#port === null) return Promise.resolve(false);
     return focusPage(`http://127.0.0.1:${String(this.#port)}`, this.#commands.run, process.platform, callableOnly, signal);
   }
@@ -2365,6 +2368,7 @@ export class AgentVoxServer {
     this.#placementTimer = null;
     this.#placement = null;
     this.#placementBindingGeneration = null;
+    this.#temporaryPlacementBinding = false;
     this.#ringTarget = null;
   }
 
@@ -2377,12 +2381,14 @@ export class AgentVoxServer {
     const waitMs = this.#opts.placementWaitMs?.() ?? PLACEMENT_WAIT_MS;
     const sessionId = target?.session.sessionId ?? this.#adapter?.session.sessionId ?? undefined;
     this.#placement = { id, status: "waiting", expiresAt: Date.now() + waitMs,
-      ...(startOnArrival ? { startOnArrival: true } : {}), ...optional({ sessionId: target === undefined ? undefined : sessionId }) };
+      ...(startOnArrival ? { startOnArrival: true } : {}),
+      ...optional({ sessionId: target === undefined ? undefined : sessionId, sessionLabel: target?.session.label }) };
     this.#ringTarget = target ?? null;
     const generation = this.#bindingGeneration;
     this.#placementBindingGeneration = generation;
+    this.#temporaryPlacementBinding = releaseOnExpiry;
     this.#placementTimer = unrefTimer(() => {
-      void this.#choosingSession(() => { this.#expireRing(id, sessionId, releaseOnExpiry ? generation : null, surfaceId, waitMs); });
+      void this.#choosingSession(() => { this.#expireRing(id, sessionId, surfaceId, waitMs); });
     }, waitMs);
     this.#emit({
       level: "info",
@@ -2406,11 +2412,13 @@ export class AgentVoxServer {
   }
 
   /** Releases unanswered pickup and only the binding this placement created. */
-  #expireRing(id: string, sessionId: string | undefined, temporaryGeneration: number | null, surfaceId: string, waitMs: number): void {
+  #expireRing(id: string, sessionId: string | undefined, surfaceId: string, waitMs: number): void {
     if (this.#placement?.id !== id || this.#placement.status !== "waiting") return;
+    const temporary = this.#temporaryPlacementBinding;
+    const destination = this.#ringTarget?.session.sessionId ?? this.#adapter?.session.sessionId ?? sessionId;
     this.#clearCallNotices();
-    this.#placement = { id, status: "lapsed", ...optional({ sessionId }) };
-    if (this.#bindingGeneration === temporaryGeneration && this.#callPhase() === "idle") this.#unbindClaudeSession();
+    this.#placement = { id, status: "lapsed", ...optional({ sessionId: destination }) };
+    if (temporary && this.#callPhase() === "idle") this.#unbindClaudeSession();
     this.#emit({
       level: "warn",
       src: "bridge",
@@ -2489,7 +2497,7 @@ export class AgentVoxServer {
     const id = this.#startPlacement("ring", false, temporaryBinding, target);
     const show = this.#opts.showRingPage;
     if (show !== undefined) {
-      void this.focusPage().then((focused) => {
+      void this.focusPage("placement").then((focused) => {
         if (!focused && this.#placement?.id === id && this.#placement.status === "waiting") show(port);
       });
     }
@@ -2972,7 +2980,7 @@ export class AgentVoxServer {
           return install();
         }), true);
       },
-      "page.focus": async () => ({ focused: await this.focusPage() }),
+      "page.focus": async () => ({ focused: await this.focusPage(this.#placement?.status === "waiting" ? "placement" : false) }),
       "call.reportPeer": (surface, { connection, ice }) => {
         // The call this surface holds, if any: another page's call is not this report's.
         const heldCall = this.#live !== null && this.#callOwner === surface.id ? this.#live.sessionId : null;
