@@ -69,7 +69,7 @@ export function deriveBridgeState(input: BridgeStateInput): BridgeState {
       tokenGeneration: input.tokenGeneration,
       phase: input.callPhase,
       media: input.callMedia,
-      placement: input.placement === null ? null : { id: input.placement.id, status: input.placement.status },
+      placement: input.placement,
     },
     muted: callUp && input.muted,
     session:

@@ -110,9 +110,7 @@ export interface ScenarioContext {
   readonly signal: AbortSignal;
   /**
    * Starts the call from the page in the tab and waits until the bridge reports the voice session
-   * ready. On the companion page it always waits for Start call and presses it. On a phone page,
-   * which dials as it loads, it presses Start call only when the browser wants a gesture first, and
-   * otherwise accepts the call the page placed. Only events after `sinceSeq` count (by default,
+   * ready. The laptop page needs explicit pickup. A person-minted phone link starts on open. Only events after `sinceSeq` count (by default,
    * the last event when it is called), so an earlier call is never taken for this one.
    */
   startCall(sinceSeq?: number): Promise<void>;

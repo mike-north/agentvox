@@ -616,24 +616,11 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, opt
       signal: controller.signal,
       startCall: async (sinceSeq = bridge.events.at(-1)?.seq ?? 0) => {
         if (scenario.caller === "companion-page") {
-          // The companion page places a call only when Start call is pressed; a call it placed
-          // without one would be a regression, so the press is required.
-          await chrome.waitUntil("the Start call button", "!document.getElementById('start').hidden");
-          await chrome.page.evaluate("document.getElementById('start').click()");
-        } else {
-          // A phone page dials as it loads, and shows Start call only when the browser wants a
-          // gesture first; either way the call is placed once.
-          const deadline = Date.now() + 30_000;
-          for (;;) {
-            if (bridge.events.some((e) => e.seq > sinceSeq && e.kind === "voice.started")) break;
-            if ((await chrome.page.evaluate("!document.getElementById('start').hidden").catch(() => false)) === true) {
-              await chrome.page.evaluate("document.getElementById('start').click()");
-              break;
-            }
-            if (Date.now() > deadline) throw new Error("page: timed out waiting for the Start call button or a call the phone page placed itself");
-            controller.signal.throwIfAborted();
-            await new Promise((r) => setTimeout(r, 200));
+          await chrome.waitUntil("the Start call button", "!document.getElementById('start')?.hidden && document.getElementById('start')?.disabled === false");
+          if (bridge.events.some((e) => e.seq > sinceSeq && e.kind === "voice.started")) {
+            throw new Error("A voice session started before pickup.");
           }
+          await chrome.page.click("start");
         }
         await waitForEvent(bridge.events, "the voice session ready", (e) => e.seq > sinceSeq && e.kind === "voice.ready", 45_000, controller.signal);
       },

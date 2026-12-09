@@ -170,10 +170,15 @@ claude mcp list        # MCP path only: "vox: vox mcp - Connected"
 
 ## Quick start
 
-In the Claude Code session you want to talk to, press **Call** on the bar above the prompt, or run
-`/vox` (`/agentvox:vox` if another command owns `/vox`). Agent Vox starts in the background if it
-isn't running, and the companion page opens at <http://127.0.0.1:7331>. Allow microphone access,
-wait for the greeting, and talk. Use **End** on the page or **Hang up** on the bar to finish.
+In the Claude Code session you want to talk to, press **Call** on the bar above the prompt. You
+can also type `/agentvox:vox` in a host that can verify you typed it. The companion page at
+<http://127.0.0.1:7331> starts the call. Allow microphone access if the browser asks. Use **End**
+on the page or **Hang up** on the bar to finish.
+
+Without the command hook, `/agentvox:vox` rings from the current session. `vox ring` and the
+`ring` tool also request pickup through the running bridge. Press **Start call** on the page
+before the five-minute countdown ends. If the ring expires, you can ring again. A call or
+another session's pending ring must finish before you can ring.
 
 Without the plugin, start Claude Code, then run `vox start` in another terminal in the same
 directory (or `vox start --session <name|id|pid>`). It binds to that session and opens the page.
@@ -207,8 +212,8 @@ flows directly between the phone and OpenAI. The storage secret access key stays
 
 Then type `/agentvox:link` in Claude Code, press **New link** on the companion page, or run
 `vox link` in your terminal. You get a link and QR code good for one call, which normally expires
-in about 15 minutes. Treat the link like a password until you've used it: whoever opens it first
-joins your call.
+in about 15 minutes. Opening it starts the call or takes over your current call. For a shell-session
+invitation, press **Start call** on the phone. Treat the link like a password until you've used it.
 
 ## Configure it
 

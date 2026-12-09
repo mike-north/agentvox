@@ -53,6 +53,7 @@ import type { EventSink } from "../observability/events.js";
 import { redact } from "../observability/redact.js";
 import type { Router } from "./router.js";
 import { PendingCallAnswers, type CallAnswerConnection } from "./pending-call-answers.js";
+import { isPickupOrigin, pickupRequired } from "./page-pickup.js";
 import { visibleState } from "./surface-visibility.js";
 
 /** Where surfaces open their WebSocket. The other surface routes live under this prefix. */
@@ -100,6 +101,8 @@ interface Connection {
   readonly callAnswer: CallAnswerConnection;
   /** Whether this client can validate the call-drop state extension. */
   readonly dropSignal: boolean;
+  /** Whether the connection originated on the companion page. */
+  readonly pickupOrigin: boolean;
   /** Who it is, once it said `hello`; null until then. */
   surface: SurfaceIdentity | null;
   helloTimer: ReturnType<typeof setTimeout> | null;
@@ -138,7 +141,7 @@ export class SurfaceSocket {
   register(router: Router): void {
     router.onUpgrade(SURFACE_SOCKET_PATH, (req, socket, head) => {
       this.#wss.handleUpgrade(req, socket, head, (ws) => {
-        this.#accept(ws, new URL(req.url ?? "/", "http://localhost").searchParams.get("callDrop") === "1");
+        this.#accept(ws, new URL(req.url ?? "/", "http://localhost").searchParams.get("callDrop") === "1", isPickupOrigin(req));
       });
     });
   }
@@ -170,7 +173,7 @@ export class SurfaceSocket {
     this.#wss.close();
   }
 
-  #accept(ws: WebSocket, dropSignal: boolean): void {
+  #accept(ws: WebSocket, dropSignal: boolean, pickupOrigin: boolean): void {
     const closed = new AbortController();
     const callAnswer: CallAnswerConnection = {
       closed: closed.signal,
@@ -182,7 +185,7 @@ export class SurfaceSocket {
         ws.send(JSON.stringify(answer), { binary: false }, (error) => { complete(!error); });
       },
     };
-    const conn: Connection = { ws, closed, callAnswer, dropSignal, surface: null, helloTimer: null, missedPongs: 0 };
+    const conn: Connection = { ws, closed, callAnswer, dropSignal, pickupOrigin, surface: null, helloTimer: null, missedPongs: 0 };
     this.#connections.add(conn);
     conn.helloTimer = setTimeout(() => {
       this.#closeConnection(conn, SOCKET_CLOSE.noHello, "no hello in time");
@@ -235,10 +238,18 @@ export class SurfaceSocket {
       return;
     }
     const { id, name, args, resume } = envelope.data;
+    if (name === "call.place") {
+      this.#send(conn, { type: "rejected", commandId: id, reason: "not-allowed", message: "Use Call in the session to place a call." });
+      return;
+    }
     if (name !== "call.start") {
       void this.#deps.dispatch(surface, { id, name, args }, "connection").then((answer) => {
         this.#send(conn, answer);
       });
+      return;
+    }
+    if (!conn.pickupOrigin) {
+      this.#send(conn, pickupRequired(id));
       return;
     }
     this.#callAnswers.hold(surface, { id, name, args }, conn.callAnswer, resume);

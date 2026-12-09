@@ -409,6 +409,7 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
       const status = bridge.reportStatus === 200 && (!value.socketPath || !value.token) ? 400 : bridge.reportStatus;
       return json(status, { ok: status === 200 });
     }
+    if (url.pathname === "/api/tools/ring") return json(200, { ok: true, message: "Ringing. Press Start call." });
     if (url.pathname === "/api/surface/commands") {
       if (bridge.refuseCommands) throw new Error("connect ECONNREFUSED 127.0.0.1:7331");
       const posted = body as Posted;

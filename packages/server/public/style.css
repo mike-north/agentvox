@@ -882,6 +882,11 @@ body.sheet-open .request-status {
   place-items: center;
 }
 
+/* An expired ring leaves Start call available for a new call. */
+.ring-expired {
+  color: var(--danger);
+}
+
 .notice:not(.duplicate) #notice-icon-duplicate,
 .notice.duplicate #notice-icon-ended {
   display: none;

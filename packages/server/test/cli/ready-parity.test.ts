@@ -48,6 +48,14 @@ function sessionFor(sessionId: string): BoundSession {
   return { sessionId, socketPath: `/tmp/cc-socks/${sessionId}.sock`, token: "tok-test-not-real", label: `proj-${sessionId}`, cwd: `/x/proj-${sessionId}`, interrupt: { kind: "none" } };
 }
 
+/** A direct Call arrives over the same private listener used by the band. */
+function placeFromBand(sessionId: string): Promise<{ status: number; body: unknown }> {
+  return postSocketJson(bridgeSocketPath(home, port), SURFACE_COMMANDS_PATH, {
+    surface: { host: "claude-code", role: "control", id: "band-1" },
+    command: { type: "command", id: "c1", name: "call.place", args: { sessionId } },
+  });
+}
+
 /** Records opener requests without launching a browser. The optional gate survives environment scrubbing. */
 function installOpener(gate?: { readonly release: string; readonly waiting: string }): void {
   const waitForRelease = gate === undefined ? "" : `
@@ -201,11 +209,7 @@ describe("ready on both agent surfaces", () => {
       return lookup.promise;
     });
     resolveBound = resolveSession;
-    const choosing = fetch(`http://127.0.0.1:${String(port)}${SURFACE_COMMANDS_PATH}`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ surface: { host: "claude-code", role: "control", id: "band-1" }, command: { type: "command", id: "c1", name: "call.place", args: { sessionId: "s-earlier" } } }),
-    });
+    const choosing = placeFromBand("s-earlier");
     await entered.promise;
     const deadline = new AbortController();
     const timeout = AbortSignal.timeout.bind(AbortSignal);
@@ -227,7 +231,7 @@ describe("ready on both agent surfaces", () => {
     } finally {
       timeoutSpy.mockRestore();
       lookup.reject(new SessionResolutionError("Earlier session is gone."));
-      await (await choosing).json();
+      await choosing;
       await pending;
       await server.readyCall("s-barrier");
     }
@@ -402,12 +406,8 @@ describe("ready on both agent surfaces", () => {
   });
 
   it("both leave a call placed from another session alone, and open nothing", async () => {
-    const placed = await fetch(`http://127.0.0.1:${String(port)}${SURFACE_COMMANDS_PATH}`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ surface: { host: "claude-code", role: "control", id: "band-1" }, command: { type: "command", id: "c1", name: "call.place", args: { sessionId: "s-other" } } }),
-    });
-    expect(placed.status).toBe(200);
+    const placed = await placeFromBand("s-other");
+    expect(placed.body).toMatchObject({ type: "ack" });
     const [cli, mcp] = await Promise.all([cliReady({ CLAUDE_CODE_SESSION_ID: "s-thread" }), mcpReady({ CLAUDE_CODE_SESSION_ID: "s-thread" })]);
     const text = "Not readied: a call is starting in proj-s-other. Nothing changed. The user can hang that call up first and then ask again.";
     expect(cli).toEqual({ code: 1, stdout: "", stderr: `vox: ${text}\n` });

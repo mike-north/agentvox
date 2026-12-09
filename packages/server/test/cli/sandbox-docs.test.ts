@@ -15,22 +15,18 @@ const read = (relative: string): string =>
   readFileSync(fileURLToPath(new URL(relative, import.meta.url)), "utf8");
 
 const COPIES = [
-  ["the configuration guide", "../../../../docs/configuration.md"],
-  ["the server README", "../../README.md"],
+  ["the configuration guide", "../../../../docs/configuration.md", ["vox say *", "vox ring", "vox doctor"], ["Bash(vox say:*)", "Bash(vox ring)"]],
+  ["the server README", "../../README.md", ["vox say *", "vox doctor"], ["Bash(vox say:*)"]],
 ] as const;
 
 describe("sandbox advice in the docs", () => {
   it.each(COPIES)(
-    "%s recommends excluding only vox say and vox doctor, with the allow rule",
-    (_name, path) => {
+    "%s recommends narrowly scoped exclusions and permission rules",
+    (_name, path, excludedCommands, allow) => {
       const text = read(path);
-
-      expect(text).toContain('"excludedCommands": ["vox say *", "vox doctor"]');
-      const snippet = [...text.matchAll(/```json\n([\s\S]*?)\n```/gu)]
-        .map((match) => match[1])
-        .find((block) => block?.includes('"excludedCommands": ["vox say *", "vox doctor"]'));
-      expect(snippet).toBeDefined();
-      expect(snippet).toContain('"allow": ["Bash(vox say:*)"]');
+      const examples: unknown[] = [...text.matchAll(/```json\n([\s\S]*?)\n```/gu)]
+        .map((match) => JSON.parse(match[1] ?? "null") as unknown);
+      expect(examples).toContainEqual({ sandbox: { excludedCommands }, permissions: { allow } });
       expect(text).not.toContain('"vox *"');
       expect(text).toContain("~/.claude/settings.json");
     },

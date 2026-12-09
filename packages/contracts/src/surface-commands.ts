@@ -10,11 +10,11 @@
  * commands here, never new routes. Which surface role may send which command is the bridge's
  * allow list, not part of this contract.
  *
- * `call.place` is a person pressing Call in a session: "make the call from here". The bridge
+ * `call.place` carries a direct Call action on the terminal socket. The bridge
  * decides it atomically, and its ack's `result` says what it decided, the state changing only for
  * `placing`:
  *  - `placing`: no call was up or being placed; the bridge is bound to that session now and waits
- *    for a page to start the call (`call.placement` in state, `waiting`, under the answer's `call`);
+ *    for the page to start it (`call.placement` in state, `waiting`, under the answer's `call`);
  *  - `here`: a call is already up, or being placed, on that session; nothing changed;
  *  - `busy`: a call is up (`starting` false) or being placed (`starting` true) on another session,
  *    named by its label, on the laptop or the phone (`media`); nothing changed. Sending
@@ -91,6 +91,8 @@ export const commandArgsSchemas = {
   "call.start": z.strictObject({
     sdpOffer: sdpOfferSchema,
     user: userNameSchema.exactOptional(),
+    /** The ring shown when the person pressed Call. An old press cannot answer a newer ring. */
+    ring: callIdSchema.exactOptional(),
     /** The binding shown when Call was pressed or accepted. Null means the page was unbound. */
     bindingGeneration: z.number().int().min(0).nullable(),
   }),
