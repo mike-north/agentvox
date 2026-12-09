@@ -693,11 +693,13 @@ describe("mailboxTransport", () => {
     const answer = await t.exchange("offer-sdp", "phone-1", live());
     const claim = { done: false };
     void answer.claimCall?.(() => undefined).then(() => { claim.done = true; });
-    for (let waited = 0; !claim.done && waited <= CLAIM_REQUEST_TIMEOUT_MS + COMMIT_POLL_MS; waited += COMMIT_POLL_MS) {
-      await vi.advanceTimersByTimeAsync(COMMIT_POLL_MS);
-      await new Promise((resolve) => setImmediate(resolve));
-    }
-    expect(claim.done).toBe(true);
+    // Sealing and opening use WebCrypto, which settles in real time whatever the fake clock says,
+    // so wait for the stalled send itself before moving the clock, and for the claim after it.
+    await vi.waitFor(() => { expect(mediaPuts).toBe(1); });
+    // Exactly one request bound later the stall is abandoned; the status read then sees the
+    // commit without any further fake time passing.
+    await vi.advanceTimersByTimeAsync(CLAIM_REQUEST_TIMEOUT_MS);
+    await vi.waitFor(() => { expect(claim.done).toBe(true); });
     expect(mediaPuts).toBe(1);
   });
 
