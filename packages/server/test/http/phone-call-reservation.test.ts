@@ -50,6 +50,7 @@ async function fixture(holdAnswer?: "deliver" | "fail") {
   const held = new Promise<void>((resolve) => { release = resolve; });
   let firstAnswer = true;
   let failedSetup: () => void = () => undefined;
+  let voiceReady = false;
   const failed = new Promise<void>((resolve) => { failedSetup = resolve; });
   const instructions: string[] = [];
   const bridge = await startBridge(0, {
@@ -57,7 +58,10 @@ async function fixture(holdAnswer?: "deliver" | "fail") {
       instructions.push(params.session.instructions ?? "");
       return Promise.resolve({ session: { id: `live_${String(instructions.length)}` }, transport: { type: "webrtc", sdp: FAKE_SDP_ANSWER } });
     },
-    emit: (event) => { if (event.kind === "mailbox.answer-failed") failedSetup(); },
+    emit: (event) => {
+      if (event.kind === "mailbox.answer-failed") failedSetup();
+      if (event.kind === "voice.ready") voiceReady = true;
+    },
     mailbox: { store: { ...fake.store, async putObject(key, body, contentType) {
       if (holdAnswer && firstAnswer && key.endsWith("/answer")) {
         firstAnswer = false;
@@ -86,10 +90,10 @@ async function fixture(holdAnswer?: "deliver" | "fail") {
     if (minted.type !== "ack") throw new Error("test invitation unavailable");
     return openOnPhone(fake, commandResultSchemas["remoteLink.mint"].parse(minted.result).link);
   };
-  return { server, phone, send, entered, release, failed, bridge, instructions, baseUrl: `http://127.0.0.1:${String(port)}` };
+  return { server, phone, send, entered, release, failed, bridge, instructions, voiceReady: () => voiceReady, baseUrl: `http://127.0.0.1:${String(port)}` };
 }
 
-it("starts the phone with work observed on the laptop, before any phone-side appends", async () => {
+it("starts the phone with work observed on the laptop and keeps the brief silent through readiness", async () => {
   const h = await fixture();
   const laptop = await startCall(h.baseUrl, { clientId: "work-brief-laptop" });
   expect(laptop.body).toMatchObject({ type: "ack" });
@@ -105,6 +109,9 @@ it("starts the phone with work observed on the laptop, before any phone-side app
   expect(h.instructions[1]).toContain('"Repair the heading parser."');
   expect(h.instructions[1]).toContain('Possible open question: "Should blank headings be accepted?"');
   expect(h.bridge.voiceSends(1)).toEqual([]);
+  h.bridge.voiceEvent({ type: "session.started", event_id: "phone-ready", session: { id: "live_2" } }, 1);
+  expect(h.voiceReady()).toBe(true);
+  expect(h.bridge.voiceSends(1).filter((event) => event.type === "session.commentary.append")).toEqual([]);
 });
 
 it("bug: release after a successful start is a no-op on the reservation and live phase", async () => {

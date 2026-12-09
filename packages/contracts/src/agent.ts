@@ -137,7 +137,8 @@ export const agentDescriptionSchema = z.strictObject({
  *    not that the agent's own turn is running, since a background subagent can go on after the
  *    turn has ended.
  *  - `permission.requested` / `permission.withdrawn`: the agent is holding a permission request
- *    under `id`, or the hold ended without a verdict from the bridge.
+ *    under `id`, or the hold ended without a verdict from the bridge. `terminalPrompt` marks a
+ *    withdrawal that returned control to the terminal prompt.
  *  - `agent.idle`: the agent is waiting for the user, and why.
  *  - `agent.notice`: something the user should know, in a closed `category`: `permission` for a
  *    prompt that must be answered in the terminal, `other` for everything else.
@@ -157,7 +158,7 @@ export type AgentEvent =
   | { readonly kind: "turn.finished"; readonly finalText: string }
   | { readonly kind: "tool.used"; readonly toolName: string; readonly summary: string; readonly bySubagent: boolean }
   | { readonly kind: "permission.requested"; readonly id: string; readonly toolName: string; readonly description: string }
-  | { readonly kind: "permission.withdrawn"; readonly id: string }
+  | { readonly kind: "permission.withdrawn"; readonly id: string; readonly terminalPrompt?: true | undefined }
   | { readonly kind: "agent.idle"; readonly reason: string }
   | { readonly kind: "agent.notice"; readonly category: "permission" | "other"; readonly message: string }
   | { readonly kind: "agent.changed"; readonly description: AgentDescription }
@@ -172,7 +173,7 @@ export const agentEventSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("turn.finished"), finalText: z.string() }),
   z.strictObject({ kind: z.literal("tool.used"), toolName: z.string(), summary: z.string(), bySubagent: z.boolean() }),
   z.strictObject({ kind: z.literal("permission.requested"), id: z.string(), toolName: z.string(), description: z.string() }),
-  z.strictObject({ kind: z.literal("permission.withdrawn"), id: z.string() }),
+  z.strictObject({ kind: z.literal("permission.withdrawn"), id: z.string(), terminalPrompt: z.literal(true).optional() }),
   z.strictObject({ kind: z.literal("agent.idle"), reason: z.string() }),
   z.strictObject({ kind: z.literal("agent.notice"), category: z.enum(["permission", "other"]), message: z.string() }),
   z.strictObject({ kind: z.literal("agent.changed"), description: agentDescriptionSchema }),

@@ -18,6 +18,7 @@ import type { LiveCreateParams } from "openai/resources/live/live";
 import type { ConnectClientEvent, ConnectServerEvent } from "openai/resources/live/sideband/sideband";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONFIG } from "../src/config.js";
+import { DEFAULT_PERMISSION_HOLD_MS } from "../src/claude/hooks-receiver.js";
 import type { SidebandEvents, SidebandLike } from "../src/openai/live-session.js";
 import { AgentVoxServer } from "../src/server.js";
 import { postJson, startCall } from "./http/helpers.js";
@@ -133,15 +134,37 @@ const HOLD_THE_GREETING = /\b(claude|token|request|terminal|delegat\w*)\b/iu;
 const STEERS_THE_START = /\b(wait|hold)\b[^.]*\b(claude|token|request)\b/iu;
 
 describe("the start of a call stays the voice model's", () => {
+  it("carries the terminal prompt into the next brief when the real hook times out first", async () => {
+    await startCall(baseUrl, { clientId: "tab-1" });
+    const sideband = onlySideband();
+    sideband.emit({ type: "session.started", event_id: "e0", session: { id: "live_1" } } as ConnectServerEvent);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const response = postJson(`${baseUrl}/hooks/permission-request`, {
+      session_id: BOUND, tool_name: "Bash", tool_input: { command: "pnpm test" },
+    });
+    await vi.waitFor(() => { expect(sideband.sent.some((event) => event.type === "session.commentary.append")).toBe(true); });
+    // Both holds use the production duration. The HTTP hook schedules first, then emits the
+    // request that makes the router schedule its timer.
+    await vi.advanceTimersByTimeAsync(DEFAULT_PERMISSION_HOLD_MS);
+    expect(await response).toEqual({ status: 200, body: {} });
+    vi.useRealTimers();
+
+    await server.endVoice("tab-1");
+    await startCall(baseUrl, { clientId: "tab-1" });
+    expect(created[1]?.session.instructions).toContain("waiting for a permission answer in the terminal");
+  });
+
   it("redacts every work-brief source before the session is created, including credentials crossing the tool-summary cut", async () => {
     const key = "sk-" + "a".repeat(32);
     const project = "proj_exampleworkspace";
     const mailbox = "1.fixture.mailbox-secret";
     const credential = "fixture-auth-credential";
+    const digestResponse = "fixture-digest-response";
     const partial = "sk-" + "b".repeat(14);
     await startCall(baseUrl, { clientId: "tab-1" });
     await postJson(`${baseUrl}/api/tools/say`, {
-      sessionId: BOUND, replyToken: TOKEN, text: `Earlier report mentioned ${project}.`,
+      sessionId: BOUND, replyToken: TOKEN,
+      text: `Earlier report mentioned ${project}.\nAuthorization: Digest username="fake", response="${digestResponse}"`,
     });
     await server.endVoice("tab-1");
     await postJson(`${baseUrl}/hooks/user-prompt-submit`, { session_id: BOUND, prompt: `Repair the parser. Pasted key: ${key}` });
@@ -154,7 +177,7 @@ describe("the start of a call stays the voice model's", () => {
     await startCall(baseUrl, { clientId: "tab-1" });
 
     const instructions = created[1]?.session.instructions;
-    for (const secret of [key, project, mailbox, credential, partial, "Authorization:"]) expect(instructions).not.toContain(secret);
+    for (const secret of [key, project, mailbox, credential, digestResponse, partial, "Authorization:"]) expect(instructions).not.toContain(secret);
     for (const context of ["Repair the parser", "Earlier report mentioned", "Possible open question", "Last observed step"]) {
       expect(instructions).toContain(context);
     }

@@ -260,7 +260,10 @@ phone link, an S3 bucket in your own AWS account.
   calls. The brief can include an excerpt of a prompt typed in the terminal or a relayed voice
   request, the last observed tool step, up to three recent accepted `say` reports, a possible
   question from a terminal reply or report, and known activity and permission status. The bridge
-  redacts recognized credentials from the brief. [Details on what leaves your machine](docs/security.md).
+  redacts recognized credentials from the brief. For shell sessions, the brief carries over on
+  phone handover or when the same caller reconnects after a dropped call. After an ordinary
+  hang-up, the next shell call starts without a work brief even if the shell is still bound.
+  [Details on what leaves your machine](docs/security.md).
 - **Only a deliberate answer approves anything.** Your raw words are never parsed to approve a
   permission, stop the agent or hang up. The bridge acts only when the voice model speaks an exact
   phrase, and a permission needs a one-time codeword tied to that request. If nobody answers within

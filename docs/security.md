@@ -22,14 +22,16 @@ The phone link has its own threat model in [phone-link.md](phone-link.md).
   excerpt of a terminal reply used to answer a spoken request. A resumed call can also receive
   recent spoken user turns and call history as background.
 - **Work context at call setup.** While the bridge is bound to a session, it collects limited
-  work context in memory, including when no call is active. Each new call and phone handover can
-  send OpenAI an excerpt of the latest substantive prompt observed in the terminal, including
+  work context in memory, including when no call is active. The initial instructions can send
+  OpenAI an excerpt of the latest substantive prompt observed in the terminal, including
   typed prompts and requests relayed by voice, a short tool-step description (including steps in
   typed turns) and its age,
   up to three recent accepted `say` reports, a possible question from the terminal's final
   reply or a report, and known busy, idle, or permission status. Tool-step descriptions can
   include a command, file name, or search. The bridge redacts recognized credential formats
   before taking excerpts. Other sensitive words in those excerpts can still reach OpenAI.
+  A still-bound shell session carries its brief into a phone handover or same-caller recovery
+  after a drop. After an ordinary hang-up the next shell call starts without a brief.
 - **The browser can only do a little.** Over its connection the page can end the call and mute its
   own microphone. Everything that steers the voice model goes through the bridge.
 - **Hooks run wherever the plugin is enabled, and are harmless.** The plugin's hooks fire in every

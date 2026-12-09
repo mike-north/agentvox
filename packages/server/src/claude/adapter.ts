@@ -595,7 +595,8 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     if (event.kind === "permission_withdrawn") {
       if (this.#holds.get(event.requestId)?.sessionId !== event.sessionId) return;
       this.#holds.delete(event.requestId);
-      this.#publish({ kind: "permission.withdrawn", id: event.requestId });
+      this.#publish({ kind: "permission.withdrawn", id: event.requestId,
+        ...(event.terminalPrompt === true ? { terminalPrompt: true } : {}) });
       return;
     }
     if (!this.#confirmed || event.sessionId !== this.#session.sessionId) return;

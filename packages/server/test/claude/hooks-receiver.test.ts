@@ -415,6 +415,7 @@ describe("PermissionRequest", () => {
     expect(res).toEqual({ status: 200, json: {} });
     await new Promise((r) => setTimeout(r, 50));
     expect(events.map((e) => e.kind)).toEqual(["permission_request", "permission_withdrawn"]);
+    expect(events[1]).toMatchObject({ terminalPrompt: true });
   });
 
   it.each([

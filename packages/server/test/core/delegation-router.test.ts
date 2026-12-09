@@ -5787,6 +5787,26 @@ describe("work brief lifecycle", () => {
     h.router.onAgentEvent({ kind: "request.taken-up", requestId: "task-relay" });
     expect(h.router.workBrief()).toContain(task);
   });
+
+  it("keeps the topic when a relayed answer resolves an open question", async () => {
+    const h = harness();
+    start(h, task);
+    h.router.acceptSay(question);
+    h.router.onAgentEvent({ kind: "turn.finished", finalText: "" });
+    h.router.onInputTranscript(inputDelta("Yes, go for it.", 100, 200));
+    await h.router.onDelegation(delegation("task-answer", 300));
+    h.router.onAgentEvent({ kind: "request.taken-up", requestId: "task-answer" });
+    expect(h.router.workBrief()).toContain(task);
+    expect(h.router.workBrief()).not.toContain("Possible open question");
+  });
+
+  it("accepts a standalone one-word task when no answer is pending", () => {
+    const h = harness();
+    start(h, task);
+    h.router.onAgentEvent({ kind: "turn.finished", finalText: "" });
+    start(h, "Rebase");
+    expect(h.router.workBrief()).toContain('Latest user request in the session: "Rebase"');
+  });
 });
 
 describe("honest rejoin background", () => {

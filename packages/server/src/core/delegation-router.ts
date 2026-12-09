@@ -1836,16 +1836,18 @@ export class DelegationRouter {
     if (!this.#recapActive || !this.#sessionReachable) return;
     const excerpt = untrustedText(redact(maskReplyTokens(words)), 240);
     if (excerpt === "") return;
+    const wasWaitingForAnswer = this.#workQuestion !== null;
     this.#workStep = null;
     this.#workQuestion = null;
     this.#terminalPermission = false;
     const normalized = excerpt.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
     // Bare acknowledgments and selections depend on an earlier topic. Short task requests such
     // as "fix tests" still carry their own topic.
-    const answer = /^(?:(?:yes|no|yeah|yep|sure|ok|okay|please|thanks|thank you|continue|go ahead|proceed|do it|do that|sounds good)(?: |$))+$|^(?:option (?:[a-z]|\d+)|\d+)$/u;
-    // A long unspaced phrase can be a complete request in a language that does not separate words.
-    const singleWordFollowUp = this.#workTask !== null && !normalized.includes(" ") && Array.from(normalized).length <= 12;
-    if (normalized !== "" && !singleWordFollowUp && !answer.test(normalized)) this.#workTask = excerpt;
+    const answer = /^(?:(?:yes|no|yeah|yep|sure|ok|okay|please|thanks|thank you|continue|go ahead|go for it|proceed|do it|do that|sounds good)(?: |$))+$|^(?:option (?:[a-z]|\d+)|\d+)$/u;
+    // A bare value can answer an open question. Without that context, a one-word prompt can be a
+    // task of its own. Keep the length bound for languages that do not separate words with spaces.
+    const shortAnswer = wasWaitingForAnswer && !normalized.includes(" ") && Array.from(normalized).length <= 12;
+    if (normalized !== "" && !shortAnswer && !answer.test(normalized)) this.#workTask = excerpt;
   }
 
   // ---------------------------------------------------------------- agent → router
@@ -1883,7 +1885,7 @@ export class DelegationRouter {
         this.#onPermissionRequest(event);
         return;
       case "permission.withdrawn":
-        this.#onPermissionWithdrawn(event.id);
+        this.#onPermissionWithdrawn(event.id, event.terminalPrompt === true);
         return;
       case "agent.idle":
         // The agent waits for the user's input: whatever turn was running is over, even one that
@@ -2866,15 +2868,16 @@ export class DelegationRouter {
   }
 
   /**
-   * the agent stopped waiting for a voice verdict on `requestId` (answered in the terminal, hook
-   * timed out, or the session ended). The pending permission is dropped and the voice model told
-   * to stop offering the phrases.
+   * Ends voice consent for the named hold. A receiver deadline that returned control to the
+   * terminal leaves its prompt relevant to the work brief. Losing the hook connection alone
+   * establishes only that voice consent is over.
    */
-  #onPermissionWithdrawn(requestId: string): void {
+  #onPermissionWithdrawn(requestId: string, terminalPrompt: boolean): void {
     const pending = this.#pending;
     if (pending?.requestId !== requestId) return;
     pending.cancelTimer();
     this.#pending = null;
+    if (terminalPrompt) this.#terminalPermission = true;
     this.#statusChanged();
     this.#emit({
       level: "info",
@@ -2883,7 +2886,9 @@ export class DelegationRouter {
       ids: { permission: requestId, ...this.#requestIds(pending.delegationId) },
       data: {},
     });
-    if (pending.asked) {
+    if (pending.asked && terminalPrompt) {
+      this.#permissionNowInTerminal(pending.delegationId);
+    } else if (pending.asked) {
       this.#voice({
         kind: "instructions",
         delegationId: this.#keyFor(pending.delegationId),

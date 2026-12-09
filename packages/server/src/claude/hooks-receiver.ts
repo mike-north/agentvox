@@ -339,7 +339,7 @@ function permissionHandler(deps: HookRouteDeps): Handler {
     let answered = false;
     const timer = setTimeout(() => {
       if (answer({ behavior: "passthrough" })) {
-        containedEmit(deps, { kind: "permission_withdrawn", sessionId: bound.sessionId, requestId });
+        containedEmit(deps, { kind: "permission_withdrawn", sessionId: bound.sessionId, requestId, terminalPrompt: true });
       }
     }, holdMs);
     /** Answers the held response exactly once and reports whether this call settled it. */
