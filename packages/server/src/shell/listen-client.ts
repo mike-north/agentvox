@@ -1,14 +1,26 @@
 /**
  * Shared listen transport and outcomes for the CLI and MCP. Check the lease before exposing
- * the request to an agent and bound the stdout flush by that same lease. The queue retains the
- * request until say completes the turn.
+ * a request or notice to an agent and bound the stdout flush by that same lease.
  */
-import { listenResultSchema, SAY_RESULT_TEXT } from "@agtvox/contracts";
+import { listenOfferResultSchema, SAY_RESULT_TEXT, type listenResultSchema } from "@agtvox/contracts";
 import type { z } from "zod";
 import { socketFetch } from "../socket-http.js";
 
 export type ListenResult = z.infer<typeof listenResultSchema>;
-export type ListenRequest = Extract<ListenResult, { outcome: "request" }>;
+/** Bridge-side result before the client completes the delivery handshake. */
+export type ListenOfferResult = z.infer<typeof listenOfferResultSchema>;
+export type ListenDelivery = Extract<ListenOfferResult, { deliveryId: string }>;
+export type ListenFailure = Exclude<ListenOfferResult, ListenDelivery>;
+
+/** Only results that carry an item go through the delivery handshake. */
+export function isListenDelivery(result: ListenOfferResult): result is ListenDelivery {
+  return result.outcome === "request" || result.outcome === "reply-not-heard";
+}
+
+/** Publishes a notice in the same shape on both surfaces, omitting its private lease. */
+export function listenOutputResult(result: ListenDelivery): ListenResult {
+  return result.outcome === "request" ? result : { outcome: result.outcome, requestId: result.requestId };
+}
 
 /** The same notice text on CLI and MCP; quoting keeps a request ID on one output line. */
 export function replyNotHeardText(requestId: string): string {
@@ -36,7 +48,7 @@ export function listenDeadline(timeout: number, cancellation?: AbortSignal): Abo
   return cancellation === undefined ? deadline : AbortSignal.any([cancellation, deadline]);
 }
 
-function transportFailure(signal: AbortSignal): ListenResult {
+function transportFailure(signal: AbortSignal): ListenFailure {
   const reason: unknown = signal.reason;
   return { outcome: signal.aborted && !(reason instanceof DOMException && reason.name === "TimeoutError") ? "cancelled" : "bridge-unavailable" };
 }
@@ -47,14 +59,14 @@ function isTransportFailure(error: unknown, signal: AbortSignal): boolean {
 
 export async function listenRequest(
   port: number, sessionId: string, timeout: number, claimId: string, signal: AbortSignal, fetchImpl = socketFetch(port),
-): Promise<ListenResult> {
+): Promise<ListenOfferResult> {
   try {
     const response = await shellPost(port, "/api/tools/listen", { sessionId, timeout, claimId }, signal, fetchImpl);
     if (!response.ok && response.status !== 409) throw new Error("listen failed (HTTP " + String(response.status) + ")");
-    const result = listenResultSchema.parse(await response.json());
+    const result = listenOfferResultSchema.parse(await response.json());
     if (signal.aborted) return transportFailure(signal);
     if (result.outcome === "wrong-session" && !await bridgeReady(port, fetchImpl)) return { outcome: "bridge-unavailable" };
-    if (result.outcome !== "request") return result;
+    if (!isListenDelivery(result)) return result;
     return await checkDelivery(port, sessionId, result, signal, "validate", fetchImpl);
   } catch (err) {
     if (isTransportFailure(err, signal)) return transportFailure(signal);
@@ -63,9 +75,9 @@ export async function listenRequest(
 }
 
 export async function checkDelivery(
-  port: number, sessionId: string, result: ListenRequest, signal: AbortSignal, phase: "validate" | "output",
+  port: number, sessionId: string, result: ListenDelivery, signal: AbortSignal, phase: "validate" | "output",
   fetchImpl = socketFetch(port),
-): Promise<ListenResult> {
+): Promise<ListenOfferResult> {
   const remaining = result.expiresAt - Date.now();
   const lease = AbortSignal.timeout(Math.max(0, remaining));
   try {
@@ -85,7 +97,7 @@ export async function checkDelivery(
   }
 }
 
-/** The process exits if a request cannot flush within both the lease and the stdout budget. */
+/** The process exits if an item cannot flush within both the lease and the stdout budget. */
 export function writeListenOutput(text: string, expiresAt: number, cancelled?: () => boolean): Promise<void> {
   const remaining = expiresAt - Date.now();
   const flushMs = 2000;
@@ -121,7 +133,7 @@ export function writeOutput(text: string, budget: { ms: number; onTimeout: () =>
   });
 }
 
-/** A lost confirmation leaves delivery uncertain until the agent replies. */
+/** A lost confirmation leaves the item available for replay after lease expiry. */
 export async function confirmOutput(port: number, deliveryId: string): Promise<void> {
   await shellPost(port, "/api/tools/listen/receipt", { deliveryId }, AbortSignal.timeout(500)).catch(() => undefined);
 }

@@ -200,6 +200,38 @@ describe("ShellAgentAdapter", () => {
     validate(adapter, await adapter.listen("session-a", 10), "second");
     adapter.close();
   });
+  it("replays a notice after publication permission expires without a receipt", async () => {
+    vi.useFakeTimers();
+    const adapter = new ShellAgentAdapter("session-a");
+    try {
+      await adapter.post(request("completed"));
+      validate(adapter, await adapter.listen("session-a", 0), "completed");
+      expect(adapter.reply("completed", () => "sent")).toBe("sent");
+      adapter.replyNotHeard("completed");
+      await adapter.post(request("next"));
+
+      const first = await adapter.listen("session-a", 0);
+      if (first.outcome !== "reply-not-heard") throw new Error("missing notice");
+      expect(adapter.validateDelivery(first.deliveryId)).toBe(true);
+      expect(adapter.beginOutput(first.deliveryId)).toBe(true);
+      expect(await adapter.listen("session-a", 0)).toEqual({ outcome: "already-listening" });
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      const replay = await adapter.listen("session-a", 0);
+      if (replay.outcome !== "reply-not-heard") throw new Error("missing replay");
+      expect(replay.requestId).toBe("completed");
+      expect(replay.deliveryId).not.toBe(first.deliveryId);
+      adapter.confirmOutput(first.deliveryId);
+      expect(adapter.validateDelivery(replay.deliveryId)).toBe(true);
+      expect(adapter.beginOutput(replay.deliveryId)).toBe(true);
+      adapter.confirmOutput(replay.deliveryId);
+      validate(adapter, await adapter.listen("session-a", 0), "next");
+    } finally {
+      adapter.close();
+      vi.useRealTimers();
+    }
+  });
+
   it.each(["uncertain", "handed-off"] as const)("settles %s receipt, queued work and unfinished capture for their issuing calls", async (kind) => {
     const adapter = new ShellAgentAdapter("session-a");
     const oldCall = Symbol("old call");

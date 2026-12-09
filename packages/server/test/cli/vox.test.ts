@@ -533,6 +533,68 @@ it.each(["CLI", "MCP"] as const)("tells a waiting shell agent when its standby r
   }
 }, 15_000);
 
+it.each(["CLI", "MCP"] as const)("bug: a reply notice is lost when %s disconnects after reservation", async (surface) => {
+  const id = "10000000-0000-4000-8000-000000000001";
+  const requestId = "unheard-reply";
+  const command = installFixture({ built: true });
+  const env = { ...NODE_SUBCOMMAND_ENV, HOME: TEST_HOME, VOX_PORT: String(port), VOX_SESSION: id };
+  const adapter = shellAdapter = new ShellAgentAdapter(id);
+  await adapter.post({ id: requestId, exchange: [] });
+  const request = await adapter.listen(id, 0);
+  if (request.outcome !== "request") throw new Error("Expected the original request");
+  expect(adapter.validateDelivery(request.deliveryId)).toBe(true);
+  expect(adapter.reply(requestId, () => "sent")).toBe("sent");
+  adapter.replyNotHeard(requestId);
+
+  // Hold the first HTTP response after the adapter selects the notice. Neither client can have
+  // flushed the notice when its process dies. Observe the bridge's disconnect before retrying.
+  let select = (_outcome: string): void => undefined;
+  let disconnect = (): void => undefined;
+  const selected = new Promise<string>((resolve) => { select = resolve; });
+  const disconnected = new Promise<void>((resolve) => { disconnect = resolve; });
+  const listen = adapter.listen.bind(adapter);
+  vi.spyOn(adapter, "listen").mockImplementationOnce(async (session, timeout, signal, claim) => {
+    const result = await listen(session, timeout, signal, claim);
+    signal?.addEventListener("abort", disconnect, { once: true });
+    select(result.outcome);
+    await disconnected;
+    return result;
+  });
+  const receipts = vi.spyOn(adapter, "confirmOutput");
+  const child = own(spawn(surface === "CLI" ? command : process.execPath,
+    surface === "CLI" ? ["listen", "--json"] : [MCP_BUNDLE],
+    { cwd: SCRATCH_CWD, env, stdio: ["pipe", "pipe", "pipe"] }));
+  const exited = new Promise<void>((resolve) => { child.once("close", () => { resolve(); }); });
+  let output = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk: string) => { output += chunk; });
+  if (surface === "MCP") {
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "tools/call", id: 1, params: { name: "listen" } }) + "\n");
+  }
+  expect(await selected).toBe("reply-not-heard");
+  expect(child.kill("SIGKILL")).toBe(true);
+  await exited;
+  await disconnected;
+  expect(output).toBe("");
+  expect(receipts).not.toHaveBeenCalled();
+
+  const client = new Client({ name: "listen-retry-test", version: "1" });
+  try {
+    if (surface === "MCP") {
+      await client.connect(new StdioClientTransport({ command: process.execPath, args: [MCP_BUNDLE], env, stderr: "pipe" }));
+    }
+    const read = async (): Promise<unknown> => {
+      if (surface === "MCP") return (await client.callTool({ name: "listen", arguments: { timeout: 0 } })).structuredContent;
+      const result = await run(["listen", "--json", "--timeout", "0"], { command, env });
+      return JSON.parse(result.stdout) as unknown;
+    };
+    expect(await read()).toEqual({ outcome: "reply-not-heard", requestId });
+    await expect.poll(() => receipts.mock.calls.length).toBe(1);
+    expect(await read()).toEqual({ outcome: "timeout" });
+  } finally {
+    await client.close();
+  }
+}, 15_000);
+
 describe("vox listen --follow", () => {
   const id = "10000000-0000-4000-8000-000000000001";
   const otherId = "10000000-0000-4000-8000-000000000002";

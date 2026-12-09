@@ -15,7 +15,7 @@ import { DEFAULT_LISTEN_TIMEOUT, listenInputSchema, shellEndResultSchema, shellS
 import { parseBridgePort } from "../bridge-port.js";
 import { companionPageUrl } from "../page-url.js";
 import { agentToolEnvironment, PHONE_LINK_REFUSAL } from "../link-command.js";
-import { bridgeReady, checkDelivery, confirmOutput, listenDeadline, listenRequest, replyNotHeardText, shellPost, writeListenOutput, writeOutput, type ListenRequest, type ListenResult } from "./listen-client.js";
+import { bridgeReady, checkDelivery, confirmOutput, isListenDelivery, listenDeadline, listenOutputResult, listenRequest, replyNotHeardText, shellPost, writeListenOutput, writeOutput, type ListenDelivery, type ListenResult } from "./listen-client.js";
 
 const EXIT = {
   success: 0,
@@ -78,15 +78,17 @@ Wait for a spoken request or reply notice (default wait: ${String(DEFAULT_LISTEN
 Delivery is at least once. Skip work for an ID you already handled and resend its saved reply.
 Reuse --claim with the same UUID to recover an attempt that has yet to receive
 permission to publish. After permission is granted, retry after the lease expires.
-With --follow, print one flushed line per request until stopped. With --json, each line
+With --follow, print one flushed line per request or notice until stopped. With --json, each line
 is a listen result JSON object.
 Follow mode is equivalent to calling the MCP listen tool repeatedly. Reply with vox say
 using the printed request ID to finish each turn. Follow retries busy and idle polls.
 Ctrl-C or SIGTERM lets the current bounded poll and any resulting output finish.
 `;
 
-function formatRequest(result: ListenRequest, json: boolean, follow: boolean): string {
-  if (json) return JSON.stringify(result);
+/** Formats an offered item before the last check that its lease still grants publication. */
+function formatListenItem(result: ListenDelivery, json: boolean, follow: boolean): string {
+  if (json) return JSON.stringify(listenOutputResult(result));
+  if (result.outcome === "reply-not-heard") return replyNotHeardText(result.requestId);
   const lines = [
     `Request: ${result.request.id}`,
     ...result.request.exchange.map(({ speaker, text }) => `${speaker === "user" ? "User" : "Voice model"}: ${text}`),
@@ -120,22 +122,16 @@ async function runListen(port: number, sessionId: string, timeout: number, json:
     while (!isStopping()) {
       const deadline = listenDeadline(pollTimeout);
       let result = await listenRequest(port, sessionId, pollTimeout, claimId ?? randomUUID(), deadline);
-      if (result.outcome === "request") {
-        const output = `${formatRequest(result, json, follow)}\n`;
+      if (isListenDelivery(result)) {
+        const output = `${formatListenItem(result, json, follow)}\n`;
         result = await checkDelivery(port, sessionId, result, deadline, "output");
-        if (result.outcome === "request") {
+        if (isListenDelivery(result)) {
           const { deliveryId, expiresAt } = result;
           await writeListenOutput(output, expiresAt, isStopping);
           await confirmOutput(port, deliveryId);
           if (!follow) return EXIT.success;
           continue;
         }
-      }
-      if (result.outcome === "reply-not-heard") {
-        const text = json ? JSON.stringify(result) : replyNotHeardText(result.requestId);
-        await writeOutput(`${text}\n`, { ms: 2000, onTimeout: () => process.exit(isStopping() ? EXIT.busyOrCancelled : EXIT.blockedOutput) });
-        if (!follow) return EXIT.success;
-        continue;
       }
       if (isStopping()) {
         return EXIT.busyOrCancelled;

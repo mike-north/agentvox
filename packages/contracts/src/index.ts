@@ -29,6 +29,7 @@ export {
   shellSessionIdSchema,
   listenInputSchema,
   listenResultSchema,
+  listenOfferResultSchema,
   SHELL_END_CALLER_NOTICES,
   shellEndResultSchema,
   type ShellEndCallerNotice,

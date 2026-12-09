@@ -99,19 +99,29 @@ export const listenInputSchema = z.strictObject({
   timeout: z.number().int().min(0).max(600).default(DEFAULT_LISTEN_TIMEOUT),
 });
 
-/** Response shared by the CLI and MCP listener. A reply notice refers to a completed request. */
-export const listenResultSchema = z.discriminatedUnion("outcome", [
-  z.object({ outcome: z.literal("request"), deliveryId: z.uuidv4(), expiresAt: z.number().int(), request: z.object({
-    id: z.string(),
-    exchange: z.array(z.object({ speaker: z.enum(["user", "voice"]), text: z.string() })),
-  }) }),
-  z.strictObject({ outcome: z.literal("reply-not-heard"), requestId: z.string() }),
+/** Ownership of one attempt to deliver an item to a listening shell agent. */
+const listenLeaseFields = { deliveryId: z.uuidv4(), expiresAt: z.number().int() };
+const listenRequestResult = z.object({ outcome: z.literal("request"), ...listenLeaseFields, request: z.object({
+  id: z.string(),
+  exchange: z.array(z.object({ speaker: z.enum(["user", "voice"]), text: z.string() })),
+}) });
+/** A disposition for a completed request, addressed by the original request ID. */
+const listenNoticeResult = z.strictObject({ outcome: z.literal("reply-not-heard"), requestId: z.string() });
+const listenOtherResults = [
   z.object({ outcome: z.literal("timeout") }),
   z.object({ outcome: z.literal("wrong-session") }),
   z.object({ outcome: z.literal("already-listening") }),
   z.object({ outcome: z.literal("cancelled") }),
   z.object({ outcome: z.literal("delivery-expired") }),
   z.object({ outcome: z.literal("bridge-unavailable") }),
+] as const;
+
+/** Response published to the CLI or MCP caller. */
+export const listenResultSchema = z.discriminatedUnion("outcome", [listenRequestResult, listenNoticeResult, ...listenOtherResults]);
+
+/** Private bridge response, with a delivery lease on every item before publication. */
+export const listenOfferResultSchema = z.discriminatedUnion("outcome", [
+  listenRequestResult, listenNoticeResult.extend(listenLeaseFields), ...listenOtherResults,
 ]);
 
 /**

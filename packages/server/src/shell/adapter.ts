@@ -1,7 +1,8 @@
 /**
  * Owns a shell agent's request queue and one waiting listener. The oldest request stays in the
  * queue until the agent replies, or until the bridge takes over a reply its call kept refusing.
- * Only one delivery attempt owns its lease at a time. A completed request keeps its outcome after
+ * Requests and reply notices share one delivery lease. A notice stays pending until the transport
+ * confirms output. A completed request keeps its outcome after
  * the session ends, so a retried reply learns what became of it. The adapter owns indefinite
  * listener delivery, call ownership, teardown evidence and the notes describing receipt. The
  * router owns conversation capture and its request ledger.
@@ -16,9 +17,14 @@ import type { AgentDescription, AgentEvent, DelegatedRequest, PermissionDecision
 import { claudePhrasebook } from "../claude/phrasebook.js";
 import { reportedText } from "../openai/prompt.js";
 
+/** An item in the shell session that can be offered to the listener. */
+type ListenItem =
+  | { readonly outcome: "request"; readonly request: DelegatedRequest }
+  | { readonly outcome: "reply-not-heard"; readonly requestId: string };
+
+/** An available item carries the lease for this delivery attempt. */
 export type ListenResult =
-  | { readonly outcome: "request"; readonly deliveryId: string; readonly expiresAt: number; readonly request: DelegatedRequest }
-  | { readonly outcome: "reply-not-heard"; readonly requestId: string }
+  | (ListenItem & { readonly deliveryId: string; readonly expiresAt: number })
   | { readonly outcome: "timeout" | "wrong-session" | "already-listening" | "cancelled" };
 
 const answerLocation = "the host transport";
@@ -28,8 +34,18 @@ export type ShellDelivery = "queued" | "uncertain" | "handed-off";
 /** How a request completed: what a retry of its reply is answered with. */
 export type ShellCompletion = "sent" | "no-live-call" | "held-for-call" | "not-heard";
 
-/** How long one delivery attempt owns the oldest request, and how long a refused reply stays the agent's to retry. */
+/** How long a delivery attempt owns an item, and how long a refused reply stays the agent's to retry. */
 export const SHELL_DELIVERY_LEASE_MS = 10_000;
+
+/** The exclusive delivery attempt for one item, from reservation through permission to publish. */
+interface ListenLease {
+  readonly item: ListenItem;
+  readonly deliveryId: string;
+  readonly claimId: string;
+  readonly expiresAt: number;
+  phase: "reserved" | "validated" | "publishing";
+  readonly release: () => void;
+}
 
 export class ShellAgentAdapter implements AgentAdapter {
   readonly #captures: Map<string, symbol>;
@@ -38,7 +54,7 @@ export class ShellAgentAdapter implements AgentAdapter {
   readonly #seenRequests = new Set<string>();
   readonly #listeners = new Set<(event: AgentEvent) => void>();
   #waiting: ((outcome: "timeout" | "cancelled" | "wrong-session" | "available") => void) | null = null;
-  #lease: { deliveryId: string; claimId: string; expiresAt: number; publishing: boolean; release: () => void } | null = null;
+  #lease: ListenLease | null = null;
   readonly #completed = new Map<string, ShellCompletion>();
   /** Completion changes for this session's next listener, in the order they became known. */
   readonly #replyNotices: string[] = [];
@@ -85,7 +101,7 @@ export class ShellAgentAdapter implements AgentAdapter {
   postMessage(_text: string): Promise<void> { return Promise.reject(new Error("Shell agents cannot receive an interrupt message")); }
   withdraw(id: string): boolean {
     if (this.deliveryStatus(id) !== "queued") return false;
-    if (this.#queue.keys().next().value === id) this.#lease?.release();
+    this.#releaseRequestLease(id);
     return this.#queue.delete(id);
   }
   interrupt(): Promise<boolean> { return Promise.resolve(false); }
@@ -104,10 +120,10 @@ export class ShellAgentAdapter implements AgentAdapter {
     if (!this.matches(id)) return { outcome: "wrong-session" };
     if (cancelled()) return { outcome: "cancelled" };
     const lease = this.#activeLease();
-    if (this.#waiting !== null || (lease !== null && (lease.claimId !== claimId || lease.publishing))) {
+    if (this.#waiting !== null || (lease !== null && (lease.claimId !== claimId || lease.phase === "publishing"))) {
       return { outcome: "already-listening" };
     }
-    // A retry may reclaim this request, but never inherits the old attempt's ownership.
+    // A retry may reclaim an item, but never inherits the old attempt's ownership.
     lease?.release();
     if (!this.#seen) {
       this.#seen = true;
@@ -133,12 +149,12 @@ export class ShellAgentAdapter implements AgentAdapter {
     });
   }
 
-  /** A disposition leaves the request FIFO and its delivery leases alone. */
+  /** Notices take priority without moving or reopening any request in the FIFO. */
   #available(claimId: string, signal?: AbortSignal): ListenResult | undefined {
-    const requestId = this.#replyNotices.shift();
-    if (requestId !== undefined) return { outcome: "reply-not-heard", requestId };
+    const requestId = this.#replyNotices[0];
+    if (requestId !== undefined) return this.#reserve({ outcome: "reply-not-heard", requestId }, claimId, signal);
     const next = this.#queue.values().next();
-    return next.done ? undefined : this.#reserve(next.value.request, claimId, signal);
+    return next.done ? undefined : this.#reserve({ outcome: "request", request: next.value.request }, claimId, signal);
   }
 
   deliveryStatus(requestId: string): ShellDelivery {
@@ -240,12 +256,15 @@ export class ShellAgentAdapter implements AgentAdapter {
 
   /** Validation is evidence of an offer. The receiving transport has yet to flush it. */
   validateDelivery(deliveryId: string): boolean {
-    if (this.#activeLease()?.deliveryId !== deliveryId) return false;
-    const first = this.#queue.values().next().value;
-    if (first === undefined) return false;
-    if (first.delivery === "queued") {
-      first.delivery = "uncertain";
-      this.#emit({ kind: "request.offered", requestId: first.request.id });
+    const lease = this.#activeLease();
+    if (lease?.deliveryId !== deliveryId) return false;
+    if (lease.phase === "reserved") lease.phase = "validated";
+    if (lease.item.outcome === "request") {
+      const entry = this.#queue.get(lease.item.request.id);
+      if (entry?.delivery === "queued") {
+        entry.delivery = "uncertain";
+        this.#emit({ kind: "request.offered", requestId: entry.request.id });
+      }
     }
     return this.#activeLease()?.deliveryId === deliveryId;
   }
@@ -253,15 +272,21 @@ export class ShellAgentAdapter implements AgentAdapter {
   /** The last fence before output. Once granted, a retry must wait for lease expiry. */
   beginOutput(deliveryId: string): boolean {
     const lease = this.#activeLease();
-    const first = this.#queue.values().next().value;
-    if (lease?.deliveryId !== deliveryId || lease.publishing || first === undefined || first.delivery === "queued") return false;
-    lease.publishing = true;
+    if (lease?.deliveryId !== deliveryId || lease.phase !== "validated") return false;
+    lease.phase = "publishing";
     return true;
   }
 
+  /** A request awaits its reply after handoff. A notice is complete as soon as it is flushed. */
   confirmOutput(deliveryId: string): void {
-    if (this.#lease?.deliveryId !== deliveryId || !this.#lease.publishing) return;
-    this.#recordHandoff();
+    const lease = this.#lease;
+    if (lease?.deliveryId !== deliveryId || lease.phase !== "publishing") return;
+    if (lease.item.outcome === "request") {
+      this.#recordHandoff();
+    } else {
+      this.#replyNotices.shift();
+      lease.release();
+    }
   }
 
   #recordHandoff(): void {
@@ -333,8 +358,14 @@ export class ShellAgentAdapter implements AgentAdapter {
   #complete(requestId: string, outcome: ShellCompletion): void {
     this.#completed.set(requestId, outcome);
     this.#queue.delete(requestId);
-    this.#lease?.release();
+    this.#releaseRequestLease(requestId);
     this.#emit({ kind: "turn.finished", finalText: "" });
+  }
+
+  /** Withdrawing or completing a request retires only an attempt to deliver that request. */
+  #releaseRequestLease(id: string): void {
+    const lease = this.#lease;
+    if (lease?.item.outcome === "request" && lease.item.request.id === id) lease.release();
   }
 
   #activeLease() {
@@ -342,7 +373,7 @@ export class ShellAgentAdapter implements AgentAdapter {
     return this.#lease;
   }
 
-  #reserve(request: DelegatedRequest, claimId: string, signal?: AbortSignal): ListenResult {
+  #reserve(item: ListenItem, claimId: string, signal?: AbortSignal): ListenResult {
     if (signal?.aborted === true) return { outcome: "cancelled" };
     const deliveryId = randomUUID();
     const release = (): void => {
@@ -350,9 +381,9 @@ export class ShellAgentAdapter implements AgentAdapter {
       if (this.#lease?.deliveryId === deliveryId) this.#lease = null;
     };
     const expiresAt = Date.now() + SHELL_DELIVERY_LEASE_MS;
-    this.#lease = { deliveryId, claimId, expiresAt, publishing: false, release };
+    this.#lease = { item, deliveryId, claimId, expiresAt, phase: "reserved", release };
     signal?.addEventListener("abort", release, { once: true });
-    return { outcome: "request", request, deliveryId, expiresAt };
+    return { ...item, deliveryId, expiresAt };
   }
 
   #emit(event: AgentEvent): void {
