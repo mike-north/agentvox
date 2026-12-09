@@ -77,6 +77,9 @@ export const ROUTES_META_NAME = "voice-mailbox-routes";
 /** `name` of the `<meta>` tag in a minted page copy that carries the call's sealed user name. */
 export const CALLER_META_NAME = "voice-mailbox-caller";
 
+/** Marks a bridge-served phone page whose invitation was requested through a human entry point. */
+export const START_ON_OPEN_META_NAME = "voice-mailbox-start-on-open";
+
 /** What the link's fragment carries: enough to find and open this mailbox, nothing more. */
 export interface LinkTicket {
   /** Link format version, always {@link LINK_VERSION}. */
@@ -215,6 +218,11 @@ export function embedRoutes(html: string, sealed: string): string {
  */
 export function embedCaller(html: string, sealed: string): string {
   return embedMeta(html, CALLER_META_NAME, sealed, "the caller");
+}
+
+/** Carries the minting action's pickup choice in the invitation's own pinned page copy. */
+export function embedStartOnOpen(html: string): string {
+  return embedMeta(html, START_ON_OPEN_META_NAME, "yes", "the pickup choice");
 }
 
 /** Inserts `<meta name content>` before the first `</head>`; base64url content needs no escaping. */

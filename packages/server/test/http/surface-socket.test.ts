@@ -108,8 +108,8 @@ class TestClient {
     });
   }
 
-  static async open(url: string): Promise<TestClient> {
-    const ws = new WebSocket(url);
+  static async open(url: string, browser = true): Promise<TestClient> {
+    const ws = new WebSocket(url, browser ? { headers: { origin: new URL(url.replace(/^ws:/, "http:")).origin } } : undefined);
     const client = new TestClient(ws);
     await new Promise<void>((resolve, reject) => {
       ws.addEventListener("open", () => {
@@ -198,6 +198,20 @@ const NO_RECONNECT_WINDOW = { setupReconnectMs: 0 };
 const P2: SurfaceIdentity = { host: "page", role: "media", id: "p2" };
 
 describe("the surface socket on the assembled bridge", () => {
+  it("refuses an origin-less WebSocket pickup even when it claims the page's role", async () => {
+    const create = vi.fn(() => Promise.resolve());
+    await startBridge(create);
+    const client = await TestClient.open(wsUrl, false);
+    try {
+      client.hello(P1);
+      await client.next("state");
+      client.command("terminal-pickup", "call.start", { sdpOffer: "v=0 offer" });
+      expect(await client.next("rejected")).toMatchObject({ commandId: "terminal-pickup", reason: "not-allowed-now" });
+      expect(create).not.toHaveBeenCalled();
+    } finally {
+      client.close();
+    }
+  });
   let server: AgentVoxServer;
   let httpUrl: string;
   let wsUrl: string;
@@ -581,7 +595,7 @@ describe("the surface socket on the assembled bridge", () => {
       const controller = new AbortController();
       const pending = fetch(url, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", origin: url.origin },
         body: JSON.stringify({ surface: page, command }),
         signal: controller.signal,
       }).catch((error: unknown) => error);
@@ -677,7 +691,7 @@ describe("the surface socket on the assembled bridge", () => {
       if (initial === "HTTP") {
         const pending = fetch(url, {
           method: "POST",
-          headers: { "content-type": "application/json" },
+          headers: { "content-type": "application/json", origin: url.origin },
           body: JSON.stringify({ surface: page, command }),
           signal: controller.signal,
         }).catch((error: unknown) => error);

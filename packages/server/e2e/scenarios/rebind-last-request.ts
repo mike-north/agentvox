@@ -15,8 +15,8 @@
  *    followed and never as undelivered, and B's band carries the plain note (📨), with no warning.
  *
  * Session B is the run's scratch Claude Code session. Call there is what pressing Call in its band
- * sends, a `call.place` naming it, which re-binds the bridge and places the call; the page then
- * starts the placed call, as it does for the user. Session A plays a second session through the
+ * sends, a `call.place` naming it, or the running bridge's ring capability on a host without
+ * the band. Both bind the session and wait for page pickup. Session A plays a second session through the
  * bridge's own routes, as its plugin and hooks would: it attaches and claims the request
  * (`/api/requests/claim`) and, when Claude there takes it up, reports its turn starting
  * (`/hooks/user-prompt-submit`). Its inbox is a socket of the scenario's own, so the bridge sees a
@@ -123,15 +123,28 @@ function moveScenario(inA: InA): Scenario {
         await ctx.hangUp();
         await ctx.waitForEvent("the bridge to note the call ended mid-request", (e) => e.kind === "request.voice-ended" && e.request === id);
 
-        // Call in session B: its band's call.place re-binds the bridge and places the call, which
-        // the page starts.
+        // A band-less ring waits for pickup; the direct Call action authorizes the page to start.
         const ended = ctx.bridge.events.at(-1)?.seq ?? 0;
-        const placed = await post(ctx, "/api/surface/commands", {
-          surface: { host: "claude-code", role: "control", id: "band-session-b" },
-          command: { type: "command", id: "call-in-b", name: "call.place", args: { sessionId: ctx.session.sessionId } },
-        });
-        ctx.check("Call in B was placed", JSON.stringify(placed).includes('"outcome":"placing"'), JSON.stringify(placed));
-        await ctx.waitForEvent("the new call in B to be ready", (e) => e.kind === "voice.ready" && e.seq > ended, 45_000);
+        const withoutBand = inA === "taken-up";
+        const placed = withoutBand
+          ? await post(ctx, "/api/tools/ring", { sessionId: ctx.session.sessionId })
+          : await post(ctx, "/api/surface/commands", {
+            surface: { host: "claude-code", role: "control", id: "band-session-b" },
+            command: { type: "command", id: "call-in-b", name: "call.place", args: { sessionId: ctx.session.sessionId } },
+          });
+        const placedJson = JSON.stringify(placed);
+        ctx.check("B requested a call", placedJson.includes(withoutBand ? '"ok":true' : '"outcome":"placing"'), placedJson);
+        await ctx.chrome.navigate(`http://127.0.0.1:${String(ctx.bridge.port)}/`);
+        if (withoutBand) {
+          await ctx.chrome.waitUntil("the visible ring countdown", "document.getElementById('start-hint')?.textContent.startsWith('Ringing')");
+          const countdown = await ctx.chrome.page.evaluate("document.getElementById('start-hint').textContent");
+          ctx.check("the page shows a pickup countdown", typeof countdown === "string" && /(?:5:00|4:\d\d)/u.test(countdown), String(countdown));
+          const beforePickup = await ctx.snapshot();
+          ctx.check("the ring is idle before pickup", JSON.stringify(beforePickup).includes('"phase":"idle"'), "bridge state before pressing Call");
+          await ctx.startCall(ended);
+        } else {
+          await ctx.waitForEvent("the direct Call connects without a second press", (e) => e.seq > ended && e.kind === "voice.ready");
+        }
 
         const agent = agentOf(await ctx.snapshot());
         ctx.check("B's state has no request in flight", Array.isArray(agent?.requests) && agent.requests.length === 0, `agent.requests: ${JSON.stringify(agent?.requests)}`);

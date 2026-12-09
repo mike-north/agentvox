@@ -614,10 +614,7 @@ line and runs the rest.
     link's mailbox, `voice.started` names the page `mailbox:<the answered offer's client>`, and
     the answer object was written.
   - Then the branch question runs as in `what-branch`.
-- **Starting the call.** The phone page dials as it loads, so `startCall` accepts a call the page
-  placed itself, counting only events after the link was opened, and presses Start call only when
-  the page shows it. The companion page's scenarios still wait for Start call and press it: a
-  companion page that dialed by itself would fail them.
+- **Starting the call.** The laptop page waits for **Start call**. The loop presses it and fails if a voice session started first. A person-minted phone link starts on open and the loop waits for it without pressing a button.
 
 ## Scenarios after the slice
 

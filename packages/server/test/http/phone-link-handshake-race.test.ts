@@ -170,10 +170,15 @@ async function heldOffer(options: OfferOptions = {}) {
   let sequence = 0;
   /** Every action passes through the production command router; secrets are never logged. */
   async function send(name: string, args: unknown = {}) {
+    const body = { surface: { host: name === "call.place" ? "claude-code" : "cli", role: name === "remoteLink.mint" ? "launcher" : "control", id: "race-caller" },
+      command: { type: "command", id: `race-${String(++sequence)}`, name, args } };
+    if (name === "call.place") {
+      const placed = await postSocketJson(requireSocket(server.socketPath), "/api/surface/commands", body);
+      return bridgeEnvelopeSchema.parse(placed.body);
+    }
     const response = await fetch(`http://127.0.0.1:${String(port)}/api/surface/commands`, {
       method: "POST", headers: { "content-type": "application/json", connection: "close" },
-      body: JSON.stringify({ surface: { host: "cli", role: name === "remoteLink.mint" ? "launcher" : "control", id: "race-caller" },
-        command: { type: "command", id: `race-${String(++sequence)}`, name, args } }),
+      body: JSON.stringify(body),
     });
     return bridgeEnvelopeSchema.parse(await response.json());
   }

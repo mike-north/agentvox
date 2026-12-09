@@ -175,11 +175,22 @@ these invariants serve. Weigh a change against them; only the maintainer changes
 - **Consent comes only from the voice model's trigger phrases.** The user's raw speech is never
   parsed to approve a permission, stop Claude or hang up.
 - **Only `say` text is spoken.** Nothing else Claude produces is read aloud.
+- **Call initiation respects the person's choice.** A ring offers pickup without opening the
+  microphone or starting the voice service. An unanswered ring releases only its temporary binding.
+  Pressing Call on the band or typing an engine-attested direct `/agentvox:vox` command authorizes the
+  companion page to start immediately. A phone link minted through a human entry point starts on
+  open. Shell-session invitations wait for **Start call** in the phone page only. The bridge accepts
+  a valid offer from the invitation without independently verifying the press. The bridge refuses
+  laptop offers on the terminal socket or without the companion origin, and a ring pickup must match
+  the current, unexpired ring. Direct Call placement uses the private socket. The plugin refuses
+  visible Bash requests to place or pick up a call. Deliberately disguised same-user code can
+  request direct Call placement over the private socket, imitate browser pickup traffic, or drive
+  browser input. These checks do not provide process authentication.
 - **MCP and CLI have parity (MUST).** Every capability the agent can use is available both as an
   MCP tool (`vox mcp`) and as a `vox` subcommand, with the same inputs, validation (one shared
   schema, `tools.ts` in `@agtvox/contracts`), limits and results. A change to one surface lands on
   the other in the same change, with tests on both. Parity covers the capabilities the agent uses
-  (today `say`, `listen`, `doctor` and `ready`), not surface infrastructure such as `vox start`, `vox probe`,
+  (today `say`, `listen`, `ring`, `doctor` and `ready`), not surface infrastructure such as `vox start`, `vox probe`,
   `vox link`, `vox stop` and `vox watch`, which have no MCP twin. `doctor` is one inspector
   (`doctor-command.ts`) behind both surfaces, with one no-argument schema in `tools.ts`.
   `vox link` is a terminal command for people. `/agentvox:link` mints only for an engine-attested

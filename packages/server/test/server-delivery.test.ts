@@ -689,7 +689,7 @@ describe("re-binding replaces the bound session's adapter", () => {
 describe("placing a call from another session while Claude works on a spoken request here", () => {
   /** Posts one surface command from a band and returns the bridge's answer. */
   async function fromBand(name: string, args: unknown, id: string): Promise<unknown> {
-    const res = await postJson(`${baseUrl}/api/surface/commands`, {
+    const res = await postSocketJson(requireSocket(server.socketPath), "/api/surface/commands", {
       surface: { host: "claude-code", role: "control", id: "band-other" },
       command: { type: "command", id, name, args },
     });

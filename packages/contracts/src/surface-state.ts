@@ -17,8 +17,8 @@ import { z } from "zod";
 import { deliveryStateSchema, type DeliveryState } from "./agent.js";
 
 /**
- * A call a person placed from the bound session (`call.place`) that no page has started:
- *  - `waiting`: the bridge waits for a page to start it, and a page that sees it does;
+ * A call requested from a session that no page has started:
+ *  - `waiting`: the companion page offers pickup until the bridge's deadline;
  *  - `lapsed`: no page started it in time, so the call did not start. It stays until the next
  *    call, placement, hang-up or bind, so a surface can say so rather than go quiet.
  * Its id is the one a `busy` answer names. Holds nothing secret.
@@ -26,6 +26,14 @@ import { deliveryStateSchema, type DeliveryState } from "./agent.js";
 export interface CallPlacement {
   readonly id: string;
   readonly status: "waiting" | "lapsed";
+  /** Bridge deadline in Unix milliseconds, included on snapshots for the companion page. */
+  readonly expiresAt?: number;
+  /** A direct Call action already authorized the page to start this placement. */
+  readonly startOnArrival?: boolean;
+  /** Session that requested pickup, when different from the current binding or after expiry. */
+  readonly sessionId?: string;
+  /** Display name of a deferred destination when it differs from the current binding. */
+  readonly sessionLabel?: string;
 }
 
 /** Why a call ended unexpectedly, without service payloads or transcript text. @public */
@@ -206,7 +214,14 @@ export const bridgeStateSchema = z.strictObject({
   call: z.strictObject({
     phase: z.enum(["idle", "connecting", "live", "ending"]),
     media: z.enum(["laptop", "phone"]).nullable(),
-    placement: z.strictObject({ id: z.string(), status: z.enum(["waiting", "lapsed"]) }).nullable(),
+    placement: z.strictObject({
+      id: z.string(),
+      status: z.enum(["waiting", "lapsed"]),
+      expiresAt: z.number().int().positive().exactOptional(),
+      startOnArrival: z.boolean().exactOptional(),
+      sessionId: z.string().exactOptional(),
+      sessionLabel: z.string().exactOptional(),
+    }).nullable(),
     dropped: z.enum(["connection-lost", "expired", "unknown"]).exactOptional(),
     standby: callStandbySchema.exactOptional(),
     tokenGeneration: z.number().int().min(0).exactOptional(),
