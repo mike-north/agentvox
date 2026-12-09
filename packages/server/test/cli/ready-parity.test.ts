@@ -10,7 +10,7 @@
  * @see ../../../../docs/superpowers/specs/2026-12-09-ready-call.md
  * @see https://modelcontextprotocol.io/docs/concepts/tools
  */
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
@@ -145,6 +145,33 @@ async function cliReady(extra: Record<string, string> = {}, args: string[] = [])
   } catch (err) {
     const failed = err as { code: number; stdout: string; stderr: string };
     return { code: failed.code, stdout: failed.stdout, stderr: failed.stderr };
+  }
+}
+
+/**
+ * Runs `vox ready` as the leader of its own process group, as an agent's shell tool runs a
+ * command, and returns that group's id with the result. Stopping the agent's task signals the
+ * whole group, so a bridge left in it would stop with the task.
+ */
+function cliReadyInOwnGroup(extra: Record<string, string>): { group: number; result: Promise<{ code: number; stdout: string; stderr: string }> } {
+  const child = spawn(process.execPath, [CLI_BUNDLE, "ready"], { cwd: workdir, env: env(extra), detached: true });
+  if (child.pid === undefined) throw new Error("vox ready did not start");
+  let stdout = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk: string) => { stdout += chunk; });
+  child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr += chunk; });
+  const result = new Promise<{ code: number; stdout: string; stderr: string }>((resolve) => {
+    child.once("close", (code) => { resolve({ code: code ?? 1, stdout, stderr }); });
+  });
+  return { group: child.pid, result };
+}
+
+/** Signals every process left in `group`; a group with no members left is already gone. */
+function signalGroup(group: number): void {
+  try {
+    process.kill(-group, "SIGTERM");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ESRCH") throw err;
   }
 }
 
@@ -543,7 +570,8 @@ describe("ready without a reachable private socket", () => {
     };
     // On hosts without the inbox verifier, the bridge uses its existing Claude listing path.
     writeFileSync(join(openerBin, "claude"), `#!/bin/sh\necho '${JSON.stringify([{ kind: "interactive", sessionId, cwd: post.cwd, pid: process.pid }])}'\n`, { mode: 0o755 });
-    const pending = surface === "MCP" ? mcpReady(extra) : cliReady(extra);
+    const caller = surface === "CLI" ? cliReadyInOwnGroup(extra) : null;
+    const pending = caller?.result ?? mcpReady(extra);
     try {
       await olderStopped;
       // The report that was lost while the bridge was down is sent again when its socket appears.
@@ -561,6 +589,17 @@ describe("ready without a reachable private socket", () => {
       expect(existsSync(pidFile)).toBe(true);
       expect(existsSync(outboundLog)).toBe(false);
       await vi.waitFor(() => { expect(opened()).toEqual([url]); });
+      if (caller !== null) {
+        // Regression: a bridge an agent started from a background task stopped when that task was
+        // stopped, and a phone link minted from it was refused with "Agent Vox on the laptop is
+        // stopping". Stopping the caller's process group must leave the bridge serving.
+        signalGroup(caller.group);
+        await new Promise((resolve) => { setTimeout(resolve, 1000); });
+        const bridgePid = Number(readFileSync(pidFile, "utf8"));
+        expect(() => process.kill(bridgePid, 0)).not.toThrow();
+        const after = await socketFetch(port, coldHome)(`${url}api/surface/snapshot?host=cli&role=launcher&surfaceId=ready-uat`);
+        expect(after.status).toBe(200);
+      }
     } finally {
       await new Promise<void>((resolve) => { inbox.close(() => { resolve(); }); });
       await pending;
