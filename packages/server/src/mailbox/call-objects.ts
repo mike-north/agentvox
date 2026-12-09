@@ -41,7 +41,7 @@
 import { ackEnvelopeSchema, bridgeStateSchema, rejectedEnvelopeSchema } from "@agtvox/contracts";
 import { z } from "zod";
 import { open, seal } from "./crypto.js";
-import { controlAad, mediaAad, statusAad } from "./link.js";
+import { controlAad, mediaAad, rejoinRoutesSchema, statusAad } from "./link.js";
 
 /**
  * The commands a desired-state object can give rise to, in the order the bridge applies them: a
@@ -71,6 +71,9 @@ export const MAILBOX_STATE_SCHEMA = z.strictObject({
   rev: z.number().int().nonnegative(),
   state: bridgeStateSchema,
   acks: z.array(mailboxAckSchema),
+  routes: rejoinRoutesSchema.optional(),
+  rejoinAttempt: z.number().int().positive().optional(),
+  rejoinEnded: z.enum(["expired", "revoked", "continued"]).optional(),
 });
 
 /** The bridge's object for the phone, as both ends handle it. */
@@ -87,10 +90,11 @@ export const DESIRED_STATE_SCHEMA = z.strictObject({
   muted: z.boolean(),
   call: z.enum(["up", "ended"]),
   microphoneLost: z.boolean(),
+  routesRevision: z.number().int().positive().optional(),
 });
 
 /** Plaintext of the phone's sealed media acknowledgement; see the module comment. */
-export const MEDIA_READY_SCHEMA = z.strictObject({ mediaReady: z.literal(true) });
+export const MEDIA_READY_SCHEMA = z.strictObject({ mediaReady: z.literal(true), attempt: z.number().int().positive().optional() });
 
 /** The phone's statement of what it wants, as both ends handle it. */
 export type DesiredState = z.infer<typeof DESIRED_STATE_SCHEMA>;
@@ -123,8 +127,8 @@ export async function openDesiredState(callKey: Uint8Array, id: string, body: Ui
 }
 
 /** Seals the phone's media acknowledgement for mailbox `id` under the call key. */
-export function sealMediaReady(callKey: Uint8Array, id: string): Promise<Uint8Array> {
-  return seal(callKey, mediaAad(id), JSON.stringify({ mediaReady: true }));
+export function sealMediaReady(callKey: Uint8Array, id: string, attempt?: number): Promise<Uint8Array> {
+  return seal(callKey, mediaAad(id), JSON.stringify({ mediaReady: true, attempt }));
 }
 
 /**
@@ -132,9 +136,10 @@ export function sealMediaReady(callKey: Uint8Array, id: string): Promise<Uint8Ar
  * the call key for this mailbox's media role and is one. Anything else, including a desired state
  * or an acknowledgement from an earlier call (another call key), is not.
  */
-export async function opensAsMediaReady(callKey: Uint8Array, id: string, body: Uint8Array): Promise<boolean> {
+export async function opensAsMediaReady(callKey: Uint8Array, id: string, body: Uint8Array, attempt?: number): Promise<boolean> {
   try {
-    return MEDIA_READY_SCHEMA.safeParse(JSON.parse(await open(callKey, mediaAad(id), body))).success;
+    const ready = MEDIA_READY_SCHEMA.safeParse(JSON.parse(await open(callKey, mediaAad(id), body)));
+    return ready.success && ready.data.attempt === attempt;
   } catch {
     return false;
   }

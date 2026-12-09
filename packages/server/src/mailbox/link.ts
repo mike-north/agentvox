@@ -24,7 +24,7 @@
  * SDP offers and preserves their bytes, including the final CRLF. The answer's secret part is
  * sealed again under a reply key that only the offer carried (AAD role `claimant-answer`, bound to
  * the mailbox and the attempt), so only the phone that asked can read it. That part holds the SDP,
- * later a reconnect claim, and the call's own channel ({@link CallRoutes}): the presigned URLs of
+ * the continuation proof, and the call's own channel ({@link CallRoutes}): the presigned URLs of
  * the call-time objects and the call key that seals them. A link is a credential for joining
  * only: every holder can open the page copy and the outer answer, but none of them carries a
  * route or a key the call itself uses, so once a phone has joined, the link gives nobody else a
@@ -124,6 +124,8 @@ export interface CallRoutes {
    * media is up (see `call-objects.ts`).
    */
   readonly mediaPutUrl: string;
+  /** Continuation channel issued only to a page that advertised support. */
+  readonly rejoin?: { readonly claim: string; readonly routes: RejoinRoutes; readonly windowMs: number };
 }
 
 function isHttpsUrl(value: string): boolean {
@@ -134,7 +136,22 @@ function isHttpsUrl(value: string): boolean {
   }
 }
 
-const httpsUrlSchema = z.string().refine(isHttpsUrl, "must be an https URL");
+/** A mailbox route binds a single operation to an HTTPS object URL. */
+export const httpsUrlSchema = z.string().refine(isHttpsUrl, "must be an https URL");
+
+/** Replacement URLs share a signing deadline and travel only under the call channel. */
+export const rejoinRoutesSchema = z.strictObject({
+  status: httpsUrlSchema,
+  control: httpsUrlSchema,
+  media: httpsUrlSchema,
+  rejoin: httpsUrlSchema,
+  rejoinAnswer: httpsUrlSchema,
+  page: httpsUrlSchema,
+  expiresAt: z.number().int().positive(),
+  /** Orders route sets even if refreshed signing credentials have an earlier expiry. */
+  revision: z.number().int().positive(),
+});
+export type RejoinRoutes = z.infer<typeof rejoinRoutesSchema>;
 
 /**
  * Wire shape of the sealed routes JSON; `offer`/`answer` are the short on-the-wire names. Strict,
@@ -291,7 +308,7 @@ export function mediaAad(id: string): string {
 const clientIdSchema = z.string().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/);
 
 /** Base64url text that decodes to exactly `KEY_BYTES` bytes: an AES-256 key or a claim. */
-const keyTextSchema = z.string().refine((text) => {
+export const keyTextSchema = z.string().refine((text) => {
   if (!BASE64URL.test(text)) return false;
   try {
     return fromBase64Url(text).length === KEY_BYTES;
@@ -311,13 +328,14 @@ const sealedTextSchema = z.string().regex(BASE64URL);
  * - `replyKey` is a fresh AES-256 key the phone makes for this attempt. The bridge seals the
  *   secret part of its answer under it, so only the phone that sent this offer can read it, not
  *   every holder of the link.
- * - `claim` is the reconnect credential a claimed link's later attempts carry; a first attempt
- *   has none.
+ * - `rejoin` advertises support for the call-time replacement handshake. Initial offers do not
+ *   prove continuity, even when a legacy offer carries the reserved `claim` field.
  * - `user` is the call's user name when the page knows one (from its sealed caller).
  */
 export const OFFER_SCHEMA = z.object({
   /** Opts into drop state; older bridges ignore this additive offer field. */
   callDrop: z.literal(true).optional(),
+  rejoin: z.literal(true).optional(),
   attempt: z.number().int().positive(),
   sdp: z.string().refine((value) => value.trim().length > 0, "sdp must not be blank"),
   clientId: clientIdSchema,
@@ -356,12 +374,16 @@ export type MailboxAnswer = z.infer<typeof ANSWER_SCHEMA>;
  * Wire shape of the call's channel inside the claimant answer ({@link CallRoutes}): the call key
  * as base64url, and the status GET, control PUT and media PUT URLs under their short names.
  */
-const callChannelSchema = z.strictObject({ key: keyTextSchema, status: httpsUrlSchema, control: httpsUrlSchema, media: httpsUrlSchema });
+const callChannelSchema = z.strictObject({
+  key: keyTextSchema, status: httpsUrlSchema, control: httpsUrlSchema, media: httpsUrlSchema,
+  routes: rejoinRoutesSchema.optional(),
+  windowMs: z.number().nonnegative().optional(),
+});
 
 /**
  * Plaintext of the inner layer of an accepted answer, sealed under the offer's reply key: the SDP
  * answer that opens the call, the call's channel (`call`, see {@link CallRoutes}), and the
- * reconnect credential for a link its first phone claims (absent until the bridge mints claims).
+ * reconnect credential for a phone page that advertised continuation support.
  */
 export const CLAIMANT_ANSWER_SCHEMA = z.object({
   sdp: z.string().min(1),
@@ -374,7 +396,10 @@ export type ClaimantAnswer = z.infer<typeof CLAIMANT_ANSWER_SCHEMA>;
 
 /** The call's channel as it travels in a {@link ClaimantAnswer}. */
 export function callChannelOf(routes: CallRoutes): ClaimantAnswer["call"] {
-  return { key: toBase64Url(routes.callKey), status: routes.statusGetUrl, control: routes.controlPutUrl, media: routes.mediaPutUrl };
+  return {
+    key: toBase64Url(routes.callKey), status: routes.statusGetUrl, control: routes.controlPutUrl, media: routes.mediaPutUrl,
+    ...(routes.rejoin === undefined ? {} : { routes: routes.rejoin.routes, windowMs: routes.rejoin.windowMs }),
+  };
 }
 
 /** The {@link CallRoutes} of mailbox `id` that a claimant answer carries. */
@@ -385,6 +410,9 @@ export function callRoutesOf(id: string, answer: ClaimantAnswer): CallRoutes {
     statusGetUrl: answer.call.status,
     controlPutUrl: answer.call.control,
     mediaPutUrl: answer.call.media,
+    ...(answer.claim === undefined || answer.call.routes === undefined || answer.call.windowMs === undefined ? {} : {
+      rejoin: { claim: answer.claim, routes: answer.call.routes, windowMs: answer.call.windowMs },
+    }),
   };
 }
 
