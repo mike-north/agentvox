@@ -171,7 +171,9 @@ browser, S3, OpenAI.
    owns the call, then delivered. Between the laptop's mute and the phone reading the committed
    status (one status write plus at most one 250 ms poll) neither voice model hears the user; a
    failed committed write is retried every 250 ms until the phone owns the call, whose own
-   publications then keep trying. Once its acknowledgement lands the phone waits
+   publications then keep trying. Each committed status PUT has a five-second application
+   deadline. The bridge asks storage to abort the PUT at the deadline and releases the wait.
+   Once its acknowledgement lands the phone waits
    `PHONE_COMMIT_WAIT_MS` (the bridge's whole 30 s setup budget, which began before the
    acknowledgement could land, plus 10 s to deliver the committed status) instead of its own start
    deadline: the bridge decides, committing or closing the phone's session by its setup deadline.
@@ -246,7 +248,11 @@ browser, S3, OpenAI.
 
 6. **End.** The call ends when the phone states `call: "ended"` (its End button, which also
    sends `session.close`), the peer connection drops, or the laptop's Disconnect runs. The
-   bridge writes the status once more with the ended call, keeps it for `ENDED_STATUS_KEPT_MS`
+   bridge captures the ended call's status before the session can be rebound. If its first
+   committed status PUT is still pending, the bridge can rebind as soon as it has captured
+   the ending. After that PUT settles or reaches its deadline, the bridge publishes the captured
+   ending to the retired phone using its original call key and starts no heartbeat or control poll.
+   The bridge keeps the final status for `ENDED_STATUS_KEPT_MS`
    (20 seconds, enough for the phone's 15-second bounded read of how its call ended plus one
    poll), then overwrites it with an empty object, so the call's last state (session label,
    directory and id) does not stay readable through its URL for the hours that URL lives. On a

@@ -50,7 +50,10 @@ What the bridge decides, atomically:
 Idle means no call in any phase (including a laptop call still closing while a phone takes it
 over), no placement, no shell call and no outstanding phone invitation, since a rebind would
 retire an unused link. The bridge checks this on entry and again just before binding, because
-the session lookup yields. It binds only a session whose id
+the session lookup yields. An ended phone call releases its invitation once the bridge captures
+the final status. `ready` can then bind another session while the first committed status PUT is
+still pending. The retired phone receives the captured ending under its own call key.
+The bridge binds only a session whose id
 is exactly the caller's (a listing lookup also matches names). Ready checks that the inbox still
 exists after interrupt discovery, before the final freshness and idle checks. If the inbox has
 vanished, an otherwise idle bridge returns `unknown-session`. Ready reuses an existing binding
@@ -109,7 +112,8 @@ request said so (a relayed voice request is already on a call).
 
 - Contracts: `ready` input schema and result shape.
 - Integration (real router): each outcome; a ready during a live call elsewhere changes nothing;
-  ready never creates a placement; ready races Call in the queue.
+  ready never creates a placement; ready races Call in the queue. With a committed phone status
+  PUT held, ready can rebind after the call ends and the retired phone receives only its call's state.
 - `test/cli/ready-parity.test.ts`: `vox ready` and MCP `ready` as real processes against a real
   bridge give the same text per outcome, and open the page only when readied.
 - UAT `test/cli/vox.test.ts`: `bin/vox` dispatches `ready` and lists it in help.

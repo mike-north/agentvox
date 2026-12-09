@@ -22,7 +22,8 @@
  * call. The service rewrites the bridge's sealed `{ run, rev, state, acks }` to `calls/<id>/status`
  * whenever the state changes and at least every {@link STATUS_HEARTBEAT_MS}, so the phone follows
  * confirmed state and notices, by the object no longer changing, when the laptop has gone quiet;
- * owed publications after a call ends use its frozen ending, never a later call's shared state;
+ * the ending is captured before the bridge can rebind, including while the first status PUT is
+ * still pending, and owed publications use that snapshot;
  * once the call ends it writes the object one last time, keeps it for
  * {@link ENDED_STATUS_KEPT_MS} so the phone can read how its call ended, then erases it, so the
  * call's last state (its session, directory and id) does not outlive the call for the hours its
@@ -134,6 +135,9 @@ export const MEDIA_POLL_MS = 250;
  */
 export const COMMIT_RETRY_MS = 250;
 
+/** One committed status PUT may spend at most this much of the phone's commit wait. */
+const COMMITTED_STATUS_PUT_MS = 5000;
+
 /** Largest media acknowledgement the laptop will read: a sealed `{ mediaReady: true }` is about 50 bytes. */
 export const MAX_MEDIA_BYTES = 256;
 
@@ -202,7 +206,7 @@ export interface MailboxServiceOptions {
   readonly state: () => StateChange;
   /** The bridge's command dispatcher: how a change in the phone's desired state takes effect. */
   readonly dispatch: (surface: SurfaceIdentity, command: IncomingCommand, transport: CommandTransport) => Promise<CommandAnswer>;
-  /** Called whenever {@link MailboxService.status} may have changed. */
+  /** Publishes the bridge state synchronously when {@link MailboxService.status} may have changed. */
   readonly onChanged?: () => void;
   /** Where the service records what happened to each link (`ids.mailbox`); silent when omitted. */
   readonly emit?: EventSink;
@@ -336,8 +340,8 @@ interface PendingMailbox {
 }
 
 /**
- * The call a mailbox answered, while it is up: where its objects go, how they are sealed, and
- * what the bridge last applied of the phone's desired state.
+ * The phone's call-time transport, kept through final publication and erasure. Owns the call key,
+ * the last applied desired state and the ordering of writes to this phone's status slot.
  */
 interface RemoteCall {
   /** Whether the phone opted into the drop-state extension in its offer. */
@@ -347,8 +351,9 @@ interface RemoteCall {
   readonly callKey: Uint8Array;
   /** The phone's surface identity: every command derived from its desired state is sent as it. */
   readonly surface: SurfaceIdentity;
-  readonly heartbeat: ReturnType<typeof setInterval>;
-  readonly controlPoll: ReturnType<typeof setInterval>;
+  /** Timers exist only for the transport of a phone that still holds the call. */
+  readonly heartbeat: ReturnType<typeof setInterval> | undefined;
+  readonly controlPoll: ReturnType<typeof setInterval> | undefined;
   /**
    * The phone's desired state as last applied; a newer `seq` is compared with it. It starts as
    * what a call is at the moment it is answered (`seq` 0: unmuted, up), and a command the
@@ -370,8 +375,8 @@ interface RemoteCall {
   /** Set once the call ended: no more polls, heartbeats or state-change writes. */
   ended: boolean;
   /**
-   * The ending captured for the first owed publication after retirement. Kept independently
-   * of the shared bridge state so delayed writes and acks cannot follow a later call.
+   * The state captured at retirement. Delayed writes and acks keep the ended call's revision
+   * and session even after the shared bridge state moves on.
    */
   finalState: StateChange | null;
   /**
@@ -385,6 +390,13 @@ interface RemoteCall {
    * erasure is the last write.
    */
   erasure: { readonly done: Promise<void>; readonly settle: () => void; started: boolean } | null;
+}
+
+/** A committed phone awaiting its first status before its own publications can begin. */
+interface RegisteringCall {
+  readonly reservation: ReservedPhoneCall;
+  /** Set if the call ends before its own publications begin. Its transport only delivers this state. */
+  finalState: StateChange | null;
 }
 
 /**
@@ -413,7 +425,7 @@ function isSilenced(remote: RemoteCall): boolean {
 /** What a call is the moment the phone's offer is answered, before the phone has stated anything. */
 const ANSWERED_CALL: DesiredState = { seq: 0, muted: false, call: "up", microphoneLost: false };
 
-/** Stops waiting on store stages that cannot take a signal, including SDK credential resolution. */
+/** Stops waiting even when a storage stage such as credential resolution cannot observe the signal. */
 async function abortable<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
   if (signal === undefined) return work;
   let abort = (): void => undefined;
@@ -447,9 +459,9 @@ export class MailboxService {
   #answeredMailboxId: string | null = null;
   /**
    * A phone call the bridge already holds whose objects wait for its committed status to land
-   * before they start; `ended` records that the call ended meanwhile, so they end as they start.
+   * before they start. Its reservation is released once its ending belongs to the mailbox alone.
    */
-  #registering: { readonly id: string; ended: boolean; readonly retire: AbortController } | null = null;
+  #registering: RegisteringCall | null = null;
   /** The answered call whose status the phone reads; null when no phone holds the call. */
   #remote: RemoteCall | null = null;
   /** Incremented per mint so a mint overtaken by a newer one does not install itself. */
@@ -585,26 +597,30 @@ export class MailboxService {
   }
 
   /**
-   * Tells the service the call it answered has ended, clearing `remoteLive`. The phone's object is
-   * written once more, after the bridge has published the ended call, and erased
-   * {@link ENDED_STATUS_KEPT_MS} later.
+   * Retires its phone transport after the bridge ends the call. Reads the ending after the
+   * synchronous state publication, or from the supplied state when there is no change callback.
+   * The phone's final object is erased after {@link ENDED_STATUS_KEPT_MS}.
    */
   noteCallEnded(): void {
-    if (this.#registering !== null) {
-      this.#registering.ended = true;
-      // Its ending is published once the call's objects start; stop retrying its committed status.
-      this.#registering.retire.abort();
-    }
     const remote = this.#remote;
+    const registering = this.#registering;
     this.#endRemote();
-    // The bridge publishes the ended call right after telling the service, in the same turn.
+    if (this.#answeredMailboxId === null && registering === null) return;
+    this.#answeredMailboxId = null;
+    // The bridge has ended the call. Publish the updated state after detaching its remote
+    // transport, then freeze it before releasing the invitation guard.
+    this.#changed();
+    const finalState = structuredClone(this.#opts.state());
+    if (registering !== null) {
+      registering.finalState = finalState;
+      this.#registering = null;
+      this.#preparing.delete(registering.reservation);
+    }
     if (remote !== null) {
-      queueMicrotask(() => void this.#writeState(remote, true));
+      remote.finalState = finalState;
+      void this.#writeState(remote, true);
       this.#scheduleErase(remote);
     }
-    if (this.#answeredMailboxId === null) return;
-    this.#answeredMailboxId = null;
-    this.#changed();
   }
 
   /**
@@ -655,20 +671,18 @@ export class MailboxService {
 
   /**
    * Starts the call-time objects for the call mailbox `p` just answered, beginning now, sealed
-   * under the call key sent to its phone. Skipped when the call already ended or the service
-   * stopped while the answer was being delivered. `warnedWrite` says a write failure was already
+   * under the call key sent to its phone. A captured ending gets only its final publication
+   * and erasure, independently of the current call. `warnedWrite` says a write failure was already
    * logged for this call (its committed status), so a persistent failure still logs once.
    */
-  #startRemote(p: PendingMailbox, callDrop: boolean, callKey: Uint8Array, warnedWrite: boolean): void {
-    if (this.#stopped || this.#answeredMailboxId !== p.id) return;
-    this.#endRemote();
+  #startRemote(p: PendingMailbox, callDrop: boolean, callKey: Uint8Array, warnedWrite: boolean, finalState: StateChange | null): void {
     const remote: RemoteCall = {
       callDrop,
       id: p.id,
       callKey,
       surface: { host: "phone", role: "remote-media", id: p.id },
-      heartbeat: setInterval(() => void this.#writeState(remote), this.#timings.statusHeartbeatMs),
-      controlPoll: setInterval(() => void this.#readDesired(remote), this.#timings.controlPollMs),
+      heartbeat: finalState === null ? setInterval(() => void this.#writeState(remote), this.#timings.statusHeartbeatMs) : undefined,
+      controlPoll: finalState === null ? setInterval(() => void this.#readDesired(remote), this.#timings.controlPollMs) : undefined,
       applied: ANSWERED_CALL,
       acks: [],
       readingControl: false,
@@ -676,15 +690,21 @@ export class MailboxService {
       writing: false,
       dirty: false,
       warnedWrite,
-      ended: false,
-      finalState: null,
+      ended: finalState !== null,
+      finalState,
       silenced: false,
       erasure: null,
     };
-    remote.heartbeat.unref();
-    remote.controlPoll.unref();
-    this.#remote = remote;
-    void this.#writeState(remote);
+    remote.heartbeat?.unref();
+    remote.controlPoll?.unref();
+    if (finalState === null) {
+      this.#endRemote();
+      this.#remote = remote;
+      void this.#writeState(remote);
+    } else {
+      void this.#writeState(remote, true);
+      this.#scheduleErase(remote);
+    }
   }
 
   #endRemote(): void {
@@ -763,14 +783,12 @@ export class MailboxService {
    * Seals and writes the bridge's newest object for the phone. A write asked for mid-write runs
    * once that write settles, so the phone ends up with the latest. After the call ended only an
    * `owed` write runs: the last state of the call, or the ack of a desired state applied as it
-   * ended. Its first owed publication captures the ending before waiting on an in-flight write;
-   * every later pass uses that snapshot. Failures are logged once per call and never thrown. A
-   * final publication queued behind a failed live write is still drained once; other failures
-   * wait for the next change or heartbeat.
+   * ended. Every owed publication uses the snapshot taken at retirement. Failures are logged once
+   * per call and never thrown. A final publication queued behind a failed live write is still
+   * drained once. Other failures wait for the next change or heartbeat.
    */
   async #writeState(remote: RemoteCall, owed = false): Promise<void> {
     if (remote.silenced || (remote.ended && !owed)) return;
-    if (remote.ended) this.#finalState(remote);
     if (remote.writing) {
       remote.dirty = true;
       return;
@@ -780,8 +798,7 @@ export class MailboxService {
       do {
         remote.dirty = false;
         const change = remote.ended ? remote.finalState : this.#opts.state();
-        // Retirement can occur while a live publication awaits storage. Its owed
-        // publication owns the ending; a live dirty pass must not capture one early.
+        // Shutdown may retire the transport without leaving an ending for the phone.
         if (change === null) return;
         const body = await sealMailboxState(remote.callKey, remote.id, {
           ...change, state: visibleState(change.state, "remote-media", { callDrop: remote.callDrop }), acks: remote.acks,
@@ -808,15 +825,6 @@ export class MailboxService {
       remote.writing = false;
       this.#startStatusErasure(remote);
     }
-  }
-
-  /**
-   * The state belonging to an ended call's owed publication, captured once after the bridge
-   * publishes its ending. A copy keeps even nested state independent of later shared updates.
-   * Preparing an owed ack uses the same snapshot and revision as the final state write.
-   */
-  #finalState(remote: RemoteCall): StateChange {
-    return remote.finalState ??= structuredClone(this.#opts.state());
   }
 
   /**
@@ -887,7 +895,8 @@ export class MailboxService {
       if (answer.type === "ack") call = "ended";
     }
     remote.applied = { seq: desired.seq, muted, call, microphoneLost };
-    const change = remote.ended ? this.#finalState(remote) : this.#opts.state();
+    const change = remote.ended ? remote.finalState : this.#opts.state();
+    if (change === null) return;
     remote.acks = [{ seq: desired.seq, rev: change.rev, outcomes }];
     // Owed even if the call ended meanwhile (a hang-up ends it): the phone waits on this ack.
     await this.#writeState(remote, true);
@@ -953,10 +962,9 @@ export class MailboxService {
    * laptop's session has closed; the phone keeps its microphone silent until it can open one (see
    * `call-objects.ts`), and the laptop's voice model is muted from the commit, so until it lands
    * nobody hears the user. A failed write is therefore retried every `commitRetryMs` until one
-   * lands, `retire` aborts (the call ended or failed) or the service stops. The state is whatever
-   * the bridge holds at each attempt; the call's own publications follow once the phone owns the
-   * call. The first failure is logged; resolves with whether one was, so the call's own write
-   * failures are not logged again.
+   * lands, `retire` aborts (the phone acquired the call or setup failed) or the service stops.
+   * Each PUT has its own deadline, independent of retry retirement, so the call's publications
+   * can follow even when storage stops responding. Resolves with whether a failure was logged.
    */
   async #publishCommitted(p: PendingMailbox, routes: CallRoutes, callDrop: boolean, retire: AbortSignal): Promise<boolean> {
     let warned = false;
@@ -966,7 +974,16 @@ export class MailboxService {
         const body = await sealMailboxState(routes.callKey, routes.id, {
           ...change, state: visibleState(change.state, "remote-media", { callDrop }), acks: [],
         });
-        await this.#opts.store.putObject(statusKey(routes.id), body, "application/octet-stream");
+        const upload = new AbortController();
+        const cancelDeadline = unrefTimer(() => {
+          upload.abort(new DOMException("Committed status upload timed out", "TimeoutError"));
+        }, COMMITTED_STATUS_PUT_MS);
+        try {
+          const write = this.#opts.store.putObject(statusKey(routes.id), body, "application/octet-stream", upload.signal);
+          await abortable(write, upload.signal);
+        } finally {
+          cancelDeadline();
+        }
         return warned;
       } catch (err) {
         if (!warned) {
@@ -984,6 +1001,7 @@ export class MailboxService {
       if (retire.aborted) return warned;
       try {
         await delay(this.#timings.commitRetryMs, undefined, { signal: retire });
+        retire.throwIfAborted();
       } catch {
         return warned;
       }
@@ -1187,7 +1205,7 @@ export class MailboxService {
       // trying, and they must not be overtaken by the committed status's last attempt. A call
       // ending while that attempt lands is this one.
       commitment.retire.abort();
-      const registering = { id: p.id, ended: false, retire: commitment.retire };
+      const registering: RegisteringCall = { reservation: acceptedOffer, finalState: null };
       this.#registering = registering;
       let warnedWrite: boolean;
       try {
@@ -1202,8 +1220,11 @@ export class MailboxService {
         commitment.settle?.();
         return;
       }
-      this.#answeredMailboxId = p.id;
-      reservation.answerWritten();
+      const finalState = registering.finalState;
+      if (finalState === null) {
+        this.#answeredMailboxId = p.id;
+        reservation.answerWritten();
+      }
       this.#emit({
         level: "info",
         kind: "mailbox.answered",
@@ -1211,9 +1232,7 @@ export class MailboxService {
         ids: { mailbox: p.id, surface: call.clientId },
         data: {},
       });
-      this.#startRemote(p, offer.callDrop === true, routes.callKey, warnedWrite);
-      // An ending the bridge reported before the objects started is published to the phone now.
-      if (registering.ended) this.noteCallEnded();
+      this.#startRemote(p, offer.callDrop === true, routes.callKey, warnedWrite, finalState);
     } catch (err) {
       if (commitment.published !== null) {
         // The phone was told it held the call, then the call failed: leave it no status to read.
@@ -1305,8 +1324,8 @@ export class MailboxService {
 
   /**
    * Whether a phone invitation is outstanding: a link not yet used, or an offer being prepared
-   * from one. Moving the binding would retire it, so an agent's `ready` leaves the bridge alone
-   * while this holds.
+   * from one. A committed call stops holding its invitation when its ending has been captured.
+   * Storage can then finish publishing that ending independently of the current binding.
    */
   holdsInvitation(): boolean {
     return (this.#pending !== null && !this.#pending.closed) || this.#preparing.size > 0;
