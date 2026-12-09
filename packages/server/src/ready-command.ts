@@ -53,10 +53,11 @@ export function parseReadyArgs(argv: readonly string[]): { readonly help: boolea
 }
 
 /**
- * Long enough for the bridge to find the session (its inbox and interrupt checks run commands)
- * and raise a browser tab; short enough that a bridge that never answers is reported promptly.
+ * How long a client waits for the bridge's answer: longer than the bridge's own deadline for
+ * deciding (`READY_SERVER_DEADLINE_MS`) plus its page-raise allowance, so the bridge gives up
+ * binding before the caller gives up waiting.
  */
-const READY_TIMEOUT_MS = 15_000;
+const READY_TIMEOUT_MS = 20_000;
 
 /** What `ready` did, worded once for both surfaces; `ok` is false when nothing was readied. */
 export interface ReadyOutcome {
@@ -76,11 +77,16 @@ export interface ReadyDeps {
 function describe(result: ReadyResult, opened: string | null): ReadyOutcome {
   switch (result.outcome) {
     case "ready": {
-      const page = result.pageRaised ? "The Agent Vox page is in front" : opened === null ? "The Agent Vox page is open" : `Opened the Agent Vox page (${opened})`;
+      const page = result.pageRaised || opened === null
+        ? "The Agent Vox page is in front"
+        : `Asked the browser to open the Agent Vox page; if it did not appear, the user can open ${opened}`;
       return { ok: true, text: `Ready: Agent Vox is set to talk to this session (${result.session.label}). ${page}. No call has started; tell the user to press Call there when they want to talk.` };
     }
     case "here":
-      return { ok: true, text: "A call is already up or starting in this session; nothing changed." };
+      return {
+        ok: true,
+        text: `A call is already up or starting in this session; nothing changed.${result.pageRaised ? " The Agent Vox page is in front." : ""}`,
+      };
     case "busy":
       return {
         ok: false,
@@ -91,6 +97,26 @@ function describe(result: ReadyResult, opened: string | null): ReadyOutcome {
     case "unavailable":
       return { ok: false, text: `Not readied: ${result.message}` };
   }
+}
+
+/**
+ * Why the bridge could not be asked, told apart by the socket error behind a failed fetch: no
+ * bridge (nothing at the socket, or nothing listening behind it), a socket this process may not
+ * open (Claude Code's sandbox, or wrong permissions), or no answer in time.
+ */
+function unreachable(err: unknown, port: number): string {
+  if (err instanceof DOMException && (err.name === "TimeoutError" || err.name === "AbortError")) {
+    return "Agent Vox did not answer in time. It gives up binding before this wait ends, so nothing should have changed; try again.";
+  }
+  if (err instanceof TypeError && isConnectionFailure(err)) {
+    const cause: unknown = err.cause;
+    const code = cause instanceof Error && "code" in cause ? cause.code : undefined;
+    if (code === "EACCES" || code === "EPERM") {
+      return "this process may not open Agent Vox's private socket. If Claude Code's sandbox is on, use the MCP ready tool, or run vox ready outside the sandbox.";
+    }
+    return `Agent Vox is not running on port ${String(port)}. Ask the user to start it (vox start), then try again.`;
+  }
+  return errorMessage(err);
 }
 
 /**
@@ -117,10 +143,7 @@ export async function readyCall(port: number, sessionId: string | null, deps: Re
     if (!parsed.success) return { ok: false, text: "Not readied: the bridge's answer was not understood." };
     result = parsed.data;
   } catch (err) {
-    if (isConnectionFailure(err)) {
-      return { ok: false, text: `Not readied: Agent Vox is not running on port ${String(port)}. Ask the user to start it (vox start), then try again.` };
-    }
-    return { ok: false, text: `Not readied: ${errorMessage(err)}` };
+    return { ok: false, text: `Not readied: ${unreachable(err, port)}` };
   }
   let opened: string | null = null;
   if (result.outcome === "ready" && !result.pageRaised) {

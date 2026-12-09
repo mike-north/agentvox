@@ -41,11 +41,20 @@ What the bridge decides, atomically:
 
 | Outcome           | When                                                                              | Effect                                    |
 | ----------------- | --------------------------------------------------------------------------------- | ----------------------------------------- |
-| `ready`           | no call up or placed; the session resolves                                        | binds this session; page is opened/raised |
+| `ready`           | idle (below); the caller's exact session resolves                                 | binds this session; page is opened/raised |
 | `here`            | a call is up or placed on this session already                                    | nothing changes; page is raised           |
 | `busy`            | a call is up or placed on another session                                         | nothing changes; names that session       |
 | `unknown-session` | the bridge cannot resolve the session                                             | nothing changes                           |
 | `unavailable`     | voice settings missing, a shell call holds the binding, or the bridge is stopping | nothing changes                           |
+
+Idle means no call in any phase (including a laptop call still closing while a phone takes it
+over), no placement, no shell call and no outstanding phone invitation, since a rebind would
+retire an unused link. The bridge checks this on entry and again just before binding, because
+the session lookup yields. It binds only a session whose id is exactly the caller's (a listing
+lookup also matches names). The route gives the decision a 12-second deadline and stops when the
+caller disconnects, and the clients wait 20 seconds, so a caller that gave up never finds the
+bridge bound afterwards. Raising the page is bounded to 3 seconds, and a binding another `ready`
+replaced meanwhile is not reported as ready.
 
 With no bridge running, `ready` says so and the person starts one (`vox start`). Starting a
 bridge for the agent is left for later: from a Bash tool the session's inbox and token are not

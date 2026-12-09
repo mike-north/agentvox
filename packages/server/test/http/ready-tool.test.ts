@@ -184,3 +184,77 @@ describe("POST /api/tools/ready without voice settings", () => {
     expect(state().session).toBeNull();
   });
 });
+
+describe("ready against changes made while it looks the session up", () => {
+  /** Holds the session lookup until the test releases it, as a slow inbox check would. */
+  function holdLookup(): { readonly entered: Promise<void>; readonly release: () => void } {
+    let enter!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>((resolve) => { enter = resolve; });
+    const waiting = new Promise<void>((resolve) => { release = resolve; });
+    resolveBound = async (id) => {
+      enter();
+      await waiting;
+      return sessionFor(id);
+    };
+    return { entered, release };
+  }
+
+  it("binds nothing when a page starts a call on the bound session during the lookup", async () => {
+    server.bindSession(sessionFor("s-other"));
+    const held = holdLookup();
+    const pending = ready("s-thread");
+    await held.entered;
+    expect((await send(PAGE, "call.start", { sdpOffer: "v=0 offer\r\n" })).body).toMatchObject({ type: "ack" });
+    held.release();
+    expect((await pending).body).toEqual({ outcome: "busy", starting: false, session: { label: "proj-s-other" } });
+    expect(state().session?.id).toBe("s-other");
+    expect(state().call.phase).toBe("live");
+  });
+
+  it("binds nothing once its caller has gone or its deadline passed", async () => {
+    server.bindSession(sessionFor("s-other"));
+    const held = holdLookup();
+    const caller = new AbortController();
+    const pending = server.readyCall("s-thread", caller.signal);
+    await held.entered;
+    caller.abort();
+    held.release();
+    expect(await pending).toMatchObject({ outcome: "unavailable" });
+    expect(state().session?.id).toBe("s-other");
+  });
+
+  it("binds nothing when the bridge starts stopping during the lookup", async () => {
+    const held = holdLookup();
+    const pending = server.readyCall("s-thread");
+    await held.entered;
+    const closing = server.close();
+    held.release();
+    expect(await pending).toMatchObject({ outcome: "unavailable" });
+    await closing;
+    expect(state().session).toBeNull();
+  });
+});
+
+describe("ready on a host that finds sessions by listing", () => {
+  beforeEach(async () => {
+    await server.close();
+    const home = privateHome();
+    server = new AgentVoxServer({
+      config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "test-key-not-real", openaiProjectId: "test-project" },
+      publicDir: mkdtempSync(join(tmpdir(), "agentvox-public-")),
+      home,
+      socketValidationSupported: () => Promise.resolve(false),
+      // The listing matches names as well as ids: an absent id that names another session finds it.
+      resolveListedSession: () => Promise.resolve(sessionFor("s-someone-else")),
+      presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
+    });
+    const port = await server.listen();
+    socketPath = bridgeSocketPath(home, port);
+  });
+
+  it("bug: binds only the caller's exact session, never one the listing matched by name", async () => {
+    expect((await ready("s-thread")).body).toMatchObject({ outcome: "unknown-session" });
+    expect(state().session).toBeNull();
+  });
+});

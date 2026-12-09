@@ -268,6 +268,15 @@ const BRIDGE_STOPPING_REASON = "The bridge is stopping.";
  */
 const READY_SURFACE_ID = "agent-ready";
 
+/** What `ready` answers when its caller went away or its deadline passed before anything bound. */
+const READY_ABANDONED = "The request ended before Agent Vox could ready this session; nothing changed.";
+
+/**
+ * How long `ready` waits for the browser to raise an existing page tab before answering without
+ * it; the caller then opens the page. Short, so a slow AppleScript cannot hold the answer.
+ */
+const READY_FOCUS_MS = 3000;
+
 /**
  * A call start refused because the bridge has agreed to stop: a call that came up now would be cut
  * by the exit with nobody having agreed to that. Surfaces see it as a `not-allowed-now` refusal.
@@ -736,7 +745,7 @@ export class AgentVoxServer {
     registerApiRoutes(this.#router, {
       say: (call, listener, signal) => this.#say(call, listener, signal),
       replyToken: (sessionId) => this.#replyTokenFor(sessionId),
-      ready: (sessionId) => this.readyCall(sessionId),
+      ready: (sessionId, signal) => this.readyCall(sessionId, signal),
       run: this.#stateStore.run,
     });
     registerShellRoutes(this.#router, {
@@ -2483,53 +2492,78 @@ export class AgentVoxServer {
    * ready for that agent's own session, for the person to start by pressing Call. Runs as one
    * session choice, so it cannot race Call, `session.bind` or a phone offer. It may bind an idle
    * bridge, moving the binding off a session that has no call; it never starts, places, moves or
-   * ends a call, and so never spends anything. The page is raised after the choice commits; the
-   * answer says whether that worked, so the caller can open the page when it did not.
+   * ends a call, and so never spends anything.
+   *
+   * "Idle" is checked by {@link #readyRefusal} on entry and again immediately before binding,
+   * since the session lookup yields: no call in any phase (including a laptop call closing while a
+   * phone takes it over), no placement, no shell call and no outstanding phone invitation, which a
+   * rebind would retire. `signal` ends when the caller has gone or its deadline passed; nothing is
+   * bound after that. The page is raised after the choice commits, within {@link READY_FOCUS_MS},
+   * and a binding that changed meanwhile is not reported as ready.
    */
-  async readyCall(sessionId: string): Promise<ReadyResult> {
-    // Read through a function: the lookup below yields, and shutdown may begin meanwhile.
-    const stopping = (): boolean => this.#stopping;
+  async readyCall(sessionId: string, signal: AbortSignal = new AbortController().signal): Promise<ReadyResult> {
+    // Read through a function: the lookup below yields, and the caller may leave meanwhile.
+    const abandoned = (): boolean => signal.aborted;
     const decided = await this.#choosingSession(async (): Promise<ReadyResult | { readonly label: string; readonly bound: true }> => {
-      if (stopping()) return { outcome: "unavailable", message: BRIDGE_STOPPING_REASON };
-      if (this.#shell !== null && this.#shellBindingReserved()) {
-        return { outcome: "unavailable", message: "A call is active in a shell session; it has to end before another session can be readied." };
-      }
-      const bound = this.boundSession;
-      const boundHere = bound !== null && bound.sessionId === sessionId;
-      if (this.#callUpOrPlaced()) {
-        return boundHere
-          ? { outcome: "here", session: { label: bound.label }, pageRaised: false }
-          : { outcome: "busy", starting: this.#callPhase() !== "live", session: { label: bound?.label ?? "another session" } };
-      }
+      if (abandoned()) return { outcome: "unavailable", message: READY_ABANDONED };
+      const refusal = this.#readyRefusal(sessionId);
+      if (refusal !== null) return refusal;
       const missing = this.#voiceMissingAfterReread();
       if (missing.length > 0) return { outcome: "unavailable", message: cantCallMessage(missing) };
-      if (boundHere) return { label: bound.label, bound: true };
       let selection;
       try {
         selection = await this.#selectSessionForAction(sessionId);
       } catch (err) {
-        if (err instanceof CommandRefusal) return { outcome: "unknown-session", message: err.message };
-        throw err;
+        if (!(err instanceof CommandRefusal)) throw err;
+        return this.#readyRefusal(sessionId) ?? { outcome: "unknown-session", message: err.message };
       }
-      // A call may have started, or the session changed, while the lookup yielded.
-      if (stopping()) return { outcome: "unavailable", message: BRIDGE_STOPPING_REASON };
-      if (this.#callUpOrPlaced()) {
-        const now = this.boundSession;
-        return now !== null && now.sessionId === sessionId
-          ? { outcome: "here", session: { label: now.label }, pageRaised: false }
-          : { outcome: "busy", starting: this.#callPhase() !== "live", session: { label: now?.label ?? "another session" } };
+      // The lookup yielded: anything may have started, and the caller may have gone.
+      const late = this.#readyRefusal(sessionId);
+      if (late !== null) return late;
+      if (abandoned()) return { outcome: "unavailable", message: READY_ABANDONED };
+      // A listing lookup matches names too; only the caller's own session may be bound.
+      if (selection.session.sessionId !== sessionId || this.#sessionReports.isRetired(sessionId) || !selection.current()) {
+        return { outcome: "unknown-session", message: "Agent Vox can't find this exact session. Try again." };
       }
-      if (!selection.current()) return { outcome: "unknown-session", message: "This session changed while Agent Vox looked it up. Try again." };
-      if (this.#shell !== null && this.#shellBindingReserved()) {
-        return { outcome: "unavailable", message: "A call is active in a shell session; it has to end before another session can be readied." };
+      if (this.boundSession?.sessionId !== sessionId) {
+        this.bindSession(selection.session, { surfaceId: READY_SURFACE_ID, listingBased: selection.listingBased, moduleReported: !selection.listingBased });
       }
-      this.bindSession(selection.session, { surfaceId: READY_SURFACE_ID, listingBased: selection.listingBased, moduleReported: !selection.listingBased });
       return { label: selection.session.label, bound: true };
     });
     if ("outcome" in decided && decided.outcome !== "here") return decided;
-    const pageRaised = await this.focusPage().catch(() => false);
+    const generation = this.#bindingGeneration;
+    const pageRaised = await Promise.race([
+      this.focusPage().catch(() => false),
+      new Promise<boolean>((resolve) => { unrefTimer(() => { resolve(false); }, READY_FOCUS_MS); }),
+    ]);
     if ("outcome" in decided) return { ...decided, pageRaised };
+    if (this.#bindingGeneration !== generation || this.boundSession?.sessionId !== sessionId) {
+      return { outcome: "unavailable", message: "Another session was readied meanwhile, so this one is not bound now." };
+    }
     return { outcome: "ready", session: { label: decided.label }, pageRaised };
+  }
+
+  /**
+   * Why `ready` for `sessionId` must change nothing now, or null when the bridge is idle enough to
+   * bind: stopping, a shell call holding the binding, a call in any phase or a placement (`here`
+   * when it is the asking session's, `busy` otherwise), or an outstanding phone invitation.
+   */
+  #readyRefusal(sessionId: string): ReadyResult | null {
+    if (this.#stopping) return { outcome: "unavailable", message: BRIDGE_STOPPING_REASON };
+    if (this.#shell !== null && this.#shellBindingReserved()) {
+      return { outcome: "unavailable", message: "A call is active in a shell session; it has to end before another session can be readied." };
+    }
+    const phase = this.#callPhase();
+    if (phase !== "idle" || this.#callUpOrPlaced()) {
+      const bound = this.boundSession;
+      return bound !== null && bound.sessionId === sessionId
+        ? { outcome: "here", session: { label: bound.label }, pageRaised: false }
+        : { outcome: "busy", starting: phase === "connecting" || phase === "idle", session: { label: bound?.label ?? "another session" } };
+    }
+    if (this.#mailbox?.holdsInvitation() === true) {
+      return { outcome: "unavailable", message: "A phone link is waiting to be used; use it or cancel it on the page before readying another session." };
+    }
+    return null;
   }
 
   /**

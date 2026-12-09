@@ -100,7 +100,7 @@ function opened(): string[] {
 }
 
 const READY_TEXT = (url: string): string =>
-  `Ready: Agent Vox is set to talk to this session (proj-s-thread). Opened the Agent Vox page (${url}). No call has started; tell the user to press Call there when they want to talk.`;
+  `Ready: Agent Vox is set to talk to this session (proj-s-thread). Asked the browser to open the Agent Vox page; if it did not appear, the user can open ${url}. No call has started; tell the user to press Call there when they want to talk.`;
 
 describe("ready on both agent surfaces", () => {
   it("vox ready binds the caller's own session, opens the page and starts no call", async () => {

@@ -16,10 +16,13 @@ result asked for one: a spoken request already comes from a live call.
 2. Relay the result in one line:
    - **Ready:** the Agent Vox page is up, bound to this session, and no call has started. Tell the
      user to press Call on the page when they want to talk. Nothing is spent until they do.
+   - **A call is already up or starting in this session:** nothing changed; the user is already
+     on it, or their page is starting it.
    - **A call is up or starting in another session:** nothing changed. Tell the user where, and
      that they can hang it up there and ask again. Do not retry on your own.
-   - **Not running, unknown session or unavailable:** say what the result says. If Agent Vox is not
-     running, the user starts it (`vox start`); do not start it yourself.
+   - **Not running, unknown session or unavailable** (for example a phone link waiting to be
+     used): say what the result says. If Agent Vox is not running, the user starts it
+     (`vox start`); do not start it yourself.
 3. Do not mint or ask for a phone link here. Moving a call to the phone is done from the page,
    whose phone card shows a QR code that never enters this conversation.
 
