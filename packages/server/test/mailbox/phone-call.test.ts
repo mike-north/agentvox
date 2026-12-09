@@ -161,7 +161,7 @@ describe("a phone's call through the mailbox", () => {
   it("a move from the laptop to the phone produces no drop warning", async () => {
     const res = await fetch(`${baseUrl}/api/surface/commands`, {
       method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ surface: { host: "page", role: "media", id: "laptop" }, command: { type: "command", id: "start-laptop", name: "call.start", args: { sdpOffer: "v=0 offer" } } }),
+      body: JSON.stringify({ surface: { host: "page", role: "media", id: "laptop" }, command: { type: "command", id: "start-laptop", name: "call.start", args: { bindingGeneration: null, sdpOffer: "v=0 offer" } } }),
     });
     expect((await res.json())).toMatchObject({ type: "ack" });
     const seenDrops: unknown[] = [];
@@ -309,7 +309,7 @@ describe("a phone's call through the mailbox", () => {
     it("leaves the phone that took the call from the laptop able to mute and hang up", async () => {
       const res = await fetch(`${baseUrl}/api/surface/commands`, {
         method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ surface: { host: "page", role: "media", id: "laptop" }, command: { type: "command", id: "start-laptop", name: "call.start", args: { sdpOffer: "v=0 offer" } } }),
+        body: JSON.stringify({ surface: { host: "page", role: "media", id: "laptop" }, command: { type: "command", id: "start-laptop", name: "call.start", args: { bindingGeneration: null, sdpOffer: "v=0 offer" } } }),
       });
       expect(await res.json()).toMatchObject({ type: "ack" });
       const { conn } = await phoneOnCall();
@@ -434,7 +434,7 @@ it("a laptop call taken over by a phone is told to the laptop page as moved to t
   const ended = await watchForCallEnded("laptop");
   const res = await fetch(`${baseUrl}/api/surface/commands`, {
     method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ surface: { host: "page", role: "media", id: "laptop" }, command: { type: "command", id: "start-laptop", name: "call.start", args: { sdpOffer: "v=0 offer" } } }),
+    body: JSON.stringify({ surface: { host: "page", role: "media", id: "laptop" }, command: { type: "command", id: "start-laptop", name: "call.start", args: { bindingGeneration: null, sdpOffer: "v=0 offer" } } }),
   });
   expect(await res.json()).toMatchObject({ type: "ack" });
   await phoneOnCall();

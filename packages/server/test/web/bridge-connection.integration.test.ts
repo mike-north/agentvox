@@ -155,7 +155,7 @@ describe("BridgeConnection against a real bridge", () => {
   it("a new run while live: reports the new run idle, and a mute pending across the restart settles bridge-restarted", async () => {
     const { connection, states, stop, startAgain } = await setUp();
     const first = await waitFor("a first state", () => states[0]);
-    const started = await connection.send("call.start", { sdpOffer: "v=0 offer\r\n" });
+    const started = await connection.send("call.start", { bindingGeneration: null, sdpOffer: "v=0 offer\r\n" });
     expect(started).toMatchObject({ ok: true, result: { sdpAnswer: "v=0 answer" } });
     await waitFor("the live call", () => states.find((s) => s.run === first.run && s.state.call.phase === "live"));
 

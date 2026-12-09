@@ -44,8 +44,9 @@ Standby is off by default. To turn it on, set `VOX_STANDBY=on` in `~/.agentvox/.
 starting the bridge. With it on, a call can pause after 60 seconds of quiet. Speak to resume.
 A call can pause while a long request is still in progress. A reply that arrives during
 standby dings and waits until you speak. If the call refuses that reply, the page shows
-that it wasn't delivered. Older tabs stay active. Reload the page to use standby and
-the microphone disconnect tone. A disconnected microphone also shows a visual alert.
+that it wasn't delivered. A compatible page without standby cues keeps the call active.
+Reload an older tab before calling to get the current call protocol and microphone
+disconnect tone. A disconnected microphone also shows a visual alert.
 
 The companion page and call summary show the savings at the published rates of $0.05 per
 active minute and $0.02 per standby minute. A pause still open when the connection is lost
@@ -186,12 +187,33 @@ approval), or choose the MCP tool, which the sandbox does not confine:
 
 The exclusion matches only a single command that begins with `vox`: `vox say "<text>"` on its own,
 with no `VOX_PORT=` prefix, full path, pipe, heredoc, `&&` or `;`. A command written any other way
-stays sandboxed. Only `vox say` and `vox doctor` leave the sandbox. A project's `.claude/settings.json`
+stays sandboxed. These settings exclude `vox say` and `vox doctor`. A project's `.claude/settings.json`
 works only when neither your user settings nor an organization's managed settings set
 `allowUnsandboxedCommands: false`; where an organization's policy forbids exclusions, the MCP tool
 is the path. If `vox say` runs inside the sandbox without the exclusion, it says the sandbox is the
 likely cause and repeats this. Checked on macOS with Claude Code 2.1.322; Linux and
 organization-managed sandbox settings are untested. Windows is unsupported.
+
+### Ready with the sandbox on
+
+To use `vox ready` from the asking session on the CLI path, optionally add both entries to
+`~/.claude/settings.json`. The exclusion lets the command run outside the sandbox. The
+permission rule avoids an approval prompt for that command. Merge the entries into the existing
+arrays.
+
+```json
+{
+  "sandbox": {
+    "excludedCommands": ["vox ready"]
+  },
+  "permissions": {
+    "allow": ["Bash(vox ready)"]
+  }
+}
+```
+
+Run `vox ready` by itself for the exact-command exclusion to apply. If sandbox policy forbids
+exclusions, use the MCP `ready` tool.
 
 ## Check the setup and read the logs
 

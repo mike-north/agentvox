@@ -99,7 +99,7 @@ beforeEach(async () => {
   // HTTP over the private listener avoids client-pool timers in the application's timer count.
   expect((await postSocketJson(requireSocket(server.socketPath), "/api/surface/commands", {
     surface: { host: "page", role: "media", id: "shutdown-tab" },
-    command: { type: "command", id: "start-shutdown", name: "call.start", args: { sdpOffer: "v=0 offer" } },
+    command: { type: "command", id: "start-shutdown", name: "call.start", args: { bindingGeneration: server.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 offer" } },
   })).body).toMatchObject({ type: "ack" });
 });
 
@@ -127,7 +127,7 @@ describe("bridge shutdown", () => {
     let startSettled = false;
     const starting = postSocketJson(requireSocket(server.socketPath), "/api/surface/commands", {
       surface: { host: "page", role: "media", id: "shutdown-racing-tab" },
-      command: { type: "command", id: "start-during-shutdown", name: "call.start", args: { sdpOffer: "v=0 second offer" } },
+      command: { type: "command", id: "start-during-shutdown", name: "call.start", args: { bindingGeneration: server.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 second offer" } },
     }).then((answer) => {
       startSettled = true;
       return answer;

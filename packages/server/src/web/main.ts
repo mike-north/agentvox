@@ -215,22 +215,31 @@ const remoteLinkControl = new RemoteLinkControl({
 
 function render(): void {
   const screen = view.screen;
+  const bridgeState = facts.bridge?.state ?? null;
   const onNotice = screen.kind === "ended" || screen.kind === "duplicate";
   callView.hidden = onNotice;
   notice.hidden = !onNotice;
   notice.classList.toggle("duplicate", screen.kind === "duplicate");
   if (screen.kind === "ended") {
+    document.title = ENDED_TITLE;
     noticeTitle.textContent = screen.title;
     noticeDetail.textContent = screen.detail;
     goToTabButton.hidden = true;
   } else if (screen.kind === "duplicate") {
+    document.title = DUPLICATE_TITLE;
     noticeTitle.textContent = "Another tab holds this call";
     noticeDetail.textContent = "Only one tab carries the audio.";
     goToTabButton.hidden = !screen.canRaise;
+  } else {
+    const callable = screen.kind === "start" && screen.label === "Start call" &&
+      facts.bridge?.stream === "open" && bridgeState?.call.phase === "idle";
+    document.title = callable ? CALLABLE_TITLE : PAGE_TITLE;
   }
 
   const starting = screen.kind === "start";
   startButton.hidden = !starting;
+  // Only a snapshot can establish the destination of a local Call press.
+  startButton.disabled = starting && screen.label === "Start call" && isLocal && bridgeState === null;
   viz.hidden = starting;
   if (starting) {
     startButton.dataset["kind"] = screen.label === "Start call" ? "call" : "audio";
@@ -640,8 +649,12 @@ function onConfirmedMute(muted: boolean, rev: number): void {
 
 // ---------- The bridge (local page) ----------
 
+/** The run that supplied the binding currently shown by the local page. */
+let localBridgeRun: string | null = null;
+
 function onBridgeState(state: BridgeState, rev: number, run: string): void {
   if (facts.endedHow === "moved" || !pageSession.acceptsState(run, rev)) return;
+  localBridgeRun = run;
   update({ bridge: { stream: facts.bridge?.stream ?? "open", state } });
   followWaitingNotes();
   renderRemoteLink(state);
@@ -837,6 +850,10 @@ function endedByBridgeRestart(): void {
 const PAGE_TITLE = "Agent Vox";
 /** Title that marks a duplicate tab, so the bridge's focus request skips it. */
 const DUPLICATE_TITLE = "Agent Vox · see other tab";
+/** Title that marks a tab showing a final call notice, so focus requests skip it. */
+const ENDED_TITLE = "Agent Vox · call ended";
+/** Title that confirms the connected tab offers Call and can be raised by idle Ready. */
+const CALLABLE_TITLE = "Agent Vox · ready to call";
 
 /**
  * Shows that another tab already holds the call (see {@link PageSession}). This tab must not
@@ -844,12 +861,10 @@ const DUPLICATE_TITLE = "Agent Vox · see other tab";
  * can ask the browser).
  */
 function enterDuplicate(): void {
-  document.title = DUPLICATE_TITLE;
   update({ page: "duplicate" });
 }
 
 function leaveDuplicate(): void {
-  document.title = PAGE_TITLE;
   update({ page: "active" });
 }
 
@@ -875,6 +890,20 @@ function sendHangUp(): void {
 
 const pageSession = new PageSession({ now: () => Date.now() });
 
+/** Captures the displayed binding before microphone permission and SDP preparation can yield. */
+function startCall(): void {
+  if (transport.mode !== "local") {
+    void voice.start();
+    return;
+  }
+  const state = facts.bridge?.state ?? null;
+  if (state === null) return;
+  void voice.start({
+    run: localBridgeRun,
+    bindingGeneration: state.session?.bindingGeneration ?? null,
+  });
+}
+
 /** Feeds one input to {@link PageSession} and carries out its effects, in order. */
 function decide(input: PageSessionInput): void {
   for (const effect of pageSession.handle(input)) carryOut(effect);
@@ -883,7 +912,7 @@ function decide(input: PageSessionInput): void {
 function carryOut(effect: PageSessionEffect): void {
   switch (effect.kind) {
     case "start-call":
-      void voice.start();
+      startCall();
       break;
     case "show-duplicate":
       enterDuplicate();
@@ -1111,10 +1140,13 @@ const voice = new VoiceClient(
       update({ needsAudioTap });
     },
   },
-  async (sdp, clientId, signal) => {
+  async (sdp, clientId, signal, selection) => {
     if (transport.mode === "mailbox") mailboxAttempted = true;
+    if (selection !== undefined && selection.run !== localBridgeRun) {
+      throw new Error("The bridge restarted. Press Call again.");
+    }
     try {
-      const answer = await transport.exchange(sdp, clientId, signal);
+      const answer = await transport.exchange(sdp, clientId, signal, selection);
       if (transport.mode === "local" && !signal.aborted) {
         decide({ type: "local-start-acknowledged", state: facts.bridge?.state ?? null });
       }
@@ -1136,7 +1168,7 @@ startButton.addEventListener("click", () => {
     voice.resumeAudio();
     return;
   }
-  void voice.start();
+  startCall();
 });
 endButton.addEventListener("click", () => {
   if (bridge !== null) {
