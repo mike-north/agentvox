@@ -74,7 +74,9 @@ longer lists are summarized by the count of each disposition that occurred. Both
 delegations aloud. The bridge waits for attributed speech of the notices themselves: speech must
 begin within twelve seconds of an append, and once it is flowing the wait follows it, allowing for
 the words still to be said, pauses between transcript deltas and estimated playout. The whole wait
-never exceeds thirty seconds from the notice's append. During a stop, a delegation that arrives in
+never exceeds thirty seconds from the notice's append; for a stop, the thirty seconds run from when
+it began waiting for the call to take speech (below), so a stop never waits longer than that for
+speech in total. During a stop, a delegation that arrives in
 that window gets a spoken refusal with its own twelve-second start allowance, within the same
 thirty-second cap. Stop then closes the call. If the closing notice or any late refusal was not
 confirmed when the wait ends, the stop result names that in `unconfirmed` (whether the notice was
@@ -85,7 +87,8 @@ unconfirmed dispositions for a committed handover. Replies the bridge holds are 
 either notice and are not reported as lost. If the call cannot take the session-end notice, the
 bridge holds it for that call and speaks it once when it can; `session end` then reports that
 the caller has not been told yet (`callerNotice: "held-for-call"`). A graceful stop waits up to
-twelve seconds for such a call to take held replies and its closing notice before hanging up.
+twelve seconds for such a call to take held replies and its closing notice before hanging up;
+that time comes out of the closing notice's thirty seconds.
 The bridge logs an unconfirmed-notice warning if it lacks transcript evidence. The voice
 transcript is evidence of what the model said. The bridge has no listener-side playback receipt.
 A disconnected caller cannot receive speech.

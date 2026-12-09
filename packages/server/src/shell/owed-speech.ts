@@ -21,7 +21,8 @@ export const OWED_SPEECH_RETRY_MS = 250;
 
 /**
  * How long a graceful stop waits for a call whose transport refuses appends to take the speech it
- * is owed (held shell replies and the closing notice) before hanging up without it.
+ * is owed (held shell replies and the closing notice) before hanging up without it. This wait is
+ * spent from the closing notice's cap (`NOTICE_WAIT_CAP_MS` in `disposition.ts`), not added to it.
  */
 export const SHELL_STOP_WRITABLE_WAIT_MS = 12_000;
 

@@ -846,11 +846,13 @@ export class AgentVoxServer {
     if (!shell.waiting) shell.close();
     if (live === null || this.#closeRequests.has(live)) return null;
     // Held speech waits, within a bound, for the call to take it rather than being cut off unsaid.
+    // That wait and the notice's share one cap, so a stop never waits longer for speech in total.
+    const speechWaitStartedAt = Date.now();
     await this.#whenCallTakesSpeech(live);
     this.#owedSpeech.flush();
     this.#owedSpeech.clear();
     // A notice that cannot be appended at all was not heard either.
-    const outcome = await reportShellNotice(live, shellDispositionNotice(notices, "stop"), true)
+    const outcome = await reportShellNotice(live, shellDispositionNotice(notices, "stop"), true, speechWaitStartedAt)
       ?? { confirmed: false, unconfirmed: { notice: true, refusals: 0 } };
     if (!outcome.confirmed) {
       this.#emit({

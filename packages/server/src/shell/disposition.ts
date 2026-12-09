@@ -5,7 +5,8 @@
  * A notice is bounded twice: by the append's token limit and by how long it takes to say. The
  * wait for it is bounded too. Attributed speech must begin within a start allowance; once it is
  * flowing the wait follows it, so a notice being spoken is not cut off by a fixed deadline, but
- * never past {@link NOTICE_WAIT_CAP_MS} from the first append. Whatever is not confirmed when the
+ * never past {@link NOTICE_WAIT_CAP_MS} from the first append, or from the start of a stop's wait
+ * for the call to take speech. Whatever is not confirmed when the
  * wait ends is reported, so a stop can say what the caller may not have heard.
  */
 import { SAY_TOKEN_LIMIT } from "@agtvox/contracts";
@@ -22,8 +23,9 @@ export const NOTICE_SPEECH_BUDGET_MS = 20_000;
 /** How long attributed speech of a newly appended notice or refusal may take to begin. */
 export const NOTICE_START_ALLOWANCE_MS = 12_000;
 /**
- * The longest a notice and its late refusals are waited for, from the first append. It is what
- * a graceful stop may add to its latency for speech, and leaves room for the voice model to say
+ * The longest a notice and its late refusals are waited for, from the first append. A graceful
+ * stop counts it from when it began waiting for the call to take speech, so this is all a stop may
+ * add to its latency for speech. It leaves room for the voice model to say
  * a full {@link NOTICE_SPEECH_BUDGET_MS} notice that began late.
  */
 export const NOTICE_WAIT_CAP_MS = 30_000;
@@ -110,16 +112,18 @@ function words(text: string): string {
  * Returns null when the notice cannot be appended at all. While `stopping`, a client delegation
  * that arrives during the wait is refused aloud under the same wait: its refusal gets its own
  * start allowance and speaking time, but never extends the wait past the cap, and one not
- * confirmed by then is counted in the outcome.
+ * confirmed by then is counted in the outcome. The cap runs from `waitStartedAt` when given, so
+ * a caller that already waited for the call to take speech spends that time from the same budget;
+ * otherwise it runs from the append.
  */
-export function reportShellNotice(session: LiveVoiceSession, notice: Notice, stopping = false): Promise<NoticeOutcome> | null {
+export function reportShellNotice(session: LiveVoiceSession, notice: Notice, stopping = false, waitStartedAt?: number): Promise<NoticeOutcome> | null {
   function append(message: Notice): string | null {
     return session.tryAppend({ kind: "commentary", delegationId: message.delegationId, content: appendContent(message.speech) });
   }
   const initial = append(notice);
   if (initial === null) return null;
   const startedAt = Date.now();
-  const cap = startedAt + NOTICE_WAIT_CAP_MS;
+  const cap = (waitStartedAt ?? startedAt) + NOTICE_WAIT_CAP_MS;
   return new Promise((resolve) => {
     interface Attempt {
       readonly expected: string;

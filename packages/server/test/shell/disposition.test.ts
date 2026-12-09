@@ -157,6 +157,18 @@ describe("reportShellNotice", () => {
     expect(at).toBeLessThanOrEqual(NOTICE_WAIT_CAP_MS + 100);
   });
 
+  it("bug: a stop that waited for the call to take speech gets a further full cap for its notice", async () => {
+    const fake = fakeSession();
+    // The stop spent twelve seconds waiting for a refusing call before the notice could go in.
+    const waitStartedAt = Date.now() - 12_000;
+    const result = reportShellNotice(fake.session, STOP_NOTICE, true, waitStartedAt);
+    fake.speak(fake.appends[0]?.id ?? "", Array.from({ length: 200 }, () => "um").join(" "), 0);
+    await settle(result);
+    // One cap covers both waits: thirty seconds from when the stop began waiting for speech.
+    expect(Date.now() - waitStartedAt).toBeGreaterThanOrEqual(NOTICE_WAIT_CAP_MS);
+    expect(Date.now() - waitStartedAt).toBeLessThanOrEqual(NOTICE_WAIT_CAP_MS + 100);
+  });
+
   it("bug #269: a request refused just before the start allowance runs out still gets time to be refused aloud", async () => {
     const fake = fakeSession();
     const started = Date.now();
