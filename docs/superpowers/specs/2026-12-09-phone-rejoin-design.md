@@ -124,6 +124,37 @@ with the call-time objects and returned in the claimant answer:
 - Tier A `pnpm e2e:call`: add a `phone-rejoin` scenario next to `phone-link` (LocalStack only)
   if feasible; it will be run on Mike's Mac.
 
+## Findings from Mike's drops (Dec 9 event logs), and what they add to this change
+
+Five phone calls in a week, none ended by a bridge restart. Three ended with OpenAI's
+`connection_lost` (the phone's WebRTC to OpenAI went away: network change, screen lock or
+backgrounding; the bridge cannot tell which, because phone peer state never reaches it). One ended
+with the bridge's sideband closing 1006 while the phone was probably still connected. One ended
+with a `close_requested` from the phone 3 minutes after the call-time URLs had expired.
+
+The bridge signs with short-lived AWS credentials (SSO, 5 to 15 minutes left), and the call-time
+URLs are cut to the credential's life, so every phone call loses its channel to the bridge 5 to 15
+minutes in. Therefore this change also:
+
+1. **Refreshes the phone's routes during the call.** Before the call-time URLs (status, control,
+   media, rejoin, rejoin-answer, page) are within 2 minutes of expiry, or when the signing
+   credential has been refreshed, the bridge presigns a fresh set and publishes it in the sealed
+   status (field `routes`, sealed under the call key as the rest of the status) with their
+   `expiresAt`. The phone switches to the newest routes it has read. A phone that reads its status
+   regularly therefore never loses its channel, whatever the credential's life.
+2. **States the effective window.** During a drop the phone cannot read new routes, so a rejoin
+   works only until its last routes expire. The effective `rejoinUntil` is the earlier of the
+   configured window and the phone's last delivered routes' expiry; the bridge publishes that one,
+   and the laptop page, the band and `vox doctor` say when the window is cut short by the signing
+   credential, with the fix (long-lived credentials such as an IAM user key or Cloudflare R2).
+3. **Treats a lost sideband as a drop too.** A sideband close (1006 or any abnormal close) of a
+   phone-owned call enters awaiting-rejoin like `connection_lost`. The phone, reading the
+   awaiting-rejoin status while its own peer still looks fine, closes that peer and rejoins.
+4. **Makes drops diagnosable.** The rejoin offer carries `reason` (`peer-failed`,
+   `peer-disconnected`, `offline`, `hidden`, `status-awaiting-rejoin`, `reload`) and the last few
+   phone peer/ICE/visibility transitions with phone-relative times (no content), logged by the
+   bridge as `call.phone-dropped` detail when the rejoin lands.
+
 ## Rejoin after a page reload (decision pending with Mike; build the recommended option)
 iOS Safari often discards background tabs. Build the rejoin state (link id, call key, routes,
 claim, `rejoinUntil`) in one small page module, `web/rejoin-store.ts`, that keeps it in memory
