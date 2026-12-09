@@ -11,10 +11,11 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type Server as NetServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type { ConnectClientEvent, ConnectServerEvent } from "openai/resources/live/sideband/sideband";
 import type { LiveCreateParams } from "openai/resources/live/live";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { sendTerminalNote } from "../../e2e/scenarios/standby-note.js";
 import { DEFAULT_CONFIG } from "../../src/config.js";
 import type { EmitInput, EventKind } from "../../src/observability/events.js";
 import { CLOSE_TIMEOUT_MS, type SidebandEvents, type SidebandLike } from "../../src/openai/live-session.js";
@@ -57,6 +58,7 @@ class FakeSideband implements SidebandLike {
 const SESSION_ID = "sess-fixture-1";
 
 let dir: string;
+let home: string;
 let inbox: NetServer;
 let socketPath: string;
 let server: AgentVoxServer;
@@ -79,7 +81,7 @@ function makeServer(opts: { logTranscript?: boolean; standbyEnabled?: boolean } 
       standbyEnabled: opts.standbyEnabled ?? false,
     },
     publicDir: dir,
-    home: privateHome(),
+    home,
     run: "r_0a1b2c",
     emit: (event) => {
       events.push(event);
@@ -97,6 +99,7 @@ function makeServer(opts: { logTranscript?: boolean; standbyEnabled?: boolean } 
 
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "agentvox-events-"));
+  home = privateHome();
   socketPath = join(dir, "4242.sock");
   inbox = createServer((socket) => {
     socket.on("error", () => undefined);
@@ -312,11 +315,17 @@ describe("the hops that were silent", () => {
     await server.close();
     server = makeServer({ standbyEnabled: true });
     bindFixture();
-    const url = await baseUrl();
+    const port = await server.listen();
     await server.createVoiceSession({ sdpOffer: "v=0 offer", clientId: "tab-1", userName: null });
     expect(requestedSessions[0]).toMatchObject({ wake_policy: { type: "speech" }, idle_timeout_s: 60 });
     sideband.emit({ type: "session.paused", event_id: "pause" });
-    expect(await postJson(`${url}/api/tools/say`, { replyToken: TEST_REPLY_TOKEN, text: "The work is ready.", sessionId: SESSION_ID })).toBe(200);
+    const note = "The work is ready.";
+    const terminal = { checkout: resolve(import.meta.dirname, "../../../.."), cwd: dir, home, port, sessionId: SESSION_ID };
+    await expect(sendTerminalNote({ ...terminal, sessionId: "other-session" }, note)).rejects.toThrow("did not receive its call's reply token");
+    expect(server.stateStore.state.call.standby).toMatchObject({ paused: true, waitingNotes: 0 });
+    await sendTerminalNote(terminal, note);
+    expect((await until("tool.say.received")).data).toMatchObject({ outcome: "sent" });
+    expect(sideband.sent).toContainEqual(expect.objectContaining({ type: "session.commentary.append", content: note }));
     expect(server.stateStore.state.call.standby).toMatchObject({ paused: true, waitingNotes: 1 });
     sideband.emit({ type: "session.resumed", event_id: "resume" });
     expect(server.stateStore.state.call.standby).toMatchObject({ paused: false, waitingNotes: 0 });
