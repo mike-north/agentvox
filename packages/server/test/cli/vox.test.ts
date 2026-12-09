@@ -3241,6 +3241,26 @@ describe("vox start refusing an unsafe private socket", () => {
     });
   }
 
+  /**
+   * Starts a bridge expected to come up, on a port nothing else holds. `freePort` only finds a
+   * port that was free a moment ago, and another test's process can bind it before this bridge
+   * does; that start then fails with the bridge's own refusal for a taken port, which says nothing
+   * about the behavior under test, so it is retried on a fresh port. Another test's bridge on that
+   * port answers as an older Agent Vox would, so that refusal counts as a taken port too. Any other
+   * failure is returned.
+   */
+  async function startOnFreePort(home: string, eventsDir = EVENTS_DIR): Promise<Awaited<ReturnType<typeof start>> & { port: number }> {
+    for (let attempt = 1; ; attempt += 1) {
+      const port = await freePort();
+      const result = await start(home, port, eventsDir);
+      const taken = !result.started && result.code === 1 && [
+        `Port ${String(port)} is already in use.`,
+        `Port ${String(port)} is held by what appears to be an older Agent Vox;`,
+      ].some((refusal) => result.stderr.includes(refusal));
+      if (!taken || attempt === 3) return { ...result, port };
+    }
+  }
+
   /** Creates `dir` with exactly `mode`, by clearing the umask for the one call. */
   function mkdirWithMode(dir: string, mode: number): void {
     const previous = process.umask(0);
@@ -3305,9 +3325,9 @@ describe("vox start refusing an unsafe private socket", () => {
     const state = join(home, ".agentvox");
     mkdirWithMode(state, 0o755);
     symlinkSync(state, join(state, "events"));
-    const result = await start(home, await freePort(), "");
+    const result = await startOnFreePort(home, "");
     try {
-      expect(result.started).toBe(true);
+      expect(result.started, result.stderr).toBe(true);
       expect(statSync(state).mode & 0o777).toBe(0o755);
     } finally {
       await result.stop();
@@ -3318,9 +3338,9 @@ describe("vox start refusing an unsafe private socket", () => {
     const home = privateHome();
     const state = join(home, ".agentvox");
     mkdirWithMode(state, 0o755);
-    const result = await start(home, await freePort());
+    const result = await startOnFreePort(home);
     try {
-      expect(result.started).toBe(true);
+      expect(result.started, result.stderr).toBe(true);
       expect(statSync(state).mode & 0o777).toBe(0o755);
     } finally {
       await result.stop();
@@ -3359,10 +3379,10 @@ describe("vox start refusing an unsafe private socket", () => {
 
   it("exits 1 saying Agent Vox is already running when a bridge holds the port's socket, and leaves it serving", async () => {
     const home = privateHome();
-    const bridgePort = await freePort();
-    const first = await start(home, bridgePort);
+    const first = await startOnFreePort(home);
+    const bridgePort = first.port;
     try {
-      expect(first.started).toBe(true);
+      expect(first.started, first.stderr).toBe(true);
       const second = await start(home, bridgePort);
       expect(second.started).toBe(false);
       expect(second.code).toBe(1);
@@ -3441,10 +3461,10 @@ describe("vox start refusing an unsafe private socket", () => {
 
   it("starts with no refusal on a fresh home, binding its socket under that home", async () => {
     const home = privateHome();
-    const bridgePort = await freePort();
-    const res = await start(home, bridgePort);
+    const res = await startOnFreePort(home);
+    const bridgePort = res.port;
     try {
-      expect(res.started).toBe(true);
+      expect(res.started, res.stderr).toBe(true);
       expect(res.stderr).not.toContain("won't start");
       expect(lstatSync(join(home, ".agentvox", "run", `${String(bridgePort)}.sock`)).isSocket()).toBe(true);
     } finally {
