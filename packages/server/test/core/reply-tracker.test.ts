@@ -75,6 +75,43 @@ function rig(): Rig {
 const REPLY = "This checkout is on the call-handoff-bugs branch, two commits ahead of main.";
 const offer = { requestId: "d_1", text: REPLY, reoffer: false, staleSince: null, askedWith: "what branch is this?", quotedSince: "" } as const;
 
+describe("reply verdicts through voice standby", () => {
+  it("records an active re-offer unheard on time (bug: reply-overtaken lost its unheard verdict in standby)", () => {
+    const { tracker, verdicts, advance } = rig();
+    tracker.offer({ ...offer, reoffer: true });
+    advance(5_000);
+    tracker.setVoicePaused(true);
+    tracker.offer({ ...offer, requestId: "d_2" });
+
+    advance(DEFAULT_REPLY_HEARD_WINDOW_MS - 5_001);
+    expect(verdicts).toEqual([]);
+    advance(1);
+    expect(verdicts).toMatchObject([
+      { kind: "unheard", why: "quiet", reply: { requestId: "d_1", reoffer: true } },
+    ]);
+    expect(tracker.pending().map((reply) => reply.requestId)).toEqual(["d_2"]);
+  });
+
+  it("starts a fresh window on resume for a reply handed over during standby", () => {
+    const { tracker, verdicts, advance } = rig();
+    tracker.setVoicePaused(true);
+    tracker.offer(offer);
+    advance(DEFAULT_REPLY_HEARD_WINDOW_MS * 2);
+    expect(verdicts).toEqual([]);
+
+    tracker.setVoicePaused(false);
+    advance(5_000);
+    tracker.setVoicePaused(true);
+    advance(DEFAULT_REPLY_HEARD_WINDOW_MS - 5_001);
+    expect(verdicts).toEqual([]);
+    advance(1);
+    expect(verdicts).toMatchObject([
+      { kind: "unheard", why: "quiet", reply: { requestId: "d_1" } },
+    ]);
+    expect(tracker.pending()).toEqual([]);
+  });
+});
+
 /** Whether the model saying `sentences`, in order, after `reply` is offered voices it. */
 function voices(reply: string, sentences: readonly string[], askedWith = ""): boolean {
   const { tracker, verdicts, say } = rig();

@@ -108,10 +108,13 @@ runs the loop against another built checkout. The scenarios are `what-branch` (`
 `port-guard`, `kernel-guard`, `queued-handover` (a request handed over while a turn typed in the
 terminal runs is told to the voice model as queued, then as started), `lost-microphone` and
 `lost-microphone-at-start` (the call's microphone is lost mid-call, or before it is live, with no
-other input: one report, one note to the voice model, the shared spoken line), `quoted-phrase`
+other input: one report, a visual alert and a falling disconnect tone), `quoted-phrase`
 (`-stale`, `-dropped` and `-dropped-asked`: the user's words quoted back with a trigger phrase
 named, not spoken; Tier B runs the two `-dropped` ones, whose second call follows one the run ends
-as a lost page would, and in `-dropped-asked` the user then asks what their question was), and
+as a lost page would, and in `-dropped-asked` the user then asks what their question was),
+`standby-probe-reply` (Tier B measures a terminal reply appended after a completed delegation and standby, before and after speech),
+`standby-probe-keepalive` (Tier B measures idle pauses while sending thinking appends),
+`standby-probe-idle` (Tier B measures idle pauses after small talk without a delegation),
 `shell-stop-notice` (`-heard`, `-unheard`, `-capped`: `vox stop` waits for a shell call's
 closing notice to be said, from the twelve-second start allowance up to the thirty-second cap),
 `shell-held-reply` (`-lease`, `-session-end`, `-stop`: a shell reply and end notice the call refuses

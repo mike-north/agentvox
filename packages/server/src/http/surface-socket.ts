@@ -101,6 +101,8 @@ interface Connection {
   readonly callAnswer: CallAnswerConnection;
   /** Whether this client can validate the call-drop state extension. */
   readonly dropSignal: boolean;
+  /** Whether the page supports standby cues and status. */
+  readonly standby: boolean;
   /** Whether the connection originated on the companion page. */
   readonly pickupOrigin: boolean;
   /** Who it is, once it said `hello`; null until then. */
@@ -141,7 +143,8 @@ export class SurfaceSocket {
   register(router: Router): void {
     router.onUpgrade(SURFACE_SOCKET_PATH, (req, socket, head) => {
       this.#wss.handleUpgrade(req, socket, head, (ws) => {
-        this.#accept(ws, new URL(req.url ?? "/", "http://localhost").searchParams.get("callDrop") === "1", isPickupOrigin(req));
+        const capabilities = new URL(req.url ?? "/", "http://localhost").searchParams;
+        this.#accept(ws, capabilities.get("callDrop") === "1", capabilities.get("standby") === "1", isPickupOrigin(req));
       });
     });
   }
@@ -173,10 +176,11 @@ export class SurfaceSocket {
     this.#wss.close();
   }
 
-  #accept(ws: WebSocket, dropSignal: boolean, pickupOrigin: boolean): void {
+  #accept(ws: WebSocket, dropSignal: boolean, standby: boolean, pickupOrigin: boolean): void {
     const closed = new AbortController();
     const callAnswer: CallAnswerConnection = {
       closed: closed.signal,
+      standbyCues: standby,
       write: (answer, complete) => {
         if (ws.readyState !== ws.OPEN) {
           complete(false);
@@ -185,7 +189,7 @@ export class SurfaceSocket {
         ws.send(JSON.stringify(answer), { binary: false }, (error) => { complete(!error); });
       },
     };
-    const conn: Connection = { ws, closed, callAnswer, dropSignal, pickupOrigin, surface: null, helloTimer: null, missedPongs: 0 };
+    const conn: Connection = { ws, closed, callAnswer, dropSignal, standby, pickupOrigin, surface: null, helloTimer: null, missedPongs: 0 };
     this.#connections.add(conn);
     conn.helloTimer = setTimeout(() => {
       this.#closeConnection(conn, SOCKET_CLOSE.noHello, "no hello in time");
@@ -303,7 +307,7 @@ export class SurfaceSocket {
   }
 
   #sendState(conn: Connection, role: SurfaceRole, change: { run: string; rev: number; state: BridgeState }): void {
-    const envelope: StateEnvelope = { type: "state", run: change.run, rev: change.rev, state: visibleState(change.state, role, { callDrop: conn.dropSignal }) };
+    const envelope: StateEnvelope = { type: "state", run: change.run, rev: change.rev, state: visibleState(change.state, role, { callDrop: conn.dropSignal, standby: conn.standby }) };
     this.#send(conn, envelope);
   }
 

@@ -33,7 +33,10 @@ If an ID reappears with a pending disposition, submit the saved reply with the s
 if the first send never happened.
 If the call could not accept the reply yet, keep it pending and retry the same ID and saved reply
 before advancing to the next request.
-Listen exits with 0 for a request, 3 for timeout, 4 for transport loss, 5 for a wrong or ended
+If a reply that waited in standby goes unconfirmed, `listen` returns a `reply-not-heard`
+notice with the completed request's ID. Give its saved reply in the terminal and listen again.
+A retry of `say` for that ID returns `not-heard` without sending another copy.
+Listen exits with 0 for a request or reply notice, 3 for timeout, 4 for transport loss, 5 for a wrong or ended
 session, 6 for busy or cancelled, 7 for an expired or superseded delivery, and 8 if CLI output
 could not flush in time.
 

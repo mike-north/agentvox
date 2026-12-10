@@ -15,6 +15,7 @@
  *
  * @see https://developers.openai.com/api/docs/guides/live-delegation
  * @see https://developers.openai.com/api/docs/guides/voice-server-controls?api=live
+ * @see https://developers.openai.com/api/docs/guides/live-conversations
  */
 import { optional } from "../util/optional.js";
 import OpenAI from "openai";
@@ -110,6 +111,8 @@ export interface CreateLiveSessionOptions {
   readonly sdpOffer: string;
   /** See {@link DEFAULT_ACKNOWLEDGEMENT_DELAY_MS}. */
   readonly acknowledgementDelayMs?: number;
+  /** Speech wakes inference, which returns to standby after this many transcript-idle seconds. */
+  readonly standby?: { readonly idleTimeoutS: number; readonly vadThreshold?: number };
   /**
    * Told each time a create the provider rate-limited is about to be tried again, so the person
    * can see why the call is taking longer. Only rate limits are retried: the provider refused
@@ -132,13 +135,12 @@ export interface CreateRetry {
 
 /**
  * Builds the startup configuration for a client-delegated media session whose browser data
- * channel is locked down to {@link BROWSER_VISIBLE_SERVER_EVENTS} and may send nothing: every
- * control action is made by this server over the sideband.
+ * channel is limited to the allowlists above. Standby is a creation-time setting.
  */
 export function buildSessionConfig(
   opts: Pick<
     CreateLiveSessionOptions,
-    "model" | "voice" | "instructions" | "acknowledgementDelayMs"
+    "model" | "voice" | "instructions" | "acknowledgementDelayMs" | "standby"
   >,
 ): MediaSessionConfig {
   return {
@@ -149,6 +151,13 @@ export function buildSessionConfig(
       acknowledgement_delay_ms: opts.acknowledgementDelayMs ?? DEFAULT_ACKNOWLEDGEMENT_DELAY_MS,
     },
     audio: { output: { voice: opts.voice } },
+    ...(opts.standby === undefined ? {} : {
+      wake_policy: {
+        type: "speech",
+        ...(opts.standby.vadThreshold === undefined ? {} : { vad_threshold: opts.standby.vadThreshold }),
+      },
+      idle_timeout_s: opts.standby.idleTimeoutS,
+    }),
     client: {
       data_channel: {
         allowed_client_events: [...BROWSER_ALLOWED_CLIENT_EVENTS],
@@ -272,6 +281,10 @@ export function boundCloseReason(reason: string): string {
 export interface LiveSessionEvents {
   readonly sidebandOpen: [];
   readonly started: [SessionStartedEvent];
+  readonly closeTimedOut: [];
+  readonly appendAccepted: [string];
+  readonly paused: [ConnectServerEvent.SessionPaused];
+  readonly resumed: [ConnectServerEvent.SessionResumed];
   /** The voice model asked for backend work; the event carries no request text. */
   readonly delegation: [DelegationCreatedEvent];
   /** A fragment of the user's speech. Fragments do not delimit turns. */
@@ -298,6 +311,12 @@ interface StagedEvent {
 }
 
 type Listener<Args extends readonly unknown[]> = (...args: Args) => void;
+
+/** Only validated standby transitions may change permission routing and reply timing. */
+function hasTransitionIds(event: { readonly event_id: unknown; readonly client_event_id?: unknown }): boolean {
+  return typeof event.event_id === "string" && event.event_id.length > 0
+    && (event.client_event_id === undefined || (typeof event.client_event_id === "string" && event.client_event_id.length > 0));
+}
 
 /**
  * Minimal type-safe emitter: listener signatures are derived from an event-to-arguments map.
@@ -596,6 +615,7 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
         return;
       }
       const timer = setTimeout(() => {
+        this.emit("closeTimedOut");
         this.#finish();
       }, this.#closeTimeoutMs);
       this.#resolveClose = () => {
@@ -633,9 +653,18 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
     // Late close reasons still serve diagnostics. Other events belong to the retired call.
     if (this.#finished && event.type !== "session.closed") return;
     switch (event.type) {
+      case "session.commentary.appended":
+        if (typeof event.client_event_id === "string") this.emit("appendAccepted", event.client_event_id);
+        break;
       case "session.started":
         this.#providerStarted = true;
         this.emit("started", event);
+        break;
+      case "session.paused":
+        if (hasTransitionIds(event)) this.emit("paused", event);
+        break;
+      case "session.resumed":
+        if (hasTransitionIds(event)) this.emit("resumed", event);
         break;
       case "session.delegation.created":
         if (!hasDelegationFields(event)) {

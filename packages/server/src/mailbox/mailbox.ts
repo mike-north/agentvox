@@ -45,6 +45,7 @@
  * the key that travels in the link fragment, the offer's reply key, or the call key), so the bucket
  * never sees plaintext.
  */
+import type { StateExtensions } from "../http/surface-visibility.js";
 import { unrefTimer, type CancelTimer } from "../util/timers.js";
 import { describeMailboxFailure } from "./link-failure.js";
 import { visibleState } from "../http/surface-visibility.js";
@@ -238,7 +239,7 @@ export interface MailboxStatus {
 }
 
 /** A phone's validated offer, as handed to the bridge: always from a known phone client. */
-export type PhoneCallRequest = VoiceCallRequest & { readonly clientId: string };
+export type PhoneCallRequest = VoiceCallRequest & { readonly clientId: string; readonly standbyCues: boolean };
 
 /**
  * One accepted offer's claim on the bound session while its channel is prepared. Releasing is
@@ -341,8 +342,8 @@ interface PendingMailbox {
  * what the bridge last applied of the phone's desired state.
  */
 interface RemoteCall {
-  /** Whether the phone opted into the drop-state extension in its offer. */
-  readonly callDrop: boolean;
+  /** The optional call state fields this phone understands. */
+  readonly extensions: StateExtensions;
   readonly id: string;
   /** The call key this call's objects are sealed under; only the accepted phone has it. */
   readonly callKey: Uint8Array;
@@ -661,11 +662,11 @@ export class MailboxService {
    * stopped while the answer was being delivered. `warnedWrite` says a write failure was already
    * logged for this call (its committed status), so a persistent failure still logs once.
    */
-  #startRemote(p: PendingMailbox, callDrop: boolean, callKey: Uint8Array, warnedWrite: boolean): void {
+  #startRemote(p: PendingMailbox, extensions: StateExtensions, callKey: Uint8Array, warnedWrite: boolean): void {
     if (this.#stopped || this.#answeredMailboxId !== p.id) return;
     this.#endRemote();
     const remote: RemoteCall = {
-      callDrop,
+      extensions,
       id: p.id,
       callKey,
       surface: { host: "phone", role: "remote-media", id: p.id },
@@ -786,7 +787,7 @@ export class MailboxService {
         // publication owns the ending; a live dirty pass must not capture one early.
         if (change === null) return;
         const body = await sealMailboxState(remote.callKey, remote.id, {
-          ...change, state: visibleState(change.state, "remote-media", { callDrop: remote.callDrop }), acks: remote.acks,
+          ...change, state: visibleState(change.state, "remote-media", remote.extensions), acks: remote.acks,
         });
         if (isSilenced(remote)) return;
         try {
@@ -960,13 +961,13 @@ export class MailboxService {
    * call. The first failure is logged; resolves with whether one was, so the call's own write
    * failures are not logged again.
    */
-  async #publishCommitted(p: PendingMailbox, routes: CallRoutes, callDrop: boolean, retire: AbortSignal): Promise<boolean> {
+  async #publishCommitted(p: PendingMailbox, routes: CallRoutes, extensions: StateExtensions, retire: AbortSignal): Promise<boolean> {
     let warned = false;
     while (!this.#stopped) {
       try {
         const change = this.#opts.state();
         const body = await sealMailboxState(routes.callKey, routes.id, {
-          ...change, state: visibleState(change.state, "remote-media", { callDrop }), acks: [],
+          ...change, state: visibleState(change.state, "remote-media", extensions), acks: [],
         });
         await this.#opts.store.putObject(statusKey(routes.id), body, "application/octet-stream");
         return warned;
@@ -1097,7 +1098,7 @@ export class MailboxService {
    * A laptop call is handed over only after the phone has its SDP and establishes media.
    */
   async #answer(p: PendingMailbox, offer: MailboxOffer): Promise<void> {
-    const call: PhoneCallRequest = { sdpOffer: offer.sdp, clientId: offer.clientId, userName: offer.user ?? null };
+    const call: PhoneCallRequest = { sdpOffer: offer.sdp, clientId: offer.clientId, userName: offer.user ?? null, standbyCues: offer.standby === true };
     const replyKey = fromBase64Url(offer.replyKey);
     let reservation: ReservedPhoneCall | null = null;
     let clearExpiry: (() => void) | undefined;
@@ -1164,7 +1165,7 @@ export class MailboxService {
         cancellation.throwIfAborted();
         if (!p.current()) throw new Error("The binding changed while preparing the phone call.");
         this.#preparing.set(acceptedOffer, null);
-        const published = this.#publishCommitted(p, routes, offer.callDrop === true, commitment.retire.signal);
+        const published = this.#publishCommitted(p, routes, { callDrop: offer.callDrop === true, standby: offer.standby === true }, commitment.retire.signal);
         commitment.published = published;
         // Stopping waits until this call's status is the call's own or erased (both paths below), so
         // the bucket is left with no status for a call nothing will end.
@@ -1213,7 +1214,7 @@ export class MailboxService {
         ids: { mailbox: p.id, surface: call.clientId },
         data: {},
       });
-      this.#startRemote(p, offer.callDrop === true, routes.callKey, warnedWrite);
+      this.#startRemote(p, { callDrop: offer.callDrop === true, standby: offer.standby === true }, routes.callKey, warnedWrite);
       // An ending the bridge reported before the objects started is published to the phone now.
       if (registering.ended) this.noteCallEnded();
     } catch (err) {

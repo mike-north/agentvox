@@ -49,6 +49,7 @@ export const ENV_FILE_SETTINGS = [
   "VOX_MAILBOX_PROFILE",
   "AWS_REGION",
   "VOX_USER_NAME",
+  "VOX_STANDBY",
   "VOX_LOG_TRANSCRIPT",
   "VOX_EVENTS_DIR",
 ] as const;

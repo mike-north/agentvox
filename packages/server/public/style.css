@@ -478,7 +478,7 @@ body.sheet-open .status {
   color: var(--danger);
 }
 
-body.sheet-open .request-status {
+body.sheet-open .request-status:not(#microphone-alert, #standby-not-delivered) {
   display: none;
 }
 

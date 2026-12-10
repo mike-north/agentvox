@@ -161,6 +161,10 @@ export interface Scenario {
   readonly utterance: string;
   /** Extra voice instructions confined to this scenario; never added to the product prompt. */
   readonly voiceInstructions?: string;
+  /** In-process standby instrumentation for a named Tier B probe. */
+  readonly standbyProbe?: { readonly idleTimeoutS: number };
+  /** Whether the call uses the product's standby preference. */
+  readonly standbyEnabled?: boolean;
   /** Whether the bridge records the script as transcript events. */
   readonly logTranscript?: boolean;
   /** Record the real session's commentary and speech timing for this scenario's verdict. */
@@ -173,8 +177,8 @@ export interface Scenario {
    */
   readonly say: SayPath;
   /**
-   * Hold the session's `say` calls until the scenario calls `session.releaseSay()`, to keep a turn
-   * open while the scenario hands another request over.
+   * Hold the session's `say` calls until the scenario calls `session.releaseSay()`, keeping the
+   * turn open while the scenario arranges the conditions for the reply.
    */
   readonly holdSay?: boolean;
   /** Deliver scripted context through the scratch plugin before each request. */

@@ -13,7 +13,6 @@
 import type { BridgeState, SurfaceIdentity } from "@agtvox/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SurfaceSocket } from "../../src/http/surface-socket.js";
-import { MICROPHONE_NOTE_PHRASES } from "../../src/core/microphone-notes.js";
 import { fromBase64Url, open, toBase64Url } from "../../src/mailbox/crypto.js";
 import { OFFER_SCHEMA, offerAad } from "../../src/mailbox/link.js";
 import type { EmitInput, EventKind } from "../../src/observability/events.js";
@@ -74,9 +73,9 @@ async function mint(commandId = "mint-1"): Promise<string> {
   return body.result.link;
 }
 
-/** How many lost-microphone notes the bridge handed the voice model, per its event log. */
-function lossNotesSent(): number {
-  return events.filter((e) => e.kind === "voice.command.sent" && e.msg.includes(MICROPHONE_NOTE_PHRASES.lost)).length;
+/** How many microphone losses the phone reported to the bridge. */
+function lossReports(): number {
+  return events.filter((e) => e.kind === "call.microphone" && e.msg === "microphone lost").length;
 }
 
 /** What the phone's call connection has reported. */
@@ -102,7 +101,7 @@ async function phoneOnCall(legacyOffer = false): Promise<{ phone: FakePhone; lin
   connection = conn;
   conn.start();
   await vi.waitFor(() => {
-    expect(followed.states.at(-1)?.state.call).toEqual({ phase: "live", media: "phone", placement: null });
+    expect(followed.states.at(-1)?.state.call).toMatchObject({ phase: "live", media: "phone", placement: null });
   });
   return { phone, link, followed, conn };
 }
@@ -113,6 +112,13 @@ describe("a phone's call through the mailbox", () => {
     dropCall("connection_lost");
     await vi.waitFor(() => { expect(followed.states.at(-1)?.state.call).toMatchObject({ phase: "idle", dropped: "connection-lost" }); });
     expect(server.stateStore.state.call.dropped).toBe("connection-lost");
+  });
+
+  it("shares standby savings with a phone that can display them", async () => {
+    const { followed } = await phoneOnCall();
+    expect(followed.states.at(-1)?.state.call.standby).toEqual({
+      enabled: false, paused: false, waitingNotes: 0, savings: { mode: "estimated", milliseconds: 0, usd: 0 },
+    });
   });
 
   it("bug: a phone pressing mute after its call ended on the laptop ends the sync, with no retry and the cue off", async () => {
@@ -236,10 +242,10 @@ describe("a phone's call through the mailbox", () => {
     expect(server.stateStore.state.call.phase).toBe("idle");
   });
 
-  it("speaks a microphone the phone lost, once, through its desired state", async () => {
+  it("records a microphone the phone lost, once, through its desired state", async () => {
     const { conn, phone } = await phoneOnCall();
     expect((await conn.send("call.reportMicrophone", { lost: true })).ok).toBe(true);
-    expect(lossNotesSent()).toBe(1);
+    expect(lossReports()).toBe(1);
     expect(events).toContainEqual(
       expect.objectContaining({
         kind: "surface.command",
@@ -259,7 +265,7 @@ describe("a phone's call through the mailbox", () => {
       body: JSON.stringify({ surface: impostor, command: { type: "command", id: "mic-1", name: "call.reportMicrophone", args: { lost: true } } }),
     });
     expect(await res.json()).toMatchObject({ type: "rejected", reason: "not-allowed-now" });
-    expect(lossNotesSent()).toBe(0);
+    expect(lossReports()).toBe(0);
   });
 
   // A phone left over from an earlier link is still a `remote-media` surface, but it is not the

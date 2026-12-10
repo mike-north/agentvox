@@ -72,6 +72,10 @@ const startHint = requireElement("start-hint", HTMLElement);
 const statusEl = requireElement("status", HTMLElement);
 const statusText = requireElement("status-text", HTMLElement);
 const requestStatus = requireElement("request-status", HTMLElement);
+const microphoneAlert = requireElement("microphone-alert", HTMLElement);
+const standbyStatus = requireElement("standby-status", HTMLElement);
+const standbyNotDelivered = requireElement("standby-not-delivered", HTMLElement);
+const standbySavings = requireElement("standby-savings", HTMLElement);
 const sheet = requireElement("sheet", HTMLElement);
 const transcriptList = requireElement("transcript", HTMLElement);
 const forgetButton = requireElement("forget", HTMLButtonElement);
@@ -127,7 +131,7 @@ const resolvedTransport = resolveTransport(
   userNameFromSearch(location.search),
   (surface) =>
     new BridgeConnection({
-      url: `${surfaceSocketUrl(location)}?callDrop=1`,
+      url: `${surfaceSocketUrl(location)}?callDrop=1&standby=1`,
       surface,
       createSocket: (url) => new WebSocket(url),
       onState: (state, rev, run) => {
@@ -254,6 +258,27 @@ function render(): void {
   viz.dataset["mode"] = view.visual;
   statusEl.dataset["tone"] = view.status.tone;
   statusText.textContent = view.status.text;
+  microphoneAlert.hidden = facts.microphoneProblem !== "lost";
+  const standby = facts.bridge?.state?.call.standby;
+  standbyStatus.hidden = standby === undefined;
+  standbyStatus.textContent = standby === undefined ? "" : standby.paused
+    ? (standby.waitingNotes > 0 ? "Note waiting. Speak to resume." : "Standby. Speak to resume.")
+    : standby.waitingNotes > 0 ? "Waiting for a note to be spoken."
+      : standby.enabled ? "Standby on · pauses after 60 seconds of quiet" : "Standby off";
+  const undelivered = standby?.undeliveredNotes ?? 0;
+  standbyNotDelivered.hidden = undelivered === 0;
+  standbyNotDelivered.textContent = undelivered === 0 ? "" : undelivered === 1
+    ? "Couldn’t confirm a note was spoken."
+    : `Couldn’t confirm ${String(undelivered)} notes were spoken.`;
+  const savings = standby?.savings ?? null;
+  standbySavings.hidden = savings === null;
+  if (savings !== null) {
+    const amount = savings.usd > 0 && savings.usd < 0.01 ? "less than $0.01" : `$${savings.usd.toFixed(2)}`;
+    const minutes = (savings.milliseconds / 60_000).toFixed(1);
+    standbySavings.textContent = savings.mode === "measured"
+      ? `Saved ${amount} · ${minutes} min in standby`
+      : `Standby could have saved ${amount} · ${minutes} min eligible`;
+  }
   requestStatus.hidden = view.requestDelivery === null;
   if (view.requestDelivery !== null) {
     requestStatus.dataset["tone"] = view.requestDelivery.tone;
@@ -374,6 +399,19 @@ reelReducedMotion.addEventListener("change", () => {
 // ---------- Visualiser loop ----------
 
 const meter = new AudioMeter();
+/** The largest waiting-note count already signaled in the current pause. */
+let notifiedNotes = 0;
+
+/** The device carrying the call plays the cue once even when the same state is delivered again. */
+function followWaitingNotes(): void {
+  const state = facts.bridge?.state;
+  const ownsAudio = facts.voice === "live" && state?.call.media === (isLocal ? "laptop" : "phone");
+  const count = ownsAudio && state.call.standby?.paused === true ? state.call.standby.waitingNotes : 0;
+  if (count > notifiedNotes) {
+    meter.cue("waiting-note", () => facts.voice === "live" && (facts.bridge?.state?.call.standby?.waitingNotes ?? 0) > 0);
+  }
+  notifiedNotes = count;
+}
 /** How long a speaker stays "speaking" after their level drops, so the view does not flicker. */
 const SPEAKING_HOLD_MS = 350;
 let lastHeard: { who: "user" | "assistant"; at: number } | null = null;
@@ -628,6 +666,7 @@ function onBridgeState(state: BridgeState, rev: number, run: string): void {
     placement.id !== facts.bridge?.state?.call.placement?.id;
   update({ bridge: { stream: facts.bridge?.stream ?? "open", state },
     ...(newCall ? { page: "active", endedHow: null, endedDetail: null } : {}) });
+  followWaitingNotes();
   renderRemoteLink(state);
   onConfirmedMute(state.muted, rev);
   decide({ type: "state", run, rev, state });
@@ -1017,6 +1056,7 @@ function followCallBridge(state: VoiceState): void {
     onState: (bridgeState, rev, run) => {
       if (callLink !== link || !pageSession.acceptsState(run, rev)) return;
       update({ bridge: { stream: facts.bridge?.stream ?? "open", state: bridgeState } });
+      followWaitingNotes();
       onConfirmedMute(bridgeState.muted, rev);
       decide({ type: "state", run, rev, state: bridgeState });
     },
@@ -1070,6 +1110,7 @@ function onVoiceState(state: VoiceState): void {
     patch.error = spentError();
   }
   update(patch);
+  followWaitingNotes();
   if (state === "live") startLoop();
   // The call this tab carried is over (hung up here, by the far end, or dropped): close it. A
   // failure while connecting is not a finished call, so the page stays for its error.
@@ -1102,7 +1143,9 @@ const voice = new VoiceClient(
       update({ microphone });
     },
     onMicrophoneProblem: (microphoneProblem) => {
+      const newlyLost = microphoneProblem === "lost" && facts.microphoneProblem !== "lost";
       update({ microphoneProblem });
+      if (newlyLost) meter.cue("microphone-lost", () => facts.microphoneProblem === "lost");
       microphoneReport?.observe(microphoneProblem);
     },
     onPeer: (peer) => {

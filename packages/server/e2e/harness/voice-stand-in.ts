@@ -10,6 +10,9 @@
  *    drives OpenAI's: the stand-in emits the events a scenario scripts (transcripts, delegations,
  *    the close) and records every command the bridge sends (commentary, thinking, instructions).
  *
+ * Input and output transcripts reset the standby countdown, including during pending work.
+ * A scripted user utterance wakes a paused call.
+ *
  * What the model would decide (to delegate, what to say, when to speak a trigger phrase) is the
  * scenario's script; that is the line between Tier A and Tier B. Nothing here is reachable from
  * the shipped `vox`: the bridge only meets it through the `liveSessionDeps` seam the launcher
@@ -145,6 +148,9 @@ interface StandInCall {
   readonly channelOpen: Promise<void>;
   /** Milliseconds into the call, as GPT-Live's offsets count them. */
   readonly startedAt: number;
+  readonly idleMs: number | null;
+  idleTimer: ReturnType<typeof setTimeout> | undefined;
+  paused: boolean;
 }
 
 /** Payload size above which an Opus packet carries sound rather than silence (see {@link StandInRecord.audio}). */
@@ -243,10 +249,31 @@ export class VoiceStandIn {
     const sideband = new StandInSideband((event) => {
       this.#recordCommand(event);
       if (event.type === "session.close") this.#closeCall(call, "close_requested");
+      if (event.type === "session.commentary.append" || event.type === "session.thinking.append" ||
+          event.type === "session.instructions.append") {
+        const at = Date.now() - call.startedAt;
+        const ack = {
+          type: `${event.type}ed` as const,
+          event_id: this.#eventId(),
+          start_ms: at,
+          end_ms: at,
+          ...(typeof event.event_id === "string" ? { client_event_id: event.event_id } : {}),
+        };
+        // Acknowledge after the bridge has registered the command ID. A socket that stopped
+        // taking writes can still deliver an acknowledgement for an append it accepted.
+        queueMicrotask(() => {
+          if (!call.sideband.closed) this.#both(call, ack, false);
+        });
+      }
     }, (event) => {
       this.record.lostWhileRefusing.push(event.type);
     });
-    const call: StandInCall = { id, peer, sideband, channel: null, channelOpen, startedAt: Date.now() };
+    const idleS = params.session.idle_timeout_s;
+    const call: StandInCall = {
+      id, peer, sideband, channel: null, channelOpen, startedAt: Date.now(),
+      idleMs: params.session.wake_policy?.type === "speech" && typeof idleS === "number" ? idleS * 1000 : null,
+      idleTimer: undefined, paused: false,
+    };
     peer.onDataChannel.subscribe((channel) => {
       call.channel = channel;
       const opened = (): void => {
@@ -271,6 +298,7 @@ export class VoiceStandIn {
     // The model is up once the page's channel opens: announce it on both legs, as GPT-Live does.
     void channelOpen.then(() => {
       this.#both(call, { type: "session.started", event_id: this.#eventId(), session: { id } } as unknown as ConnectServerEvent);
+      this.#armIdle(call);
     });
     return { session: { id }, transport: { type: "webrtc", sdp: answer } };
   }
@@ -300,8 +328,19 @@ export class VoiceStandIn {
     this.#wake();
   }
 
+  /** Standby follows transcript silence, including when an unfinished request has no transcript. */
+  #armIdle(call: StandInCall): void {
+    clearTimeout(call.idleTimer);
+    if (call.idleMs === null || call.paused || call.sideband.closed) return;
+    call.idleTimer = setTimeout(() => {
+      call.paused = true;
+      this.#both(call, { type: "session.paused", event_id: this.#eventId() });
+    }, call.idleMs);
+  }
+
   #closeCall(call: StandInCall, reason: "close_requested" | "remote_hangup"): void {
     if (call.sideband.closed) return;
+    clearTimeout(call.idleTimer);
     this.#both(call, {
       type: "session.closed",
       event_id: this.#eventId(),
@@ -321,6 +360,11 @@ export class VoiceStandIn {
 
   /** Sends one event to the bridge (sideband) and, when it is browser-visible, to the page. */
   #both(call: StandInCall, event: ConnectServerEvent, page = true): void {
+    if (event.type === "session.input_transcript.delta" && call.paused) {
+      call.paused = false;
+      this.#both(call, { type: "session.resumed", event_id: this.#eventId() });
+    }
+    if (event.type === "session.input_transcript.delta" || event.type === "session.output_transcript.delta") this.#armIdle(call);
     this.record.sent.push(event.type);
     call.sideband.emit(event);
     if (page && call.channel?.readyState === "open") call.channel.send(JSON.stringify(event));
@@ -496,6 +540,7 @@ export class VoiceStandIn {
     this.#closed = true;
     this.#wake();
     for (const call of this.#calls.values()) {
+      clearTimeout(call.idleTimer);
       call.sideband.close();
       await call.peer.close().catch(() => undefined);
     }

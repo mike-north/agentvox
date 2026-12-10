@@ -20,6 +20,8 @@ import { privateHome } from "../support/private-home.js";
 
 /** What a bridge needs beyond its port: remote links over a fake store, and where events go. */
 export interface BridgeExtras {
+  readonly home?: string;
+  readonly standbyEnabled?: boolean;
   /** Allows tests to exercise unanswered pickup without waiting for the production deadline. */
   readonly placementWaitMs?: () => number;
   readonly mailbox?: { readonly store: MailboxStore; readonly timings?: Partial<MailboxTimings> };
@@ -152,10 +154,11 @@ export async function startBridge(port: number, extras: BridgeExtras = {}): Prom
       openBrowser: false,
       openaiApiKey: "test-key-not-real",
       openaiProjectId: "test-project",
+      standbyEnabled: extras.standbyEnabled ?? DEFAULT_CONFIG.standbyEnabled,
       ...(mailbox === undefined ? {} : { mailbox: { bucket: "fake-bucket-not-real", region: "us-test-1" } }),
     },
     publicDir,
-    home: privateHome(),
+    home: extras.home ?? privateHome(),
     liveSessionDeps: { ...fakeOpenAi(sidebands, extras.connectingSideband), ...(extras.createSession === undefined ? {} : { createSession: extras.createSession }) },
     presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
     ...(mailbox === undefined ? {} : { mailboxStore: mailbox.store }),

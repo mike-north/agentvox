@@ -4,6 +4,7 @@
  * a reader must supply the run's later events as well as the call's own events.
  */
 import type { LoggedEvent } from "./events.js";
+import { callStandbySavingsSchema, type CallStandbySavings } from "@agtvox/contracts";
 
 /** Reasons a call needs inspection, stable across readers. */
 export type CallFlag = "request-lost" | "call-dropped" | "typed-turn" | "possibly-unmeant-action";
@@ -25,6 +26,8 @@ export interface CallSummary {
   readonly terminalPermissions: { readonly approved: number; readonly notRun: number; readonly unknown: number } | null;
   readonly actions: ActionCounts;
   readonly drop: { readonly dropped: boolean; readonly reason: string | null } | null;
+  /** Dollar value of observed standby or eligible silence, if the call recorded it. */
+  readonly standbySavings: CallStandbySavings | null;
 }
 
 /** The window in which a repeated delegation may indicate an action was unintended. */
@@ -126,6 +129,7 @@ export function summarizeCall(events: readonly LoggedEvent[], run: string, call:
   const dropReason = voiceReason === "disconnected" || voiceReason === "expired" || voiceReason === "connection_lost" ? voiceReason : "voice-ended";
   const drop = end === undefined ? null : droppedBy !== null ? { dropped: true, reason: droppedBy } : expectedEnd ? { dropped: false, reason: null } : covered ? { dropped: true, reason: dropReason } : null;
   const hooksSeen = own.some((e) => (e.kind === "hooks.received" && field(e.data, "bound") === true) || e.kind === "session.prompt-submitted");
+  const standby = callStandbySavingsSchema.safeParse(own.find((e) => e.kind === "call.standby-savings")?.data);
   const typed = own.filter((e) => e.kind === "session.prompt-submitted" && field(e.data, "spoken") === false).length;
   const flags: CallFlag[] = [];
   if (covered && lost > 0) flags.push("request-lost");
@@ -138,5 +142,6 @@ export function summarizeCall(events: readonly LoggedEvent[], run: string, call:
     flags, requests: { handedOver: covered ? requestIds.size : null, spoken: covered ? spoken : null, noticeIssued: covered ? notices : null, lost: covered ? lost : null, open: covered ? open : null, handoverPending: covered ? handoverPending : null },
     typedTurns: covered && hooksSeen ? typed : null, voiceTurns: covered && hooksSeen ? own.filter((e) => e.kind === "session.prompt-submitted" && field(e.data, "spoken") === true).length : null,
     terminalPermissions: covered ? { approved: terminalApproved, notRun, unknown } : null, actions, drop,
+    standbySavings: standby.success ? standby.data : null,
   };
 }

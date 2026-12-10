@@ -15,6 +15,8 @@ const REMEMBERED_STARTS = 1_024;
 
 export interface CallAnswerConnection {
   readonly closed: AbortSignal;
+  /** Whether the audio page opted into the standby cues capability. */
+  readonly standbyCues?: boolean;
   readonly write: (answer: CommandAnswer, complete: (written: boolean) => void) => void;
   /** Settles an HTTP request whose answer was superseded, voided during its write, or stopped. */
   readonly discard?: () => void;
@@ -64,7 +66,7 @@ export class PendingCallAnswers {
         connection.write(outcome ?? lostSetupAnswer(command.id), () => undefined);
         return;
       }
-      const response = new CommandResponse();
+      const response = new CommandResponse(connection.standbyCues);
       const answer = this.dispatch(surface, command, "connection", response);
       const pending: PendingStart = { key, response, answer };
       start = pending;

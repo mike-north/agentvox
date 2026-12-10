@@ -51,7 +51,7 @@ import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
 import { readPackageVersion } from "./package-version.js";
-import { DEFAULT_CONFIG } from "./config.js";
+import { DEFAULT_CONFIG, standbyEnabledFromEnv } from "./config.js";
 import {
   configuredUserName,
   readUserEnvFile,
@@ -386,6 +386,7 @@ async function runServer(cli: ParsedCli): Promise<void> {
       mailbox,
       mailboxEndpointInvalid,
       logTranscript: transcriptLoggingFromEnv(settings),
+      standbyEnabled: standbyEnabledFromEnv(settings),
     },
     publicDir: join(PACKAGE_ROOT, "public"),
     home: homedir(),

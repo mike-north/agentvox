@@ -13,7 +13,7 @@
  *
  * @see ../../../../docs/superpowers/specs/2026-11-02-observability-design.md (§3.2, the event log)
  */
-import type { MailboxFailureCause, PhoneLinkFailureCause } from "@agtvox/contracts";
+import type { CallStandbySavings, MailboxFailureCause, PhoneLinkFailureCause, SayNoticeOutcome } from "@agtvox/contracts";
 import type { CallEndedBy, ContextFallbackReason, CorrelationIds, IceConnectionState, PeerConnectionState, RejectReason, SayOutcome, SurfaceRole, VoiceCommand } from "@agtvox/contracts";
 import type { HookName } from "./event-types.js";
 import type { EarlyOutcomeTerm } from "./early-outcome-words.js";
@@ -31,7 +31,7 @@ export interface OpenAiStartErrorDetail {
  * the grace window, the user's speech began after it, the permission it answered was settled or
  * replaced, or the call ended or the bridge was re-bound while it waited.
  */
-export type TriggerIgnoredWhy = "no-speech" | "spoke-after" | "settled" | "call-ended" | "re-bound";
+export type TriggerIgnoredWhy = "no-question-audio" | "no-speech" | "spoke-after" | "settled" | "call-ended" | "re-bound";
 
 /**
  * Which part of the bridge recorded an event: the observability design's sources, with its `ui`
@@ -335,7 +335,7 @@ export interface EventCatalogue {
    * speaking over it (`cut`), or the call ended (`call-ended`). Recorded only: nothing is shown
    * or spoken for it, unless a dropped call ended on it and it is kept (`request.reply-kept`).
    */
-  "request.reply-unheard": { readonly why: "quiet" | "cut" | "call-ended"; readonly reoffered: boolean };
+  "request.reply-unheard": { readonly why: "quiet" | "cut" | "call-ended" | "re-bound" | "append-rejected"; readonly reoffered: boolean; readonly rejectionCode?: string };
   /**
    * The call dropped (it ended without the user choosing to: not a hang-up, a replacement or a
    * handoff) on this reply before it was spoken, and it was the latest such reply, offered only
@@ -366,7 +366,7 @@ export interface EventCatalogue {
   "conversation.resumed": NoData;
 
   /** The bridge issued an unspoken reply notice to the bound session, without a display receipt. */
-  "request.notice-issued": { readonly reason: "no-live-call" | "reply-token-refused" | "kept-for-next-call" };
+  "request.notice-issued": { readonly reason: Exclude<SayNoticeOutcome, "sent"> };
   /** This call records the facts used by the call summary. */
   "call.summary-coverage": NoData;
 
@@ -382,6 +382,22 @@ export interface EventCatalogue {
   };
   /** A call started: how long creating the voice session took, and whether the user is named. */
   "voice.started": { readonly createMs: number; readonly user: "named" | "unnamed"; readonly boundTo: string | null };
+  /** GPT-Live reported entering standby (session.paused). The envelope stamps receipt time. */
+  "voice.paused": { readonly eventId: string; readonly clientEventId: string | null };
+  /** GPT-Live reported waking inference (session.resumed). The envelope stamps receipt time. */
+  "voice.resumed": { readonly eventId: string; readonly clientEventId: string | null };
+
+  /** Commentary was still unacknowledged or had only just been acknowledged when standby arrived. */
+  "voice.append-crossed-pause": { readonly clientEventId: string; readonly purpose: string };
+  /** Hardware state reported by the person’s audio device. */
+  "call.microphone": { readonly lost: boolean };
+  /** Final savings calculated at the call boundary, with no conversation content. */
+  "call.standby-savings": CallStandbySavings;
+  "voice.append-while-paused": {
+    readonly purpose: "say" | "reply-reoffer" | "permission-question" | "permission-notice" | "stop-failure" | "request-update";
+    readonly chars: number;
+    readonly sent: boolean;
+  };
   /**
    * A voice start failed. HTTP status and validated provider identifiers describe a failed
    * OpenAI create when available. Local failures carry a null status.
@@ -446,7 +462,7 @@ export interface EventCatalogue {
     readonly why: TriggerIgnoredWhy;
   };
   /** The bridge sent the voice model an append. */
-  "voice.command.sent": { readonly kind: VoiceCommandKind; readonly chars: number };
+  "voice.command.sent": { readonly kind: VoiceCommandKind; readonly chars: number; readonly clientEventId?: string };
   /** No voice session was up to take an append. */
   /**
    * A stop's wait for the shell call's closing speech ended with some of it unconfirmed: the
@@ -500,7 +516,7 @@ export interface EventCatalogue {
   /** A deferred permission question was sent, `waitedMs` after the request (`capped`: the reply ran past the wait). */
   "permission.question-asked": { readonly waitedMs: number; readonly capped: boolean };
   /** A permission went straight to the terminal. */
-  "permission.fell-through": { readonly reason: "another-pending" | "no-voice" };
+  "permission.fell-through": { readonly reason: "another-pending" | "no-voice" | "voice-standby" };
   /** No voice verdict came within the hold; the terminal prompt takes over. */
   "permission.expired": { readonly holdMs: number };
   /** The voice agent allowed or denied the permission. */

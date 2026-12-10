@@ -22,6 +22,7 @@ so. Agent Vox always talks to OpenAI's own API, so `OPENAI_BASE_URL` is ignored.
 | `OPENAI_API_KEY`       | OpenAI API key used to create GPT-Live sessions. Required for voice.                                                                                                                                                                                                                                                                                                           |
 | `OPENAI_PROJECT_ID`    | OpenAI project, sent as the `OpenAI-Project` header. Required for voice.                                                                                                                                                                                                                                                                                                       |
 | `VOX_USER_NAME`        | Your name, for the voice model to call you by. Optional; see [Your name](#your-name).                                                                                                                                                                                                                                                                                          |
+| `VOX_STANDBY`          | Set to `on` to pause during quiet calls. Optional; see [Standby for quiet calls](#standby-for-quiet-calls).                                                                                                                                                                                                                                                                    |
 | `VOX_LOG_TRANSCRIPT`   | Set to `off` to keep only the length of spoken text in the event log. Optional.                                                                                                                                                                                                                                                                                                |
 | `VOX_EVENTS_DIR`       | Where the event log is kept (default `~/.agentvox/events`). A directory the bridge creates is readable by you alone; an existing one is left as it is. Optional.                                                                                                                                                                                                               |
 | `VOX_PORT`             | Port of the bridge (default `7331`; digits only, 1 to 65535; a set value that is not a port, an empty one included, is refused, never replaced by the default; only unset means 7331), for the plugin's bridge start, `vox say`, `vox ring`, `vox link`, `vox doctor`, `vox stop` and the `say` and `ring` tools. Read from the shell only. See [Another port](#another-port). |
@@ -54,6 +55,28 @@ bridge by hand, and `--no-open` to skip opening the browser.
 `vox start` binds the bridge to a running interactive Claude Code session: the one in the current
 directory (or a parent directory), or the one `--session` names. With no session running it
 stops and says so; start Claude Code and press Call (or run `/agentvox:vox`) there instead.
+
+## Standby for quiet calls
+
+Standby is off by default. To turn it on, set `VOX_STANDBY=on` in `~/.agentvox/.env` before
+starting the bridge. With it on, a call can pause after 60 seconds of quiet. Speak to resume.
+A call can pause while a long request is still in progress. A reply that arrives during
+standby dings and waits for you to speak. After the call resumes, a terminal reply stays
+marked as waiting until the bridge finds matching words in the call transcript or
+reports that speech was unconfirmed. The Claude Code plugin shows that notice in the
+terminal. Shell agents receive it through `listen` or by retrying `say` with the same
+request ID. A transcript match is a word-based signal. The intended meaning and speaker
+playback remain unverified.
+
+The current page shows a visual alert and plays a falling tone if the microphone
+disconnects. A compatible older page without these cues keeps the call active and uses
+the spoken microphone warning. Reload older tabs to use the current call protocol and cues.
+
+The companion page and call summary show the savings at the published rates of $0.05 per
+active minute and $0.02 per standby minute. A pause still open when the connection is lost
+counts toward measured savings only if the call's end was confirmed. With standby off, both
+show a conservative estimate based on quiet stretches longer than 60 seconds, excluding
+time spent waiting for a spoken request.
 
 ## Another port
 

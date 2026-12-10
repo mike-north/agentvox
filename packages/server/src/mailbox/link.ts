@@ -326,6 +326,8 @@ const sealedTextSchema = z.string().regex(BASE64URL);
 export const OFFER_SCHEMA = z.object({
   /** Opts into drop state; older bridges ignore this additive offer field. */
   callDrop: z.literal(true).optional(),
+  /** Opts into standby status on the phone. */
+  standby: z.literal(true).optional(),
   attempt: z.number().int().positive(),
   sdp: z.string().refine((value) => value.trim().length > 0, "sdp must not be blank"),
   clientId: clientIdSchema,

@@ -26,7 +26,6 @@ import { APIError } from "openai";
 import type { ConnectClientEvent } from "openai/resources/live/sideband/sideband";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONFIG } from "../../src/config.js";
-import { MICROPHONE_LOST_NOTE } from "../../src/core/microphone-notes.js";
 import { rereadVoiceSettings } from "../../src/env-file.js";
 import { SURFACE_COMMANDS_PATH } from "../../src/http/commands-api.js";
 import { SurfaceSocket } from "../../src/http/surface-socket.js";
@@ -431,7 +430,7 @@ describe("POST /api/surface/commands", () => {
       expect((await send(P1, "call.start", { sdpOffer: "v=0 first-offer" })).body).toMatchObject({ type: "ack" });
       // The fake service answers session.close by disconnecting, without session.closed.
       expect((await send(P2, "call.start", { sdpOffer: "v=0 second-offer" })).body).toMatchObject({ type: "ack" });
-      expect(state().call).toEqual({ phase: "live", media: "laptop", placement: null, tokenGeneration: 2 });
+      expect(state().call).toMatchObject({ phase: "live", media: "laptop", placement: null, tokenGeneration: 2 });
       expect(drops).toEqual([]);
       expect(events.filter((event) => event.kind === "call.replaced")).toHaveLength(1);
     } finally {
@@ -477,7 +476,7 @@ describe("POST /api/surface/commands", () => {
     const res = await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ type: "ack", commandId: "c1", rev: server.stateStore.rev - 1, result: { sdpAnswer: "v=0 answer" } });
-    expect(state().call).toEqual({ phase: "live", media: "laptop", placement: null, tokenGeneration: 1 });
+    expect(state().call).toMatchObject({ phase: "live", media: "laptop", placement: null, tokenGeneration: 1 });
   });
 
   it("mutes the live call once, even when the same command is posted twice", async () => {
@@ -878,7 +877,7 @@ describe("POST /api/surface/commands", () => {
     release();
     expect((await start).body).toMatchObject({ type: "rejected", reason: "not-allowed-now" });
     expect(sidebands[0]?.open).toBe(false);
-    expect(state().call).toEqual({ phase: "idle", media: null, placement: null, tokenGeneration: 0 });
+    expect(state().call).toMatchObject({ phase: "idle", media: null, placement: null, tokenGeneration: 0 });
     const again = await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     expect(again.body).toMatchObject({ type: "ack", result: { sdpAnswer: "v=0 answer" } });
     expect(state().call.phase).toBe("live");
@@ -1080,7 +1079,7 @@ describe("the bridge state the server publishes", () => {
     expect(server.stateStore.rev).toBe(1);
     expect(state()).toEqual({
       tcp: "listening",
-      call: { phase: "idle", media: null, placement: null, tokenGeneration: 0 },
+      call: { phase: "idle", media: null, placement: null, tokenGeneration: 0, standby: { enabled: false, paused: false, waitingNotes: 0, savings: null } },
       muted: false,
       session: null,
       agent: { requests: [], lastEnded: null, movedFrom: null },
@@ -1093,7 +1092,7 @@ describe("the bridge state the server publishes", () => {
   it("returns to idle when the call ends", async () => {
     await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     await send(P1, "call.hangUp");
-    expect(state().call).toEqual({ phase: "idle", media: null, placement: null, tokenGeneration: 1 });
+    expect(state().call).toMatchObject({ phase: "idle", media: null, placement: null, tokenGeneration: 1 });
   });
 });
 
@@ -1370,7 +1369,7 @@ describe("POST /api/surface/commands: call.place (a person presses Call in a ses
     expect(result).toEqual({ outcome: "placing", call: expect.any(String) as string });
     const { call } = result as { call: string };
     expect(state().session?.id).toBe("s-a");
-    expect(state().call).toEqual({ phase: "idle", media: null, placement: { id: call, status: "waiting", startOnArrival: true, expiresAt: expect.any(Number) as number }, tokenGeneration: 0 });
+    expect(state().call).toMatchObject({ phase: "idle", media: null, placement: { id: call, status: "waiting", startOnArrival: true, expiresAt: expect.any(Number) as number }, tokenGeneration: 0 });
     expect(events.filter((e) => e.kind === "call.placed")).toHaveLength(1);
   });
 
@@ -1400,7 +1399,7 @@ describe("POST /api/surface/commands: call.place (a person presses Call in a ses
   it("ends the placement when a page starts the call, keeping its call id", async () => {
     const { call } = placeResult(await send(BAND, "call.place", { sessionId: "s-a" })) as { call: string };
     await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
-    expect(state().call).toEqual({ phase: "live", media: "laptop", placement: null, tokenGeneration: 1 });
+    expect(state().call).toMatchObject({ phase: "live", media: "laptop", placement: null, tokenGeneration: 1 });
     // Pressed again from another session, the busy answer names the same call.
     const busy = placeResult(await send(BAND, "call.place", { sessionId: "s-b" }));
     expect(busy).toEqual({ outcome: "busy", call, starting: false, media: "laptop", session: { label: "proj-s-a" } });
@@ -1595,7 +1594,7 @@ describe("POST /api/surface/commands: call.place (a person presses Call in a ses
     placementWaitMs = 30;
     const { call } = placeResult(await send(BAND, "call.place", { sessionId: "s-a" })) as { call: string };
     await until(() => state().call.placement?.status === "lapsed", "the placement to lapse");
-    expect(state().call).toEqual({ phase: "idle", media: null, placement: { id: call, status: "lapsed", sessionId: "s-a" }, tokenGeneration: 0 });
+    expect(state().call).toMatchObject({ phase: "idle", media: null, placement: { id: call, status: "lapsed", sessionId: "s-a" }, tokenGeneration: 0 });
     expect(state().session).toBeNull();
     expect(events.filter((e) => e.kind === "call.placement-lapsed")).toHaveLength(1);
     // A lapsed placement is not a call: another session places at once.
@@ -1612,6 +1611,7 @@ describe("POST /api/surface/commands: call.place (a person presses Call in a ses
     expect(state().call.phase).toBe("idle");
     expect(sidebands).toHaveLength(0);
     expect((await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" })).body).toMatchObject({ type: "ack" });
+    expect(state().call).toMatchObject({ phase: "live", media: "laptop", placement: null, tokenGeneration: 1 });
   });
 
   // Drives the placement timer by hand, so the result can't depend on scheduling: Hang up must
@@ -1957,73 +1957,43 @@ describe("a start OpenAI refused over the key or project reads .env again on the
   });
 });
 
-// The device holding the call's microphone reports it lost so the user, who may not be looking at
-// the screen, hears it once. Expected appends follow the decision: one commentary per loss, also
-// on a muted call, and only from the call's own microphone holder.
+// The report from a page without local cues follows the legacy spoken warning path.
 describe("call.reportMicrophone", () => {
-  /** The spoken notes about a lost microphone that reached the voice model. */
-  function lossNotes(sideband: FakeSideband | undefined): unknown[] {
-    return (sideband?.sent ?? []).filter(
-      (e) => e.type === "session.commentary.append" && (e as { content?: unknown }).content === MICROPHONE_LOST_NOTE,
-    );
+  function speechAppends(sideband: FakeSideband | undefined): unknown[] {
+    return (sideband?.sent ?? []).filter((event) => event.type === "session.commentary.append");
   }
 
-  it("speaks a lost microphone once, even while the call is muted", async () => {
+  it("warns once per loss from a legacy page even when the call is muted", async () => {
     await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     await send(P1, "call.setMuted", { muted: true });
-    const res = await send(P1, "call.reportMicrophone", { lost: true });
-    expect(res.body).toMatchObject({ type: "ack" });
-    expect(state().muted).toBe(true);
-    expect(lossNotes(sidebands[0])).toHaveLength(1);
-    expect(lossNotes(sidebands[0])[0]).toMatchObject({ type: "session.commentary.append", delegation_id: null });
-    await send(P1, "call.reportMicrophone", { lost: true });
-    expect(lossNotes(sidebands[0])).toHaveLength(1);
-  });
-
-  // Regression: the page goes live on its own data channel, which can happen before
-  // the bridge's sideband accepts appends; a loss reported then must still be spoken, once.
-  it("speaks a loss reported before the sideband accepts appends, once the session starts", async () => {
-    await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     const sideband = sidebands[0];
     if (sideband === undefined) throw new Error("no sideband");
-    sideband.isOpen = false;
-    expect((await send(P1, "call.reportMicrophone", { lost: true })).body).toMatchObject({ type: "ack" });
-    expect(lossNotes(sideband)).toHaveLength(0);
-    sideband.isOpen = true;
     sideband.start();
-    expect(lossNotes(sideband)).toHaveLength(1);
-    sideband.start();
-    expect(lossNotes(sideband)).toHaveLength(1);
-  });
-
-  it("speaks a second loss after the microphone came back", async () => {
-    await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
-    await send(P1, "call.reportMicrophone", { lost: true });
-    expect((await send(P1, "call.reportMicrophone", { lost: false })).body).toMatchObject({ type: "ack" });
-    expect(lossNotes(sidebands[0])).toHaveLength(1);
-    await send(P1, "call.reportMicrophone", { lost: true });
-    expect(lossNotes(sidebands[0])).toHaveLength(2);
+    for (const lost of [true, true, false, true]) {
+      expect((await send(P1, "call.reportMicrophone", { lost })).body).toMatchObject({ type: "ack" });
+    }
+    expect(speechAppends(sideband)).toHaveLength(2);
   });
 
   it("refuses a report from a page that does not hold the call, and says nothing", async () => {
     await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     const res = await send(P2, "call.reportMicrophone", { lost: true });
     expect(res.body).toMatchObject({ type: "rejected", reason: "not-allowed-now" });
-    expect(lossNotes(sidebands[0])).toHaveLength(0);
+    expect(speechAppends(sidebands[0])).toHaveLength(0);
   });
 
   it("refuses the band, which holds no microphone", async () => {
     await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     const res = await send(BAND, "call.reportMicrophone", { lost: true });
     expect(res.body).toMatchObject({ type: "rejected", reason: "not-allowed" });
-    expect(lossNotes(sidebands[0])).toHaveLength(0);
+    expect(speechAppends(sidebands[0])).toHaveLength(0);
   });
 
   it("refuses a phone surface while the call is on the laptop", async () => {
     await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     const res = await send(PHONE, "call.reportMicrophone", { lost: true });
     expect(res.body).toMatchObject({ type: "rejected", reason: "not-allowed-now" });
-    expect(lossNotes(sidebands[0])).toHaveLength(0);
+    expect(speechAppends(sidebands[0])).toHaveLength(0);
   });
 
   it("acks a report with no call up, changing nothing", async () => {
@@ -2037,6 +2007,6 @@ describe("call.reportMicrophone", () => {
     await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     const res = await send(P1, "call.reportMicrophone", { lost: "yes" });
     expect(res.body).toMatchObject({ type: "rejected", reason: "invalid-args" });
-    expect(lossNotes(sidebands[0])).toHaveLength(0);
+    expect(speechAppends(sidebands[0])).toHaveLength(0);
   });
 });

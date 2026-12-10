@@ -29,6 +29,18 @@ function sequence(middle: LoggedEvent[]): LoggedEvent[] {
 }
 
 describe("call summaries", () => {
+  it("persists standby savings and leaves older call records unknown", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "vox-savings-"));
+    const sink = new CallSummarySink(dir);
+    const savings = { mode: "measured", milliseconds: 120_000, usd: 0.06 };
+    const events = sequence([event("call.standby-savings", 3, savings, call)]);
+    for (const entry of events) sink.record(entry);
+    await sink.flush();
+    const [file] = await readdir(dir);
+    if (file === undefined) throw new Error("missing summary");
+    expect(JSON.parse(await readFile(join(dir, file), "utf8"))).toMatchObject({ standbySavings: savings });
+    expect(summarizeCall(sequence([]), "r_test", "live_test").standbySavings).toBeNull();
+  });
   it("finds a clean call whose request received a spoken reply", () => {
     const result = summarizeCall(sequence([event("request.handed-over", 3, {}, request), event("request.reply-voiced", 4, {}, request)]), "r_test", "live_test");
     expect(result.requests).toEqual({ handedOver: 1, spoken: 1, noticeIssued: 0, lost: 0, open: 0, handoverPending: 0 });
