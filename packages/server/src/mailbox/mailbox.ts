@@ -438,11 +438,13 @@ interface RemoteRejoin {
   routes: RejoinRoutes;
   /** Signature expiry of the last acknowledged routes. */
   deliveredUntil: number;
+  /** Signer expiry for those acknowledged routes, which can lag a credential rotation. */
+  deliveredCredentialExpiry: number | null;
   /** The signing credential behind the current URLs, so renewal can follow credential rotation. */
   credentialExpiresAt: number | null;
   credentialIdentity: string | null;
-  /** Effective acceptance cutoff during a drop. Live media has no drop deadline. */
-  until: number | null;
+  /** The fixed deadline and its credential constraint, measured when the call drops. */
+  drop: { readonly until: number; readonly limited: boolean } | null;
   /** Retires a dropped call even if the phone sends no offer. */
   expiry: ReturnType<typeof setTimeout> | null;
   /** Highest authenticated attempt consumed with the current or a prior proof. */
@@ -700,11 +702,14 @@ export class MailboxService {
     return this.#remote?.surface.id ?? null;
   }
 
-  /** The active deadline and whether the last confirmed route set shortens it. */
+  /** The active deadline and whether it was shortened by the confirmed routes' credential. */
   get awaitingRejoin(): { readonly until: number; readonly limited: boolean } | null {
-    const rejoin = this.#remote?.rejoin;
-    if (rejoin?.until == null) return null;
-    return { until: rejoin.until, limited: rejoin.deliveredUntil - ROUTE_REFRESH_MARGIN_MS <= rejoin.until };
+    return this.#remote?.rejoin?.drop ?? null;
+  }
+
+  /** Presigning rounds down to whole seconds, so the route can expire just before its signer. */
+  #credentialLimitsDeliveredRoutes(rejoin: RemoteRejoin): boolean {
+    return rejoin.deliveredCredentialExpiry !== null && rejoin.deliveredCredentialExpiry - rejoin.deliveredUntil < 1000;
   }
 
   /** Signs no routes and exposes no secrets while describing the available rejoin window. */
@@ -719,10 +724,12 @@ export class MailboxService {
       ? retry.deliveredUntil - now - ROUTE_REFRESH_MARGIN_MS
       : credentialsKnown ? callRouteLifetime(configuredMinutes, credentialExpiry === null ? null : credentialExpiry.getTime() - now) - ROUTE_REFRESH_MARGIN_MS : null;
     const availableMs = routeMs === null ? null : Math.max(0, Math.min(configuredMs, routeMs));
+    const awaiting = this.awaitingRejoin;
     return {
       configuredMinutes,
-      effectiveMs: this.awaitingRejoin === null ? availableMs : Math.max(0, this.awaitingRejoin.until - now),
-      limited: availableMs !== null && availableMs < configuredMs,
+      effectiveMs: awaiting === null ? availableMs : Math.max(0, awaiting.until - now),
+      limited: awaiting?.limited ?? (availableMs !== null && availableMs < configuredMs
+        && (retry == null ? credentialExpiry !== null : this.#credentialLimitsDeliveredRoutes(retry))),
     };
   }
 
@@ -731,10 +738,13 @@ export class MailboxService {
     const remote = this.#remote;
     const retry = remote?.rejoin;
     if (remote == null || retry == null || this.#rejoinMinutes === 0 || this.#opts.stopping()) return false;
-    if (retry.until !== null) return true;
+    if (retry.drop !== null) return true;
     const now = this.#now();
-    retry.until = Math.min(now + this.#rejoinMinutes * 60_000, retry.deliveredUntil - ROUTE_REFRESH_MARGIN_MS);
-    retry.expiry = setTimeout(() => { this.#expireRejoin(remote, retry); }, Math.max(0, retry.until - now));
+    const configuredUntil = now + this.#rejoinMinutes * 60_000;
+    const routeUntil = retry.deliveredUntil - ROUTE_REFRESH_MARGIN_MS;
+    const until = Math.min(configuredUntil, routeUntil);
+    retry.drop = { until, limited: routeUntil < configuredUntil && this.#credentialLimitsDeliveredRoutes(retry) };
+    retry.expiry = setTimeout(() => { this.#expireRejoin(remote, retry); }, Math.max(0, until - now));
     retry.expiry.unref();
     this.#emit({ level: "info", kind: "call.phone-dropped", msg: "phone disconnected", ids: { mailbox: remote.id }, data: { reason } });
     return true;
@@ -742,7 +752,7 @@ export class MailboxService {
 
   /** Both the timer and a late request enforce the same published drop deadline. */
   #expireRejoin(remote: RemoteCall, retry: RemoteRejoin): void {
-    if (this.#remote !== remote || retry.until === null) return;
+    if (this.#remote !== remote || retry.drop === null) return;
     this.#emit({ level: "info", kind: "call.rejoin-expired", msg: "phone rejoin window expired", ids: { mailbox: remote.id }, data: {} });
     this.#opts.rejoinExpired?.();
   }
@@ -807,7 +817,8 @@ export class MailboxService {
         poll: setInterval(() => void this.#readRejoin(remote), this.#timings.offerPollMs),
         routes: routes.rejoin.routes,
         deliveredUntil: routes.rejoin.routes.expiresAt,
-        until: null,
+        deliveredCredentialExpiry: continuation.credentialExpiresAt,
+        drop: null,
         expiry: null,
         attempt: 0,
         committedAttempt: undefined,
@@ -855,16 +866,20 @@ export class MailboxService {
     this.#remote = null;
   }
 
-  /** Publishes fresh URLs through the old status route before its signature stops working. */
+  /** Renews signatures while there is still time to deliver a full drop window to the phone. */
   async #refreshRoutes(remote: RemoteCall): Promise<void> {
     const retry = remote.rejoin;
-    if (retry === null || retry.refreshing || remote.ended || retry.until !== null) return;
+    if (retry === null || retry.refreshing || remote.ended || retry.drop !== null) return;
     retry.refreshing = true;
     try {
       const { credentialExpiresAt, credentialIdentity } = await this.#signer();
       const now = this.#now();
       const changed = credentialExpiresAt !== retry.credentialExpiresAt || credentialIdentity !== retry.credentialIdentity;
-      if (!changed && retry.routes.expiresAt - now > ROUTE_REFRESH_MARGIN_MS) return;
+      const fullWindow = this.#rejoinMinutes * 60_000 + ROUTE_REFRESH_MARGIN_MS;
+      if (!changed && retry.routes.expiresAt - now > fullWindow + this.#timings.statusHeartbeatMs) return;
+      // An unchanged credential at the expiry boundary cannot extend the routes by a full
+      // signing second. Republishing then would race the phone's delivery acknowledgement.
+      if (!changed && credentialExpiresAt !== null && credentialExpiresAt - retry.routes.expiresAt < 1000) return;
       const lifetime = callRouteLifetime(this.#rejoinMinutes, credentialExpiresAt === null ? null : credentialExpiresAt - now);
       const expiresAt = now + Math.floor(lifetime / 1000) * 1000;
       if (expiresAt <= now || (!changed && expiresAt <= retry.routes.expiresAt)) return;
@@ -908,9 +923,9 @@ export class MailboxService {
     };
     if (remote.ended || this.#opts.stopping()) return;
     if (!retry.claim.matches(offer.claim)) return refuse("bad-claim");
-    const cutoff = (): number => retry.until ?? retry.deliveredUntil - ROUTE_REFRESH_MARGIN_MS;
+    const cutoff = (): number => retry.drop?.until ?? retry.deliveredUntil - ROUTE_REFRESH_MARGIN_MS;
     if (this.#now() >= cutoff()) {
-      if (retry.until !== null) this.#expireRejoin(remote, retry);
+      if (retry.drop !== null) this.#expireRejoin(remote, retry);
       else await refuse("busy");
       return;
     }
@@ -928,7 +943,7 @@ export class MailboxService {
           throw new Error("Phone rejoin expired.");
         }
         retry.claim.rotate(next);
-        retry.until = null;
+        retry.drop = null;
         if (retry.expiry !== null) clearTimeout(retry.expiry);
         retry.expiry = null;
         retry.committedAttempt = attempt;
@@ -1157,6 +1172,7 @@ export class MailboxService {
     const rejoin = remote.rejoin;
     if (rejoin !== null && desired.routesRevision === rejoin.routes.revision) {
       rejoin.deliveredUntil = rejoin.routes.expiresAt;
+      rejoin.deliveredCredentialExpiry = rejoin.credentialExpiresAt;
     }
     const outcomes: MailboxAck["outcomes"] = [];
     let { muted, call, microphoneLost } = remote.applied;

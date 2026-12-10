@@ -52,9 +52,13 @@ describe("phone rejoin", () => {
     expect(() => phoneRejoinMinutes("")).toThrow("VOX_PHONE_REJOIN_MINUTES");
   });
 
-  it("refuses windows above seven days and warns about physical possession", () => {
-    expect(phoneRejoinMinutes("10080")).toBe(10080);
-    expect(() => phoneRejoinMinutes("10081")).toThrow(/VOX_PHONE_REJOIN_MINUTES.*10080/);
+  it("reserves two minutes for setup and delivery at the seven-day signing limit", () => {
+    const maxMinutes = phoneRejoinMinutes("10078");
+    expect(callRouteLifetime(maxMinutes, null)).toBe((maxMinutes + 2) * 60_000);
+    expect(() => phoneRejoinMinutes("10079")).toThrow(/VOX_PHONE_REJOIN_MINUTES.*10078/);
+  });
+
+  it("warns about physical possession during a long rejoin window", () => {
     expect(LONG_REJOIN_WARNING).toBe("If you lose physical possession of your phone for that long, whoever holds it may be able to rejoin and talk to your agents.");
   });
 });

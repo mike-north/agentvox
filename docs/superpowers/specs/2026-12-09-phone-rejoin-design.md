@@ -107,7 +107,8 @@ with the call-time objects and returned in the claimant answer:
 ### Configuration
 
 - `VOX_PHONE_REJOIN_MINUTES` (env or `~/.agentvox/.env`, same resolution as other settings):
-  default 60, `0` turns rejoin off (a drop ends the call as today), maximum 10080 (seven days). Invalid values: refuse at
+  default 60, `0` turns rejoin off (a drop ends the call as today), maximum 10078 (seven days
+  minus the two-minute margin for setup and ending delivery). Invalid values: refuse at
   start-up with a clear message, like other settings. Above 1440: start-up warning with the
   wording above, also in `vox doctor`. Document in README and the mailbox design doc.
 
@@ -145,8 +146,9 @@ URLs are cut to the credential's life, so every phone call loses its channel to 
 minutes in. Therefore this change also:
 
 1. **Refreshes the phone's routes during the call.** Before the call-time URLs (status, control,
-   media, rejoin, rejoin-answer, page) are within 2 minutes of expiry, or when the signing
-   credential has been refreshed, the bridge presigns a fresh set and publishes it in the sealed
+   media, rejoin, rejoin-answer, page) have less time left than the configured window plus the
+   setup and delivery margin, or when the signing credential has been refreshed, the bridge
+   presigns a fresh set and publishes it in the sealed
    status (field `routes`, sealed under the call key as the rest of the status) with their
    `expiresAt`. The phone switches to the newest routes it has read. A phone that reads its status
    regularly therefore never loses its channel, whatever the credential's life.

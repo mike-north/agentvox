@@ -455,6 +455,42 @@ describe("a phone's call through the mailbox", () => {
     });
   });
 
+  it.each(["confirmed", "unconfirmed"] as const)("reports a late drop with a %s route renewal", async (delivery) => {
+    await server.close();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(Date.UTC(2026, 11, 9));
+      await startPhoneBridge(60, fakeStore(), 50);
+      const { id, callKey, routes } = await joinForRejoin();
+      const dropAt = routes.expiresAt - 30 * 60_000;
+      vi.setSystemTime(dropAt);
+      const refreshed = await vi.waitFor(async () => {
+        const body = fake.objects.get(`calls/${id}/status`);
+        if (body === undefined) throw new Error("call status missing");
+        const status = await openMailboxState(callKey, id, body);
+        if (status.routes === undefined || status.routes.revision <= routes.revision) throw new Error("fresh route set missing");
+        return status.routes;
+      }, { timeout: 1500 });
+      if (delivery === "confirmed") {
+        fake.objects.set(`calls/${id}/control`, await sealDesiredState(callKey, id, {
+          seq: 1, call: "up", muted: false, microphoneLost: false, routesRevision: refreshed.revision,
+        }));
+        await vi.waitFor(async () => {
+          const body = fake.objects.get(`calls/${id}/status`);
+          if (body === undefined) throw new Error("call status missing");
+          expect((await openMailboxState(callKey, id, body)).acks[0]?.seq).toBe(1);
+        });
+      }
+      vi.setSystemTime(dropAt);
+      dropCall("connection_lost");
+      expect(server.stateStore.state.call).toMatchObject({ phase: "awaiting-rejoin",
+        rejoinUntil: delivery === "confirmed" ? dropAt + 60 * 60_000 : routes.expiresAt - 2 * 60_000 });
+      expect(server.stateStore.state.call.rejoinLimited).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("refuses a rejoin after expiry and leaves the call-wide disposition", async () => {
     const { id, callKey, claim } = await joinForRejoin();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });

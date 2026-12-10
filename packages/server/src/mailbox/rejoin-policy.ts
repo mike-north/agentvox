@@ -12,6 +12,9 @@ export const DEFAULT_REJOIN_MINUTES = 60;
 /** Time limit for a presigned URL using SigV4, shared by S3 and R2. */
 const SIGV4_MAX_MS = 7 * 24 * 60 * 60_000;
 
+/** The longest drop window that still leaves time for setup and final notice delivery. */
+const MAX_REJOIN_MINUTES = Math.floor((SIGV4_MAX_MS - ROUTE_REFRESH_MARGIN_MS) / 60_000);
+
 /** Standard call-time signing lifetime for calls using long-lived credentials. */
 export const STATUS_URL_TTL_MS = 12 * 60 * 60_000;
 
@@ -25,8 +28,8 @@ export const REJOIN_SIGNING_ADVICE = "Use long-lived credentials such as an IAM 
 export function phoneRejoinMinutes(value: string | undefined): number {
   if (value === undefined) return DEFAULT_REJOIN_MINUTES;
   const minutes = Number(value);
-  if (!/^\d+$/.test(value) || minutes > SIGV4_MAX_MS / 60_000) {
-    throw new Error("VOX_PHONE_REJOIN_MINUTES must be a whole number from 0 to 10080 (seven days).");
+  if (!/^\d+$/.test(value) || minutes > MAX_REJOIN_MINUTES) {
+    throw new Error(`VOX_PHONE_REJOIN_MINUTES must be a whole number from 0 to ${String(MAX_REJOIN_MINUTES)} (seven days minus the signing margin).`);
   }
   return minutes;
 }

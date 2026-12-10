@@ -272,7 +272,8 @@ browser, S3, OpenAI.
    two minutes, bounded by the signing credential and the seven-day SigV4 limit on S3 and R2.
 
    The status carries fresh routes and their expiry when a signing credential refreshes or the
-   previous routes near expiry. The phone switches when it reads them, including on a heartbeat
+   previous routes approach the time needed for a full drop window plus the setup and delivery
+   margin. The phone switches when it reads them, including on a heartbeat
    with the same state revision, and acknowledges delivery in desired state through
    `routesRevision`. Its signed page address is updated without a navigation or invitation fragment.
 
@@ -321,7 +322,8 @@ a sealed layer inside another is carried as base64url text.
 ## Bridge configuration
 
 - `VOX_PHONE_REJOIN_MINUTES` accepts a non-negative whole number of minutes (default 60,
-  0 disables rejoin). Values above 1440 warn that whoever holds the phone may rejoin the
+  0 disables rejoin, maximum 10078). The maximum leaves a two-minute margin within the
+  seven-day signing limit. Values above 1440 warn that whoever holds the phone may rejoin the
   call. A storage lifecycle that expires page objects early limits reload even when the signature
   is still valid.
 
