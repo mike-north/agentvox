@@ -131,10 +131,10 @@ browser, S3, OpenAI.
    the sealed routes from its `<meta>` tag with the key; routes that do not open under this
    mailbox's key fail the attempt ("This link could not be read").
 3. **Offer.** The page captures the microphone, builds the WebRTC offer, makes a fresh 32-byte
-   AES `replyKey` for this attempt, encrypts `{ attempt, sdp, clientId, user?, replyKey, claim? }`
+   AES `replyKey` for this attempt, encrypts `{ attempt, sdp, clientId, user?, replyKey, rejoin? }`
    under the key with AAD `"<id>/offer"` (`attempt` counts the page's tries at this link from 1;
-   `user` is the sealed caller's name, omitted when the copy has none or it does not open; `claim`
-   is the reconnect credential of a claimed link and is absent on a first attempt), and PUTs the
+   `user` is the sealed caller's name, omitted when the copy has none or it does not open.
+   `rejoin: true` advertises continuation support), and PUTs the
    ciphertext to the offer URL with `Content-Type: application/octet-stream`. A link accepts one
    attempt, and the page sends one offer per attempt.
 4. **Answer.** The laptop's poll sees the object, decrypts, calls OpenAI as it does for a local
@@ -145,7 +145,9 @@ browser, S3, OpenAI.
    `{ sdp, call: { key: <call key>, status: <GET url>, control: <PUT url>, media: <PUT url> } }` under the offer's
    `replyKey` with AAD `"<id>/claimant-answer/<attempt>"`, wraps it as `{ attempt, to: <clientId>, outcome: { accepted:
 <base64url> } }` sealed under the link key with AAD `"<id>/answer"`, PUTs that to the answer URL,
-   and stops polling. It overwrites the offer with an empty object as soon as it has read it:
+   and stops polling. For a phone that advertised rejoin, the claimant answer also includes
+   its claim, the configured window and the signed route set described in step 7.
+   It overwrites the offer with an empty object as soon as it has read it:
    the offer opens under the link key and carries the reply key, so, left in the bucket, it would
    give anyone who holds the link and can read the bucket the call's channel. Any further offer
    object is ignored. Every holder of the link can open the
@@ -222,7 +224,8 @@ browser, S3, OpenAI.
      page follows its socket: the first state, then a newer `rev`; a new `run` means the bridge
      restarted. It judges freshness by the object changing on its own clock, so the two clocks
      need not agree: no object yet reads as connecting, and no change for 15 seconds reads as the
-     bridge lost.
+     bridge lost. A reconnecting phone keeps waiting through stale status until its rejoin
+     deadline. Freshly signed routes are carried in the status as described in step 7.
    - The phone PUTs its desired state `{ seq, muted, call, microphoneLost }` sealed under AAD `"<id>/control"` to
      `calls/<id>/control`, rewritten whole with a rising `seq` on every change. It is a statement
      of facts (its mic's mute, `call: "ended"` once its user hung up, and `microphoneLost` while
@@ -244,8 +247,9 @@ browser, S3, OpenAI.
    until an ack shows the bridge recorded it; its syncing cue lasts about one poll. A mute set
    elsewhere (the terminal's band) reaches the phone in the bridge's state.
 
-6. **End.** The call ends when the phone states `call: "ended"` (its End button, which also
-   sends `session.close`), the peer connection drops, or the laptop's Disconnect runs. The
+6. **End.** The call ends when the phone states `call: "ended"` (its End call button, which also
+   sends `session.close` while media is live), on an explicit hang-up from the laptop, or when
+   the rejoin window expires. A drop ends the call immediately when rejoin is disabled. The
    bridge writes the status once more with the ended call, keeps it for `ENDED_STATUS_KEPT_MS`
    (20 seconds, enough for the phone's 15-second bounded read of how its call ended plus one
    poll), then overwrites it with an empty object, so the call's last state (session label,
@@ -261,18 +265,54 @@ browser, S3, OpenAI.
    logged as `mailbox.erase-failed` with its slot. The other mailbox objects expire by lifecycle
    rule (one day) and are not touched again.
 
-Mailbox mode is selected on the page by the presence of a valid `#m` fragment. Local mode is
-everything else. The old relay probe (`/api/relay`), session codes and the `?code=` query are
-gone.
+7. **Rejoin.** A continuation-capable phone receives a random 256-bit claim inside the reply-key
+   layer of the claimant answer. It also receives signed routes for status GET, control PUT,
+   media PUT, rejoin PUT, rejoin-answer GET, and the pinned page GET. The invitation remains
+   single-use. The signed set lasts for the larger of 12 hours and the configured window plus
+   two minutes, bounded by the signing credential and the seven-day SigV4 limit on S3 and R2.
+
+   The status carries fresh routes and their expiry when a signing credential refreshes or the
+   previous routes approach the time needed for a full drop window plus the setup and delivery
+   margin. The phone switches when it reads them, including on a heartbeat
+   with the same state revision, and acknowledges delivery in desired state through
+   `routesRevision`. Its signed page address is updated without a navigation or invitation fragment.
+
+   After a connection drop or a lost sideband, the bridge closes the old media and keeps the same
+   call, binding and conversation in `awaiting-rejoin` with an effective `rejoinUntil`. The
+   deadline is the earlier of the configured window and two minutes before the phone's last
+   confirmed routes expire. If the phone requests replacement media before the bridge detects a drop, the bridge
+   closes the old session before opening another one.
+
+   A reconnecting phone puts `{ attempt, sdp, claim, replyKey, reason?, transitions? }` to
+   `calls/<id>/rejoin`, sealed under the call key with AAD `"<id>/rejoin"`. The bridge polls
+   every second and erases a consumed offer. It returns `{ attempt, outcome }` in
+   `calls/<id>/rejoin-answer` under the call key with AAD `"<id>/rejoin-answer"`. For an acceptance,
+   the fresh SDP and rotated claim are sealed under that attempt's reply key with AAD
+   `"<id>/rejoin-answer/<attempt>"`. The claim rotates at media commit. The `media` acknowledgement
+   names this attempt, and the phone keeps its microphone silent until status confirms that exact
+   commit. A busy bridge or failed media start ends that attempt and the phone tries again with
+   backoff. Invalid proof can stop retries on that phone without ending the retained call.
+   Every ending writes a disposition at attempt zero before status erasure, so a reloaded page
+   can learn whether the call ended, expired, was revoked, or continued elsewhere.
+
+   The phone tab mirrors its call key, proof, routes, and deadline in session storage scoped by
+   mailbox id. A reload of the signed page can resume from that entry while it is valid.
+   The laptop can end a dropped call or replace it by starting a call or minting a new link.
+   Endings clear the phone's entry as soon as the phone learns of them. Polling rejoin adds
+   up to about 3,600 GET requests per hour while the bridge watches for the phone.
+
+Mailbox mode is selected by a valid `#m` fragment or by a remote page with an unexpired
+tab entry for its mailbox id.
 
 ## Ciphertext format
 
 AES-256-GCM via WebCrypto (available in both the browser and Node 24, so one module serves both).
 Object body = 12-byte random nonce ‖ ciphertext ‖ 16-byte tag. AAD is the UTF-8 string
 `"<mailbox id>/<role>"` with role `routes`, `caller`, `offer`, `answer`, `status`, `control` or
-`media`, so an offer cannot be replayed as an answer or across mailboxes. `routes`, `caller`,
-`offer` and `answer` are sealed under the link key; `status`, `control` and `media` under the call
-key. The answer slot may instead
+`media`, plus the continuation roles `rejoin` and `rejoin-answer`. An offer cannot be replayed
+as an answer or across mailboxes. `routes`, `caller`, `offer` and `answer` are sealed under the
+link key. `status`, `control`, `media` and the outer continuation slots use the call key.
+The answer slot may instead
 contain the strict mailbox-wide cancellation variant `{ "cancelled": true }`, sealed with the same
 link key and answer AAD. This variant carries no SDP or claimant fields. The inner layer of an accepted
 answer is sealed under the offer's reply key with AAD `"<mailbox id>/claimant-answer/<attempt>"`,
@@ -280,6 +320,12 @@ and carries the call key and the call-time URLs, so it cannot be moved to anothe
 a sealed layer inside another is carried as base64url text.
 
 ## Bridge configuration
+
+- `VOX_PHONE_REJOIN_MINUTES` accepts a non-negative whole number of minutes (default 60,
+  0 disables rejoin, maximum 10078). The maximum leaves a two-minute margin within the
+  seven-day signing limit. Values above 1440 warn that whoever holds the phone may rejoin the
+  call. A storage lifecycle that expires page objects early limits reload even when the signature
+  is still valid.
 
 - `VOICE_CLAUDE_MAILBOX_BUCKET` (bucket name) and `AWS_REGION` enable mailbox mode. Absent, the
   bridge is local-only and the "remote link" affordances are hidden.

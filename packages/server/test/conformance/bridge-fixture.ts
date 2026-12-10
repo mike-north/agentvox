@@ -45,6 +45,10 @@ export interface BridgeExtras {
   /** Leaves the specified sideband connecting until the test opens or disconnects it. */
   readonly connectingSideband?: number;
   readonly setupReconnectMs?: number;
+  /** Override the phone continuation window for lifecycle tests. */
+  readonly phoneRejoinMinutes?: number;
+  /** Supplies a known call token to a test of reply delivery. */
+  readonly mintReplyToken?: () => string;
 }
 
 /** A sideband that accepts everything and drops once the session asks to close. */
@@ -154,6 +158,7 @@ export async function startBridge(port: number, extras: BridgeExtras = {}): Prom
       openBrowser: false,
       openaiApiKey: "test-key-not-real",
       openaiProjectId: "test-project",
+      ...(extras.phoneRejoinMinutes === undefined ? {} : { phoneRejoinMinutes: extras.phoneRejoinMinutes }),
       standbyEnabled: extras.standbyEnabled ?? DEFAULT_CONFIG.standbyEnabled,
       ...(mailbox === undefined ? {} : { mailbox: { bucket: "fake-bucket-not-real", region: "us-test-1" } }),
     },
@@ -164,6 +169,7 @@ export async function startBridge(port: number, extras: BridgeExtras = {}): Prom
     ...(mailbox === undefined ? {} : { mailboxStore: mailbox.store }),
     ...(mailbox?.timings === undefined ? {} : { mailboxTimings: mailbox.timings }),
     ...(emit === undefined ? {} : { emit }),
+    ...(extras.mintReplyToken === undefined ? {} : { mintReplyToken: extras.mintReplyToken }),
     ...(exit === undefined ? {} : { exit }),
     ...(extras.resolveBoundSession === undefined ? {} : { resolveBoundSession: extras.resolveBoundSession }),
     ...(extras.socketValidationSupported === undefined ? {} : { socketValidationSupported: extras.socketValidationSupported }),

@@ -60,7 +60,7 @@ export function callDropDetail(reason: CallDropReason, recovery: CallDropRecover
 }
 
 /** Where a call is: none, being set up, carrying audio, or being torn down. */
-export type CallPhase = "idle" | "connecting" | "live" | "ending";
+export type CallPhase = "idle" | "connecting" | "live" | "awaiting-rejoin" | "ending";
 
 /** Which device holds the call's microphone: the laptop page or a phone through the mailbox. */
 export type CallMedia = "laptop" | "phone";
@@ -177,6 +177,10 @@ export interface BridgeState {
      * older clients validate a strict state; absent from older bridges.
      */
     readonly tokenGeneration?: number;
+    /** Wall-clock deadline for the phone to return with its continuation proof. */
+    readonly rejoinUntil?: number;
+    /** The phone's last confirmed signed routes shorten its configured window. */
+    readonly rejoinLimited?: boolean;
   };
   /** Whether the call's microphone is muted; false whenever no call is up. */
   readonly muted: boolean;
@@ -212,7 +216,7 @@ export interface BridgeState {
 export const bridgeStateSchema = z.strictObject({
   tcp: z.enum(["listening", "port-in-use"]).exactOptional(),
   call: z.strictObject({
-    phase: z.enum(["idle", "connecting", "live", "ending"]),
+    phase: z.enum(["idle", "connecting", "live", "awaiting-rejoin", "ending"]),
     media: z.enum(["laptop", "phone"]).nullable(),
     placement: z.strictObject({
       id: z.string(),
@@ -225,6 +229,8 @@ export const bridgeStateSchema = z.strictObject({
     dropped: z.enum(["connection-lost", "expired", "unknown"]).exactOptional(),
     standby: callStandbySchema.exactOptional(),
     tokenGeneration: z.number().int().min(0).exactOptional(),
+    rejoinUntil: z.number().int().positive().exactOptional(),
+    rejoinLimited: z.boolean().exactOptional(),
   }),
   muted: z.boolean(),
   session: z

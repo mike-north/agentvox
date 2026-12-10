@@ -39,6 +39,8 @@ export interface BridgeStateInput {
   readonly activitySeen: boolean;
   readonly callPhase: CallPhase;
   readonly callMedia: CallMedia | null;
+  /** Effective deadline of the dropped phone call and whether its routes shorten the window. */
+  readonly rejoin?: { readonly until: number; readonly limited: boolean };
   /** A call placed from the bound session that no page has started; null when none. */
   readonly placement: CallPlacement | null;
   /** Last unexpected call end, retained until an explicit call action. */
@@ -64,7 +66,7 @@ export interface BridgeStateInput {
 /** The bridge state every surface renders from, derived from `input`. */
 export function deriveBridgeState(input: BridgeStateInput): BridgeState {
   const { bound, pendingPermission, pendingLink } = input;
-  const callUp = input.callPhase === "connecting" || input.callPhase === "live";
+  const callUp = input.callPhase === "connecting" || input.callPhase === "live" || input.callPhase === "awaiting-rejoin";
   return {
     tcp: input.tcp,
     call: {
@@ -73,6 +75,10 @@ export function deriveBridgeState(input: BridgeStateInput): BridgeState {
       tokenGeneration: input.tokenGeneration,
       phase: input.callPhase,
       media: input.callMedia,
+      ...(input.rejoin === undefined ? {} : {
+        rejoinUntil: input.rejoin.until,
+        ...(input.rejoin.limited ? { rejoinLimited: true as const } : {}),
+      }),
       placement: input.placement,
     },
     muted: callUp && input.muted,

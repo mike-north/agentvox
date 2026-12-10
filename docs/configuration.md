@@ -78,6 +78,10 @@ counts toward measured savings only if the call's end was confirmed. With standb
 show a conservative estimate based on quiet stretches longer than 60 seconds, excluding
 time spent waiting for a spoken request.
 
+A dropped phone call has no voice session while it waits for rejoin. The gap adds no voice
+charges or standby savings. A successful rejoin starts a fresh voice session with the same
+standby setting, and the call summary includes savings from each connected session.
+
 ## Another port
 
 The bridge, `vox say`, `vox ring` and their MCP tools all follow `VOX_PORT`. The MCP server gets it from the

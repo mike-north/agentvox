@@ -286,7 +286,8 @@ export class PageSession {
 
   /** Starting and deferring are local-page decisions; a phone's link already chose its call. */
   #localState(state: BridgeState): PageSessionEffect[] {
-    const otherCallUp = state.call.phase !== "idle";
+    // A dropped phone owns no laptop tab or microphone. This page can end or replace it.
+    const otherCallUp = state.call.phase !== "idle" && state.call.phase !== "awaiting-rejoin";
     const established = state.call.phase === "live" || state.call.phase === "ending";
     if (!this.#decided) {
       this.#decided = true;

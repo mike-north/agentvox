@@ -381,7 +381,11 @@ export interface EventCatalogue {
     readonly missing: readonly ("OPENAI_API_KEY" | "OPENAI_PROJECT_ID")[];
   };
   /** A call started: how long creating the voice session took, and whether the user is named. */
-  "voice.started": { readonly createMs: number; readonly user: "named" | "unnamed"; readonly boundTo: string | null };
+  "voice.started": {
+    readonly createMs: number; readonly user: "named" | "unnamed"; readonly boundTo: string | null;
+    /** A new media session within a call that already has a start. */
+    readonly rejoined?: true;
+  };
   /** GPT-Live reported entering standby (session.paused). The envelope stamps receipt time. */
   "voice.paused": { readonly eventId: string; readonly clientEventId: string | null };
   /** GPT-Live reported waking inference (session.resumed). The envelope stamps receipt time. */
@@ -417,6 +421,8 @@ export interface EventCatalogue {
   /** The voice session ended (`reason`: GPT-Live's close reason, or "disconnected"). */
   "voice.ended": {
     readonly reason: string;
+    /** The media ended and the call remains available to the phone. */
+    readonly continuing?: true;
     /**
      * Present only when the sideband socket closed without GPT-Live finishing the session
      * (`reason` is then "disconnected"): the WebSocket close code and reason the socket gave, and
@@ -482,7 +488,23 @@ export interface EventCatalogue {
    */
   "voice.command.verdict-named": { readonly kind: VoiceCommandKind };
   /** A call ended: a person hung up, the voice agent did, or the bridge did on its own (`page-lost`, `phone-link-failed`). */
-  "call.ended": { readonly by: CallEndedBy };
+  "call.ended": {
+    readonly by: CallEndedBy;
+    /** No media session remains to supply a final voice ending. */
+    readonly endsRetainedCall?: true;
+  };
+  /** Phone continuity events correlate by mailbox across replacement media sessions. */
+  "call.phone-dropped": {
+    readonly reason: string;
+    readonly transitions?: readonly { readonly source: string; readonly state: string; readonly ms: number }[];
+  };
+  "call.phone-rejoined": Record<string, never>;
+  /** The provider did not confirm the close sent after losing the original media control path. */
+  "call.phone-close-unconfirmed": Record<string, never>;
+  "call.rejoin-expired": Record<string, never>;
+  "call.rejoin-revoked": Record<string, never>;
+  "call.rejoin-refused": { readonly reason: string };
+  "mailbox.rejoin-window-limited": { readonly effectiveMs: number };
   /** A hang-up from a page that no longer holds the call was ignored. */
   "call.hang-up-ignored": NoData;
   /** A new call is replacing the one still up (`ids.call` is the one being closed). */
@@ -597,7 +619,7 @@ export interface EventCatalogue {
    * last status (`slot: "status"`), a consumed offer (`slot: "offer"`) or a phone's consumed media
    * acknowledgement (`slot: "media"`).
    */
-  "mailbox.erase-failed": { readonly slot: "status" | "offer" | "media"; readonly error: string; readonly cause: MailboxFailureCause };
+  "mailbox.erase-failed": { readonly slot: "status" | "offer" | "media" | "rejoin"; readonly error: string; readonly cause: MailboxFailureCause };
 
   // ------------------------------------------------------------ surface commands
   /**

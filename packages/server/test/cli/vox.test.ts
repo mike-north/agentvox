@@ -49,9 +49,10 @@ import { ShellAgentAdapter } from "../../src/shell/adapter.js";
 import { socketFetch } from "../../src/socket-http.js";
 import { registerBridgeRoutes } from "../../src/http/bridge-api.js";
 import { registerCommandRoutes } from "../../src/http/commands-api.js";
-import { pageBindingGeneration, startCall } from "../http/helpers.js";
+import { pageBindingGeneration, postSocketJson, startCall } from "../http/helpers.js";
 import { Router, sendJson } from "../../src/http/router.js";
 import {
+  BRIDGE_STOP_PATH,
   listenResultSchema,
   SAY_EMPTY_MESSAGE,
   SAY_HOLDS_REPLY_TOKEN_MESSAGE,
@@ -99,6 +100,9 @@ import { privateHome } from "../support/private-home.js";
 import { CLI_BUNDLE, MCP_BUNDLE } from "../support/server-build.js";
 import { FORMER_BUILT_IN_USER_NAME } from "../support/former-user-name.js";
 import { startBridge } from "../conformance/bridge-fixture.js";
+import { fakeStore } from "../mailbox/fake-store.js";
+import { FAST_MAILBOX_TIMINGS, openOnPhone } from "../mailbox/fake-phone.js";
+import { openRejoinResponse } from "../../src/mailbox/rejoin-wire.js";
 import { DEFAULT_REPLY_HEARD_WINDOW_MS } from "../../src/core/reply-tracker.js";
 
 const SCRIPT = fileURLToPath(new URL("../../bin/vox", import.meta.url));
@@ -2123,6 +2127,30 @@ describe("vox ready", () => {
  * The invitation and expiry are printed together. Refusals belong on stderr with exit status 1;
  * usage errors exit 2, as `vox say`'s do. Agent-tool calls must refuse before contacting a bridge.
  */
+describe("vox hang-up", () => {
+  const hangUp = (args: readonly string[], env: Record<string, string> = {}) => run(["hang-up", ...args], {
+    command: installFixture({ built: true }), env: { ...NODE_SUBCOMMAND_ENV, ...env },
+  });
+
+  it("reports an acknowledged hang-up and exits successfully", async () => {
+    expect(await hangUp([])).toEqual({ code: 0, stdout: "Call ended.\n", stderr: "" });
+  });
+
+  it("refuses inherited tool invocations and invalid arguments", async () => {
+    expect(await hangUp([], { CLAUDECODE: "1" })).toEqual({
+      code: 1, stdout: "", stderr: "vox: run vox hang-up from your own terminal.\n",
+    });
+    expect((await hangUp(["unexpected"])).code).toBe(2);
+  });
+
+  it("fails if the private socket is absent", async () => {
+    const unused = await freePort();
+    const result = await hangUp([], { VOX_PORT: String(unused) });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("Agent Vox");
+  });
+});
+
 describe("vox link", () => {
   const link = (args: readonly string[], env: Record<string, string> = {}): Promise<RunResult> =>
     run(["link", ...args], {
@@ -3764,6 +3792,48 @@ describe("vox stop", () => {
       command: installFixture({ built: true }),
       env: { ...NODE_SUBCOMMAND_ENV, VOX_PORT: String(stopPort), ...extraEnv },
     });
+
+  it("refuses to stop while the phone can rejoin and records revocation with --hang-up", async () => {
+    const fake = fakeStore();
+    let shutdown: Promise<void> | undefined;
+    const h = await startBridge(0, {
+      mailbox: { store: fake.store, timings: FAST_MAILBOX_TIMINGS },
+      exit: () => { shutdown ??= h.server.close(); },
+    });
+    try {
+      const socket = h.server.socketPath;
+      if (socket === null) throw new Error("fixture bridge has no socket");
+      const home = dirname(dirname(dirname(socket)));
+      const res = await socketFetch(h.port, home)(`http://127.0.0.1:${String(h.port)}/api/surface/commands`, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ surface: { host: "cli", role: "launcher", id: "invitation" },
+          command: { type: "command", id: "mint", name: "remoteLink.mint", args: {} } }),
+      });
+      const { result: { link } } = await res.json() as { result: { link: string } };
+      const phone = await openOnPhone(fake, link, false, true, true);
+      await phone.exchange("v=0 phone", "stop-phone");
+      await vi.waitFor(() => { expect(h.server.stateStore.state.call.phase).toBe("live"); });
+      h.dropCall("connection_lost");
+
+      expect(await stop([], h.port, { HOME: home })).toEqual({
+        code: 1, stdout: "",
+        stderr: "vox: a call is waiting for the phone to reconnect, so Agent Vox was not stopped. If the person on the call agrees to end it, run vox stop --hang-up.\n",
+      });
+      expect(h.server.stateStore.state.call.phase).toBe("awaiting-rejoin");
+      // The fixture shares the test process. Exercise the stop request behind --hang-up without
+      // asking the CLI to wait for this test process to exit.
+      expect((await postSocketJson(socket, BRIDGE_STOP_PATH, { hangUp: true })).body).toMatchObject({ ok: true });
+      await shutdown;
+      const call = phone.call();
+      const disposition = fake.objects.get(`calls/${phone.link.id}/rejoin-answer`);
+      if (call === null || disposition === undefined) throw new Error("no ending for the retained call");
+      expect(await openRejoinResponse(call.callKey, phone.link.id, disposition)).toEqual({
+        attempt: 0, outcome: { refused: "revoked" },
+      });
+    } finally {
+      await (shutdown ?? h.server.close());
+    }
+  }, 15_000);
 
   /** A stand-in bridge whose stop route answers `answer` and records the requests' bodies. */
   async function standIn(answer: StopBridgeResponse, delayMs = 0): Promise<{ server: RunningServer; hangUps: boolean[] }> {

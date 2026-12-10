@@ -348,6 +348,8 @@ export interface LiveVoiceSessionInit {
   readonly sideband: SidebandLike;
   /** Overrides {@link CLOSE_TIMEOUT_MS}. */
   readonly closeTimeoutMs?: number;
+  /** Reattaches to the same provider session solely to close media after losing its sideband. */
+  readonly reattach?: () => SidebandLike;
 }
 
 /** The OpenAI key and project a Live session is created with. */
@@ -379,6 +381,7 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
 
   readonly #sideband: SidebandLike;
   readonly #closeTimeoutMs: number;
+  readonly #reattach: (() => SidebandLike) | undefined;
   #commandCount = 0;
   #closePromise: Promise<void> | null = null;
   #resolveClose: (() => void) | null = null;
@@ -444,6 +447,7 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
     this.sdpAnswer = init.sdpAnswer;
     this.#sideband = init.sideband;
     this.#closeTimeoutMs = init.closeTimeoutMs ?? CLOSE_TIMEOUT_MS;
+    this.#reattach = init.reattach;
     this.#sideband.on("open", () => { this.emit("sidebandOpen"); });
     this.#sideband.on("event", (event) => {
       this.#handle(event);
@@ -541,7 +545,28 @@ export class LiveVoiceSession extends TypedEmitter<LiveSessionEvents> {
       sessionId: created.session.id,
       sdpAnswer: created.transport.sdp,
       sideband: resolved.connect(created.session.id),
+      reattach: () => resolved.connect(created.session.id),
     });
+  }
+
+  /** Best-effort close of the existing provider media after its original sideband is gone. */
+  async closeDetachedMedia(): Promise<boolean> {
+    if (this.#reattach === undefined) return false;
+    let cleanup: LiveVoiceSession | null = null;
+    try {
+      cleanup = new LiveVoiceSession({
+        sessionId: this.sessionId, sdpAnswer: "", sideband: this.#reattach(), closeTimeoutMs: 5000,
+      });
+      await cleanup.waitForSideband(AbortSignal.timeout(5000));
+      let confirmed = false;
+      cleanup.on("closed", () => { confirmed = true; });
+      await cleanup.close();
+      return confirmed;
+    } catch {
+      return false;
+    } finally {
+      if (cleanup !== null) cleanup.#finish();
+    }
   }
 
   /**

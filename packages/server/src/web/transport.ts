@@ -20,7 +20,7 @@
  */
 import type { SurfaceIdentity } from "@agtvox/contracts";
 import { decodeLink } from "../mailbox/link.js";
-import { mailboxTransport, type PageSeals } from "./mailbox-transport.js";
+import { mailboxTransport, type PageSeals, type PhoneContinuation } from "./mailbox-transport.js";
 import { newClientId, type BridgeLink, type LocalBridgeLink, type SdpExchange, type Transport } from "./transport-types.js";
 
 export { newClientId, type BridgeFollower, type BridgeLink, type CallBridgeLink, type LocalBridgeLink, type SdpExchange, type Transport } from "./transport-types.js";
@@ -107,9 +107,10 @@ export function resolveTransport(
   seals: PageSeals,
   userName: string | null,
   connectBridge: (surface: SurfaceIdentity) => LocalBridgeLink,
+  continuation?: PhoneContinuation,
 ): Transport {
   const ticket = decodeLink(hash);
-  if (ticket !== null) return mailboxTransport(ticket, seals);
+  if (ticket !== null) return mailboxTransport(ticket, seals, undefined, undefined, continuation);
   const clientId = newClientId();
   return localTransport(clientId, userName, connectBridge(pageSurface(clientId)));
 }

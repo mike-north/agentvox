@@ -37,6 +37,17 @@ const REPEAT_WINDOW_MS = 10_000;
 function field(data: unknown, key: string): unknown {
   return typeof data === "object" && data !== null && key in data ? Reflect.get(data, key) : undefined;
 }
+
+/** Both final media closure and retirement of a disconnected phone can finish a call. */
+export function endsCall(event: LoggedEvent): boolean {
+  return (event.kind === "voice.ended" && field(event.data, "continuing") !== true) ||
+    (event.kind === "call.ended" && field(event.data, "endsRetainedCall") === true);
+}
+
+/** Provider replacement belongs to the original call span. */
+export function startsCall(event: LoggedEvent): boolean {
+  return event.kind === "voice.started" && field(event.data, "rejoined") !== true;
+}
 /** Sources without a reliable event remain unknown rather than implying no action. */
 function counts(): ActionCounts {
   const bySource = (): Record<ActionSource, number | null> => ({ trigger: 0, page: null, terminal: null, bridge: null, unknown: null });
@@ -49,9 +60,9 @@ function counts(): ActionCounts {
 export function summarizeCall(events: readonly LoggedEvent[], run: string, call: string): CallSummary {
   const all = events.filter((e) => e.run === run).sort((a, b) => a.seq - b.seq);
   const own = all.filter((e) => e.call === call);
-  const start = own.find((e) => e.kind === "voice.started");
+  const start = own.find(startsCall);
   if (start === undefined) throw new Error("call has no start event");
-  const end = own.find((e) => e.kind === "voice.ended");
+  const end = own.find(endsCall);
   const covered = own.some((e) => e.kind === "call.summary-coverage");
   const queued = new Set(own.filter((e) => e.kind === "request.queued").flatMap((e) => e.request === undefined ? [] : [e.request]));
   const requestIds = new Set(own.filter((e) => e.kind === "request.handed-over").flatMap((e) => e.request === undefined ? [] : [e.request]));
@@ -88,7 +99,7 @@ export function summarizeCall(events: readonly LoggedEvent[], run: string, call:
     if (e.kind === "permission.terminal-outcome" && field(e.data, "outcome") === "approved") { action = "approval"; source = "terminal"; }
     if (e.kind === "call.ended") {
       const by = field(e.data, "by");
-      if (by === "agent" || by === "terminal" || by === "page" || by === "phone" || by === "page-lost" || by === "phone-link-failed") {
+      if (by === "agent" || by === "terminal" || by === "page" || by === "phone" || by === "ended-from-laptop" || by === "page-lost" || by === "phone-link-failed") {
         action = "hangup";
         source = by === "agent" ? "trigger" : by === "terminal" ? "terminal" : by === "page-lost" || by === "phone-link-failed" ? "bridge" : "page";
       }
@@ -120,7 +131,7 @@ export function summarizeCall(events: readonly LoggedEvent[], run: string, call:
   actions.denial.terminal = null;
   const endedBy = own.find((e) => e.kind === "call.ended");
   const by = field(endedBy?.data, "by");
-  const droppedBy = by === "page-lost" || by === "phone-link-failed" ? by : null;
+  const droppedBy = by === "page-lost" || by === "phone-link-failed" || by === "phone-rejoin-expired" ? by : null;
   const closing = own.find((e) => e.kind === "call.ended" || e.kind === "call.replaced" || e.kind === "call.moved-to-phone");
   const shutdown = all.find((e) => e.kind === "bridge.stopped" && e.seq > start.seq && e.seq < (end?.seq ?? 0));
   if (covered && shutdown !== undefined && (closing === undefined || shutdown.seq < closing.seq)) actions.hangup.bridge = (actions.hangup.bridge ?? 0) + 1;
@@ -129,7 +140,20 @@ export function summarizeCall(events: readonly LoggedEvent[], run: string, call:
   const dropReason = voiceReason === "disconnected" || voiceReason === "expired" || voiceReason === "connection_lost" ? voiceReason : "voice-ended";
   const drop = end === undefined ? null : droppedBy !== null ? { dropped: true, reason: droppedBy } : expectedEnd ? { dropped: false, reason: null } : covered ? { dropped: true, reason: dropReason } : null;
   const hooksSeen = own.some((e) => (e.kind === "hooks.received" && field(e.data, "bound") === true) || e.kind === "session.prompt-submitted");
-  const standby = callStandbySavingsSchema.safeParse(own.find((e) => e.kind === "call.standby-savings")?.data);
+  // Each voice session accounts for its own intervals. A rejoin keeps the call ID and
+  // standby mode, so its summary includes every completed session and excludes the gap.
+  let standbySavings: CallStandbySavings | null = null;
+  for (const entry of own) {
+    if (entry.kind !== "call.standby-savings") continue;
+    const savings = callStandbySavingsSchema.safeParse(entry.data);
+    if (!savings.success) continue;
+    if (standbySavings === null) {
+      standbySavings = { ...savings.data };
+    } else if (standbySavings.mode === savings.data.mode) {
+      standbySavings.milliseconds += savings.data.milliseconds;
+      standbySavings.usd += savings.data.usd;
+    }
+  }
   const typed = own.filter((e) => e.kind === "session.prompt-submitted" && field(e.data, "spoken") === false).length;
   const flags: CallFlag[] = [];
   if (covered && lost > 0) flags.push("request-lost");
@@ -142,6 +166,6 @@ export function summarizeCall(events: readonly LoggedEvent[], run: string, call:
     flags, requests: { handedOver: covered ? requestIds.size : null, spoken: covered ? spoken : null, noticeIssued: covered ? notices : null, lost: covered ? lost : null, open: covered ? open : null, handoverPending: covered ? handoverPending : null },
     typedTurns: covered && hooksSeen ? typed : null, voiceTurns: covered && hooksSeen ? own.filter((e) => e.kind === "session.prompt-submitted" && field(e.data, "spoken") === true).length : null,
     terminalPermissions: covered ? { approved: terminalApproved, notRun, unknown } : null, actions, drop,
-    standbySavings: standby.success ? standby.data : null,
+    standbySavings,
   };
 }

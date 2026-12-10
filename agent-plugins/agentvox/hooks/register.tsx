@@ -377,6 +377,8 @@ function remoteLinkOf(state: BridgeState): VoiceStatus["remoteLink"] {
 /** Where the bridge's call is, in the band's terms. */
 function callOf(state: BridgeState): VoiceStatus["call"] {
   switch (state.call.phase) {
+    case "awaiting-rejoin":
+      return "reconnecting";
     case "connecting":
       return "connecting";
     case "live":
@@ -492,6 +494,8 @@ function viewOf(link: BandLink, sessionId: string): VoiceStatus {
     boundLabel: state.session?.label ?? null,
     boundHere,
     call: call === "lapsed" && !lapsedHere ? "none" : call,
+    ...(state.call.rejoinLimited === true && state.call.rejoinUntil !== undefined
+      ? { rejoinLimitedUntil: state.call.rejoinUntil } : {}),
     ...(state.call.dropped === undefined ? {} : { dropped: state.call.dropped }),
     muted: state.muted,
     pendingTool: state.permission?.toolName ?? null,
@@ -660,7 +664,7 @@ async function poll($: EngineInterface, link: BandLink): Promise<void> {
     const pollSession = await $.session.id();
     try {
       const res = await fetchBridge($, link, snapshotUrl(BAND_SURFACE, cursor), {
-        headers: { "x-agentvox-call-drop": "1", "x-agentvox-token-generation": "1", [SESSION_ID_HEADER]: pollSession },
+        headers: { "x-agentvox-call-drop": "1", "x-agentvox-token-generation": "1", "x-agentvox-rejoin": "1", [SESSION_ID_HEADER]: pollSession },
       });
       snapshot = res.ok ? parseSnapshot(res.text) : null;
     } catch {
@@ -1316,6 +1320,10 @@ function stateView(s: VoiceStatus): Omit<BandView, "errors" | "phoneLink"> {
   if (s.calling === "starting") return view([state(BUSY, "dim", "Starting Agent Vox…")]);
   if (s.calling === "asking") return view([state(BUSY, "dim", "Calling…")]);
   if (s.question !== null) return { ...view([]), question: questionText(s.question) };
+  if (s.call === "reconnecting") {
+    const limit = s.rejoinLimitedUntil === undefined ? "" : ` until ${new Date(s.rejoinLimitedUntil).toLocaleTimeString()}. Signing credentials shorten the window. Use long-lived credentials such as an IAM user key or Cloudflare R2.`;
+    return { ...view([state(BUSY, "dim", `Phone reconnecting${limit}`)], ["hang-up"]), lead: [s.boundHere ? "begin" : "call-here"] };
+  }
   const elsewhere = s.boundLabel ?? "another session";
   if (!s.boundHere && s.call === "live") {
     return {

@@ -166,6 +166,7 @@ function bootPage(): {
     module,
     pageOffers: offers,
     crypto,
+    performance,
     URL,
     URLSearchParams,
     AbortController,

@@ -51,6 +51,7 @@ export const ENV_FILE_SETTINGS = [
   "VOX_USER_NAME",
   "VOX_STANDBY",
   "VOX_LOG_TRANSCRIPT",
+  "VOX_PHONE_REJOIN_MINUTES",
   "VOX_EVENTS_DIR",
 ] as const;
 

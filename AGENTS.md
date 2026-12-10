@@ -119,8 +119,8 @@ as a lost page would, and in `-dropped-asked` the user then asks what their ques
 closing notice to be said, from the twelve-second start allowance up to the thirty-second cap),
 `shell-held-reply` (`-lease`, `-session-end`, `-stop`: a shell reply and end notice the call refuses
 are held for that call and said once it can take them; these scenarios play the shell agent
-through the checkout's `vox`), and `phone-link`,
-which calls through the mailbox against LocalStack, only when
+through the checkout's `vox`), and `phone-link` and `phone-rejoin`,
+which exercise phone calls and reload recovery through the mailbox against LocalStack, only when
 `VOX_E2E_LOCALSTACK_ENDPOINT` is exported (never AWS, dummy credentials, a bucket of the run's own);
 otherwise it is skipped. A new scenario is one file in
 `packages/server/e2e/scenarios/`. A run keeps what it creates in one root under `/tmp`
@@ -195,7 +195,7 @@ these invariants serve. Weigh a change against them; only the maintainer changes
   schema, `tools.ts` in `@agtvox/contracts`), limits and results. A change to one surface lands on
   the other in the same change, with tests on both. Parity covers the capabilities the agent uses
   (today `say`, `listen`, `ring`, `doctor` and `ready`), not surface infrastructure such as `vox start`, `vox probe`,
-  `vox link`, `vox stop` and `vox watch`, which have no MCP twin. `doctor` is one inspector
+  `vox link`, `vox hang-up`, `vox stop` and `vox watch`, which have no MCP twin. `doctor` is one inspector
   (`doctor-command.ts`) behind both surfaces, with one no-argument schema in `tools.ts`.
   `vox link` is a terminal command for people. `/agentvox:link` mints only for an engine-attested
   direct user command (`composer` or `bridge`), and its own output tells the person that the

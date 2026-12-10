@@ -42,6 +42,8 @@ export interface ServerConfig {
   readonly mailbox: S3StoreOptions | null;
   /** Phone links are disabled because the supplied endpoint failed validation at startup. */
   readonly mailboxEndpointInvalid?: boolean;
+  /** Requested continuation window for a dropped phone call, in minutes. */
+  readonly phoneRejoinMinutes?: number;
   /**
    * Whether the event log records spoken text in full: what the user asked for, what Claude had
    * spoken and what the voice model said. False (`VOX_LOG_TRANSCRIPT=off`) keeps only lengths.

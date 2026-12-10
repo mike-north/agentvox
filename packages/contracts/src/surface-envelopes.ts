@@ -133,6 +133,8 @@ export const callEndedBySchema = z.enum([
   "moved-to-phone",
   "page-lost",
   "phone-link-failed",
+  "phone-rejoin-expired",
+  "ended-from-laptop",
 ]);
 
 /** Who or what ended a call; see {@link callEndedBySchema}. */

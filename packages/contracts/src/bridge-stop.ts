@@ -23,7 +23,7 @@ export type StopBridgeRequest = z.output<typeof stopBridgeRequestSchema>;
  * Why a call blocks stopping: the call's phase (`connecting`, `live` or `ending`), or `placed`
  * when a call was placed from the session and is waiting for a page to start it.
  */
-export const STOP_BLOCKING_PHASES = ["connecting", "live", "ending", "placed"] as const;
+export const STOP_BLOCKING_PHASES = ["connecting", "live", "awaiting-rejoin", "ending", "placed"] as const;
 
 export type StopBlockingPhase = (typeof STOP_BLOCKING_PHASES)[number];
 

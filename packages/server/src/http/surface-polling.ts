@@ -104,6 +104,8 @@ export const CALL_DROP_HEADER = "x-agentvox-call-drop";
  * state (`call.tokenGeneration`): the bound session's plugin, which hands each new token over.
  */
 export const TOKEN_GENERATION_HEADER = "x-agentvox-token-generation";
+/** Opts a polling client into the retained phone call phase and deadline. */
+export const REJOIN_HEADER = "x-agentvox-rejoin";
 
 /** A non-negative integer given as a query parameter. */
 const cursorSchema = z.string().regex(/^\d{1,15}$/, "must be a non-negative integer").transform(Number);
@@ -153,6 +155,7 @@ export class SurfacePolling {
       const snapshot = this.#snapshot({ host, role, id: surfaceId }, run, since, seen, {
         callDrop: req.headers[CALL_DROP_HEADER] === "1",
         tokenGeneration: req.headers[TOKEN_GENERATION_HEADER] === "1",
+        rejoin: req.headers[REJOIN_HEADER] === "1",
       });
       const session = req.headers[SESSION_ID_HEADER];
       const notices = ctx.listener === "socket" && role === "control" && typeof session === "string"
