@@ -6,7 +6,7 @@
  *
  * @see ../../../../docs/superpowers/specs/2026-11-01-mailbox-remote-design.md
  */
-import { bridgeEnvelopeSchema, commandResultSchemas } from "@agtvox/contracts";
+import { bridgeEnvelopeSchema, commandResultSchemas, type BridgeState } from "@agtvox/contracts";
 import { afterEach, expect, it, vi } from "vitest";
 import type { EmitInput, EventKind } from "../../src/observability/events.js";
 import { NoAnswerError, PhoneStartFailedError } from "../../src/web/mailbox-transport.js";
@@ -233,7 +233,7 @@ async function heldOffer(options: OfferOptions = {}) {
   if (options.hangUpBeforeOffer !== true) await signing.entered;
   else if (options.refusalWrite !== undefined) await Promise.race([signing.entered, options.refusalWrite.entered]);
 
-  return { server, fake, phone, exchange, send, signing, failed, laterChoice, voiceCreates: () => voiceCreates, dropCall,
+  return { server, port, fake, phone, exchange, send, signing, failed, laterChoice, voiceCreates: () => voiceCreates, dropCall,
     laptop, moves, events, phoneMediaStarted, releaseLaptopClose, sidebandCount, openSideband, disconnectSideband, voiceEvent, voiceSends,
     holdLaptopClose: () => {
       laptopCloseHeld = true;
@@ -421,6 +421,39 @@ it("returns a failed-start refusal when the phone create deadline expires", asyn
   deadline.abort();
   await expect(h.exchange).rejects.toBeInstanceOf(PhoneStartFailedError);
   expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "laptop" });
+});
+
+it("publishes a pending handover only to an opted-in laptop page, then clears it if setup fails", async () => {
+  const h = await heldOffer({ laptop: true, phoneSidebandConnecting: true });
+  const snapshots = async (query: string, id: string) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${String(h.port)}/api/surface${query}`);
+    cleanups.unshift(() => { ws.close(); return Promise.resolve(); });
+    const calls: BridgeState["call"][] = [];
+    ws.addEventListener("message", ({ data }) => {
+      const frame = bridgeEnvelopeSchema.parse(JSON.parse(String(data)));
+      if (frame.type === "state") calls.push(frame.state.call);
+    });
+    await new Promise<void>((resolve, reject) => {
+      ws.addEventListener("open", () => { resolve(); }, { once: true });
+      ws.addEventListener("error", reject, { once: true });
+    });
+    ws.send(JSON.stringify({ type: "hello", protocol: 1, surface: { host: "page", role: "media", id } }));
+    await vi.waitFor(() => { expect(calls).not.toHaveLength(0); });
+    return calls;
+  };
+
+  const [current, legacy] = await Promise.all([snapshots("?phoneHandover=1", "current"), snapshots("", "legacy")]);
+  expect(current.at(-1)).toMatchObject({ phase: "live", media: "laptop", phoneHandover: "pending" });
+  expect(legacy.at(-1)).not.toHaveProperty("phoneHandover");
+
+  h.signing.release();
+  await vi.waitFor(() => { expect(h.sidebandCount()).toBe(2); });
+  h.disconnectSideband();
+  await expect(h.exchange).rejects.toBeInstanceOf(PhoneStartFailedError);
+  await vi.waitFor(() => {
+    expect(current.at(-1)).toMatchObject({ phase: "live", media: "laptop" });
+    expect(current.at(-1)).not.toHaveProperty("phoneHandover");
+  });
 });
 
 it("bug: a phone sideband disconnect before readiness keeps the laptop live and muted", async () => {

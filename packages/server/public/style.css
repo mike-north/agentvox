@@ -339,6 +339,45 @@ body.sheet-open .bars {
   opacity: 0.3;
 }
 
+/* The paused model recedes while Claude's working reel stays visible. */
+.viz[data-standby="paused"]:not([data-mode="replying"]) .rings,
+.viz[data-standby="paused"]:not([data-mode="replying"]) .bars,
+.viz[data-standby="paused"] .wheel[data-reel="still"] .ring-mid,
+.viz[data-standby="paused"] .wheel[data-reel="still"] .reel-mark {
+  opacity: 0.12;
+}
+
+/* The permission ring stays legible when standby and a question overlap. */
+.viz[data-activity="permission"][data-standby] .rings {
+  opacity: 1;
+}
+
+.viz[data-activity="permission"] .ring-core {
+  stroke: var(--danger);
+  stroke-width: 2px;
+}
+
+.viz[data-activity="permission"].compact .bars {
+  opacity: 1;
+  outline: var(--rule) solid var(--danger);
+  outline-offset: 4px;
+}
+
+/* A wider bracket inset distinguishes handover even when motion is reduced. */
+.viz[data-activity="moving"]::before {
+  inset: 16px;
+  animation: handover 1.4s ease-in-out infinite alternate;
+}
+
+@keyframes handover {
+  from {
+    inset: 2px;
+  }
+  to {
+    inset: 16px;
+  }
+}
+
 /* Start / tap-to-start: one large button where the visualiser would be. */
 .start {
   width: 200px;
@@ -429,6 +468,10 @@ body.sheet-open .start {
   from {
     border-top-color: var(--danger-dim);
   }
+}
+
+.status[data-tone="attention"] {
+  border-bottom-color: var(--danger);
 }
 
 .status[data-tone="problem"] {
@@ -934,9 +977,42 @@ body.sheet-open .request-status:not(#microphone-alert, #standby-not-delivered) {
 
   .start,
   .status[data-tone="replying"]::after,
+  .viz[data-activity="moving"]::before,
   #mute[data-syncing="true"] {
     animation: none;
   }
+}
+
+/* Call diagnostics use the same column as the pipeline. */
+.call-details {
+  align-self: center;
+  max-width: 100%;
+  width: var(--pipeline-width);
+  font: 400 11px/16px var(--font-mono);
+  color: var(--ink-2);
+}
+
+.call-details > summary {
+  cursor: pointer;
+  width: max-content;
+  margin: 0 auto;
+}
+
+.call-details > summary:focus-visible {
+  outline: var(--rule) solid var(--ink);
+  outline-offset: 2px;
+}
+
+.call-details-list {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 2px 12px;
+  margin: 8px 0 0;
+}
+
+.call-details-list dd {
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 
 /* Browser device labels may be long; keep the private call detail small and phone-safe. */

@@ -2385,18 +2385,25 @@ export class AgentVoxServer {
 
   #deriveState(): BridgeState {
     const agent = this.#shell?.describe() ?? (this.boundSession === null ? null : (this.#adapter?.describe() ?? null));
+    const phase = this.#callPhase();
+    // The reservation belongs to this exact laptop session. A cancelled setup or one
+    // waiting behind a different call cannot show a move on that call.
+    const moving = phase === "live" && this.#live !== null && this.#setups.some(
+      (setup) => setup.reservedLaptop === this.#live && setupCancellation(setup) === undefined,
+    );
     return deriveBridgeState({
       tcp: this.#http?.listening === true ? "listening" : "port-in-use",
       agent: agent?.platform ?? CLAUDE_CODE_PLATFORM,
       bound: agent === null ? null : { label: agent.session.label, cwd: agent.session.cwd, sessionId: agent.session.id, bindingGeneration: this.#bindingGeneration },
       sessionReachable: agent?.session.reachable ?? false,
       activitySeen: agent?.session.activitySeen ?? false,
-      callPhase: this.#callPhase(),
+      callPhase: phase,
       callMedia: this.#callMedia(),
       placement: this.#placement,
       ...(this.#dropped === null ? {} : { dropped: this.#dropped }),
       tokenGeneration: this.#replyTokens.generation,
       standby: this.#standbyState(),
+      ...(moving ? { phoneHandover: "pending" } : {}),
       muted: this.#muted,
       requests: this.#delegation.requestsInFlight(),
       lastEndedRequest: this.#delegation.lastEndedRequest(),

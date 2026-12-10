@@ -169,6 +169,8 @@ export interface BridgeState {
     readonly dropped?: CallDropReason;
     /** Speech-wake state and cost information, sent only to pages that support it. */
     readonly standby?: CallStandby;
+    /** The laptop still carries the call while a phone prepares to take it over. */
+    readonly phoneHandover?: "pending";
     /**
      * Which reply token the call holds, by number: how many tokens this bridge run has minted,
      * never the token itself. It changes exactly when the token does (a new or replacing call, a
@@ -224,6 +226,7 @@ export const bridgeStateSchema = z.strictObject({
     }).nullable(),
     dropped: z.enum(["connection-lost", "expired", "unknown"]).exactOptional(),
     standby: callStandbySchema.exactOptional(),
+    phoneHandover: z.literal("pending").exactOptional(),
     tokenGeneration: z.number().int().min(0).exactOptional(),
   }),
   muted: z.boolean(),

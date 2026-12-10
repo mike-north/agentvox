@@ -7,6 +7,7 @@
  *
  * @see ../../../../docs/superpowers/specs/2026-11-01-companion-page-brief.md
  */
+import { callDetails } from "../../src/web/call-details.js";
 import { describe, expect, it } from "vitest";
 import {
   type CallFacts,
@@ -359,6 +360,63 @@ describe("deriveCallView pipeline health", () => {
       deriveCallView({ ...LIVE_LOCAL, bridge: { stream: "open", state: withSession({ reachable: false }) } }).healthy,
     ).toBe(false);
     expect(deriveCallView({ ...LIVE_LOCAL, mode: "remote", bridge: null }).healthy).toBe(false);
+  });
+});
+
+describe("the activity of this page's call", () => {
+  const paused = { enabled: true, paused: true, waitingNotes: 1, savings: null };
+  const permission = { id: "p-1", toolName: "Bash", description: "private command" };
+  const pending: BridgeState = {
+    ...working("request-1"),
+    call: { ...HEALTHY_STATE.call, standby: paused, phoneHandover: "pending" },
+    permission,
+  };
+  const local: CallFacts = { ...LIVE_LOCAL, bridge: { stream: "open", state: pending } };
+
+  it("shows listening, work, permission and handover as distinct states", () => {
+    expect(deriveCallView(LIVE_LOCAL).activity).toBe("listening");
+    expect(deriveCallView({ ...LIVE_LOCAL, bridge: { stream: "open", state: working("request-1") } })).toMatchObject({
+      activity: "working", claudeWorking: true, requestDelivery: { text: "Waiting for Claude to receive your request" },
+    });
+    expect(deriveCallView({ ...local, bridge: { stream: "open", state: { ...pending, call: { ...HEALTHY_STATE.call, standby: paused } } } })).toMatchObject({
+      activity: "permission", standbyPaused: true, claudeWorking: false,
+      status: { text: "Claude is asking permission", tone: "attention" },
+    });
+    expect(deriveCallView(local)).toMatchObject({
+      activity: "moving", standbyPaused: true, status: { text: "Moving to your phone…" },
+    });
+  });
+
+  it("keeps audio and mute feedback when an activity is present", () => {
+    expect(deriveCallView({ ...local, speaking: "assistant" })).toMatchObject({
+      activity: "moving", visual: "replying", status: { text: "Replying" },
+    });
+    expect(deriveCallView({ ...local, muted: true })).toMatchObject({
+      activity: "moving", visual: "quiet", status: { text: "Muted" },
+    });
+  });
+
+  it("clears the outgoing page's activity and details when the call moves to the phone", () => {
+    const phone: BridgeState = { ...pending, call: { ...pending.call, media: "phone" } };
+    const outgoing: CallFacts = { ...local, bridge: { stream: "open", state: phone } };
+    expect(deriveCallView(outgoing)).toMatchObject({
+      activity: null, standbyPaused: false, requestDelivery: null, claudeWorking: false,
+    });
+    expect(callDetails(outgoing).map(({ label }) => label)).toEqual(["This page", "Laptop link", "Muted"]);
+    expect(deriveCallView({ ...outgoing, mode: "remote" })).toMatchObject({ activity: "permission", standbyPaused: true });
+  });
+
+  it("keeps diagnostics local and clears call facts when the bridge stream is lost", () => {
+    const rows = callDetails(local);
+    expect(rows).toContainEqual({ label: "Standby", value: "paused" });
+    expect(rows).toContainEqual({ label: "Phone handover", value: "pending" });
+    expect(rows).toContainEqual({ label: "Permission pending", value: "yes" });
+    expect(rows.map(({ value }) => value)).not.toContain(permission.description);
+    const lost: CallFacts = { ...local, bridge: { stream: "lost", state: pending } };
+    expect(deriveCallView(lost)).toMatchObject({ activity: null, standbyPaused: false });
+    expect(callDetails(lost)).toContainEqual({ label: "Laptop link", value: "lost" });
+    expect(callDetails(lost)).not.toContainEqual({ label: "Standby", value: "paused" });
+    expect(deriveCallView({ ...local, voice: "idle" }).activity).toBeNull();
   });
 });
 

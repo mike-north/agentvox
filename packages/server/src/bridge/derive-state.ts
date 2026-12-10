@@ -45,6 +45,8 @@ export interface BridgeStateInput {
   readonly dropped?: CallDropReason;
   /** Standby preference and any current or completed standby accounting. */
   readonly standby?: CallStandby;
+  /** A phone has reserved the current laptop call and is preparing to take it over. */
+  readonly phoneHandover?: NonNullable<BridgeState["call"]["phoneHandover"]>;
   /** How many reply tokens this run has minted: the live call's token's public number. */
   readonly tokenGeneration: number;
   /** The bridge's record of the call's mute, which may outlive the call. */
@@ -70,6 +72,7 @@ export function deriveBridgeState(input: BridgeStateInput): BridgeState {
     call: {
       ...(input.dropped === undefined ? {} : { dropped: input.dropped }),
       ...(input.standby === undefined ? {} : { standby: input.standby }),
+      ...(input.phoneHandover === undefined ? {} : { phoneHandover: input.phoneHandover }),
       tokenGeneration: input.tokenGeneration,
       phase: input.callPhase,
       media: input.callMedia,

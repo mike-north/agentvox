@@ -230,7 +230,7 @@ function bootPage(mailbox?: {
     module, pageCommands: commands, pageStartAcks: startAcks, sendPageCommand, socketUnavailable: localFetch !== undefined, crypto, URL, URLSearchParams, AbortController, DOMException,
     TextEncoder, TextDecoder, Uint8Array, Request, atob, btoa,
     history: { replaceState: () => undefined },
-    HTMLElement: Element, HTMLButtonElement: Element, HTMLAudioElement: Element,
+    HTMLElement: Element, HTMLButtonElement: Element, HTMLAudioElement: Element, HTMLDetailsElement: Element,
     SVGSVGElement: Element, SVGPathElement: Element, RTCPeerConnection: Peer,
     MediaStream: class {
       constructor(readonly tracks: unknown[]) {}

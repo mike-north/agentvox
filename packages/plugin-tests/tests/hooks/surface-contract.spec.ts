@@ -174,8 +174,8 @@ describe("the band's surface mirror", () => {
   });
 
   it("describes every canonical bridge field available to the terminal band", () => {
-    // Standby status is an explicit capability of the audio page.
-    const terminalState = bridgeStateSchema.extend({ call: bridgeStateSchema.shape.call.omit({ standby: true }) });
+    // Standby and phone handover are opt-in fields for the companion page.
+    const terminalState = bridgeStateSchema.extend({ call: bridgeStateSchema.shape.call.omit({ standby: true, phoneHandover: true }) });
     expect(BRIDGE_STATE_SHAPE).toEqual(shapeOf(terminalState));
   });
 

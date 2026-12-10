@@ -42,7 +42,10 @@ export interface PipelineNode {
 export type VisualMode = "hearing" | "replying" | "quiet";
 
 /** Tone of the status line's dot. */
-export type StatusTone = "hearing" | "replying" | "muted" | "pending" | "problem";
+export type StatusTone = "hearing" | "replying" | "muted" | "pending" | "problem" | "attention";
+
+/** Activity of the call carried by this page, independent of who is speaking. */
+export type CallActivity = "listening" | "working" | "permission" | "moving";
 
 /**
  * Tone of the delivery line: `pending` while a request is on its way to Claude, `working` once
@@ -141,6 +144,10 @@ export interface CallView {
    */
   readonly requestDelivery: { readonly tone: RequestDeliveryTone; readonly text: string } | null;
   readonly visual: VisualMode;
+  /** Null until this page has current state for its own live call. */
+  readonly activity: CallActivity | null;
+  /** Whether the voice model of this page's call is paused. */
+  readonly standbyPaused: boolean;
   readonly status: { readonly text: string; readonly tone: StatusTone };
   /** Whether Mute and End can be pressed. */
   readonly canMute: boolean;
@@ -255,7 +262,22 @@ export function linkBetween(left: NodeState, right: NodeState): LinkState {
   return "idle";
 }
 
-function visualAndStatus(f: CallFacts, nodes: readonly PipelineNode[]): Pick<CallView, "visual" | "status"> {
+/** The current live call state for the page carrying its media. */
+export function ownCallState(f: CallFacts): BridgeState | null {
+  if (f.page !== "active" || f.voice !== "live" || f.awaitingEnding === true || f.bridge?.stream !== "open") return null;
+  const state = f.bridge.state;
+  return state?.call.phase === "live" && state.call.media === (f.mode === "local" ? "laptop" : "phone") ? state : null;
+}
+
+function activityFor(state: BridgeState | null): CallActivity | null {
+  if (state === null) return null;
+  if (state.call.media === "laptop" && state.call.phoneHandover === "pending") return "moving";
+  if (state.permission !== null) return "permission";
+  if (isClaudeWorking(state)) return "working";
+  return "listening";
+}
+
+function visualAndStatus(f: CallFacts, nodes: readonly PipelineNode[], activity: CallActivity | null): Pick<CallView, "visual" | "status"> {
   if (f.voice === "connecting") return { visual: "quiet", status: { text: "Connecting", tone: "pending" } };
   if (f.voice === "closing" || f.awaitingEnding === true) return { visual: "quiet", status: { text: "Ending the call", tone: "pending" } };
   if (f.voice === "idle") {
@@ -267,7 +289,10 @@ function visualAndStatus(f: CallFacts, nodes: readonly PipelineNode[]): Pick<Cal
   if (f.muted) return { visual: "quiet", status: { text: "Muted", tone: "muted" } };
   const broken = nodes.find((n) => n.state === "warning");
   if (broken !== undefined) return { visual: "hearing", status: { text: broken.description, tone: "problem" } };
-  return { visual: "hearing", status: { text: f.speaking === "user" ? "Hearing you" : "Listening", tone: "hearing" } };
+  if (activity === "moving") return { visual: "hearing", status: { text: "Moving to your phone…", tone: "pending" } };
+  if (activity === "permission") return { visual: "hearing", status: { text: "Claude is asking permission", tone: "attention" } };
+  if (f.speaking === "user") return { visual: "hearing", status: { text: "Hearing you", tone: "hearing" } };
+  return { visual: "hearing", status: { text: "Listening", tone: "hearing" } };
 }
 
 function screenFor(f: CallFacts): Screen {
@@ -330,14 +355,18 @@ function screenFor(f: CallFacts): Screen {
 export function deriveCallView(f: CallFacts): CallView {
   const nodes = [micNode(f), voiceNode(f), bridgeNode(f), sessionNode(f)];
   const links = nodes.slice(1).map((right, i) => linkBetween(nodes[i]?.state ?? "off", right.state));
+  const own = ownCallState(f);
+  const activity = activityFor(own);
   return {
     screen: screenFor(f),
     nodes,
     links,
     healthy: nodes.every((n) => n.state === "on"),
-    claudeWorking: isClaudeWorking(f),
-    requestDelivery: requestDeliveryFor(f),
-    ...visualAndStatus(f, nodes),
+    claudeWorking: isClaudeWorking(own),
+    requestDelivery: requestDeliveryFor(own),
+    ...visualAndStatus(f, nodes, activity),
+    activity,
+    standbyPaused: own?.call.standby?.paused === true,
     canMute: f.voice === "live",
     canEnd: f.voice === "live" || f.voice === "connecting",
     remoteLink: remoteLinkFor(f),
@@ -345,8 +374,7 @@ export function deriveCallView(f: CallFacts): CallView {
   };
 }
 
-function isClaudeWorking(f: CallFacts): boolean {
-  const state = f.bridge?.stream === "open" ? f.bridge.state : null;
+function isClaudeWorking(state: BridgeState | null): boolean {
   return (
     state !== null &&
     state.session?.reachable === true &&
@@ -363,8 +391,7 @@ function isClaudeWorking(f: CallFacts): boolean {
  * (`movedFrom`, named by that session); one the move left handed over there is a plain note that
  * it waits in that session. An answered end says nothing.
  */
-function requestDeliveryFor(f: CallFacts): CallView["requestDelivery"] {
-  const state = f.bridge?.stream === "open" ? f.bridge.state : null;
+function requestDeliveryFor(state: BridgeState | null): CallView["requestDelivery"] {
   if (state === null) return null;
   const { requests, lastEnded, movedFrom } = state.agent;
   const shell = state.session?.agent === "shell";

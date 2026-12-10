@@ -183,6 +183,7 @@ function bootPage(): {
     HTMLElement: Element,
     HTMLButtonElement: Element,
     HTMLAudioElement: Element,
+    HTMLDetailsElement: Element,
     SVGSVGElement: Element,
     SVGPathElement: Element,
     RTCPeerConnection: Peer,

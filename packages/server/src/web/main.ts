@@ -44,7 +44,8 @@ import { AudioMeter, BAR_COUNT } from "./audio-meter.js";
 import { RemoteLinkControl } from "./remote-link-control.js";
 import { nextSeek } from "./seek.js";
 import { WAVE_VERTICES, waveRingPath } from "./wave-ring.js";
-import { deriveCallView, whoIsSpeaking, type CallFacts, type CallView, type NodeId } from "./call-view.js";
+import { deriveCallView, ownCallState, whoIsSpeaking, type CallFacts, type CallView, type NodeId } from "./call-view.js";
+import { callDetails } from "./call-details.js";
 import { createElement, requireElement } from "./dom.js";
 import { LaptopBusyError, LaptopStoppingError, LinkSpentError, LinkTakenError, PhoneStartFailedError, spentLinkTransport } from "./mailbox-transport.js";
 import { qrModules, qrPath } from "./qr.js";
@@ -73,6 +74,8 @@ const statusEl = requireElement("status", HTMLElement);
 const statusText = requireElement("status-text", HTMLElement);
 const requestStatus = requireElement("request-status", HTMLElement);
 const microphoneAlert = requireElement("microphone-alert", HTMLElement);
+const detailsEl = requireElement("call-details", HTMLDetailsElement);
+const detailsList = requireElement("call-details-list", HTMLElement);
 const standbyStatus = requireElement("standby-status", HTMLElement);
 const standbyNotDelivered = requireElement("standby-not-delivered", HTMLElement);
 const standbySavings = requireElement("standby-savings", HTMLElement);
@@ -131,7 +134,7 @@ const resolvedTransport = resolveTransport(
   userNameFromSearch(location.search),
   (surface) =>
     new BridgeConnection({
-      url: `${surfaceSocketUrl(location)}?callDrop=1&standby=1`,
+      url: `${surfaceSocketUrl(location)}?callDrop=1&standby=1&phoneHandover=1`,
       surface,
       createSocket: (url) => new WebSocket(url),
       onState: (state, rev, run) => {
@@ -256,10 +259,12 @@ function render(): void {
   renderRing();
 
   viz.dataset["mode"] = view.visual;
+  viz.dataset["activity"] = view.activity ?? "none";
+  viz.dataset["standby"] = view.standbyPaused ? "paused" : "none";
   statusEl.dataset["tone"] = view.status.tone;
   statusText.textContent = view.status.text;
   microphoneAlert.hidden = facts.microphoneProblem !== "lost";
-  const standby = facts.bridge?.state?.call.standby;
+  const standby = ownCallState(facts)?.call.standby;
   standbyStatus.hidden = standby === undefined;
   standbyStatus.textContent = standby === undefined ? "" : standby.paused
     ? (standby.waitingNotes > 0 ? "Note waiting. Speak to resume." : "Standby. Speak to resume.")
@@ -313,7 +318,33 @@ function render(): void {
   remoteBusy.hidden = view.remoteLink.hint === null;
   remoteBusy.textContent = view.remoteLink.hint ?? "";
   if (view.visual === "quiet") restBars();
+  renderDetails();
 }
+
+/** The disclosure preference belongs to this origin and is optional when storage is blocked. */
+const DETAILS_KEY = "agentvox.callDetails";
+
+function renderDetails(): void {
+  if (!detailsEl.open) return;
+  detailsList.replaceChildren(...callDetails(facts).flatMap(({ label, value }) => [
+    createElement("dt", undefined, label),
+    createElement("dd", undefined, value),
+  ]));
+}
+
+try {
+  detailsEl.open = localStorage.getItem(DETAILS_KEY) === "open";
+} catch {
+  detailsEl.open = false;
+}
+detailsEl.addEventListener("toggle", () => {
+  try {
+    localStorage.setItem(DETAILS_KEY, detailsEl.open ? "open" : "closed");
+  } catch {
+    // The disclosure remains usable when the browser blocks storage.
+  }
+  renderDetails();
+});
 
 /** Draws the resting row of dots. */
 function restBars(): void {
@@ -408,7 +439,10 @@ function followWaitingNotes(): void {
   const ownsAudio = facts.voice === "live" && state?.call.media === (isLocal ? "laptop" : "phone");
   const count = ownsAudio && state.call.standby?.paused === true ? state.call.standby.waitingNotes : 0;
   if (count > notifiedNotes) {
-    meter.cue("waiting-note", () => facts.voice === "live" && (facts.bridge?.state?.call.standby?.waitingNotes ?? 0) > 0);
+    meter.cue("waiting-note", () => {
+      const current = facts.bridge?.state?.call;
+      return facts.voice === "live" && current?.media === (isLocal ? "laptop" : "phone") && (current.standby?.waitingNotes ?? 0) > 0;
+    });
   }
   notifiedNotes = count;
 }
