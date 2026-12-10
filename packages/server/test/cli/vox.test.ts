@@ -1727,10 +1727,10 @@ describe("vox say", () => {
     expect(res.code).toBe(0);
     expect(res.stderr).toBe("");
     expect(res.stdout).toMatch(/sandbox/i);
-    expect(res.stdout).toContain('"excludedCommands": ["vox say *", "vox doctor"]');
+    expect(res.stdout).toContain('"excludedCommands": ["vox say *", "vox doctor", "vox ready"]');
     expect(res.stdout).not.toContain('"vox *"');
     // The allow rule travels with the exclusion (it ends the sandbox's auto-approval), in user settings.
-    expect(res.stdout).toContain('"allow": ["Bash(vox say:*)"]');
+    expect(res.stdout).toContain('"allow": ["Bash(vox say:*)", "Bash(vox ready:*)"]');
     expect(res.stdout).toContain("~/.claude/settings.json");
     expect(res.stdout).not.toMatch(/project settings/);
     // The exclusion matches only a bare command, and managed settings may refuse it.
@@ -2114,7 +2114,21 @@ describe("vox ready", () => {
 
     expect(res.code).toBe(0);
     expect(res.stdout).toContain("usage: vox ready");
+    expect(res.stdout).toContain("starts the bridge if needed");
     expect(res.stdout).toContain("It never starts a call");
+  });
+
+  it("refuses to start the bridge when voice settings are missing", async () => {
+    const home = mkdtempSync(join(tmpdir(), "vh-cli-"));
+    const port = await freePort();
+    const res = await run(["ready"], {
+      command: installFixture({ built: true }),
+      env: { ...NODE_SUBCOMMAND_ENV, HOME: home, VOX_PORT: String(port), CLAUDE_CODE_SESSION_ID: "s-thread" },
+    });
+    expect(res.code).toBe(1);
+    expect(res.stdout).toBe("");
+    expect(res.stderr).toBe("vox: Not readied: Set OPENAI_API_KEY and OPENAI_PROJECT_ID in ~/.agentvox/.env or your shell, then try again.\n");
+    expect(existsSync(join(home, ".agentvox", "run"))).toBe(false);
   });
 });
 
@@ -2498,12 +2512,15 @@ describe("vox doctor", () => {
   it("warns when user sandbox settings can block the CLI and names the required settings", async () => {
     const settingsDir = join(TEST_HOME, ".claude");
     mkdirSync(settingsDir, { recursive: true });
-    writeFileSync(join(settingsDir, "settings.json"), JSON.stringify({ sandbox: { enabled: true } }));
+    writeFileSync(join(settingsDir, "settings.json"), JSON.stringify({
+      sandbox: { enabled: true, excludedCommands: ["vox say *", "vox doctor"] },
+    }));
     try {
       const res = await doctor();
       expect(res.stdout).toContain("sandbox may be blocking vox");
-      expect(res.stdout).toContain('"excludedCommands": ["vox say *", "vox doctor"]');
+      expect(res.stdout).toContain('"excludedCommands": ["vox say *", "vox doctor", "vox ready"]');
       expect(res.stdout).toContain("Bash(vox say:*)");
+      expect(res.stdout).toContain("Bash(vox ready:*)");
       expect(res.stdout).toContain("~/.claude/settings.json");
     } finally {
       rmSync(settingsDir, { recursive: true, force: true });

@@ -72,7 +72,8 @@ import { grantsOthersAccess } from "./private-files.js";
 import { privateSocketSupported } from "./private-socket.js";
 import { getOverSocket, socketFetch, type SocketAnswer } from "./socket-http.js";
 import { REJOIN_HEADER, SURFACE_SNAPSHOT_PATH } from "./http/surface-polling.js";
-import { readPackageVersion } from "./package-version.js";
+import { readPackageVersion, staleBuildNote } from "./package-version.js";
+import { isNewerVersion } from "./util/version-order.js";
 
 /** How long a diagnostic waits for the bridge: a snapshot is a cheap read. */
 const DOCTOR_TIMEOUT_MS = 5_000;
@@ -242,7 +243,7 @@ function onPath(name: string, env: Readonly<Record<string, string | undefined>>)
  * `bin/vox`, in both READMEs and in the skill.
  */
 const SANDBOX_SETTINGS =
-  '{"sandbox": {"excludedCommands": ["vox say *", "vox doctor"]}, "permissions": {"allow": ["Bash(vox say:*)"]}}';
+  '{"sandbox": {"excludedCommands": ["vox say *", "vox doctor", "vox ready"]}, "permissions": {"allow": ["Bash(vox say:*)", "Bash(vox ready:*)"]}}';
 
 /** Wording for a bridge poll that failed to connect while the sandbox is on: it may well be running. */
 export function sandboxUnreachableMessage(port: number): string {
@@ -280,8 +281,8 @@ function sandboxSettingsLines(home: string): string[] {
     const sandbox = parsed.success ? parsed.data.sandbox : undefined;
     if (sandbox?.enabled !== true) return [];
     const exclusions = sandbox.excludedCommands ?? [];
-    if (exclusions.includes("vox *") || (exclusions.includes("vox say *") && exclusions.includes("vox doctor"))) return [];
-    return [`Claude Code's sandbox may be blocking vox. In ~/.claude/settings.json, add "excludedCommands": ["vox say *", "vox doctor"] under "sandbox" and allow Bash(vox say:*), then run vox say as a command on its own. If a managed policy forbids exclusions, use the MCP say tool.`];
+    if (exclusions.includes("vox *") || ["vox say *", "vox doctor", "vox ready"].every((command) => exclusions.includes(command))) return [];
+    return [`Claude Code's sandbox may be blocking vox. Merge ${SANDBOX_SETTINGS} into ~/.claude/settings.json and run each vox command on its own. If a managed policy forbids exclusions, use the MCP tools.`];
   } catch {
     return [];
   }
@@ -534,24 +535,6 @@ async function readBridgeIdentity(port: number, fetchImpl: typeof fetch): Promis
   }
 }
 
-/** `major.minor.patch` of a version string, or null when it does not start with one. */
-function parseVersion(version: string): readonly [number, number, number] | null {
-  const match = /^(\d+)\.(\d+)\.(\d+)/.exec(version);
-  return match === null ? null : [Number(match[1]), Number(match[2]), Number(match[3])];
-}
-
-/** Whether version `a` is strictly newer than `b`; false when either is not a version. */
-function isNewer(a: string, b: string): boolean {
-  const left = parseVersion(a);
-  const right = parseVersion(b);
-  if (left === null || right === null) return false;
-  for (const [index, part] of left.entries()) {
-    const other = right[index] ?? 0;
-    if (part !== other) return part > other;
-  }
-  return false;
-}
-
 /**
  * The names (never the values) of fields the snapshot has that this `vox`'s contract does not
  * know, as dotted paths from the snapshot (`state.call.codec`): the contract's strict state schema
@@ -601,11 +584,13 @@ function formatReport(
       `Note: the bridge build is ${bridgeIdentity.version}, but its source package is ${bridgeIdentity.sourceVersion}; rebuild and restart to run the source version`,
     );
   }
-  if (bridgeVersion !== null && isNewer(bridgeVersion, thisVersion)) {
+  if (bridgeVersion !== null && isNewerVersion(bridgeVersion, thisVersion)) {
     lines.push(
       `Note: the bridge is ${bridgeVersion}, newer than this vox (${thisVersion}); update vox to see everything it reports`,
     );
   }
+  const stale = staleBuildNote();
+  if (stale !== null) lines.push(`Note: ${stale}`);
   if (unknown.length > 0) lines.push(`Note: the snapshot has fields this vox does not know: ${namedFields(unknown)}`);
   if (nameNotUsed !== null) lines.push(`Note: ${nameNotUsed}`);
   return lines.join("\n");

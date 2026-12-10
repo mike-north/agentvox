@@ -1,7 +1,7 @@
 # Ready a call from the asking session
 
-Status: accepted 2026-12-09. An agent may bind an idle bridge to its own session and open
-the page, never start, place, move or end a call.
+Status: accepted 2026-12-09. Ready may start the bridge, bind it to the caller's own idle
+session and open the page. The user starts the call by pressing Call.
 
 ## Problem
 
@@ -60,10 +60,42 @@ the caller disconnects. The clients wait 20 seconds. An expired choice returns `
 cannot bind later. An abandoned lookup releases the session-choice queue. Raising the page is
 bounded to 3 seconds. A binding replaced by another `ready` during that time yields `unavailable`.
 
-When the private socket is unreachable, `ready` directs the caller to `vox doctor`. Starting a
-bridge for the agent is left for later: from a Bash tool the session's inbox and token are not
-known to be in the environment the way the plugin's start script relies on. With no session id
-(not a Claude Code session), the client refuses without asking the bridge.
+When the private socket is absent or refuses a connection, `ready` starts the installed bridge
+on the selected `VOX_PORT` through the same `vox start --no-open` path as the band's launcher.
+The client waits up to ten seconds for startup. The detached bridge outlives the caller and
+starts with no binding. If the caller inherits its
+inbox credentials, the bridge verifies them using its normal report checks. Otherwise the client
+allows up to seven seconds for the plugin to report the inbox to the new bridge. On hosts without
+ownership verification, the existing exact-session check applies to the listing lookup.
+Only the normal queued `POST /api/tools/ready` decision can bind the session.
+
+A bridge older than the asking `vox` is replaced rather than reported as the person's chore.
+Before asking, the client reads the bridge's version from `GET /api/health`; when it is older
+than its own build, or when the bridge answers 404 for `POST /api/tools/ready` (it predates
+`ready`), the client stops it through `POST /api/bridge/stop` without a hang-up, exactly as
+`vox stop` does, waits for the socket to go, and then starts a fresh bridge as above. The bridge
+decides: it refuses to stop while a call is connecting, live, ending or placed. Then an older
+bridge that has `ready` is asked as it is (it answers `busy` or `here`), and one without `ready`
+is reported as older with the bridge's reason. Before stopping, the client checks that it could
+start a replacement (the voice settings are set), so a restart never leaves the user with no
+bridge, and once a stop has succeeded the replacement starts even if the caller has gone. The
+re-check, stop and start run under a per-port restart lock beside the socket
+(`<port>.sock.restart`), so a second `ready` that saw the same old bridge re-checks after the
+first and never stops the bridge the first one just started. Nothing signals a process, and a bridge that
+cannot report a version is never restarted on that basis alone. A restart retires what lived
+only in the old bridge: an unused phone link and an idle binding elsewhere. The result text
+begins by saying Agent Vox was restarted and from which version, so the agent relays it and
+never asks the person to run `vox stop` or `vox start`.
+
+`vox` also says on stderr, and `doctor` in a note, when its own build is older than the package
+it sits in (a checkout updated without `pnpm build`), so a stale build is visible before it is
+mistaken for a bug.
+
+Cold startup requires both `OPENAI_API_KEY` and `OPENAI_PROJECT_ID` in the shell or
+`~/.agentvox/.env`. It opens local listeners only. The media offer after the user's Call press
+creates the OpenAI session, and the mailbox needs a separate phone-link action before contacting
+its bucket. A sandbox permission error keeps its setup instructions and leaves the bridge alone.
+Without a session id the client refuses before reaching the socket.
 
 On macOS, `focusPage` can raise an existing companion tab. It skips duplicate tabs and tabs
 showing a final call notice, including “Call moved to your phone.” Idle `ready` requires a tab
@@ -103,6 +135,8 @@ request said so (a relayed voice request is already on a call).
   that was bound but not on a call). Its next Call press then reaches the agent's session instead.
   The band there shows it is no longer bound.
 - A misled agent could open the page uninvited. No cost, but an interruption.
+- An agent can now restart an idle bridge older than its `vox`. That ends no call, but it drops
+  an unused phone link and moves an idle binding, as a fresh start would.
 - Principles: 9 (no spend until Call), 2 (consent still only from a person's press), 8 and 6.
 
 ## Tests
@@ -111,8 +145,14 @@ request said so (a relayed voice request is already on a call).
 - Integration (real router): each outcome; a ready during a live call elsewhere changes nothing;
   ready never creates a placement; ready races Call in the queue.
 - `test/cli/ready-parity.test.ts`: `vox ready` and MCP `ready` as real processes against a real
-  bridge give the same text per outcome, and open the page only when readied.
-- UAT `test/cli/vox.test.ts`: `bin/vox` dispatches `ready` and lists it in help.
+  bridge give the same text per outcome, and open the page only when readied. Both start a
+  detached bridge on the selected port, bind the caller's session and leave the call idle while
+  outbound service connections are blocked.
+- The same file: both surfaces replace an idle bridge that has no `ready` and say they did; both
+  leave one that refuses to stop for a live call running, with its reason. Unit tests cover the
+  version-based restart and the bridge versions that must not trigger one.
+- UAT `test/cli/vox.test.ts`: `bin/vox` dispatches `ready`, describes startup in help, and
+  refuses cold startup without voice settings.
 - Follow-up: a Tier A `pnpm e2e:call` scenario `ready-from-thread` (agent readies, page shows
   Call bound to the agent's session, no call starts until the scripted press). It needs a local
   macOS run.

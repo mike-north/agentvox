@@ -1,7 +1,7 @@
 /**
  * The sandbox advice is written in several places that must not drift apart: `bin/vox`'s message,
  * the doctor line, the configuration guide, the server README and the voice-etiquette skill. The code constants are pinned by
- * their own tests; this one pins the prose copies to the same exclusion patterns and allow rule.
+ * their own tests; this one pins the prose copies to the same exclusion patterns and allow rules.
  *
  * Expected text is written by hand from the recommended settings, not read from the code.
  *
@@ -15,8 +15,8 @@ const read = (relative: string): string =>
   readFileSync(fileURLToPath(new URL(relative, import.meta.url)), "utf8");
 
 const COPIES = [
-  ["the configuration guide", "../../../../docs/configuration.md", ["vox say *", "vox ring", "vox doctor"], ["Bash(vox say:*)", "Bash(vox ring)"]],
-  ["the server README", "../../README.md", ["vox say *", "vox doctor"], ["Bash(vox say:*)"]],
+  ["the configuration guide", "../../../../docs/configuration.md", ["vox say *", "vox ring", "vox doctor", "vox ready"], ["Bash(vox say:*)", "Bash(vox ring)", "Bash(vox ready:*)"]],
+  ["the server README", "../../README.md", ["vox say *", "vox doctor", "vox ready"], ["Bash(vox say:*)", "Bash(vox ready:*)"]],
 ] as const;
 
 describe("sandbox advice in the docs", () => {
@@ -31,6 +31,10 @@ describe("sandbox advice in the docs", () => {
       expect(text).toContain("~/.claude/settings.json");
     },
   );
+
+  it("uses the same ready permission in the root README", () => {
+    expect(read("../../../../README.md")).toContain("`Bash(vox ready:*)`");
+  });
 
   it("the voice-etiquette skill names the exclusion pattern and the bare-command limit", () => {
     const text = read("../../../../agent-plugins/agentvox/skills/voice-etiquette/SKILL.md");

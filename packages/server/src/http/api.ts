@@ -71,19 +71,12 @@ export interface ApiDeps {
   readonly replyToken: (sessionId: string) => ReplyTokenAnswer;
   /**
    * Gets a call ready for the asking agent's own session (`sessionId`), binding an idle bridge
-   * there; never starts, places, moves or ends a call. The decision is the tool's answer.
+   * there; never starts, places, moves or ends a call. The signal follows the caller's connection.
    */
   readonly ready: (sessionId: string, signal: AbortSignal) => Promise<ReadyResult>;
   /** This bridge process's run id, as its state snapshot names it. */
   readonly run: string;
 }
-
-/**
- * How long `ready` may take to decide before it gives up binding anything. Shorter than the
- * clients' own wait (`ready-command.ts`) by more than the page-raise allowance, so a caller that
- * timed out never finds the bridge bound afterwards.
- */
-export const READY_SERVER_DEADLINE_MS = 12_000;
 
 const replyTokenRequestSchema = z.strictObject({ sessionId: z.string().min(1) });
 
@@ -197,9 +190,7 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
   registerLocalPost(router, "/api/tools/ready", async (res, ctx) => {
     const parsed = await parseBody(readyRequestSchema, res, ctx);
     if (!parsed.ok) return;
-    // Nothing binds once the caller has gone or stopped waiting; see READY_SERVER_DEADLINE_MS.
-    const signal = AbortSignal.any([disconnectSignal(res), AbortSignal.timeout(READY_SERVER_DEADLINE_MS)]);
-    const result = await deps.ready(parsed.value.sessionId, signal);
+    const result = await deps.ready(parsed.value.sessionId, disconnectSignal(res));
     if (res.destroyed) return;
     sendJson(res, 200, result);
   }, { socketOnly: true });

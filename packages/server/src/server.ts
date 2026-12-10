@@ -66,7 +66,7 @@ import { SYSTEM_PROBE, watchSessionPresence, type WatchPresenceOptions } from ".
 import { SessionResolutionError } from "./claude/sessions.js";
 import { OpenAiCreateError, startFailureHint } from "./openai/start-failure.js";
 import { providerErrorRedactor, redact } from "./observability/redact.js";
-import { STANDBY_IDLE_TIMEOUT_S, type ServerConfig, type VoiceSettings } from "./config.js";
+import { missingVoiceSettings, STANDBY_IDLE_TIMEOUT_S, type ServerConfig, type VoiceSettings } from "./config.js";
 import { DelegationRouter } from "./core/delegation-router.js";
 import { StandbySavings } from "./core/standby-savings.js";
 import type { CallStandby, CallStandbySavings, SayNoticeOutcome } from "@agtvox/contracts";
@@ -112,6 +112,7 @@ import type {
   CallPhase,
   ReplyTokenAnswer,
   SayOutcome,
+  SessionReport,
   StopBridgeResponse,
   SurfaceEventBody,
   SurfaceIdentity,
@@ -282,6 +283,12 @@ const READY_SURFACE_ID = "agent-ready";
 
 /** What `ready` answers when its caller went away or its deadline passed before anything bound. */
 const READY_ABANDONED = "The request ended before Agent Vox could ready this session; nothing changed.";
+
+/** A cancelled page search leaves the bridge's session selection in effect. */
+const READY_FOCUS_ABANDONED = "The request ended while bringing up the page. Check the destination before pressing Call.";
+
+/** The decision deadline includes waiting for earlier choices and ends before the focus phase. */
+export const READY_SERVER_DEADLINE_MS = 12_000;
 
 /**
  * How long `ready` waits for the browser to raise an existing page tab before answering without
@@ -2145,6 +2152,8 @@ export class AgentVoxServer {
   /**
    * Starts both listeners and resolves with the TCP port: `127.0.0.1:<port>` and the private socket
    * `~/.agentvox/run/<port>.sock`, with terminal-only routes confined to the socket.
+   * An inherited inbox report, when available, gives the first Ready choice a verified
+   * candidate before the session's plugin reports to this bridge.
    *
    * The socket is named after the TCP port, so TCP binds first and the socket's checks run once the
    * port is held. A taken TCP port rejects as it always has. A refused socket (see
@@ -2154,7 +2163,15 @@ export class AgentVoxServer {
    * bridge runs on TCP alone, as before; `doctor` is where that is said (an ordinary start shows
    * nothing new).
    */
-  async listen(): Promise<number> {
+  async listen(inheritedInbox?: SessionReport): Promise<number> {
+    if (inheritedInbox !== undefined && await this.#socketValidationSupported()) {
+      try {
+        await this.#sessionReports.put(inheritedInbox);
+      } catch (err) {
+        // The session can report its current inbox if the startup environment was stale.
+        if (!(err instanceof InboxVerificationError)) throw err;
+      }
+    }
     const platform = this.#opts.platform ?? process.platform;
     const requested = this.#opts.config.port;
     const host = privateSocketSupported(platform)
@@ -2504,11 +2521,7 @@ export class AgentVoxServer {
 
   /** The `.env` settings a call needs that this bridge lacks, by name; presence only. */
   #voiceMissing(): VoiceSetting[] {
-    const { openaiApiKey, openaiProjectId } = this.#voiceSettings;
-    const missing: VoiceSetting[] = [];
-    if (openaiApiKey === null || openaiApiKey === "") missing.push("OPENAI_API_KEY");
-    if (openaiProjectId === null || openaiProjectId === "") missing.push("OPENAI_PROJECT_ID");
-    return missing;
+    return missingVoiceSettings(this.#voiceSettings);
   }
 
   /**
@@ -2846,20 +2859,21 @@ export class AgentVoxServer {
    * "Idle" is checked by {@link #readyRefusal} on entry and again immediately before binding,
    * since the session lookup yields: no call in any phase (including a laptop call closing while a
    * phone takes it over), no placement, no shell call and no outstanding phone invitation, which a
-   * rebind would retire. `signal` ends when the caller has gone or its deadline passed; nothing is
-   * bound after that, and abandoned discovery no longer occupies the queue. The page is raised
-   * after the choice commits, within {@link READY_FOCUS_MS},
-   * and a binding that changed meanwhile is not reported as ready.
+   * rebind would retire. Once the caller disconnects or the decision deadline passes, nothing
+   * can bind and abandoned discovery leaves the queue. The page is raised
+   * after the choice commits, within {@link READY_FOCUS_MS}. Cancellation stops the browser search
+   * and preserves any committed binding. A binding that changed meanwhile is not reported as ready.
    */
-  async readyCall(sessionId: string, signal: AbortSignal = new AbortController().signal): Promise<ReadyResult> {
+  async readyCall(sessionId: string, caller: AbortSignal = new AbortController().signal): Promise<ReadyResult> {
     const unavailable = { outcome: "unavailable", message: READY_ABANDONED } as const;
-    const abandoned = (): boolean => signal.aborted;
+    const decisionSignal = AbortSignal.any([caller, AbortSignal.timeout(READY_SERVER_DEADLINE_MS)]);
+    const abandoned = (): boolean => decisionSignal.aborted;
     if (abandoned()) return unavailable;
     let onAbort!: () => void;
     const cancelled = new Promise<typeof unavailable>((resolve) => {
       onAbort = () => { resolve(unavailable); };
     });
-    signal.addEventListener("abort", onAbort, { once: true });
+    decisionSignal.addEventListener("abort", onAbort, { once: true });
     const choice = this.#choosingSession(async (): Promise<ReadyResult | { readonly label: string; readonly bound: true }> => {
       if (abandoned()) return unavailable;
       const refusal = this.#readyRefusal(sessionId);
@@ -2899,22 +2913,26 @@ export class AgentVoxServer {
     // A preceding choice may hold the queue past this caller's deadline. The queued check above
     // still guards the binding when that earlier choice eventually finishes.
     const decided = await Promise.race([choice, cancelled])
-      .finally(() => { signal.removeEventListener("abort", onAbort); });
+      .finally(() => { decisionSignal.removeEventListener("abort", onAbort); });
     if ("outcome" in decided && decided.outcome !== "here") return decided;
-    if (abandoned()) return unavailable;
+    const callerGone = (): boolean => caller.aborted;
+    const focusAbandoned = { outcome: "unavailable", message: READY_FOCUS_ABANDONED } as const;
+    if (callerGone()) return focusAbandoned;
     const generation = this.#bindingGeneration;
-    const focus = new AbortController();
+    const focusDeadline = new AbortController();
+    const focusSignal = AbortSignal.any([caller, focusDeadline.signal]);
     let cancelFocusDeadline!: CancelTimer;
     const focusExpired = new Promise<false>((resolve) => {
       cancelFocusDeadline = unrefTimer(() => {
-        focus.abort();
+        focusDeadline.abort();
         resolve(false);
       }, READY_FOCUS_MS);
     });
     const pageRaised = await Promise.race([
-      this.focusPage("bound" in decided, focus.signal).catch(() => false),
+      this.focusPage("bound" in decided, focusSignal).catch(() => false),
       focusExpired,
     ]).finally(cancelFocusDeadline);
+    if (callerGone()) return focusAbandoned;
     if ("outcome" in decided) return { ...decided, pageRaised };
     if (this.#bindingGeneration !== generation || this.boundSession?.sessionId !== sessionId) {
       return { outcome: "unavailable", message: "Another session was readied meanwhile, so this one is not bound now." };
