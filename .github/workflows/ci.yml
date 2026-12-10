@@ -1,10 +1,8 @@
 # Continuous integration for every pull request and every push to main.
 #
 # Job names are stable on purpose: branch protection requires them by name.
-#   verify      - install, build, check (types, lint, plugin validation, formatting, the 0.x
-#                 guard, plugin version sync) and test, exactly as contributors run them locally.
-#   zero-major  - the 0.x release guard on its own, so an accidental 1.0 shows up as a distinct,
-#                 clearly named failing check rather than one line inside `verify`.
+#   verify      - requires the full check and test jobs to pass. Each builds in its own checkout.
+#   zero-major  - the 0.x release guard on its own, so an accidental 1.0 has a distinct check result.
 name: CI
 
 on:
@@ -28,37 +26,43 @@ env:
   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
 
 jobs:
-  verify:
-    name: verify
+  check:
+    name: check
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - name: Check out repo
+      - &checkout
+        name: Check out repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Set up pnpm (version from packageManager)
+      - &setup-pnpm
+        name: Set up pnpm (version from packageManager)
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      - name: Set up Node.js (version from .nvmrc)
+      - &setup-node
+        name: Set up Node.js (version from .nvmrc)
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
           cache: pnpm
 
-      - name: Install dependencies
+      - &install-dependencies
+        name: Install dependencies
         run: pnpm install --frozen-lockfile
 
       # `claude plugin validate` and `claude plugin test` run headless with no Anthropic
       # credentials: they check the plugin's files and run its hooks tests in the CLI's bundled
       # engine without calling a model.
-      - name: Install the Claude Code CLI
+      - &install-plugin-engine
+        name: Install the Claude Code CLI
         run: |
           npm install --global "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
           claude --version
 
-      - name: Build
+      - &build
+        name: Build
         run: pnpm build
 
       - name: Check
@@ -67,8 +71,41 @@ jobs:
       - name: Validate the agentvox plugin
         run: claude plugin validate agent-plugins/agentvox
 
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Test and check each read build outputs from the commit under review.
+    steps:
+      - *checkout
+      - *setup-pnpm
+      - *setup-node
+      - *install-dependencies
+      - *install-plugin-engine
+      - *build
+
       - name: Test
         run: pnpm test
+
+  verify:
+    name: verify
+    needs: [check, test]
+    # A required check must report a failure when a prerequisite fails or is skipped.
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require check and test to pass
+        env:
+          CHECK_RESULT: ${{ needs.check.result }}
+          TEST_RESULT: ${{ needs.test.result }}
+        run: |
+          if [[ "$CHECK_RESULT" == success && "$TEST_RESULT" == success ]]; then
+            exit 0
+          fi
+          printf 'Check result: %s\nTest result: %s\n' "$CHECK_RESULT" "$TEST_RESULT" >&2
+          exit 1
 
   zero-major:
     name: zero-major
