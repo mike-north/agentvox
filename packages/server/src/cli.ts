@@ -361,6 +361,9 @@ function reportSettingsRead(emit: EventSink, userEnv: UserEnvFile): void {
  */
 let startupShellId: string | undefined;
 
+/** The longest reason `vox session start` accepts from its bridge; a longer one is shortened to fit. */
+const SHELL_START_REASON_MAX = 1000;
+
 /**
  * Tells the `vox session start` that spawned this bridge why it is not starting. That command
  * discards the bridge's own output, so without this the person or agent who ran it reads only
@@ -371,8 +374,11 @@ function reportShellStartFailure(message: string): Promise<void> {
   const send = process.send?.bind(process);
   const sessionId = startupShellId;
   if (!process.connected || send === undefined || sessionId === undefined) return Promise.resolve();
+  // One report per start: a refusal reported where it happens is not reported again on the way out.
+  startupShellId = undefined;
+  const reason = message.length > SHELL_START_REASON_MAX ? `${message.slice(0, SHELL_START_REASON_MAX - 1)}…` : message;
   return new Promise((resolve) => {
-    send({ type: "shell-start-failed", sessionId, message }, () => { resolve(); });
+    send({ type: "shell-start-failed", sessionId, message: reason }, () => { resolve(); });
   });
 }
 

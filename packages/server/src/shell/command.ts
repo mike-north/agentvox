@@ -230,13 +230,13 @@ async function startShell(port: number, user: string | null, voice: string | und
         const finish = (ok: boolean): void => {
           deadline.removeEventListener("abort", failed);
           spawned.off("message", message);
-          spawned.off("exit", failed);
           spawned.off("disconnect", failed);
           resolve(ok);
         };
         deadline.addEventListener("abort", failed, { once: true });
         spawned.once("message", message);
-        spawned.once("exit", failed);
+        // Not "exit": Node may report the exit before messages the bridge sent just before it,
+        // which would drop its reason. The channel's "disconnect" comes only once it has drained.
         spawned.once("disconnect", failed);
         spawned.once("error", failed);
       });

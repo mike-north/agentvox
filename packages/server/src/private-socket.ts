@@ -275,6 +275,7 @@ export async function clearStaleSocket(path: string, connectTo: ConnectToSocket 
   try {
     unlinkSync(path);
   } catch (err) {
+    if (isDenied(err)) throw notPermitted(`~/${BRIDGE_RUN_DIR}`, err.code ?? "EPERM");
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
   }
 }

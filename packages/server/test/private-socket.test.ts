@@ -10,7 +10,7 @@
  * @see https://man7.org/linux/man-pages/man7/unix.7.html (sun_path is 108 bytes on Linux)
  */
 import { spawn } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { Socket, createServer } from "node:net";
 import { join } from "node:path";
@@ -263,6 +263,19 @@ describe("clearStaleSocket", () => {
     expect(existsSync(path)).toBe(false);
   });
 
+  it.skipIf(process.getuid?.() === 0)("bug: a stale socket the system will not let the bridge remove gives a raw unlink error", async () => {
+    const run = runDir();
+    const path = join(run, "7331.sock");
+    await staleSocketAt(path);
+    chmodSync(run, 0o500);
+    try {
+      await expectRefusalAsync(clearStaleSocket(path), "not-permitted", notPermitted("~/.agentvox/run", "EACCES"));
+    } finally {
+      chmodSync(run, 0o700);
+    }
+    expect(lstatSync(path).isSocket()).toBe(true);
+  });
+
   it("refuses with 'already running' when something answers on the socket, and leaves it in place", async () => {
     const path = join(runDir(), "7331.sock");
     const live = createServer();
@@ -406,7 +419,8 @@ describe("preparePrivateSocket", () => {
 
 // A sandbox that denied writes under ~/.agentvox (Codex's default) left `vox session start`
 // saying only that its bridge did not start, or the bridge calling a private directory not private.
-describe("a directory the system will not let the bridge write", () => {
+// A 0o500 directory denies nothing to root, so these cases only hold for an ordinary user.
+describe.skipIf(process.getuid?.() === 0)("a directory the system will not let the bridge write", () => {
   it("is refused as not permitted, not as not private, when ~/.agentvox cannot be created", () => {
     const home = privateHome();
     const locked = join(home, "locked");

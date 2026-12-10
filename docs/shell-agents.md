@@ -75,7 +75,9 @@ network_access = true
 ```
 
 Then approve running `vox session start` outside the sandbox when Codex asks, once per session.
-Every other command stays sandboxed, and nothing else the agent runs can write to `~/.agentvox`.
+Codex asks only under an approval policy that lets it, such as `on-request`; under `never` it
+cannot, and the start fails. Every other command stays sandboxed, and nothing else the agent runs
+can write to `~/.agentvox`.
 
 If you would rather not approve each start, you can instead let the sandbox write to the bridge's
 folder by adding `writable_roots = ["~/.agentvox"]` to that table. No approval is needed then, but

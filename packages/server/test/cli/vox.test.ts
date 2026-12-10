@@ -341,7 +341,7 @@ if (process.argv.includes("--shell-id")) {
 
   // A coding agent's sandbox (Codex's default) denied writes under ~/.agentvox, and session start
   // said only that its bridge did not start: the bridge's reason went to output nobody reads.
-  it("bug: a bridge the system will not let start gives session start no reason", async () => {
+  it.skipIf(process.getuid?.() === 0)("bug: a bridge the system will not let start gives session start no reason", async () => {
     const home = join(privateHome(), "locked");
     mkdirSync(home, { mode: 0o500 });
     const bridgePort = await freePort();
@@ -359,6 +359,30 @@ if (process.argv.includes("--shell-id")) {
       code: 4,
       stdout: "",
       stderr: "vox: owned bridge did not start: Agent Vox won't start: it is not allowed to write in ~/.agentvox (EACCES). If a sandbox runs this command, such as a coding agent's, allow it to write to ~/.agentvox and start again.\n",
+    });
+  }, 15_000);
+
+  // A refusal met while the bridge listens (after its settings are read) reaches session start too,
+  // not only one met before the bridge reads anything.
+  it("tells session start why its bridge refused to listen", async () => {
+    const home = privateHome();
+    mkdirSync(join(home, ".agentvox"), { mode: 0o700 });
+    mkdirSync(join(home, ".agentvox", "run"), { mode: 0o750 });
+    const bridgePort = await freePort();
+    const child = own(spawn(installFixture({ built: true }), ["session", "start", "--json"], {
+      env: { ...NODE_SUBCOMMAND_ENV, HOME: home, VOX_PORT: String(bridgePort) },
+      cwd: SCRATCH_CWD,
+      stdio: ["ignore", "pipe", "pipe"],
+    }));
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8").on("data", (part: string) => { stdout += part; });
+    child.stderr.setEncoding("utf8").on("data", (part: string) => { stderr += part; });
+    const code = await new Promise<number | null>((resolve) => { child.once("close", resolve); });
+    expect({ code, stdout, stderr }).toEqual({
+      code: 4,
+      stdout: "",
+      stderr: "vox: owned bridge did not start: Agent Vox won't start: ~/.agentvox/run must belong to you and be private (chmod 700 ~/.agentvox/run).\n",
     });
   }, 15_000);
 
