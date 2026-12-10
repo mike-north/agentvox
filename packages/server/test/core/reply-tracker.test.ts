@@ -162,8 +162,11 @@ describe("what counts as the model saying a reply", () => {
       ["The nightly deployment failed to reach production.", nightly],
       [dashboard, "No, the staging dashboard build is ready for production."],
       [dashboard, "No the staging dashboard build is ready for production."],
+      [dashboard, "No, no the staging dashboard build is ready for production."],
       ["PR no 322 is ready for review.", "PR 322 is ready for review."],
       ["PR 322 is ready for review.", "PR no 322 is ready for review."],
+      ["Build no 322 passed the staging smoke tests.", "Build 322 passed the staging smoke tests."],
+      ["Run no 322 passed the staging smoke tests.", "Run 322 passed the staging smoke tests."],
     ])("voices %s as %s", (reply, ...sentences) => {
       const { tracker, verdicts, say, advance } = rig();
       tracker.offer({ ...offer, text: reply, askedWith: "" });
@@ -174,20 +177,27 @@ describe("what counts as the model saying a reply", () => {
   });
 
   it.each([
+    ["IT tickets are open for the staging outage.", "No IT tickets are open for the staging outage."],
+    ["The staging server will issue 503 responses during deployment.", "The staging server will issue no 503 responses during deployment."],
+    ["The latest build is ready.", "The latest build is no longer ready."],
+    ["Only staging dashboard builds are ready for production.", "Not only staging dashboard builds are ready for production."],
+  ])("leaves wording outside the negation check to stem matching: %s / %s", (first, second) => {
+    expect(voices(first, [second])).toBe(true);
+    expect(voices(second, [first])).toBe(true);
+  });
+
+  it.each([
     ["The latest build is ready.", "The latest build is not ready."],
     ["The latest build is ready.", "The latest build isn’t ready."],
     ["The latest build is not ready.", "The latest build is ready."],
     ["The latest build isn't ready.", "The latest build is ready."],
-    ["The latest build is ready.", "The latest build is no longer ready."],
-    ["The latest build is no longer ready.", "The latest build is ready."],
     ["The nightly deployment reached production.", "The nightly deployment never reached production."],
     ["The nightly deployment never reached production.", "The nightly deployment reached production."],
-    ["There were timeouts in the staging deployment.", "There were no timeouts in the staging deployment."],
-    ["There were no timeouts in the staging deployment.", "There were timeouts in the staging deployment."],
-    ["No staging builds are ready.", "Staging builds are ready."],
-    ["The latest build is ready.", "No the latest build is not ready."],
+    ["No the latest build is ready.", "No the latest build is not ready."],
     ["The staging build can ship today.", "The staging build cannot ship today."],
     ["The staging build cannot ship today.", "The staging build can ship today."],
+    ["The staging dashboard build can, under current policy, go to production.", "The staging dashboard build cannot, under current policy, go to production."],
+    ["The staging dashboard build cannot, under current policy, go to production.", "The staging dashboard build can, under current policy, go to production."],
     ["The latest build is never ready.", "The latest build is never not ready."],
     ["The latest build is never not ready.", "The latest build is never ready."],
     ["No errors appeared. The latest build is ready.", "The latest build is not ready."],

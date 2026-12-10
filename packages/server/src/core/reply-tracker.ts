@@ -36,10 +36,12 @@
  * A backchannel ("Mm-hmm.") never counts, and neither does a question unless the reply asks one:
  * the model asking "So you want the tests passing, is that right?" is checking the request, not
  * telling the user the result, even when it shares the result's words.
- * An otherwise identical sentence with one added or dropped negation supplies no match evidence.
- * Other differences are left to the stem matcher, so equivalent rewordings such as "didn't pass"
- * and "failed" can still count. Word matching cannot reliably detect swapped counts, changed
- * numbers, opposite-outcome words, clause-scoped negation, or omitted sentences.
+ * An otherwise identical sentence with one added or dropped `not`, `n't`, `never` or `cannot`
+ * supplies no match evidence. Other differences are left to the stem matcher, so equivalent
+ * rewordings such as "didn't pass" and "failed" can still count. Word matching cannot reliably
+ * detect negation expressed by "no", exclusivity changes involving "not only" or "not just",
+ * swapped counts, changed numbers, opposite-outcome words, clause-scoped negation, or omitted
+ * sentences.
  *
  * Responsible for the pending replies, the match and the verdicts. Not responsible for what a
  * verdict leads to (the router re-offers or records it) or for wording anything the
@@ -232,24 +234,22 @@ interface SentenceNegation {
   readonly withoutNegation: readonly string[];
 }
 
-/** Standalone English negation markers. The emphasis in “not just X” and “not only X” affirms X. */
-const NEGATION = /(?<![\p{L}\p{N}_'-])(?:no longer|not(?! (?:just|only) \p{L})|never|no)(?![\p{L}\p{N}_'-])/gu;
+/** Negation markers after expansion, excluding phrases that can introduce affirmative emphasis. */
+const NEGATION = /(?<![\p{L}\p{N}_'-])(?:not(?! (?:just|only)\b)|never)(?![\p{L}\p{N}_'-])/gu;
 
-/** A leading response cue, including unpunctuated “No the build…”, distinct from “No builds…”. */
-const LEADING_NO = /^no(?: *, *| (?=(?:the|a|an|this|that|these|those|i|you|he|she|it|we|they)\b))/u;
-
-/** “No.” in a numbered reference gives the identifier, as in “PR no 322”. */
-const REFERENCE_NO = /\b(pr|pull request|issue|ticket) no\.?(?= #?\d+\b)/gu;
+/** Space around a clause's punctuation does not change the wording. */
+function normalizeSentenceSpacing(text: string): string {
+  return text.replace(/\s+/gu, " ").replace(/ +(?=[,;:])/gu, "").trim();
+}
 
 /** Normalize forms that can vary without changing the sentence's polarity. */
 function sentenceNegation(sentence: string): SentenceNegation {
-  const text = sentence.trim().toLowerCase().replaceAll("’", "'")
-    .replace(/\s+/gu, " ").replace(LEADING_NO, "").replace(REFERENCE_NO, "$1")
+  const text = normalizeSentenceSpacing(sentence.trim().toLowerCase().replaceAll("’", "'")
     .replace(/\b(?:can't|cannot)\b/gu, "can not").replace(/\bwon't\b/gu, "will not").replace(/\bshan't\b/gu, "shall not")
     .replace(/\b([a-z]+)n't\b/gu, "$1 not")
-    .replace(/[.!?…]+(["'”’)\]]*)$/u, "$1");
+    .replace(/[.!?…]+(["'”’)\]]*)$/u, "$1"));
   const withoutNegation = Array.from(text.matchAll(NEGATION), ({ 0: marker, index }) =>
-    `${text.slice(0, index).trimEnd()} ${text.slice(index + marker.length).trimStart()}`.trim());
+    normalizeSentenceSpacing(`${text.slice(0, index)}${text.slice(index + marker.length)}`));
   return { text, withoutNegation };
 }
 
