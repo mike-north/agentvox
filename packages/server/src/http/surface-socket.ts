@@ -54,7 +54,7 @@ import { redact } from "../observability/redact.js";
 import type { Router } from "./router.js";
 import { PendingCallAnswers, type CallAnswerConnection } from "./pending-call-answers.js";
 import { isPickupOrigin, pickupRequired } from "./page-pickup.js";
-import { visibleState } from "./surface-visibility.js";
+import { visibleState, type StateExtensions } from "./surface-visibility.js";
 
 /** Where surfaces open their WebSocket. The other surface routes live under this prefix. */
 export const SURFACE_SOCKET_PATH = "/api/surface";
@@ -99,8 +99,8 @@ interface Connection {
   readonly ws: WebSocket;
   readonly closed: AbortController;
   readonly callAnswer: CallAnswerConnection;
-  /** Whether this client can validate the call-drop state extension. */
-  readonly dropSignal: boolean;
+  /** The extra call state this client can validate. */
+  readonly extensions: StateExtensions;
   /** Whether the connection originated on the companion page. */
   readonly pickupOrigin: boolean;
   /** Who it is, once it said `hello`; null until then. */
@@ -141,7 +141,8 @@ export class SurfaceSocket {
   register(router: Router): void {
     router.onUpgrade(SURFACE_SOCKET_PATH, (req, socket, head) => {
       this.#wss.handleUpgrade(req, socket, head, (ws) => {
-        this.#accept(ws, new URL(req.url ?? "/", "http://localhost").searchParams.get("callDrop") === "1", isPickupOrigin(req));
+        const query = new URL(req.url ?? "/", "http://localhost").searchParams;
+        this.#accept(ws, { callDrop: query.get("callDrop") === "1", rejoin: query.get("rejoin") === "1" }, isPickupOrigin(req));
       });
     });
   }
@@ -173,7 +174,7 @@ export class SurfaceSocket {
     this.#wss.close();
   }
 
-  #accept(ws: WebSocket, dropSignal: boolean, pickupOrigin: boolean): void {
+  #accept(ws: WebSocket, extensions: StateExtensions, pickupOrigin: boolean): void {
     const closed = new AbortController();
     const callAnswer: CallAnswerConnection = {
       closed: closed.signal,
@@ -185,7 +186,7 @@ export class SurfaceSocket {
         ws.send(JSON.stringify(answer), { binary: false }, (error) => { complete(!error); });
       },
     };
-    const conn: Connection = { ws, closed, callAnswer, dropSignal, pickupOrigin, surface: null, helloTimer: null, missedPongs: 0 };
+    const conn: Connection = { ws, closed, callAnswer, extensions, pickupOrigin, surface: null, helloTimer: null, missedPongs: 0 };
     this.#connections.add(conn);
     conn.helloTimer = setTimeout(() => {
       this.#closeConnection(conn, SOCKET_CLOSE.noHello, "no hello in time");
@@ -303,7 +304,7 @@ export class SurfaceSocket {
   }
 
   #sendState(conn: Connection, role: SurfaceRole, change: { run: string; rev: number; state: BridgeState }): void {
-    const envelope: StateEnvelope = { type: "state", run: change.run, rev: change.rev, state: visibleState(change.state, role, { callDrop: conn.dropSignal }) };
+    const envelope: StateEnvelope = { type: "state", run: change.run, rev: change.rev, state: visibleState(change.state, role, conn.extensions) };
     this.#send(conn, envelope);
   }
 

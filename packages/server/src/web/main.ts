@@ -142,7 +142,7 @@ const resolvedTransport = resolveTransport(
   userNameFromSearch(location.search),
   (surface) =>
     new BridgeConnection({
-      url: `${surfaceSocketUrl(location)}?callDrop=1`,
+      url: `${surfaceSocketUrl(location)}?callDrop=1&rejoin=1`,
       surface,
       createSocket: (url) => new WebSocket(url),
       onState: (state, rev, run) => {

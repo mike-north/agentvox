@@ -86,7 +86,6 @@ import { PendingCallAnswers } from "./http/pending-call-answers.js";
 import { SurfacePolling } from "./http/surface-polling.js";
 import { SayNoticeHandoff } from "./http/say-notice-handoff.js";
 import { SurfaceSocket } from "./http/surface-socket.js";
-import { visibleState } from "./http/surface-visibility.js";
 import { registerRequestRoutes } from "./http/requests-api.js";
 import { registerContextRoutes } from "./http/context-api.js";
 import { registerShellRoutes } from "./http/shell-api.js";
@@ -683,7 +682,7 @@ export class AgentVoxServer {
             state: () => ({
               run: this.#stateStore.run,
               rev: this.#stateStore.rev,
-              state: visibleState(this.#stateStore.state, "remote-media", { callDrop: true }),
+              state: this.#stateStore.state,
             }),
             dispatch: (surface, command, transport) => this.#dispatcher.dispatch(surface, command, transport),
             stopping: () => this.#stopping,

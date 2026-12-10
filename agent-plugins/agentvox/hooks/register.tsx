@@ -664,7 +664,7 @@ async function poll($: EngineInterface, link: BandLink): Promise<void> {
     const pollSession = await $.session.id();
     try {
       const res = await fetchBridge($, link, snapshotUrl(BAND_SURFACE, cursor), {
-        headers: { "x-agentvox-call-drop": "1", "x-agentvox-token-generation": "1", [SESSION_ID_HEADER]: pollSession },
+        headers: { "x-agentvox-call-drop": "1", "x-agentvox-token-generation": "1", "x-agentvox-rejoin": "1", [SESSION_ID_HEADER]: pollSession },
       });
       snapshot = res.ok ? parseSnapshot(res.text) : null;
     } catch {

@@ -1017,7 +1017,7 @@ export class MailboxService {
         // publication owns the ending; a live dirty pass must not capture one early.
         if (change === null) return;
         const body = await sealMailboxState(remote.callKey, remote.id, {
-          ...change, state: visibleState(change.state, "remote-media", { callDrop: remote.callDrop }), acks: remote.acks,
+          ...change, state: visibleState(change.state, "remote-media", { callDrop: remote.callDrop, rejoin: remote.rejoin !== null }), acks: remote.acks,
           ...(remote.rejoin === null ? {} : remote.ended ? {
             rejoinEnded: remote.rejoin.ended,
           } : { routes: remote.rejoin.routes, rejoinAttempt: remote.rejoin.committedAttempt }),
@@ -1228,7 +1228,7 @@ export class MailboxService {
       try {
         const change = this.#opts.state();
         const body = await sealMailboxState(routes.callKey, routes.id, {
-          ...change, state: visibleState(change.state, "remote-media", { callDrop }), acks: [],
+          ...change, state: visibleState(change.state, "remote-media", { callDrop, rejoin: routes.rejoin !== undefined }), acks: [],
         });
         await this.#opts.store.putObject(statusKey(routes.id), body, "application/octet-stream");
         return warned;
