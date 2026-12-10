@@ -150,6 +150,14 @@ export const MEDIA_POLL_MS = 250;
  */
 export const COMMIT_RETRY_MS = 250;
 
+/**
+ * How long one attempt at a committed call's first status may take before the bridge abandons it.
+ * The phone gives each of its own requests about this long; a slower write is retried while the
+ * call is still being committed. Once the call has ended, it bounds how long that call's last
+ * attempt can hold back its final status.
+ */
+export const COMMITTED_STATUS_PUT_DEADLINE_MS = 5000;
+
 /** Largest media acknowledgement the laptop will read: a sealed `{ mediaReady: true }` is about 50 bytes. */
 export const MAX_MEDIA_BYTES = 256;
 
@@ -173,6 +181,7 @@ export interface MailboxTimings {
   readonly controlPollMs: number;
   readonly mediaPollMs: number;
   readonly commitRetryMs: number;
+  readonly committedStatusPutDeadlineMs: number;
   readonly endedStatusKeptMs: number;
 }
 
@@ -182,6 +191,7 @@ const DEFAULT_TIMINGS: MailboxTimings = {
   controlPollMs: CONTROL_POLL_MS,
   mediaPollMs: MEDIA_POLL_MS,
   commitRetryMs: COMMIT_RETRY_MS,
+  committedStatusPutDeadlineMs: COMMITTED_STATUS_PUT_DEADLINE_MS,
   endedStatusKeptMs: ENDED_STATUS_KEPT_MS,
 };
 
@@ -522,9 +532,23 @@ export class MailboxService {
   #answeredMailboxId: string | null = null;
   /**
    * A phone call the bridge already holds whose objects wait for its committed status to land
-   * before they start; `ended` records that the call ended meanwhile, so they end as they start.
+   * before they start; `ended` records that the call ended meanwhile, so they end as they start,
+   * and `finalState` is the bridge's state captured at that ending. Only that snapshot is ever
+   * published to this phone after it ended, however late its objects start and whatever the
+   * bridge was bound to by then.
    */
-  #registering: { readonly id: string; ended: RejoinDisposition | null; readonly retire: AbortController } | null = null;
+  #registering: {
+    readonly id: string;
+    readonly reservation: ReservedPhoneCall;
+    ended: RejoinDisposition | null;
+    finalState: StateChange | null;
+    readonly retire: AbortController;
+  } | null = null;
+  /**
+   * Committed offers whose call ended while they were registering, with the ending captured.
+   * They no longer hold an invitation anyone could still use, so they do not block `ready`.
+   */
+  readonly #endedRegistrations = new WeakSet<ReservedPhoneCall>();
   /** The answered call whose status the phone reads; null when no phone holds the call. */
   #remote: RemoteCall | null = null;
   /** Incremented per mint so a mint overtaken by a newer one does not install itself. */
@@ -668,10 +692,18 @@ export class MailboxService {
    * {@link ENDED_STATUS_KEPT_MS} later.
    */
   noteCallEnded(rejoinEnded: RejoinDisposition = "ended"): void {
-    if (this.#registering !== null) {
-      this.#registering.ended ??= rejoinEnded;
+    const registering = this.#registering;
+    if (registering !== null) {
+      registering.ended ??= rejoinEnded;
+      // The bridge publishes the ended call right after telling the service, in the same turn, so
+      // the ending is captured a microtask later, as `#finalState` does: before anything can
+      // rebind the bridge, and only then does this registration stop holding an invitation.
+      queueMicrotask(() => {
+        registering.finalState ??= structuredClone(this.#opts.state());
+        this.#endedRegistrations.add(registering.reservation);
+      });
       // Its ending is published once the call's objects start; stop retrying its committed status.
-      this.#registering.retire.abort();
+      registering.retire.abort();
     }
     const remote = this.#remote;
     const retry = remote?.rejoin;
@@ -804,7 +836,8 @@ export class MailboxService {
    * logged for this call (its committed status), so a persistent failure still logs once.
    */
   #startRemote(p: PendingMailbox, extensions: StateExtensions, routes: CallRoutes, warnedWrite: boolean, request: PhoneCallRequest,
-    continuation: { readonly claim: RejoinClaim; readonly credentialExpiresAt: number | null; readonly credentialIdentity: string | null } | null): void {
+    continuation: { readonly claim: RejoinClaim; readonly credentialExpiresAt: number | null; readonly credentialIdentity: string | null } | null,
+    finalState: StateChange | null = null): void {
     if (this.#stopped || this.#answeredMailboxId !== p.id) return;
     this.#endRemote();
     const remote: RemoteCall = {
@@ -842,7 +875,7 @@ export class MailboxService {
       dirty: false,
       warnedWrite,
       ended: false,
-      finalState: null,
+      finalState,
       silenced: false,
       erasure: null,
     };
@@ -850,7 +883,8 @@ export class MailboxService {
     remote.controlPoll.unref();
     remote.rejoin?.poll.unref();
     this.#remote = remote;
-    void this.#writeState(remote);
+    // A call that already ended publishes only its captured ending, which the caller ends it with.
+    if (finalState === null) void this.#writeState(remote);
   }
 
   #endRemote(): void {
@@ -1297,7 +1331,8 @@ export class MailboxService {
         const body = await sealMailboxState(routes.callKey, routes.id, {
           ...change, state: visibleState(change.state, "remote-media", extensions), acks: [],
         });
-        await this.#opts.store.putObject(statusKey(routes.id), body, "application/octet-stream");
+        await this.#opts.store.putObject(statusKey(routes.id), body, "application/octet-stream",
+          AbortSignal.timeout(this.#timings.committedStatusPutDeadlineMs));
         return warned;
       } catch (err) {
         if (!warned) {
@@ -1446,8 +1481,9 @@ export class MailboxService {
         await this.#refuseStopping(p, offer);
         return;
       }
-      // Cancelled preparations may still await storage, but no longer own the starting call.
-      if ([...this.#preparing.keys()].some((preparation) => !preparation.cancellation.aborted) || this.#opts.liveCall() === "phone") {
+      // Cancelled preparations, and committed calls that have already ended, may still await
+      // storage, but no longer own the starting call.
+      if ([...this.#preparing.keys()].some((preparation) => !preparation.cancellation.aborted && !this.#endedRegistrations.has(preparation)) || this.#opts.liveCall() === "phone") {
         await this.#refuseBusy(p, offer);
         return;
       }
@@ -1551,7 +1587,9 @@ export class MailboxService {
       // trying, and they must not be overtaken by the committed status's last attempt. A call
       // ending while that attempt lands is this one.
       commitment.retire.abort();
-      const registering = { id: p.id, ended: null as RejoinDisposition | null, retire: commitment.retire };
+      const registering = {
+        id: p.id, reservation: acceptedOffer, ended: null as RejoinDisposition | null, finalState: null as StateChange | null, retire: commitment.retire,
+      };
       this.#registering = registering;
       let warnedWrite: boolean;
       try {
@@ -1576,7 +1614,7 @@ export class MailboxService {
         ids: { mailbox: p.id, surface: call.clientId },
         data: {},
       });
-      this.#startRemote(p, extensions, routes, warnedWrite, call, continuation);
+      this.#startRemote(p, extensions, routes, warnedWrite, call, continuation, registering.finalState);
       // An ending the bridge reported before the objects started is published to the phone now.
       if (registering.ended !== null) this.noteCallEnded(registering.ended);
     } catch (err) {
@@ -1672,10 +1710,12 @@ export class MailboxService {
   /**
    * Whether a phone invitation is outstanding: a link not yet used, or an offer being prepared
    * from one. Moving the binding would retire it, so an agent's `ready` leaves the bridge alone
-   * while this holds.
+   * while this holds. A committed call that has already ended, with its ending captured, holds
+   * nothing: its last status upload may still be settling, but it publishes only that ending.
    */
   holdsInvitation(): boolean {
-    return (this.#pending !== null && !this.#pending.closed) || this.#preparing.size > 0;
+    if (this.#pending !== null && !this.#pending.closed) return true;
+    return [...this.#preparing.keys()].some((reservation) => !this.#endedRegistrations.has(reservation));
   }
 
   /** Retires invitations and releases uncommitted offers whose issuing binding ended. */
