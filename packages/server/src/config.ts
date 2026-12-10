@@ -7,6 +7,14 @@ import type { S3StoreOptions } from "./mailbox/settings.js";
 /** Default TCP port for the local HTTP server (companion page, hooks, MCP tool proxy). */
 export const DEFAULT_PORT = 7331;
 
+/** Quiet time before an opted-in call pauses, at the provider's maximum of 60 seconds. */
+export const STANDBY_IDLE_TIMEOUT_S = 60;
+
+/** Standby is an explicit opt-in because notes wait for speech once a call pauses. */
+export function standbyEnabledFromEnv(settings: Readonly<Record<string, string | undefined>>): boolean {
+  return settings["VOX_STANDBY"] === "on";
+}
+
 /** Directory where Claude Code binds per-session inbox sockets on this machine. */
 export const CLAUDE_SOCKET_DIR = "/tmp/cc-socks";
 
@@ -23,6 +31,8 @@ export interface ServerConfig {
   readonly liveModel: string;
   /** Built-in voice name. */
   readonly voice: string;
+  /** Whether an idle call may enter speech-wake standby. */
+  readonly standbyEnabled: boolean;
   /** Open the companion page in the default browser on start. */
   readonly openBrowser: boolean;
   /**
@@ -52,6 +62,7 @@ export const DEFAULT_CONFIG: Omit<ServerConfig, "openaiApiKey" | "openaiProjectI
   port: DEFAULT_PORT,
   liveModel: "gpt-live-1.1",
   voice: "marin",
+  standbyEnabled: false,
   openBrowser: true,
   mailbox: null,
   logTranscript: true,

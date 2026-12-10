@@ -10,6 +10,7 @@
  * @see ../../../../docs/plans/2026-11-02-architecture-plan.md ("Step 5: the phone on the mailbox transport")
  * @see ../../../../docs/superpowers/specs/2026-11-01-mailbox-remote-design.md
  * @see ../../../../docs/superpowers/specs/2026-12-09-phone-rejoin-design.md
+ * @see ../../../../docs/configuration.md ("Standby for quiet calls")
  */
 import { bridgeEnvelopeSchema, SURFACE_PROTOCOL } from "@agtvox/contracts";
 import type { BridgeState, SurfaceIdentity } from "@agtvox/contracts";
@@ -17,7 +18,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { dirname } from "node:path";
 import { WebSocket as NodeWebSocket } from "ws";
 import { SurfaceSocket } from "../../src/http/surface-socket.js";
-import { MICROPHONE_NOTE_PHRASES } from "../../src/core/microphone-notes.js";
 import { HANG_UP_PHRASE } from "../../src/openai/trigger-phrases.js";
 import { fromBase64Url, newKey, open, seal, toBase64Url } from "../../src/mailbox/crypto.js";
 import { inspectBridge } from "../../src/doctor-command.js";
@@ -95,9 +95,9 @@ async function mint(commandId = "mint-1"): Promise<string> {
   return body.result.link;
 }
 
-/** How many lost-microphone notes the bridge handed the voice model, per its event log. */
-function lossNotesSent(): number {
-  return events.filter((e) => e.kind === "voice.command.sent" && e.msg.includes(MICROPHONE_NOTE_PHRASES.lost)).length;
+/** How many microphone losses the phone reported to the bridge. */
+function lossReports(): number {
+  return events.filter((e) => e.kind === "call.microphone" && e.msg === "microphone lost").length;
 }
 
 /** What the phone's call connection has reported. */
@@ -123,18 +123,19 @@ async function phoneOnCall(legacyOffer = false): Promise<{ phone: FakePhone; lin
   connection = conn;
   conn.start();
   await vi.waitFor(() => {
-    expect(followed.states.at(-1)?.state.call).toEqual({ phase: "live", media: "phone", placement: null });
+    expect(followed.states.at(-1)?.state.call).toMatchObject({ phase: "live", media: "phone", placement: null });
   });
   return { phone, link, followed, conn };
 }
 
 describe("a phone's call through the mailbox", () => {
   /** Reads the joined phone's private answer while driving its opt-in directly on the wire. */
-  async function stageForRejoin(link?: string) {
+  async function stageForRejoin(link?: string, standby = false) {
     const phone = await openOnPhone(fake, link ?? await mint(), false, false);
     const { id, key } = phone.link;
     const replyKey = newKey();
-    const offer = { rejoin: true, callDrop: true, attempt: 1, sdp: PHONE_SDP, clientId: "phone-rejoin", replyKey: toBase64Url(replyKey) };
+    const offer = { rejoin: true, callDrop: true, ...(standby ? { standby: true } : {}),
+      attempt: 1, sdp: PHONE_SDP, clientId: "phone-rejoin", replyKey: toBase64Url(replyKey) };
     fake.objects.set(`calls/${id}/offer`, await seal(key, offerAad(id), JSON.stringify(offer)));
     const read = async () => {
       const bytes = fake.objects.get(`calls/${id}/answer`);
@@ -151,8 +152,8 @@ describe("a phone's call through the mailbox", () => {
     return { id, key, callKey, claim: answer.claim, routes: answer.call.routes };
   }
 
-  async function joinForRejoin(link?: string) {
-    const call = await stageForRejoin(link);
+  async function joinForRejoin(link?: string, standby = false) {
+    const call = await stageForRejoin(link, standby);
     await acknowledge(call.id, call.callKey);
     await vi.waitFor(() => { expect(server.stateStore.state.call).toMatchObject({ phase: "live", media: "phone" }); });
     return call;
@@ -255,9 +256,10 @@ describe("a phone's call through the mailbox", () => {
     expect(server.stateStore.state.call.phase).toBe("idle");
   });
 
-  it("projects only the opted-in phone rejoin state over the companion socket", async () => {
-    await joinForRejoin();
-    dropCall("connection_lost");
+  it("projects standby and phone rejoin independently over the companion socket", async () => {
+    await server.close();
+    await startPhoneBridge(60, fakeStore(), 60_000, { standbyEnabled: true });
+    await joinForRejoin(undefined, true);
     const read = async (query: string) => {
       const socket = new NodeWebSocket(`${baseUrl.replace("http:", "ws:")}/api/surface${query}`, { origin: baseUrl });
       try {
@@ -276,10 +278,20 @@ describe("a phone's call through the mailbox", () => {
         socket.terminate();
       }
     };
-    expect(await read("?callDrop=1")).toEqual({ phase: "live", media: "phone", placement: null });
-    expect(await read("?callDrop=1&rejoin=1")).toMatchObject({
-      phase: "awaiting-rejoin", media: "phone", rejoinUntil: expect.any(Number) as unknown,
-    });
+    for (const rejoin of [false, true]) {
+      for (const standby of [false, true]) {
+        const query = `?callDrop=1&rejoin=${rejoin ? "1" : "0"}&standby=${standby ? "1" : "0"}`;
+        const state = await read(query);
+        expect(state).toEqual({ phase: "live", media: "phone", placement: null, ...(standby ? {
+          standby: { enabled: true, paused: false, waitingNotes: 0, savings: { mode: "measured", milliseconds: 0, usd: 0 } },
+        } : {}) });
+      }
+    }
+    dropCall("connection_lost");
+    expect(await read("?callDrop=1&standby=1")).toEqual({ phase: "live", media: "phone", placement: null });
+    const retained = { phase: "awaiting-rejoin", media: "phone", placement: null, rejoinUntil: expect.any(Number) as unknown };
+    expect(await read("?callDrop=1&rejoin=1")).toEqual(retained);
+    expect(await read("?callDrop=1&rejoin=1&standby=1")).toEqual(retained);
   });
 
   it("writes an ending before erasing status when the staged phone fails after handover commit", async () => {
@@ -326,19 +338,24 @@ describe("a phone's call through the mailbox", () => {
     });
   });
 
-  it("a newer say during a drop follows the no-live-call path and supersedes the unheard reply", async () => {
+  it("a newer say during a drop supersedes the waiting standby reply without requesting speech or a cue", async () => {
     await server.close();
     const token = `vrt_${"T".repeat(32)}`;
-    await startPhoneBridge(60, fakeStore(), 60_000, { mintReplyToken: () => token });
+    await startPhoneBridge(60, fakeStore(), 60_000, { mintReplyToken: () => token, standbyEnabled: true });
     const say = (text: string) => postSocketJson(requireSocket(server.socketPath), "/api/tools/say", { text, replyToken: token });
-    await joinForRejoin();
+    await joinForRejoin(undefined, true);
     voiceEvent({ type: "session.started", event_id: "ready", session: { id: "live_1" } });
+    voiceEvent({ type: "session.paused", event_id: "pause" });
     expect((await say("First reply.")).body).toMatchObject({ outcome: "sent" });
+    expect(server.stateStore.state.call.standby).toMatchObject({ paused: true, waitingNotes: 1 });
     dropCall("connection_lost");
+    const sends = voiceSends().length;
     expect(events).toContainEqual(expect.objectContaining({ kind: "request.reply-kept" }));
     expect((await say("Newer reply.")).body).toMatchObject({ outcome: "no-live-call" });
     expect(events).toContainEqual(expect.objectContaining({ kind: "request.reply-released", data: { why: "newer-reply" } }));
     expect(server.stateStore.state.call.phase).toBe("awaiting-rejoin");
+    expect(server.stateStore.state.call.standby).toBeUndefined();
+    expect(voiceSends()).toHaveLength(sends);
   });
 
   it.each(["revoked", "expired"] as const)("keeps an in-flight replacement retired when %s before media commit", async (ending) => {
@@ -409,11 +426,30 @@ describe("a phone's call through the mailbox", () => {
   });
 
   it("keeps a dropped call, erases the request, commits new media and rejects the old proof", async () => {
-    const { id, key, callKey, claim } = await joinForRejoin();
+    await server.close();
+    const createSession = vi.fn<NonNullable<NonNullable<Parameters<typeof startBridge>[1]>["createSession"]>>()
+      .mockResolvedValueOnce({ session: { id: "live_1" }, transport: { type: "webrtc", sdp: FAKE_SDP_ANSWER } })
+      .mockResolvedValueOnce({ session: { id: "live_2" }, transport: { type: "webrtc", sdp: FAKE_SDP_ANSWER } });
+    await startPhoneBridge(60, fakeStore(), 60_000, { standbyEnabled: true, createSession });
+    const { id, key, callKey, claim } = await joinForRejoin(undefined, true);
+    const readPhoneState = async () => {
+      const body = fake.objects.get(`calls/${id}/status`);
+      if (body === undefined) throw new Error("phone status missing");
+      return (await openMailboxState(callKey, id, body)).state.call;
+    };
+    voiceEvent({ type: "session.paused", event_id: "pause-first" });
+    expect(server.stateStore.state.call.standby).toMatchObject({ enabled: true, paused: true });
+    await vi.waitFor(async () => { expect((await readPhoneState()).standby).toMatchObject({ paused: true }); });
     dropCall("connection_lost");
     await vi.waitFor(() => {
       expect(server.stateStore.state.call).toMatchObject({ phase: "awaiting-rejoin", media: "phone", rejoinUntil: expect.any(Number) as unknown });
     });
+    expect(server.stateStore.state.call.standby).toBeUndefined();
+    await vi.waitFor(async () => {
+      expect(await readPhoneState()).toMatchObject({ phase: "awaiting-rejoin", rejoinUntil: expect.any(Number) as unknown });
+      expect((await readPhoneState()).standby).toBeUndefined();
+    });
+    expect(createSession).toHaveBeenCalledTimes(1);
     const replyKey = newKey();
     const offer = { attempt: 1, sdp: PHONE_SDP, claim, replyKey: toBase64Url(replyKey), reason: "peer-failed" as const };
     const requestSlot = `calls/${id}/rejoin`;
@@ -436,6 +472,18 @@ describe("a phone's call through the mailbox", () => {
     expect(fake.objects.get(requestSlot)).toHaveLength(0);
     await acknowledge(id, callKey, 1);
     await vi.waitFor(() => { expect(server.stateStore.state.call.phase).toBe("live"); });
+    expect(createSession).toHaveBeenCalledTimes(2);
+    for (const [request] of createSession.mock.calls) {
+      expect(request).toMatchObject({ session: { idle_timeout_s: 60, wake_policy: { type: "speech" } } });
+    }
+    expect(server.stateStore.state.call.standby).toMatchObject({ enabled: true, paused: false, waitingNotes: 0 });
+    await vi.waitFor(async () => { expect(await readPhoneState()).toMatchObject({
+      phase: "live", standby: { enabled: true, paused: false, waitingNotes: 0 },
+    }); });
+    voiceEvent({ type: "session.paused", event_id: "pause-second" });
+    expect(server.stateStore.state.call.standby).toMatchObject({ paused: true });
+    voiceEvent({ type: "session.resumed", event_id: "wake-second" });
+    expect(server.stateStore.state.call.standby).toMatchObject({ paused: false });
     fake.objects.set(requestSlot, await sealRejoinOffer(callKey, id, { ...offer, attempt: 2 }));
     await expect(vi.waitFor(() => readAnswer(2), { timeout: 1800 })).resolves.toEqual({ refused: "bad-claim" });
     expect(server.stateStore.state.call.phase).toBe("live");
@@ -618,13 +666,19 @@ describe("a phone's call through the mailbox", () => {
     }
   });
 
-  it("refuses a rejoin after expiry and leaves the call-wide disposition", async () => {
-    const { id, callKey, claim } = await joinForRejoin();
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  it("expires a dropped standby call on the rejoin deadline alone and refuses late proof", async () => {
+    await server.close();
+    await startPhoneBridge(60, fakeStore(), 60_000, { standbyEnabled: true });
+    const { id, callKey, claim } = await joinForRejoin(undefined, true);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
     try {
+      voiceEvent({ type: "session.paused", event_id: "pause-before-drop" });
       dropCall("connection_lost");
+      voiceEvent({ type: "session.resumed", event_id: "late-wake" });
+      await vi.advanceTimersByTimeAsync(60 * 60_000 - 1);
       expect(server.stateStore.state.call.phase).toBe("awaiting-rejoin");
-      await vi.advanceTimersByTimeAsync(60 * 60_000);
+      expect(server.stateStore.state.call.standby).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
       expect(server.stateStore.state.call.phase).toBe("idle");
       expect(events).toContainEqual(expect.objectContaining({ kind: "call.ended", data: { by: "phone-rejoin-expired", endsRetainedCall: true } }));
       fake.objects.set(`calls/${id}/rejoin`, await sealRejoinOffer(callKey, id, {
@@ -634,6 +688,8 @@ describe("a phone's call through the mailbox", () => {
         expect(await disposition(id, callKey)).toEqual({ attempt: 0, outcome: { refused: "expired" } });
       });
       expect(events.filter((event) => event.kind === "voice.started")).toHaveLength(1);
+      expect(events.filter((event) => event.kind === "call.standby-savings").map((event) => event.data))
+        .toEqual([{ mode: "measured", milliseconds: 0, usd: 0 }]);
     } finally {
       vi.useRealTimers();
     }
@@ -653,6 +709,13 @@ describe("a phone's call through the mailbox", () => {
     dropCall("connection_lost");
     await vi.waitFor(() => { expect(followed.states.at(-1)?.state.call).toMatchObject({ phase: "idle", dropped: "connection-lost" }); });
     expect(server.stateStore.state.call.dropped).toBe("connection-lost");
+  });
+
+  it("shares standby savings with a phone that can display them", async () => {
+    const { followed } = await phoneOnCall();
+    expect(followed.states.at(-1)?.state.call.standby).toEqual({
+      enabled: false, paused: false, waitingNotes: 0, savings: { mode: "estimated", milliseconds: 0, usd: 0 },
+    });
   });
 
   it("bug: a phone pressing mute after its call ended on the laptop ends the sync, with no retry and the cue off", async () => {
@@ -776,10 +839,10 @@ describe("a phone's call through the mailbox", () => {
     expect(server.stateStore.state.call.phase).toBe("idle");
   });
 
-  it("speaks a microphone the phone lost, once, through its desired state", async () => {
+  it("records a microphone the phone lost, once, through its desired state", async () => {
     const { conn, phone } = await phoneOnCall();
     expect((await conn.send("call.reportMicrophone", { lost: true })).ok).toBe(true);
-    expect(lossNotesSent()).toBe(1);
+    expect(lossReports()).toBe(1);
     expect(events).toContainEqual(
       expect.objectContaining({
         kind: "surface.command",
@@ -799,7 +862,7 @@ describe("a phone's call through the mailbox", () => {
       body: JSON.stringify({ surface: impostor, command: { type: "command", id: "mic-1", name: "call.reportMicrophone", args: { lost: true } } }),
     });
     expect(await res.json()).toMatchObject({ type: "rejected", reason: "not-allowed-now" });
-    expect(lossNotesSent()).toBe(0);
+    expect(lossReports()).toBe(0);
   });
 
   // A phone left over from an earlier link is still a `remote-media` surface, but it is not the

@@ -8,12 +8,13 @@ import { createHash, randomBytes } from "node:crypto";
 import { constants } from "node:fs";
 import { open, rename, unlink } from "node:fs/promises";
 import { join } from "node:path";
+import { callStandbySavingsSchema } from "@agtvox/contracts";
 import { ensurePrivateDir, PRIVATE_FILE_MODE } from "../private-files.js";
 import { endsCall, startsCall, summarizeCall } from "./call-summary.js";
 import type { EventKind, LoggedEvent } from "./events.js";
 
 /** Only these event facts contribute to a summary; event messages never enter the sink. */
-const KINDS = new Set<EventKind>(["voice.started", "voice.ended", "call.summary-coverage", "call.ended", "call.replaced", "call.moved-to-phone", "bridge.stopped", "request.queued", "request.handed-over", "request.post-failed", "request.reply-voiced", "request.notice-issued", "request.turn-ended", "request.stopped-following", "request.repeated", "session.prompt-submitted", "hooks.received", "interrupt.sent", "permission.resolved", "permission.observed", "permission.terminal-outcome"]);
+const KINDS = new Set<EventKind>(["voice.started", "voice.ended", "call.standby-savings", "call.summary-coverage", "call.ended", "call.replaced", "call.moved-to-phone", "bridge.stopped", "request.queued", "request.handed-over", "request.post-failed", "request.reply-voiced", "request.notice-issued", "request.turn-ended", "request.stopped-following", "request.repeated", "session.prompt-submitted", "hooks.received", "interrupt.sent", "permission.resolved", "permission.observed", "permission.terminal-outcome"]);
 /** Outcomes that can arrive after the call, joined to the call that claimed the request. */
 const REQUEST_OUTCOMES = new Set<EventKind>(["request.handed-over", "request.post-failed", "request.reply-voiced", "request.notice-issued", "request.turn-ended", "request.stopped-following"]);
 
@@ -21,6 +22,10 @@ const REQUEST_OUTCOMES = new Set<EventKind>(["request.handed-over", "request.pos
 function facts(event: LoggedEvent): LoggedEvent | null {
   if (!KINDS.has(event.kind)) return null;
   const data: Record<string, unknown> = {};
+  if (event.kind === "call.standby-savings") {
+    const parsed = callStandbySavingsSchema.safeParse(event.data);
+    if (parsed.success) Object.assign(data, parsed.data);
+  }
   if (typeof event.data === "object" && event.data !== null) {
     for (const key of ["by", "behavior", "summary", "spoken", "outcome", "reason", "bound", "rejoined", "continuing", "endsRetainedCall"] as const) {
       const value: unknown = Reflect.get(event.data, key);

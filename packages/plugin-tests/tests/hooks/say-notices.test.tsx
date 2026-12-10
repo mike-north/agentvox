@@ -15,6 +15,8 @@ for (const surface of ["terminal", "desktop"] as const) {
     ["sent", "📨 Tests passed. Ready. 😀"],
     ["no-live-call", "🔇 Not spoken (no-live-call): Tests passed. Ready. 😀"],
     ["kept-for-next-call", "🔇 Not spoken yet: the call dropped; it may be offered on your next call: Tests passed. Ready. 😀"],
+    ["append-rejected", "🔇 Not spoken (call refused the note): Tests passed. Ready. 😀"],
+    ["not-heard", "🔇 Speech not confirmed: Tests passed. Ready. 😀"],
   ] as const) {
     test(`the bridge's ${outcome} notice is one display-only line (${surface})`, async ($, on) => {
       const clock = mock.clock(on, { now: 1_700_000_000_000 });

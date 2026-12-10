@@ -43,6 +43,7 @@ sign up for and no server run by anyone else in the middle (see [Security model]
 - **A companion page** shows your voice, the agent's work and the model's speech, with an optional
   live transcript.
 - **Join from your phone** (optional) with a one-call link, so you can step away from the desk.
+- **Spend less on quiet calls** with [optional standby](docs/configuration.md#standby-for-quiet-calls).
 
 ## Where you can use it
 

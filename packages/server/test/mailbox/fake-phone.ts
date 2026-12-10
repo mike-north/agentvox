@@ -149,12 +149,12 @@ export async function openOnPhone(fake: FakeStore, mintedLink: string, legacyOff
   if (routes === null) throw new Error("page carries no routes");
   const link = await openRoutes(ticket, routes);
   const fetchStore = storeFetch(fake);
-  // Older pages omit the capability. Re-seal their offer so the real bridge sees that wire shape.
+  // Older pages omit these capabilities. Re-seal their offer with that wire shape.
   const fetchFn: typeof fetch = async (input, init) => {
     const url = input instanceof Request ? input.url : String(input);
     if (legacyOffer && url === link.offerPutUrl && init?.method === "PUT") {
       const bytes = new Uint8Array(await new Response(init.body).arrayBuffer());
-      const { callDrop: _callDrop, ...offer } = OFFER_SCHEMA.parse(JSON.parse(await open(link.key, offerAad(link.id), bytes)));
+      const { callDrop: _callDrop, standby: _standby, ...offer } = OFFER_SCHEMA.parse(JSON.parse(await open(link.key, offerAad(link.id), bytes)));
       const body = await seal(link.key, offerAad(link.id), JSON.stringify(offer));
       return fetchStore(input, { ...init, body: body.slice().buffer });
     }

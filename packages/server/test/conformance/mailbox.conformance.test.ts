@@ -107,7 +107,7 @@ describe("mailbox transport: cases of its own", () => {
     await harness.startCall();
     const second = await openOnPhone(harness.fake, harness.call().link);
     await expect(second.exchange("v=0 second-offer\r\n", "phone-client-2")).rejects.toBeInstanceOf(LinkTakenError);
-    expect(harness.server().stateStore.state.call).toEqual({ phase: "live", media: "phone", placement: null, tokenGeneration: 1 });
+    expect(harness.server().stateStore.state.call).toMatchObject({ phase: "live", media: "phone", placement: null, tokenGeneration: 1 });
   });
 
   it("accepts one attempt per link: the phone cannot send a second offer, and the bridge reads no other", async () => {
@@ -131,10 +131,15 @@ describe("mailbox transport: cases of its own", () => {
     await harness.startCall();
     const phone = await harness.connect(PHONE);
     const band = await harness.connect(BAND);
-    const phoneState = await phone.next("state");
-    const bandState = await band.next("state");
-    expect(Object.hasOwn(phoneState.state, "remoteLink")).toBe(false);
+    // The mailbox may still hold the committed connecting snapshot when the band sees a live call.
+    const phoneState = await phone.next("state", (frame) => {
+      expect(Object.hasOwn(frame.state, "remoteLink")).toBe(false);
+      return frame.state.call.phase === "live";
+    });
+    const bandState = await band.next("state", (frame) => frame.state.call.phase === "live");
     expect(Object.hasOwn(bandState.state, "remoteLink")).toBe(true);
-    expect(phoneState.state.call).toEqual(bandState.state.call);
+    const { standby, ...call } = phoneState.state.call;
+    expect(standby?.enabled).toBe(false);
+    expect(call).toEqual(bandState.state.call);
   });
 });

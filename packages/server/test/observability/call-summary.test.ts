@@ -34,26 +34,41 @@ describe("call summaries", () => {
     const events = [
       event("voice.started", 1, {}, call),
       event("call.summary-coverage", 2, {}, call),
-      event("voice.ended", 3, { reason: "connection_lost", continuing: true }, call),
-      event("voice.started", 4, { rejoined: true }, call),
-      event("call.ended", 5, { by: "phone" }, call),
-      event("voice.ended", 6, { reason: "close_requested" }, call),
+      event("call.standby-savings", 3, { mode: "measured", milliseconds: 20_000, usd: 0.01 }, call),
+      event("voice.ended", 4, { reason: "connection_lost", continuing: true }, call),
+      event("voice.started", 5, { rejoined: true }, call),
+      event("call.ended", 6, { by: "phone" }, call),
+      event("call.standby-savings", 7, { mode: "measured", milliseconds: 40_000, usd: 0.02 }, call),
+      event("voice.ended", 8, { reason: "close_requested" }, call),
     ];
     const sink = new CallSummarySink(join(dir, "summaries"));
-    for (const item of events.slice(0, 3)) sink.record(item);
+    for (const item of events.slice(0, 4)) sink.record(item);
     await sink.flush();
-    expect(summarizeCall(events.slice(0, 3), "r_test", "live_test").endedAt).toBeNull();
-    for (const item of events.slice(3)) sink.record(item);
+    expect(summarizeCall(events.slice(0, 4), "r_test", "live_test").endedAt).toBeNull();
+    for (const item of events.slice(4)) sink.record(item);
     await sink.flush();
     const [file] = await readdir(join(dir, "summaries"));
     if (file === undefined) throw new Error("summary missing");
     expect(JSON.parse(await readFile(join(dir, "summaries", file), "utf8"))).toMatchObject({
-      startedAt: events[0]?.ts, endedAt: events[5]?.ts,
+      startedAt: events[0]?.ts, endedAt: events[7]?.ts,
+      standbySavings: { mode: "measured", milliseconds: 60_000, usd: 0.03 },
     });
     await writeFile(join(dir, "bridge-2026-11-10.jsonl"), events.map((item) => JSON.stringify(item)).join("\n") + "\n");
     expect((await readCallSpan(dir, "2026-11-10", "2026-11-10")).calls).toBe(1);
   });
 
+  it("persists standby savings and leaves older call records unknown", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "vox-savings-"));
+    const sink = new CallSummarySink(dir);
+    const savings = { mode: "measured", milliseconds: 120_000, usd: 0.06 };
+    const events = sequence([event("call.standby-savings", 3, savings, call)]);
+    for (const entry of events) sink.record(entry);
+    await sink.flush();
+    const [file] = await readdir(dir);
+    if (file === undefined) throw new Error("missing summary");
+    expect(JSON.parse(await readFile(join(dir, file), "utf8"))).toMatchObject({ standbySavings: savings });
+    expect(summarizeCall(sequence([]), "r_test", "live_test").standbySavings).toBeNull();
+  });
   it("finds a clean call whose request received a spoken reply", () => {
     const result = summarizeCall(sequence([event("request.handed-over", 3, {}, request), event("request.reply-voiced", 4, {}, request)]), "r_test", "live_test");
     expect(result.requests).toEqual({ handedOver: 1, spoken: 1, noticeIssued: 0, lost: 0, open: 0, handoverPending: 0 });

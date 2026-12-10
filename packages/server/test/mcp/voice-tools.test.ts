@@ -270,7 +270,7 @@ describe("vox MCP server", () => {
     registerShellRoutes(router, {
       start: () => Promise.resolve(null), end: () => null,
       startResult: () => null,
-      listen: (session, timeout, signal, claimId) => adapter.listen(session, timeout, signal, claimId),
+      listen: (...args) => adapter.listen(...args),
       validateDelivery: (session, deliveryId) => !adapter.matches(session) ? "wrong-session" : adapter.validateDelivery(deliveryId) ? "current" : "delivery-expired",
       beginOutput: (session, deliveryId) => !adapter.matches(session) ? "wrong-session" : adapter.beginOutput(deliveryId) ? "current" : "delivery-expired",
       confirmOutput: (deliveryId) => { adapter.confirmOutput(deliveryId); },
@@ -318,7 +318,7 @@ describe("vox MCP server", () => {
     registerShellRoutes(router, {
       start: () => Promise.resolve(null), end: () => null,
       startResult: () => null,
-      listen: (session, timeout, signal, claim) => adapter.listen(session, timeout, signal, claim),
+      listen: (...args) => adapter.listen(...args),
       validateDelivery: (_session, delivery) => adapter.validateDelivery(delivery) ? "current" : "delivery-expired",
       beginOutput: (_session, delivery) => adapter.beginOutput(delivery) ? "current" : "delivery-expired",
       confirmOutput: (deliveryId) => { adapter.confirmOutput(deliveryId); },
@@ -364,7 +364,7 @@ describe("vox MCP server", () => {
     registerShellRoutes(router, {
       start: () => Promise.resolve(null), end: () => null,
       startResult: () => null,
-      listen: (session, timeout, signal, claim) => adapter.listen(session, timeout, signal, claim),
+      listen: (...args) => adapter.listen(...args),
       validateDelivery: () => "delivery-expired", beginOutput: () => "delivery-expired", confirmOutput: () => undefined, status: () => null, mint: () => Promise.resolve(null),
     });
     const port = await closedPort();

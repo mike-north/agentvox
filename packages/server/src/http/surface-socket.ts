@@ -142,7 +142,7 @@ export class SurfaceSocket {
     router.onUpgrade(SURFACE_SOCKET_PATH, (req, socket, head) => {
       this.#wss.handleUpgrade(req, socket, head, (ws) => {
         const query = new URL(req.url ?? "/", "http://localhost").searchParams;
-        this.#accept(ws, { callDrop: query.get("callDrop") === "1", rejoin: query.get("rejoin") === "1" }, isPickupOrigin(req));
+        this.#accept(ws, { callDrop: query.get("callDrop") === "1", rejoin: query.get("rejoin") === "1", standby: query.get("standby") === "1" }, isPickupOrigin(req));
       });
     });
   }
@@ -178,6 +178,7 @@ export class SurfaceSocket {
     const closed = new AbortController();
     const callAnswer: CallAnswerConnection = {
       closed: closed.signal,
+      standbyCues: extensions.standby === true,
       write: (answer, complete) => {
         if (ws.readyState !== ws.OPEN) {
           complete(false);

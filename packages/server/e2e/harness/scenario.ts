@@ -23,6 +23,7 @@ import type { HeadlessChrome } from "./chrome.js";
 import type { LocalstackMailbox, PhoneLink } from "./localstack.js";
 import type { RequestAudioTiming } from "./run-checks.js";
 import type { SayPath, ScratchSession } from "./scratch-session.js";
+import type { CommandOutcome } from "./system.js";
 import type { VoiceStandIn } from "./voice-stand-in.js";
 
 /** Tier A simulates the voice model; Tier B uses the real GPT-Live (local only, costs money). */
@@ -134,6 +135,19 @@ export interface ScenarioContext {
   endCallAsPageLost(): Promise<void>;
   /** Adds a line to the report's log excerpts. */
   note(line: string): void;
+  /**
+   * Runs the checkout's `vox` with `args` against the run's bridge, as a shell agent or a person
+   * at a terminal would: the run's port and bridge home, and no Claude Code markers in its
+   * environment. Answers with the exit status and both outputs whatever the status. A scenario
+   * that plays a shell agent uses it through `shell-agent.ts`. Not for `vox stop`: the bridge runs
+   * in the runner's process, so use {@link stopBridge}.
+   */
+  readonly vox: (args: readonly string[], timeoutMs?: number) => Promise<CommandOutcome>;
+  /**
+   * Stops the run's bridge as `vox stop` does (`--hang-up` when `hangUp`), with the checkout's own
+   * stop command (`bridge-stop.ts`). The runner's teardown then finds the bridge closed.
+   */
+  readonly stopBridge: (hangUp: boolean) => Promise<CommandOutcome>;
 }
 
 /** One scenario: a file in `e2e/scenarios/` default-exports one of these, or an array of variants. */
@@ -147,6 +161,10 @@ export interface Scenario {
   readonly utterance: string;
   /** Extra voice instructions confined to this scenario; never added to the product prompt. */
   readonly voiceInstructions?: string;
+  /** In-process standby instrumentation for a named Tier B probe. */
+  readonly standbyProbe?: { readonly idleTimeoutS: number };
+  /** Whether the call uses the product's standby preference. */
+  readonly standbyEnabled?: boolean;
   /** Whether the bridge records the script as transcript events. */
   readonly logTranscript?: boolean;
   /** Record the real session's commentary and speech timing for this scenario's verdict. */
@@ -159,8 +177,8 @@ export interface Scenario {
    */
   readonly say: SayPath;
   /**
-   * Hold the session's `say` calls until the scenario calls `session.releaseSay()`, to keep a turn
-   * open while the scenario hands another request over.
+   * Hold the session's `say` calls until the scenario calls `session.releaseSay()`, keeping the
+   * turn open while the scenario arranges the conditions for the reply.
    */
   readonly holdSay?: boolean;
   /** Deliver scripted context through the scratch plugin before each request. */
