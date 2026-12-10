@@ -114,8 +114,12 @@ named, not spoken; Tier B runs the two `-dropped` ones, whose second call follow
 as a lost page would, and in `-dropped-asked` the user then asks what their question was),
 `standby-probe-reply` (Tier B measures a terminal reply appended after a completed delegation and standby, before and after speech),
 `standby-probe-keepalive` (Tier B measures idle pauses while sending thinking appends),
-`standby-probe-idle` (Tier B measures idle pauses after small talk without a delegation), and
-`phone-link`,
+`standby-probe-idle` (Tier B measures idle pauses after small talk without a delegation),
+`shell-stop-notice` (`-heard`, `-unheard`, `-capped`: `vox stop` waits for a shell call's
+closing notice to be said, from the twelve-second start allowance up to the thirty-second cap),
+`shell-held-reply` (`-lease`, `-session-end`, `-stop`: a shell reply and end notice the call refuses
+are held for that call and said once it can take them; these scenarios play the shell agent
+through the checkout's `vox`), and `phone-link`,
 which calls through the mailbox against LocalStack, only when
 `VOX_E2E_LOCALSTACK_ENDPOINT` is exported (never AWS, dummy credentials, a bucket of the run's own);
 otherwise it is skipped. A new scenario is one file in

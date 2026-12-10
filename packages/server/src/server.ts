@@ -911,6 +911,8 @@ export class AgentVoxServer {
     await this.#whenCallTakesSpeech(live);
     this.#owedSpeech.flush();
     this.#owedSpeech.clear();
+    // From here the stop reads no transcript but the notice's own, so no reply can be judged heard.
+    this.#delegation.stopFollowingReplies();
     // A notice that cannot be appended at all was not heard either.
     const outcome = await reportShellNotice(live, shellDispositionNotice(notices, "stop"), true, speechWaitStartedAt)
       ?? { confirmed: false, unconfirmed: { notice: true, refusals: 0 } };

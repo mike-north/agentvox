@@ -12,7 +12,7 @@ describe("lostMicrophoneChecks", () => {
     for (const wrong of [
       { sent: [true, true] }, { sent: [false] }, { events: [] }, { visible: false },
       { tones: [] }, { tones: [285, 380] }, { tones: [380, 285, 380, 285] },
-      { commands: [{ atMs: 1, type: "session.commentary.append", delegationId: null, content: "Your microphone is gone." }] },
+      { commands: [{ atMs: 1, type: "session.commentary.append", delegationId: null, content: "Your microphone is gone.", eventId: null }] },
     ]) {
       expect(lostMicrophoneChecks({ ...loss, ...wrong }).some((check) => !check.ok)).toBe(true);
     }
