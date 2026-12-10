@@ -126,6 +126,14 @@ describe("what counts as the model saying a reply", () => {
   });
 
   it.each([
+    ["The regression tests ran to completion and didn’t pass on the release branch.", "The regression tests ran to completion and failed on the release branch."],
+    ["The regression tests ran to completion and failed on the release branch.", "The regression tests ran to completion and didn't pass on the release branch."],
+    ["The staging dashboard build is ready for production.", "The staging dashboard build isn’t just ready for production, it’s already packaged."],
+  ])("voices the faithful paraphrase %s → %s", (reply, transcript) => {
+    expect(voices(reply, [transcript])).toBe(true);
+  });
+
+  it.each([
     ["The latest build is ready.", "The latest build is not ready."],
     ["The latest build is ready.", "The latest build isn’t ready."],
     ["The latest build is not ready.", "The latest build is ready."],
@@ -133,6 +141,15 @@ describe("what counts as the model saying a reply", () => {
     ["There were no timeouts in the staging deployment.", "There were timeouts in the staging deployment."],
     ["The regression tests passed on the release branch.", "The regression tests failed on the release branch."],
     ["The regression tests failed on the release branch.", "The regression tests passed on the release branch."],
+    ["The release branch test suite succeeded.", "The release branch test suite failed."],
+    ["The staging deployment configuration is valid.", "The staging deployment configuration is invalid."],
+    ["The staging deployment configuration is invalid.", "The staging deployment configuration is valid."],
+    [REPLY, "This checkout is on the call-handoff-bugs branch, twenty commits ahead of main."],
+    [REPLY, "This checkout is on the call-handoff-bugs branch, ahead of main."],
+    ["The indexing job finished in 2.5 seconds.", "The indexing job finished in 25 seconds."],
+    ["The indexing job checked twenty-one records.", "The indexing job checked twenty-two records."],
+    ["The indexing job checked one thousand records.", "The indexing job checked two thousand records."],
+    ["The validation script exited with status forty.", "The validation script exited with status four."],
   ])("leaves %s unheard when the model says %s", (reply, transcript) => {
     const { tracker, verdicts, say, advance } = rig();
     tracker.offer({ ...offer, text: reply, askedWith: "" });
@@ -145,6 +162,13 @@ describe("what counts as the model saying a reply", () => {
   it("voices a shortened reply that preserves negation", () => {
     const reply = "The latest staging build is not ready for the handoff this afternoon.";
     expect(voices(reply, ["The latest staging build isn't ready."])).toBe(true);
+  });
+
+  it("voices unchanged quantities spoken as digits or number words", () => {
+    expect(voices(REPLY, ["This checkout is on call-handoff-bugs, 2 commits ahead of main."])).toBe(true);
+    expect(voices("The indexing job checked twenty-one records.", ["The indexing job checked 21 records."])).toBe(true);
+    expect(voices("The indexing job checked one thousand records.", ["The indexing job checked 1,000 records."])).toBe(true);
+    expect(voices("The validation script exited with status forty.", ["The validation script exited with status 40."])).toBe(true);
   });
 
   it("holds a split reply until the model speaks its negated result", () => {
@@ -164,6 +188,15 @@ describe("what counts as the model saying a reply", () => {
     tracker.offer({ ...offer, text: "The staging dashboard build finished. The regression tests passed on the release branch.", askedWith: "" });
     say("The staging dashboard build finished.");
     say("The regression tests failed on the release branch.");
+    advance(DEFAULT_REPLY_HEARD_WINDOW_MS);
+    expect(verdicts).toMatchObject([{ kind: "unheard", why: "quiet" }]);
+  });
+
+  it("rejects a contradicting outcome that shares no stems with a matched opening", () => {
+    const { tracker, verdicts, say, advance } = rig();
+    tracker.offer({ ...offer, text: "The staging dashboard build finished. The regression tests passed on the release branch.", askedWith: "" });
+    say("The staging dashboard build finished, and the regression tests ran.");
+    say("They failed.");
     advance(DEFAULT_REPLY_HEARD_WINDOW_MS);
     expect(verdicts).toMatchObject([{ kind: "unheard", why: "quiet" }]);
   });
