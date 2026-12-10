@@ -179,6 +179,8 @@ async function phoneLinkQr(link: string): Promise<string> {
 }
 
 const startupMessage = z.object({ type: z.literal("shell-ready"), sessionId: shellSessionIdSchema });
+/** Why a bridge this command spawned is not starting, as the bridge tells it over the startup channel. */
+const startupFailure = z.object({ type: z.literal("shell-start-failed"), sessionId: shellSessionIdSchema, message: z.string().min(1).max(1000) });
 const invitation = z.object({ link: z.url().nullable() });
 
 async function startShell(port: number, user: string | null, voice: string | undefined, json: boolean, noQr: boolean, recoverId?: string): Promise<ExitCode> {
@@ -214,30 +216,35 @@ async function startShell(port: number, user: string | null, voice: string | und
         detached: true, stdio: ["ignore", "ignore", "ignore", "ipc"], env: { ...process.env, VOX_PORT: String(port) },
       });
       const spawned = child;
+      // The bridge's reason, when it reported one before giving up; its own output is discarded.
+      let bridgeReason: string | undefined;
       const ready = await new Promise<boolean>((resolve) => {
         const deadline = AbortSignal.any([stopping.signal, AbortSignal.timeout(5000)]);
         const failed = (): void => { finish(false); };
         const message = (value: unknown): void => {
+          const failure = startupFailure.safeParse(value);
+          if (failure.success && failure.data.sessionId === id) bridgeReason = failure.data.message;
           const parsed = startupMessage.safeParse(value);
           finish(parsed.success && parsed.data.sessionId === id);
         };
         const finish = (ok: boolean): void => {
           deadline.removeEventListener("abort", failed);
           spawned.off("message", message);
-          spawned.off("exit", failed);
           spawned.off("disconnect", failed);
           resolve(ok);
         };
         deadline.addEventListener("abort", failed, { once: true });
         spawned.once("message", message);
-        spawned.once("exit", failed);
+        // Not "exit": Node may report the exit before messages the bridge sent just before it,
+        // which would drop its reason. The channel's "disconnect" comes only once it has drained.
         spawned.once("disconnect", failed);
         spawned.once("error", failed);
       });
       if (!ready) {
         if (isStopping()) return EXIT.busyOrCancelled;
         if (agentToolEnvironment(process.env) && await bridgeReady(port)) return problem(PHONE_LINK_REFUSAL, EXIT.failed);
-        return problem("owned bridge did not start with the requested shell session", EXIT.noBridge);
+        return problem(bridgeReason === undefined ? "owned bridge did not start with the requested shell session"
+          : `owned bridge did not start: ${bridgeReason}`, EXIT.noBridge);
       }
       response = await shellPost(port, "/api/shell/invitation", { sessionId: id, user }, AbortSignal.any([stopping.signal, AbortSignal.timeout(20_000)]));
     }
