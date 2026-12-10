@@ -18,7 +18,7 @@ const PHRASES: HandoverNotePhrases = {
 };
 
 function note(content: string | null): RecordedCommand {
-  return { atMs: 1, type: "session.thinking.append", delegationId: "r1", content };
+  return { atMs: 1, type: "session.thinking.append", delegationId: "r1", content, eventId: null };
 }
 const WORKING = note(`Request r1 ${PHRASES.working}.`);
 const QUEUED = note(`Request r1 ${PHRASES.queued}.`);

@@ -48,13 +48,14 @@ user speech. Save the handled ID with its reply and disposition before attemptin
 replay, skip the work and resend the saved reply until the bridge reports completion or the
 session is gone.
 
-One delivery attempt owns the request at a time. The lease expires after ten seconds. A one-shot
+One delivery attempt owns a request or notice at a time. The lease expires after ten seconds. A one-shot
 retry with the same `--claim` UUID or MCP `claimId` can recover it sooner until the final output
 check grants permission to publish. Each retry rotates the delivery ID. CLI and MCP recheck
 ownership after formatting the result and just before handing it to the stdout pipe, including
 the MCP SDK’s stdio send boundary. Once
-the check grants permission, the attempt keeps that lease until it expires or the request
-completes. A stalled or cancelled publisher at that point can be retried after lease expiry.
+the check grants permission, the attempt keeps that lease until it expires, the request completes,
+or the bridge receives the notice's output receipt. A stalled or cancelled publisher at that point
+can be retried after lease expiry.
 
 There is a residual window between the final bridge check and the consumer reading the output.
 A suspended process or a backpressured pipe can delay delivery. Neither transport can revoke
@@ -105,7 +106,14 @@ call, and a retry returns `sent` once the bridge has spoken it. A committed phon
 reconnect from the media surface whose call dropped can continue that call. The reply stays
 retryable during the interruption. A reply for a call that ended with a hang-up or replacement
 returns terminal `no-live-call` even if another caller is connected. Retries of a completed
-request return its original outcome without speaking again.
+request return its latest outcome without speaking again. A standby reply whose speech cannot
+be confirmed updates that outcome to `not-heard`. The session's listener receives
+`reply-not-heard` with the completed request's ID and can give the saved reply in the terminal.
+The notice shares the listener's delivery lease and leaves the request FIFO unchanged. If the
+listener drops before the bridge receives its output receipt, the same notice can be delivered
+again within the session. A receipt after lease expiry leaves the notice pending. CLI and MCP
+advertise receipt support in the private listen request. Older clients continue to receive
+ordinary requests while notices wait for a listener that supports their receipts.
 
 Both commands and `session end` accept `VOX_SESSION` as the default session ID. MCP `listen` and
 `say` share validation and outcomes with the CLI. MCP listen returns structured outcomes as well
@@ -115,15 +123,15 @@ requested wait plus seven seconds. MCP cancellation and stdin EOF cancel pending
 host agent or answer its permission prompts.
 
 `vox listen --follow` is equivalent to calling the MCP `listen` tool repeatedly. Each delivery
-prints one complete line with the request ID and speaker-labelled text in exchange order. Plain
-text folds embedded line breaks into spaces. With `--json`, each line is the same result object as
+prints one complete line for a request or notice. Requests include the ID and speaker-labelled
+text in exchange order. Plain text folds embedded line breaks into spaces. With `--json`, each line is the same result object as
 the one-shot listen. Follow mode retries timeout and busy outcomes, caps the server wait at one
 second per poll, and leaves a zero-second poll non-blocking.
 
 CLI and MCP use the requested wait plus five seconds for the socket exchange. Both allow
-up to two seconds to flush a request, within the delivery lease. Consumers of follow output should act only on complete lines.
+up to two seconds to flush an item, within the delivery lease. Consumers of follow output should act only on complete lines.
 Ctrl-C or SIGTERM lets the current bounded poll and output finish before exiting with code 6.
-One-shot listen exits with 0 for a request, 3 for timeout, 4 for transport loss, 5 for the wrong
+One-shot listen exits with 0 for a request or notice, 3 for timeout, 4 for transport loss, 5 for the wrong
 or ended session, 6 for busy or cancelled, and 7 for an expired or superseded delivery.
 Code 8 means the process reached its stdout flush deadline before the lease expired. Session
 startup also bounds output and abandons its provisional child on timeout or interruption before

@@ -49,9 +49,10 @@ import { ShellAgentAdapter } from "../../src/shell/adapter.js";
 import { socketFetch } from "../../src/socket-http.js";
 import { registerBridgeRoutes } from "../../src/http/bridge-api.js";
 import { registerCommandRoutes } from "../../src/http/commands-api.js";
-import { pageBindingGeneration, startCall } from "../http/helpers.js";
+import { pageBindingGeneration, postSocketJson, startCall } from "../http/helpers.js";
 import { Router, sendJson } from "../../src/http/router.js";
 import {
+  BRIDGE_STOP_PATH,
   listenResultSchema,
   SAY_EMPTY_MESSAGE,
   SAY_HOLDS_REPLY_TOKEN_MESSAGE,
@@ -98,6 +99,11 @@ import { own, ownPidFile } from "../support/owned-children.js";
 import { privateHome } from "../support/private-home.js";
 import { CLI_BUNDLE, MCP_BUNDLE } from "../support/server-build.js";
 import { FORMER_BUILT_IN_USER_NAME } from "../support/former-user-name.js";
+import { startBridge } from "../conformance/bridge-fixture.js";
+import { fakeStore } from "../mailbox/fake-store.js";
+import { FAST_MAILBOX_TIMINGS, openOnPhone } from "../mailbox/fake-phone.js";
+import { openRejoinResponse } from "../../src/mailbox/rejoin-wire.js";
+import { DEFAULT_REPLY_HEARD_WINDOW_MS } from "../../src/core/reply-tracker.js";
 
 const SCRIPT = fileURLToPath(new URL("../../bin/vox", import.meta.url));
 let shellAdapter: ShellAgentAdapter | null = null;
@@ -235,9 +241,9 @@ describe("shell session CLI", () => {
       .toMatchObject({ code: 2, stdout: "", stderr: expect.stringContaining("--reply-token exceeds 64 characters") as unknown });
   });
 
-  it("bug: top-level help omits the MCP listen and doctor tools", async () => {
+  it("lists the full MCP tool set in top-level help", async () => {
     const help = (await run(["--help"])).stdout;
-    expect(help).toContain("run the stdio MCP server for `say`, `listen`, `doctor` and `ready`");
+    expect(help).toContain('run the stdio MCP server for `say`, `listen`, `doctor`, `ring` and `ready`');
     expect(help).toContain("voice-shell-session skill");
     expect(help).toContain("npx skills add mike-north/agentvox");
   });
@@ -469,6 +475,131 @@ process.stdout.write = (text, callback) => {
     expect((await run(["listen", "--session", id], { env: { VOX_PORT: String(unused) } })).code).toBe(4);
   }, 20_000);
 });
+it.each(["CLI", "MCP"] as const)("tells a waiting shell agent when its standby reply goes unheard (%s)", async (surface) => {
+  const shellId = "10000000-0000-4000-8000-000000000001";
+  const requestId = "d_standby";
+  const reply = "The build is ready for review.";
+  const notHeard = "Speech not confirmed for this reply. Put your reply in the terminal. The request is complete. Do not send it again.";
+  const h = await startBridge(0, { home: TEST_HOME, standbyEnabled: true });
+  const env = { ...NODE_SUBCOMMAND_ENV, HOME: TEST_HOME, VOX_PORT: String(h.port), VOX_SESSION: shellId };
+  const client = new Client({ name: "standby-parity-test", version: "1" });
+  const cli = installFixture({ built: true });
+  try {
+    if (surface === "MCP") {
+      await client.connect(new StdioClientTransport({ command: process.execPath, args: [MCP_BUNDLE], env, stderr: "pipe" }));
+    }
+    expect(await h.server.startShellSession(shellId)).toBe(true);
+    await h.server.createVoiceSession({ sdpOffer: "v=0 offer", clientId: "tab-1", userName: null, standbyCues: true });
+    h.voiceEvent({ event_id: "ready", type: "session.started", session: { id: "live_1" } });
+    h.voiceEvent({ event_id: "input", type: "session.input_transcript.delta", delta: "Check the build", start_ms: 1000, end_ms: 1500 });
+    h.voiceEvent({ event_id: "delegate", type: "session.delegation.created", offset_ms: 1600, delegation: { id: requestId, target: "client", type: "delegation" } });
+    await expect.poll(() => h.server.shellStatus()?.queued).toBe(1);
+
+    const waitForReply = (timeout: number, expected: object) => surface === "CLI"
+      ? run(["listen", "--json", "--timeout", String(timeout)], { command: cli, env }).then(({ code, stdout }) => {
+        expect(code).toBe(0);
+        expect(JSON.parse(stdout)).toMatchObject(expected);
+      })
+      : client.callTool({ name: "listen", arguments: { timeout } }).then((result) => {
+        expect(result).toMatchObject({ isError: false, structuredContent: expected });
+      });
+    const sayReply = (expected: string) => surface === "CLI"
+      ? run(["say", "--request", requestId, reply], { command: cli, env }).then((result) => {
+        expect(result).toEqual({ code: 0, stdout: expected + "\n", stderr: "" });
+      })
+      : client.callTool({ name: "say", arguments: { requestId, text: reply } }).then((result) => {
+        expect(result).toMatchObject({ isError: false, content: [{ type: "text", text: expected }] });
+      });
+
+    await waitForReply(0, { outcome: "request", request: { id: requestId } });
+    h.voiceEvent({ event_id: "paused", type: "session.paused" });
+    await sayReply("Sent to the voice agent.");
+    const notice = waitForReply(6, { outcome: "reply-not-heard", requestId });
+    // Cleanup owns the call even if the listener disconnects or the assertions fail.
+    void notice.catch(() => undefined);
+    await expect.poll(() => h.server.shellStatus()?.waiting, { timeout: 5_000 }).toBe(true);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      h.voiceEvent({ event_id: "resumed", type: "session.resumed" });
+      await vi.advanceTimersByTimeAsync(DEFAULT_REPLY_HEARD_WINDOW_MS);
+      expect(h.server.shellStatus()?.waiting).toBe(true);
+      await vi.advanceTimersByTimeAsync(DEFAULT_REPLY_HEARD_WINDOW_MS);
+    } finally {
+      vi.useRealTimers();
+    }
+    await notice;
+    await sayReply(notHeard);
+    expect(h.voiceSends().filter((event) => event.type === "session.commentary.append" && event.content.includes(reply))).toHaveLength(2);
+  } finally {
+    await client.close();
+    await h.server.endVoice(null);
+    await h.server.close();
+  }
+}, 15_000);
+
+it.each(["CLI", "MCP"] as const)("bug: a reply notice is lost when %s disconnects after reservation", async (surface) => {
+  const id = "10000000-0000-4000-8000-000000000001";
+  const requestId = "unheard-reply";
+  const command = installFixture({ built: true });
+  const env = { ...NODE_SUBCOMMAND_ENV, HOME: TEST_HOME, VOX_PORT: String(port), VOX_SESSION: id };
+  const adapter = shellAdapter = new ShellAgentAdapter(id);
+  await adapter.post({ id: requestId, exchange: [] });
+  const request = await adapter.listen(id, 0);
+  if (request.outcome !== "request") throw new Error("Expected the original request");
+  expect(adapter.validateDelivery(request.deliveryId)).toBe(true);
+  expect(adapter.reply(requestId, () => "sent")).toBe("sent");
+  adapter.replyNotHeard(requestId);
+
+  // Hold the first HTTP response after the adapter selects the notice. Neither client can have
+  // flushed the notice when its process dies. Observe the bridge's disconnect before retrying.
+  let select = (_outcome: string): void => undefined;
+  let disconnect = (): void => undefined;
+  const selected = new Promise<string>((resolve) => { select = resolve; });
+  const disconnected = new Promise<void>((resolve) => { disconnect = resolve; });
+  const listen = adapter.listen.bind(adapter);
+  vi.spyOn(adapter, "listen").mockImplementationOnce(async (...args) => {
+    const result = await listen(...args);
+    const signal = args[2];
+    signal?.addEventListener("abort", disconnect, { once: true });
+    select(result.outcome);
+    await disconnected;
+    return result;
+  });
+  const receipts = vi.spyOn(adapter, "confirmOutput");
+  const child = own(spawn(surface === "CLI" ? command : process.execPath,
+    surface === "CLI" ? ["listen", "--json"] : [MCP_BUNDLE],
+    { cwd: SCRATCH_CWD, env, stdio: ["pipe", "pipe", "pipe"] }));
+  const exited = new Promise<void>((resolve) => { child.once("close", () => { resolve(); }); });
+  let output = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk: string) => { output += chunk; });
+  if (surface === "MCP") {
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "tools/call", id: 1, params: { name: "listen" } }) + "\n");
+  }
+  expect(await selected).toBe("reply-not-heard");
+  expect(child.kill("SIGKILL")).toBe(true);
+  await exited;
+  await disconnected;
+  expect(output).toBe("");
+  expect(receipts).not.toHaveBeenCalled();
+
+  const client = new Client({ name: "listen-retry-test", version: "1" });
+  try {
+    if (surface === "MCP") {
+      await client.connect(new StdioClientTransport({ command: process.execPath, args: [MCP_BUNDLE], env, stderr: "pipe" }));
+    }
+    const read = async (): Promise<unknown> => {
+      if (surface === "MCP") return (await client.callTool({ name: "listen", arguments: { timeout: 0 } })).structuredContent;
+      const result = await run(["listen", "--json", "--timeout", "0"], { command, env });
+      return JSON.parse(result.stdout) as unknown;
+    };
+    expect(await read()).toEqual({ outcome: "reply-not-heard", requestId });
+    await expect.poll(() => receipts.mock.calls.length).toBe(1);
+    expect(await read()).toEqual({ outcome: "timeout" });
+  } finally {
+    await client.close();
+  }
+}, 15_000);
+
 describe("vox listen --follow", () => {
   const id = "10000000-0000-4000-8000-000000000001";
   const otherId = "10000000-0000-4000-8000-000000000002";
@@ -547,6 +678,23 @@ describe("vox listen --follow", () => {
     await expect.poll(stream.output, poll).toBe(line);
     expect(stream.child.kill("SIGINT")).toBe(true);
     expect(await stream.exited).toEqual({ code: 6, stdout: line, stderr: "" });
+  }, 20_000);
+
+  it("prints a reply notice and keeps following the request queue", async () => {
+    const adapter = shellAdapter = new ShellAgentAdapter(id);
+    const stream = startFollowing(["--json"]);
+    const earlier = { id: "earlier", exchange: request.exchange };
+    await adapter.post(earlier);
+    const lines = (): unknown[] => stream.output().split("\n").slice(0, -1).map((line) => JSON.parse(line) as unknown);
+    const offered = (entry: typeof request) => ({ outcome: "request", request: entry });
+    await expect.poll(lines, poll).toMatchObject([offered(earlier)]);
+    expect(adapter.reply(earlier.id, () => "sent")).toBe("sent");
+    adapter.replyNotHeard(earlier.id);
+    adapter.replyNotHeard(earlier.id);
+    await adapter.post(request);
+    await expect.poll(lines, poll).toMatchObject([offered(earlier), { outcome: "reply-not-heard", requestId: earlier.id }, offered(request)]);
+    expect(stream.child.kill("SIGINT")).toBe(true);
+    expect(await stream.exited).toMatchObject({ code: 6, stderr: "" });
   }, 20_000);
 
   it("exits 5 for the wrong session", async () => {
@@ -670,7 +818,7 @@ describe("vox listen --follow", () => {
     registerShellRoutes(router, {
       start: () => Promise.resolve(null), end: () => null, status: () => null, mint: () => Promise.resolve(null),
       startResult: () => null,
-      listen: (session, timeout, signal, claimId) => adapter.listen(session, timeout, signal, claimId),
+      listen: (...args) => adapter.listen(...args),
       validateDelivery: (_session, deliveryId) => {
         const validated = adapter.validateDelivery(deliveryId);
         if (supersede) {
@@ -1027,6 +1175,14 @@ beforeEach(async () => {
   snapshotAnswer = snapshotOf(bridgeState());
   snapshotQueries = [];
   const router = new Router();
+  router.on("POST", "/api/tools/ring", async (_req, res, ctx) => {
+    const body = await ctx.json();
+    if (ctx.listener === "socket" && JSON.stringify(body) === '{"sessionId":"ring-session"}') {
+      sendJson(res, 200, { ok: true, message: "Ringing. Press Start call." });
+    } else {
+      sendJson(res, 409, { ok: false, message: "Wrong session or transport." });
+    }
+  });
   router.on("GET", "/api/surface/snapshot", (_req, res, ctx) => {
     snapshotQueries.push(ctx.url.searchParams);
     if (snapshotAnswer === null) sendJson(res, 404, { error: "not found" });
@@ -1053,7 +1209,7 @@ beforeEach(async () => {
     },
     startResult: (id) => shellAdapter?.matches(id) === true ? { link: null } : null,
     end: (id) => { if (shellAdapter?.matches(id) !== true) return null; shellAdapter.close(); return endNotice; },
-    listen: (id, timeoutMs, signal, claimId) => shellAdapter?.listen(id, timeoutMs, signal, claimId) ?? Promise.resolve({ outcome: "wrong-session" }),
+    listen: (...args) => shellAdapter?.listen(...args) ?? Promise.resolve({ outcome: "wrong-session" }),
     validateDelivery: (id, deliveryId) => shellAdapter?.matches(id) !== true ? "wrong-session" : shellAdapter.validateDelivery(deliveryId) ? "current" : "delivery-expired",
     beginOutput: (id, deliveryId) => shellAdapter?.matches(id) !== true ? "wrong-session" : shellAdapter.beginOutput(deliveryId) ? "current" : "delivery-expired",
     confirmOutput: (deliveryId) => { shellAdapter?.confirmOutput(deliveryId); },
@@ -1985,6 +2141,30 @@ describe("vox ready", () => {
  * The invitation and expiry are printed together. Refusals belong on stderr with exit status 1;
  * usage errors exit 2, as `vox say`'s do. Agent-tool calls must refuse before contacting a bridge.
  */
+describe("vox hang-up", () => {
+  const hangUp = (args: readonly string[], env: Record<string, string> = {}) => run(["hang-up", ...args], {
+    command: installFixture({ built: true }), env: { ...NODE_SUBCOMMAND_ENV, ...env },
+  });
+
+  it("reports an acknowledged hang-up and exits successfully", async () => {
+    expect(await hangUp([])).toEqual({ code: 0, stdout: "Call ended.\n", stderr: "" });
+  });
+
+  it("refuses inherited tool invocations and invalid arguments", async () => {
+    expect(await hangUp([], { CLAUDECODE: "1" })).toEqual({
+      code: 1, stdout: "", stderr: "vox: run vox hang-up from your own terminal.\n",
+    });
+    expect((await hangUp(["unexpected"])).code).toBe(2);
+  });
+
+  it("fails if the private socket is absent", async () => {
+    const unused = await freePort();
+    const result = await hangUp([], { VOX_PORT: String(unused) });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("Agent Vox");
+  });
+});
+
 describe("vox link", () => {
   const link = (args: readonly string[], env: Record<string, string> = {}): Promise<RunResult> =>
     run(["link", ...args], {
@@ -2875,7 +3055,7 @@ describe("vox node subcommands, reached through a PATH symlink", () => {
     try {
       expect(client.getServerVersion()).toEqual({ name: "vox", version: readPackageVersion() });
       const { tools } = await client.listTools();
-      expect(tools.map((t) => t.name)).toEqual(["say", "listen", "doctor", "ready"]);
+      expect(tools.map((t) => t.name)).toEqual(["say", "listen", "doctor", "ring", "ready"]);
     } finally {
       await client.close();
     }
@@ -3137,7 +3317,7 @@ describe("vox start, naming the user in the page address", () => {
     expect(stderr).toContain(`vox: VOX_USER_NAME in ~/.agentvox/.env not used: contains a square bracket ([); ${NAME_RULE}\n`);
   });
 
-  it("starts the bridge through Call's own path with a VOX_USER_NAME the page cannot use", async () => {
+  it.each([false, true])("starts through the session script with an unusable page name (ring only: %s)", async (ringOnly) => {
     // Regression: Call and /agentvox:vox run start-bridge.sh, which runs `vox start --no-open` with
     // the session's environment; a refused VOX_USER_NAME made the bridge exit, so Call failed with
     // only "did not start; see the log". The bridge runs on a free test port with a throwaway HOME.
@@ -3176,21 +3356,28 @@ describe("vox start, naming the user in the page address", () => {
     writeFileSync(join(fakeBin, "claude"), "#!/bin/sh\necho '[]'\n", { mode: 0o755 });
     const script = fileURLToPath(new URL("../../../../agent-plugins/agentvox/scripts/start-bridge.sh", import.meta.url));
     try {
-      const res = await run([script, "session-1", work], {
+      const env = {
+        ...NODE_SUBCOMMAND_ENV, HOME: home, PATH: `${fakeBin}:${NODE_PATH}`,
+        VOX_PORT: String(bridgePort), VOX_BIN: voxBin, VOX_USER_NAME: 'Robert "Bob" Smith',
+        OPENAI_API_KEY: "test-key-not-real", OPENAI_PROJECT_ID: "test-project", CLAUDE_CODE_SESSION_ID: "session-1",
+      };
+      const res = await run([script, "session-1", work, ...(ringOnly ? ["--for-ring"] : [])], {
         command: "bash",
-        env: {
-          ...NODE_SUBCOMMAND_ENV,
-          HOME: home,
-          PATH: `${fakeBin}:${NODE_PATH}`,
-          VOX_PORT: String(bridgePort),
-          VOX_BIN: voxBin,
-          VOX_USER_NAME: 'Robert "Bob" Smith',
-        },
+        env,
       });
 
       expect(res.stderr).toBe("");
       expect(res.stdout).toContain("vox: Agent Vox started");
       expect(res.code).toBe(0);
+      if (ringOnly) {
+        const local = socketFetch(bridgePort, home);
+        const base = `http://127.0.0.1:${String(bridgePort)}`;
+        const snapshot = () => local(`${base}/api/surface/snapshot?host=cli&role=launcher&surfaceId=test`);
+        expect(await (await snapshot()).json()).toMatchObject({ state: { session: null } });
+        const ring = await run(["ring"], { command: installFixture({ built: true }), env });
+        expect(ring).toMatchObject({ code: 0 });
+        expect(await (await snapshot()).json()).toMatchObject({ state: { session: { id: "session-1" }, call: { placement: { status: "waiting" } } } });
+      }
       expect(readFileSync(join(home, ".agentvox", "server.log"), "utf8")).toContain(
         `vox: VOX_USER_NAME not used: contains a double quote ("); ${NAME_RULE}\n`,
       );
@@ -3258,6 +3445,26 @@ describe("vox start refusing an unsafe private socket", () => {
     });
   }
 
+  /**
+   * Starts a bridge expected to come up, on a port nothing else holds. `freePort` only finds a
+   * port that was free a moment ago, and another test's process can bind it before this bridge
+   * does; that start then fails with the bridge's own refusal for a taken port, which says nothing
+   * about the behavior under test, so it is retried on a fresh port. Another test's bridge on that
+   * port answers as an older Agent Vox would, so that refusal counts as a taken port too. Any other
+   * failure is returned.
+   */
+  async function startOnFreePort(home: string, eventsDir = EVENTS_DIR): Promise<Awaited<ReturnType<typeof start>> & { port: number }> {
+    for (let attempt = 1; ; attempt += 1) {
+      const port = await freePort();
+      const result = await start(home, port, eventsDir);
+      const taken = !result.started && result.code === 1 && [
+        `Port ${String(port)} is already in use.`,
+        `Port ${String(port)} is held by what appears to be an older Agent Vox;`,
+      ].some((refusal) => result.stderr.includes(refusal));
+      if (!taken || attempt === 3) return { ...result, port };
+    }
+  }
+
   /** Creates `dir` with exactly `mode`, by clearing the umask for the one call. */
   function mkdirWithMode(dir: string, mode: number): void {
     const previous = process.umask(0);
@@ -3322,9 +3529,9 @@ describe("vox start refusing an unsafe private socket", () => {
     const state = join(home, ".agentvox");
     mkdirWithMode(state, 0o755);
     symlinkSync(state, join(state, "events"));
-    const result = await start(home, await freePort(), "");
+    const result = await startOnFreePort(home, "");
     try {
-      expect(result.started).toBe(true);
+      expect(result.started, result.stderr).toBe(true);
       expect(statSync(state).mode & 0o777).toBe(0o755);
     } finally {
       await result.stop();
@@ -3335,9 +3542,9 @@ describe("vox start refusing an unsafe private socket", () => {
     const home = privateHome();
     const state = join(home, ".agentvox");
     mkdirWithMode(state, 0o755);
-    const result = await start(home, await freePort());
+    const result = await startOnFreePort(home);
     try {
-      expect(result.started).toBe(true);
+      expect(result.started, result.stderr).toBe(true);
       expect(statSync(state).mode & 0o777).toBe(0o755);
     } finally {
       await result.stop();
@@ -3376,10 +3583,10 @@ describe("vox start refusing an unsafe private socket", () => {
 
   it("exits 1 saying Agent Vox is already running when a bridge holds the port's socket, and leaves it serving", async () => {
     const home = privateHome();
-    const bridgePort = await freePort();
-    const first = await start(home, bridgePort);
+    const first = await startOnFreePort(home);
+    const bridgePort = first.port;
     try {
-      expect(first.started).toBe(true);
+      expect(first.started, first.stderr).toBe(true);
       const second = await start(home, bridgePort);
       expect(second.started).toBe(false);
       expect(second.code).toBe(1);
@@ -3458,10 +3665,10 @@ describe("vox start refusing an unsafe private socket", () => {
 
   it("starts with no refusal on a fresh home, binding its socket under that home", async () => {
     const home = privateHome();
-    const bridgePort = await freePort();
-    const res = await start(home, bridgePort);
+    const res = await startOnFreePort(home);
+    const bridgePort = res.port;
     try {
-      expect(res.started).toBe(true);
+      expect(res.started, res.stderr).toBe(true);
       expect(res.stderr).not.toContain("won't start");
       expect(lstatSync(join(home, ".agentvox", "run", `${String(bridgePort)}.sock`)).isSocket()).toBe(true);
     } finally {
@@ -3602,6 +3809,48 @@ describe("vox stop", () => {
       command: installFixture({ built: true }),
       env: { ...NODE_SUBCOMMAND_ENV, VOX_PORT: String(stopPort), ...extraEnv },
     });
+
+  it("refuses to stop while the phone can rejoin and records revocation with --hang-up", async () => {
+    const fake = fakeStore();
+    let shutdown: Promise<void> | undefined;
+    const h = await startBridge(0, {
+      mailbox: { store: fake.store, timings: FAST_MAILBOX_TIMINGS },
+      exit: () => { shutdown ??= h.server.close(); },
+    });
+    try {
+      const socket = h.server.socketPath;
+      if (socket === null) throw new Error("fixture bridge has no socket");
+      const home = dirname(dirname(dirname(socket)));
+      const res = await socketFetch(h.port, home)(`http://127.0.0.1:${String(h.port)}/api/surface/commands`, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ surface: { host: "cli", role: "launcher", id: "invitation" },
+          command: { type: "command", id: "mint", name: "remoteLink.mint", args: {} } }),
+      });
+      const { result: { link } } = await res.json() as { result: { link: string } };
+      const phone = await openOnPhone(fake, link, false, true, true);
+      await phone.exchange("v=0 phone", "stop-phone");
+      await vi.waitFor(() => { expect(h.server.stateStore.state.call.phase).toBe("live"); });
+      h.dropCall("connection_lost");
+
+      expect(await stop([], h.port, { HOME: home })).toEqual({
+        code: 1, stdout: "",
+        stderr: "vox: a call is waiting for the phone to reconnect, so Agent Vox was not stopped. If the person on the call agrees to end it, run vox stop --hang-up.\n",
+      });
+      expect(h.server.stateStore.state.call.phase).toBe("awaiting-rejoin");
+      // The fixture shares the test process. Exercise the stop request behind --hang-up without
+      // asking the CLI to wait for this test process to exit.
+      expect((await postSocketJson(socket, BRIDGE_STOP_PATH, { hangUp: true })).body).toMatchObject({ ok: true });
+      await shutdown;
+      const call = phone.call();
+      const disposition = fake.objects.get(`calls/${phone.link.id}/rejoin-answer`);
+      if (call === null || disposition === undefined) throw new Error("no ending for the retained call");
+      expect(await openRejoinResponse(call.callKey, phone.link.id, disposition)).toEqual({
+        attempt: 0, outcome: { refused: "revoked" },
+      });
+    } finally {
+      await (shutdown ?? h.server.close());
+    }
+  }, 15_000);
 
   /** A stand-in bridge whose stop route answers `answer` and records the requests' bodies. */
   async function standIn(answer: StopBridgeResponse, delayMs = 0): Promise<{ server: RunningServer; hangUps: boolean[] }> {
@@ -3987,6 +4236,30 @@ describe("vox stop", () => {
     const help = await stop(["--help"], port);
     expect(help.code).toBe(0);
     expect(help.stdout).toContain("vox stop [--hang-up]");
+  });
+});
+
+describe("vox ring", () => {
+  it("explains sandbox restrictions when the private bridge is unreachable", async () => {
+    const result = await run(["ring"], {
+      command: installFixture({ built: true }),
+      env: { ...NODE_SUBCOMMAND_ENV, HOME: privateHome(), VOX_PORT: String(await freePort()), CLAUDE_CODE_SESSION_ID: "ring-session", SANDBOX_RUNTIME: "1" },
+    });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("sandbox");
+    expect(result.stderr).toContain("vox ring");
+  });
+  it("requests a pickup window through the private socket for the invoking session", async () => {
+    const result = await run(["ring"], {
+      command: installFixture({ built: true }),
+      env: { ...NODE_SUBCOMMAND_ENV, HOME: TEST_HOME, VOX_PORT: String(port), CLAUDE_CODE_SESSION_ID: "ring-session" },
+    });
+    expect(result).toMatchObject({ code: 0, stdout: "Ringing. Press Start call.\n", stderr: "" });
+  });
+
+  it("refuses a session override", async () => {
+    const result = await run(["ring", "--session", "elsewhere"], { command: installFixture({ built: true }), env: NODE_SUBCOMMAND_ENV });
+    expect(result).toMatchObject({ code: 2, stdout: "", stderr: "vox: ring takes no arguments. See vox ring --help.\n" });
   });
 });
 

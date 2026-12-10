@@ -2,7 +2,8 @@
  * Structural guards that the companion page never starts a call because of its URL. Nothing the
  * project ships opens the page with an `autostart` request (a text tripwire, not a barrier), and
  * the page entry reads the address bar only through a short allow-list: the transport (fragment),
- * the user's name (query) and writing the query back unchanged. A local page starts a call only
+ * the user's name (query), writing the query back unchanged and matching the phone's tab entry.
+ * A local page starts a call only
  * for a placement the bridge is waiting on.
  */
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -52,8 +53,10 @@ describe("page entry point", () => {
       .map((line) => line.trim());
   }
 
-  it("reads the address bar only for the transport, the user's name, and writing the query back", () => {
+  it("reads only the transport address, the tab's mailbox identity and the user's name", () => {
     expect(urlReads()).toEqual([
+      'const pageAddress = new URL(`${location.protocol}//${location.host}${location.pathname}${location.search}`);',
+      'const reloadedPhone = servedAsRemotePage && location.hash === "" && phone.entry !== null;',
       "location.hash,",
       "userNameFromSearch(location.search),",
       'history.replaceState(null, "", location.pathname + location.search);',

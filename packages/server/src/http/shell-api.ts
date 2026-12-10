@@ -6,7 +6,7 @@
  */
 import { errorMessage } from "../util/error-message.js";
 import { z } from "zod";
-import { listenInputSchema, shellSessionIdSchema, userNameSchema, type ShellEndCallerNotice, type shellEndResultSchema } from "@agtvox/contracts";
+import { listenInputSchema, LISTEN_RECEIPTS_HEADER, LISTEN_REPLY_NOTICE_RECEIPT, shellSessionIdSchema, userNameSchema, type ShellEndCallerNotice, type shellEndResultSchema } from "@agtvox/contracts";
 import { CommandRefusal } from "../bridge/commands.js";
 import type { Router } from "./router.js";
 import { sendJson } from "./router.js";
@@ -27,7 +27,7 @@ export interface ShellRouteDeps {
   readonly startResult: (id: string) => { link: string | null } | null;
   /** Ends the session and answers what its caller was told; null for a wrong or ended session. */
   readonly end: (id: string, signal: AbortSignal) => ShellEndCallerNotice | null | Promise<ShellEndCallerNotice | null>;
-  readonly listen: (id: string, timeoutMs: number, signal: AbortSignal, claimId: string) => Promise<ListenResult>;
+  readonly listen: (id: string, timeoutMs: number, signal: AbortSignal, claimId: string, acceptsReplyNotices: boolean) => Promise<ListenResult>;
   readonly validateDelivery: (id: string, deliveryId: string) => "current" | "wrong-session" | "delivery-expired";
   readonly beginOutput: (id: string, deliveryId: string) => "current" | "wrong-session" | "delivery-expired";
   readonly confirmOutput: (deliveryId: string) => void;
@@ -72,11 +72,12 @@ export function registerShellRoutes(router: Router, deps: ShellRouteDeps): void 
     sendJson(res, 200, { ok: true, callerNotice } satisfies ShellEndResult);
   }, { socketOnly: true });
 
-  registerLocalPost(router, "/api/tools/listen", async (res, ctx) => {
+  registerLocalPost(router, "/api/tools/listen", async (res, ctx, req) => {
     const parsed = await parseBody(listenInput, res, ctx);
     if (!parsed.ok) return;
     const { sessionId, timeout, claimId } = parsed.value;
-    const result = await deps.listen(sessionId, timeout * 1000, disconnectSignal(res), claimId);
+    const acceptsReplyNotices = req.headers[LISTEN_RECEIPTS_HEADER] === LISTEN_REPLY_NOTICE_RECEIPT;
+    const result = await deps.listen(sessionId, timeout * 1000, disconnectSignal(res), claimId, acceptsReplyNotices);
     if (res.writableEnded || res.destroyed) return;
     if (result.outcome === "wrong-session") res.setHeader("Connection", "close");
     sendJson(res, result.outcome === "wrong-session" ? 409 : 200, result);

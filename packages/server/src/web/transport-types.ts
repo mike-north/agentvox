@@ -23,6 +23,8 @@ export type CallBridgeLink = BridgeLink & {
 export interface CallSelection {
   readonly run: string | null;
   readonly bindingGeneration: number | null;
+  /** The waiting placement the person picked up or previously authorized. */
+  readonly ring?: string;
 }
 
 /**

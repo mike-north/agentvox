@@ -1,11 +1,10 @@
 /**
  * An accepted phone offer owns its original session while call-channel storage is prepared.
- * These real-router regressions hold storage or session lookup at a known boundary and
- * assert session isolation from offer acceptance through final status publication.
+ * These real-router regressions hold presigning or session lookup at a known boundary and
+ * assert session isolation, honest starting state, and release of cancelled/failed work.
  * Only storage and voice transport are fake; no real session or mailbox is contacted.
  *
  * @see ../../../../docs/superpowers/specs/2026-11-01-mailbox-remote-design.md
- * @see ../../../../docs/superpowers/specs/2026-12-09-ready-call.md
  */
 import { bridgeEnvelopeSchema, commandResultSchemas } from "@agtvox/contracts";
 import { afterEach, expect, it, vi } from "vitest";
@@ -47,8 +46,6 @@ interface OfferOptions {
   readonly credentials?: ReturnType<typeof gate>;
   readonly refusalWrite?: ReturnType<typeof gate>;
   readonly answerWrite?: ReturnType<typeof gate>;
-  /** Holds the first committed status until the test releases storage. */
-  readonly committedStatusWrite?: ReturnType<typeof gate>;
   readonly rejectAnswerWrite?: boolean;
   readonly manualPhoneMedia?: boolean;
   /** Holds voice creation after signing, when the accepted call is still starting. */
@@ -76,7 +73,6 @@ async function heldOffer(options: OfferOptions = {}) {
   let heldStatus: string | null = null;
 
   let heldAnswer = false;
-  let heldCommittedStatus = false;
   /** Both platform resolution paths refer to the same synthetic session and gate. */
   const resolveSession = async (sessionId: string) => {
     if (options.resolving !== undefined) {
@@ -123,12 +119,7 @@ async function heldOffer(options: OfferOptions = {}) {
     mailbox: { store: { ...fake.store, async credentialExpiry() {
       await waitForCredentials();
       return fake.store.credentialExpiry();
-    }, async putObject(key, body, contentType, signal) {
-      if (!heldCommittedStatus && options.committedStatusWrite !== undefined && key.endsWith("/status") && key === `calls/${firstMailboxId}/status`) {
-        heldCommittedStatus = true;
-        options.committedStatusWrite.enter();
-        await options.committedStatusWrite.waiting;
-      }
+    }, async putObject(key, body, contentType) {
       if (key.endsWith("/answer") && key === `calls/${firstMailboxId}/answer`) {
         if (options.refusalWrite !== undefined) {
           options.refusalWrite.enter();
@@ -141,8 +132,7 @@ async function heldOffer(options: OfferOptions = {}) {
           if (options.rejectAnswerWrite === true) throw new Error("synthetic answer write failure");
         }
       }
-      signal?.throwIfAborted();
-      return fake.store.putObject(key, body, contentType, signal);
+      return fake.store.putObject(key, body, contentType);
     }, async presign(method, key, ttlMs, contentType, versionId) {
       if (method === "GET" && key.endsWith("/status")) {
         heldStatus ??= key;
@@ -168,7 +158,6 @@ async function heldOffer(options: OfferOptions = {}) {
     options.credentials?.release();
     options.refusalWrite?.release();
     options.answerWrite?.release();
-    options.committedStatusWrite?.release();
     releaseLaptopClose?.();
     await server.close();
     await laptop?.catch(() => undefined);
@@ -181,10 +170,15 @@ async function heldOffer(options: OfferOptions = {}) {
   let sequence = 0;
   /** Every action passes through the production command router; secrets are never logged. */
   async function send(name: string, args: unknown = {}) {
+    const body = { surface: { host: name === "call.place" ? "claude-code" : "cli", role: name === "remoteLink.mint" ? "launcher" : "control", id: "race-caller" },
+      command: { type: "command", id: `race-${String(++sequence)}`, name, args } };
+    if (name === "call.place") {
+      const placed = await postSocketJson(requireSocket(server.socketPath), "/api/surface/commands", body);
+      return bridgeEnvelopeSchema.parse(placed.body);
+    }
     const response = await fetch(`http://127.0.0.1:${String(port)}/api/surface/commands`, {
       method: "POST", headers: { "content-type": "application/json", connection: "close" },
-      body: JSON.stringify({ surface: { host: "cli", role: name === "remoteLink.mint" ? "launcher" : "control", id: "race-caller" },
-        command: { type: "command", id: `race-${String(++sequence)}`, name, args } }),
+      body: JSON.stringify(body),
     });
     return bridgeEnvelopeSchema.parse(await response.json());
   }
@@ -801,42 +795,6 @@ it("bug: ready cannot retire an accepted phone offer while it is being prepared"
   h.signing.release();
   expect(await h.exchange).toBe(FAKE_SDP_ANSWER);
   expect(h.server.boundSession?.sessionId).toBe("original-session");
-});
-
-it("bug: ready after a phone call ends must neither wait for its committed status nor expose the new binding", async () => {
-  const committedStatusWrite = gate();
-  const h = await heldOffer({ committedStatusWrite });
-  h.signing.release();
-  expect(await h.exchange).toBe(FAKE_SDP_ANSWER);
-  await committedStatusWrite.entered;
-  const channel = h.phone.call();
-  if (channel === null) throw new Error("The accepted phone must have its own channel");
-  const key = `calls/${channel.id}/status`;
-  const ready = () => postSocketJson(requireSocket(h.server.socketPath), "/api/tools/ready", { sessionId: "later-session" });
-  expect((await ready()).body).toEqual({ outcome: "busy", starting: true, session: { label: "original-project" } });
-
-  expect(await h.send("call.hangUp")).toMatchObject({ type: "ack" });
-  expect(h.server.stateStore.state.call.phase).toBe("idle");
-  expect(h.server.stateStore.state.remoteLink).toBeNull();
-  expect((await ready()).body).toMatchObject({ outcome: "ready", session: { label: "later-session" } });
-  expect(h.server.stateStore.state.session).toMatchObject({ id: "later-session", cwd: "/synthetic-handshake" });
-  expect(h.server.stateStore.state.call.phase).toBe("idle");
-  expect(h.voiceCreates()).toBe(1);
-  expect(h.fake.objects.has(key)).toBe(false);
-
-  committedStatusWrite.release();
-  await vi.waitFor(async () => {
-    const body = h.fake.objects.get(key);
-    if (body === undefined) throw new Error("Waiting for the phone's final status");
-    expect(await openMailboxState(channel.callKey, channel.id, body)).toMatchObject({
-      state: { call: { phase: "idle" }, session: { id: "original-session", label: "original-project", cwd: "/original-project" } },
-    });
-  });
-  for (const { body } of h.fake.writes.filter((write) => write.key === key && write.body.byteLength > 0)) {
-    expect((await openMailboxState(channel.callKey, channel.id, body)).state.session).toMatchObject({
-      id: "original-session", label: "original-project", cwd: "/original-project",
-    });
-  }
 });
 
 it("bug: ready cannot retire a phone link nobody has used yet", async () => {

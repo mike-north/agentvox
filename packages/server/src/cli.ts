@@ -24,6 +24,8 @@
  *    (`doctor-command.ts`), the same report as the MCP `doctor` tool.
  *    It checks the phone mailbox with this process's storage settings and points out ignored
  *    settings in a project `.env`.
+ *  - `ring` asks the running bridge to ring the companion page for the invoking session,
+ *    using the same private request and result as the MCP tool.
  *
  * Each command has its own `--help` page.
  *
@@ -50,7 +52,7 @@ import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
 import { sessionReportSchema } from "@agtvox/contracts";
 import { readPackageVersion, staleBuildNote } from "./package-version.js";
-import { DEFAULT_CONFIG, missingVoiceSettings } from "./config.js";
+import { DEFAULT_CONFIG, missingVoiceSettings, standbyEnabledFromEnv } from "./config.js";
 import {
   configuredUserName,
   readUserEnvFile,
@@ -64,6 +66,8 @@ import {
 import { AGENTVOX_HOME, ensurePrivateDir } from "./private-files.js";
 import { checkStateDir, PrivateSocketRefusal } from "./private-socket.js";
 import { openBrowser } from "./open-browser.js";
+import { ringInputSchema } from "@agtvox/contracts";
+import { requestRing } from "./ring-command.js";
 import {
   EventLog,
   eventsDirFromEnv,
@@ -80,6 +84,8 @@ import { DOCTOR_HELP, DoctorUsageError, inspectBridge, parseDoctorArgs } from ".
 import { READY_HELP, ReadyUsageError, parseReadyArgs, readyCall } from "./ready-command.js";
 import { READY_STARTUP_ENV, startBridgeForReady, type ReadyStartupResult } from "./ready-startup.js";
 import { socketFetch } from "./socket-http.js";
+import { hangUpCall } from "./hang-up-command.js";
+import { LONG_REJOIN_WARNING, phoneRejoinMinutes } from "./mailbox/rejoin-policy.js";
 import { STOP_HELP, StopUsageError, parseStopArgs, stopBridge } from "./stop-command.js";
 import { LINK_HELP, LinkUsageError, mintLink, parseLinkArgs } from "./link-command.js";
 import type { BoundSession } from "./claude/bound-session.js";
@@ -112,6 +118,7 @@ Usage:
   vox link [options]                  mint a link for one phone call through the running
                                       bridge and print it (vox link --help)
   vox doctor                          report what the running bridge is doing (vox doctor --help)
+  vox ring                            ring the companion page for this session (vox ring --help)
   vox ready                           get a call ready for this Claude Code session, without
                                       starting it (vox ready --help)
   vox stop [--hang-up]                stop the running bridge (vox stop --help)
@@ -231,6 +238,12 @@ async function resolveBoundSession(cli: ParsedCli, runCommand?: RunCommand, emit
     if (!(await socketValidationSupported())) return resolveSession(cli.sessionId, { cwd: cli.cwd, ...optional({ runCommand, emit }) });
     const socket = process.env["CLAUDE_CODE_MESSAGING_SOCKET"];
     const token = process.env["CLAUDE_CODE_MESSAGING_TOKEN"];
+    if ((!socket || !token) && cli.sessionId !== undefined) {
+      const session = await resolveSession(cli.sessionId, { cwd: cli.cwd, ...optional({ runCommand, emit }) });
+      if (session.sessionId !== cli.sessionId) throw new Error("Can't identify the invoking session.");
+      await validateSessionSocket(session.socketPath, optional({ runCommand }));
+      return session;
+    }
     if (!socket || !token || !cli.sessionId) throw new Error("Can't identify this session's inbox. Check the session and try again.");
     await validateSessionSocket(socket, optional({ runCommand }));
     return boundSessionFromEnv(
@@ -359,6 +372,8 @@ async function runServer(cli: ParsedCli, readyStartup: boolean): Promise<void> {
       throw new Error(`Set ${missing.join(" and ")} in ~/.agentvox/.env or your shell, then try again.`);
     }
   }
+  const rejoinMinutes = phoneRejoinMinutes(settings.VOX_PHONE_REJOIN_MINUTES);
+  if (rejoinMinutes > 1440) process.stderr.write(`vox: ${LONG_REJOIN_WARNING}\n`);
   const userName = pageUserName(cli.user, shell, userEnv.values);
   let mailbox: S3StoreOptions | null = null;
   let mailboxEndpointInvalid = false;
@@ -375,6 +390,7 @@ async function runServer(cli: ParsedCli, readyStartup: boolean): Promise<void> {
   const commands = createCommandRunner();
   const server = new AgentVoxServer({
     commands,
+    showRingPage: (port) => { openBrowser(companionPageUrl(port, userName)); },
     config: {
       ...DEFAULT_CONFIG,
       port: cli.port,
@@ -383,7 +399,9 @@ async function runServer(cli: ParsedCli, readyStartup: boolean): Promise<void> {
       ...voiceSettings,
       mailbox,
       mailboxEndpointInvalid,
+      phoneRejoinMinutes: rejoinMinutes,
       logTranscript: transcriptLoggingFromEnv(settings),
+      standbyEnabled: standbyEnabledFromEnv(settings),
     },
     publicDir: join(PACKAGE_ROOT, "public"),
     home: homedir(),
@@ -443,6 +461,12 @@ async function runServer(cli: ParsedCli, readyStartup: boolean): Promise<void> {
   if (cli.shellId !== undefined && !(await server.startShellSession(cli.shellId))) {
     throw new Error("Could not bind the requested startup shell session");
   }
+  const { socketValidationSupported } = await import("./claude/session-report.js");
+  const moduleReported = process.env["VOX_SESSION_HANDOFF"] === "1" && await socketValidationSupported() &&
+    Boolean(process.env["CLAUDE_CODE_MESSAGING_SOCKET"] && process.env["CLAUDE_CODE_MESSAGING_TOKEN"]);
+  const ringStartup = process.env["VOX_RING_STARTUP"] === "1";
+  const listingBased = !moduleReported && cli.socket === undefined;
+  if (session !== null && ringStartup) server.prepareRingStartup(session, listingBased);
   let port: number;
   try {
     // Like the band's launcher, the child can take inbox credentials from the session
@@ -479,9 +503,7 @@ async function runServer(cli: ParsedCli, readyStartup: boolean): Promise<void> {
     msg: `Agent Vox ${version} listening at http://127.0.0.1:${String(port)}/`,
     data: { version, port, socket, pid: process.pid },
   });
-  const { socketValidationSupported } = await import("./claude/session-report.js");
-  const moduleReported = process.env["VOX_SESSION_HANDOFF"] === "1" && await socketValidationSupported();
-  if (session !== null) server.bindSession(session, { moduleReported, listingBased: !moduleReported && cli.socket === undefined });
+  if (session !== null && !ringStartup) server.bindSession(session, { moduleReported, listingBased });
   const url = companionPageUrl(port, userName);
   events.emit({ level: "info", src: "cli", kind: "bridge.page-url", msg: `companion page: ${url}`, data: { url } });
   reportSettingsRead(events.emit, userEnv);
@@ -676,17 +698,69 @@ async function runStop(argv: readonly string[]): Promise<void> {
   process.exitCode = outcome.code;
 }
 
+/** Human-facing hang-up uses the launcher surface and never starts or stops the bridge. */
+async function runHangUp(argv: readonly string[]): Promise<void> {
+  const usage = "Usage: vox hang-up\nEnd the current call from your terminal.\n";
+  if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) {
+    process.stdout.write(usage);
+    return;
+  }
+  if (argv.length !== 0) {
+    process.stderr.write(usage);
+    process.exitCode = 2;
+    return;
+  }
+  if (agentToolEnvironment(process.env)) {
+    process.stderr.write("vox: run vox hang-up from your own terminal.\n");
+    process.exitCode = 1;
+    return;
+  }
+  const port = parseBridgePort(process.env["VOX_PORT"]);
+  if (!port.ok) {
+    refuseVoxPort(port.message);
+    return;
+  }
+  const result = await hangUpCall(port.port);
+  (result.ok ? process.stdout : process.stderr).write(`${result.ok ? "" : "vox: "}${result.message}\n`);
+  process.exitCode = result.ok ? 0 : 1;
+}
+
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   // A stale checkout build is said once per command, on stderr so no result is altered.
   const stale = staleBuildNote();
   if (stale !== null) process.stderr.write(`vox: note: ${stale}\n`);
+  if (argv[0] === "ring") {
+    const args = argv.slice(1);
+    if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
+      process.stdout.write("Usage: vox ring\nRing the companion page for the invoking session. Press Start call on the page to connect.\n");
+      return;
+    }
+    if (!ringInputSchema.safeParse(args.length === 0 ? {} : args).success) {
+      process.stderr.write("vox: ring takes no arguments. See vox ring --help.\n");
+      process.exitCode = 2;
+      return;
+    }
+    const port = parseBridgePort(process.env["VOX_PORT"]);
+    if (!port.ok) {
+      refuseVoxPort(port.message);
+      return;
+    }
+    const result = await requestRing(port.port, process.env["CLAUDE_CODE_SESSION_ID"] ?? null);
+    (result.ok ? process.stdout : process.stderr).write(`${result.message}\n`);
+    process.exitCode = result.ok ? 0 : 1;
+    return;
+  }
   if (argv[0] === "session" || argv[0] === "listen") {
     process.exitCode = await runShellCommand(argv);
     return;
   }
   if (argv[0] === "stop") {
     await runStop(argv.slice(1));
+    return;
+  }
+  if (argv[0] === "hang-up") {
+    await runHangUp(argv.slice(1));
     return;
   }
   if (argv[0] === "doctor") {

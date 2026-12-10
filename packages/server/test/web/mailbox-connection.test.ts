@@ -10,6 +10,7 @@
  *
  * @see ../../../../docs/plans/2026-11-02-architecture-plan.md ("Step 5: the phone on the mailbox transport")
  * @see ../../../../docs/superpowers/specs/2026-11-02-architecture-design.md ("The cycle every surface follows")
+ * @see ../../../../docs/superpowers/specs/2026-12-09-phone-rejoin-design.md
  */
 import type { BridgeState } from "@agtvox/contracts";
 import { describe, expect, it, vi } from "vitest";
@@ -85,12 +86,12 @@ function fakeMailbox(): {
   const fetchFn = (async (url: string, init?: RequestInit) => {
     const method = init?.method ?? "GET";
     requests.push({ method, url });
-    if (method === "PUT" && url === CALL.controlPutUrl) {
+    if (method === "PUT" && (url === CALL.controlPutUrl || url === `${CALL.controlPutUrl}2`)) {
       if (putStatus !== null) return new Response(null, { status: putStatus });
       control = new Uint8Array(await new Response(init?.body).arrayBuffer());
       return new Response(null, { status: 200 });
     }
-    if (method === "GET" && url === CALL.statusGetUrl) {
+    if (method === "GET" && (url === CALL.statusGetUrl || url === `${CALL.statusGetUrl}2`)) {
       return status === null ? new Response(null, { status: 404 }) : new Response(status.slice(), { status: 200 });
     }
     return new Response(null, { status: 400 });
@@ -154,6 +155,28 @@ function object(rev: number, acks: MailboxState["acks"] = [], run = "r_1", state
 }
 
 describe("following the bridge's state", () => {
+  it("switches both routes and acknowledges delivery on a heartbeat at the same state revision", async () => {
+    const h = connected();
+    try {
+      await h.mailbox.writeState(object(1));
+      h.connection.start();
+      await h.connection.settled();
+      const status = `${CALL.statusGetUrl}2`;
+      const control = `${CALL.controlPutUrl}2`;
+      const page = "https://bucket.example/calls/m1/index.html";
+      const routes = { status, control, media: CALL.mediaPutUrl, rejoin: page, rejoinAnswer: page,
+        page, expiresAt: Date.UTC(2099, 0, 1), revision: 2 };
+      await h.mailbox.writeState({ ...object(1), routes });
+      await h.poll();
+      await h.poll();
+      expect(h.mailbox.requests).toContainEqual({ method: "PUT", url: control });
+      expect(h.mailbox.requests.at(-1)).toEqual({ method: "GET", url: status });
+      expect(await h.mailbox.desired()).toMatchObject({ routesRevision: 2 });
+      expect(h.states).toHaveLength(1);
+    } finally {
+      h.connection.stop();
+    }
+  });
   it("reads connecting, then reports the first state and reads open", async () => {
     const h = connected();
     await h.mailbox.writeState(object(3));

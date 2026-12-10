@@ -486,7 +486,7 @@ body.sheet-open .status {
   color: var(--danger);
 }
 
-body.sheet-open .request-status {
+body.sheet-open .request-status:not(#microphone-alert, #standby-not-delivered) {
   display: none;
 }
 
@@ -888,6 +888,11 @@ body.sheet-open .request-status {
   color: var(--ink-2);
   display: grid;
   place-items: center;
+}
+
+/* An expired ring leaves Start call available for a new call. */
+.ring-expired {
+  color: var(--danger);
 }
 
 .notice:not(.duplicate) #notice-icon-duplicate,

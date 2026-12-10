@@ -142,19 +142,19 @@ function holderChannel(link: MailboxLink): CallRoutes {
 }
 
 /** Opens `mintedLink` (the page URL with its `#m=` fragment) on a fake phone over `fake`. */
-export async function openOnPhone(fake: FakeStore, mintedLink: string, legacyOffer = false, autoAcknowledge = true): Promise<FakePhone> {
+export async function openOnPhone(fake: FakeStore, mintedLink: string, legacyOffer = false, autoAcknowledge = true, rejoin = false): Promise<FakePhone> {
   const ticket = decodeLink(new URL(mintedLink).hash);
   if (ticket === null) throw new Error("not a remote link");
   const routes = sealedMeta(fake, ticket, ROUTES_META_NAME);
   if (routes === null) throw new Error("page carries no routes");
   const link = await openRoutes(ticket, routes);
   const fetchStore = storeFetch(fake);
-  // Older pages omit the capability. Re-seal their offer so the real bridge sees that wire shape.
+  // Older pages omit these capabilities. Re-seal their offer with that wire shape.
   const fetchFn: typeof fetch = async (input, init) => {
     const url = input instanceof Request ? input.url : String(input);
     if (legacyOffer && url === link.offerPutUrl && init?.method === "PUT") {
       const bytes = new Uint8Array(await new Response(init.body).arrayBuffer());
-      const { callDrop: _callDrop, ...offer } = OFFER_SCHEMA.parse(JSON.parse(await open(link.key, offerAad(link.id), bytes)));
+      const { callDrop: _callDrop, standby: _standby, ...offer } = OFFER_SCHEMA.parse(JSON.parse(await open(link.key, offerAad(link.id), bytes)));
       const body = await seal(link.key, offerAad(link.id), JSON.stringify(offer));
       return fetchStore(input, { ...init, body: body.slice().buffer });
     }
@@ -162,7 +162,7 @@ export async function openOnPhone(fake: FakeStore, mintedLink: string, legacyOff
   };
   // Links minted by a launcher name no user; the phone's offer then names none either.
   const clock = exchangeClock();
-  const sdpExchange = mailboxExchange(link, null, fetchFn, clock.timers);
+  const sdpExchange = mailboxExchange(link, null, fetchFn, clock.timers, rejoin);
   let call: CallRoutes | null = null;
   const acknowledgeMedia = async (): Promise<void> => {
     if (call === null) throw new Error("The phone has no answer.");

@@ -24,7 +24,7 @@
  * form-encoded bodies: a browser may send a form post to another site without a CORS preflight,
  * so the `Origin` check is what stops it.
  */
-import type { ServerResponse } from "node:http";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import { z } from "zod";
 import { readyRequestSchema, SAY_RESULT_TEXT, sayShape, type ReadyResult, type ReplyTokenAnswer, type SayOutcome } from "@agtvox/contracts";
 import { readPackageIdentity } from "../package-version.js";
@@ -130,7 +130,7 @@ export async function parseBody<S extends z.ZodType>(
 export function registerLocalPost(
   router: Router,
   path: string,
-  handler: (res: ServerResponse, ctx: RequestContext) => Promise<void>,
+  handler: (res: ServerResponse, ctx: RequestContext, req: IncomingMessage) => Promise<void>,
   options: { readonly socketOnly?: boolean } = {},
 ): void {
   router.on("POST", path, async (req, res, ctx) => {
@@ -143,7 +143,7 @@ export function registerLocalPost(
       sendJson(res, 403, { error: "cross-origin requests are not allowed" });
       return;
     }
-    await handler(res, ctx);
+    await handler(res, ctx, req);
   });
 }
 

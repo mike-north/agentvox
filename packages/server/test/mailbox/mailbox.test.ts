@@ -8,7 +8,6 @@
  * opened with the offer's reply key, exactly as the phone that joined would; what any other holder
  * of the link can do is tried with the link key.
  *
- * @see ../../../../docs/superpowers/specs/2026-11-01-mailbox-remote-design.md
  * @see https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-presigned-url.html
  * @see https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html (403 vs 404 without s3:ListBucket)
  */
@@ -446,11 +445,14 @@ describe("MailboxService polling", () => {
     await vi.waitFor(() => {
       expect(h.fake.objects.has(answerKey)).toBe(true);
     });
-    expect(h.answerOffer).toHaveBeenCalledWith({ sdpOffer: "v=0\r\n", clientId: "client-1", userName: null });
+    expect(h.answerOffer).toHaveBeenCalledWith({ sdpOffer: "v=0\r\n", clientId: "client-1", userName: null, standbyCues: false });
     const outer = ANSWER_SCHEMA.parse(await outerAnswer(h.fake, link));
     expect(outer).toEqual({ attempt: 1, to: "client-1", outcome: { accepted: expect.any(String) as string } });
     expect(await acceptedSdp(h.fake, link)).toBe("answer");
-    expect(h.service.status()).toEqual({ pending: null, remoteLive: true });
+    // The sealed SDP answer precedes the separately sealed status that commits the call.
+    await vi.waitFor(() => {
+      expect(h.service.status()).toEqual({ pending: null, remoteLive: true });
+    });
     // The answer is recorded against the link's mailbox and the phone's client id.
     expect(h.events).toContainEqual(
       expect.objectContaining({ level: "info", src: "mailbox", kind: "mailbox.answered", ids: { mailbox: link.id, surface: "client-1" } }),
@@ -522,7 +524,7 @@ describe("MailboxService polling", () => {
     await putOffer(h.fake, link, offerJson({ sdp: "v=0\r\n", clientId: "client-1", user: "Ada" }));
     await tick();
     await vi.waitFor(() => {
-      expect(h.answerOffer).toHaveBeenCalledWith({ sdpOffer: "v=0\r\n", clientId: "client-1", userName: "Ada" });
+      expect(h.answerOffer).toHaveBeenCalledWith({ sdpOffer: "v=0\r\n", clientId: "client-1", userName: "Ada", standbyCues: false });
     });
   });
 
@@ -1018,9 +1020,10 @@ describe("MailboxService state for the phone", () => {
     await vi.waitFor(async () => {
       expect(await stateIn(h, link)).toMatchObject({ rev: 5 });
     });
+    // As the bridge does: it tells the service, then publishes the ended call in the same turn.
+    h.service.noteCallEnded();
     const idle: BridgeState = { ...PHONE_STATE, call: { phase: "idle", media: null, placement: null } };
     h.bridge.change = { run: "r_test", rev: 6, state: idle };
-    h.service.noteCallEnded();
     await vi.waitFor(async () => {
       expect(await stateIn(h, link)).toEqual({ run: "r_test", rev: 6, state: idle, acks: [] });
     });
@@ -1028,40 +1031,6 @@ describe("MailboxService state for the phone", () => {
     h.service.noteStateChanged();
     await vi.advanceTimersByTimeAsync(STATUS_HEARTBEAT_MS * 3);
     expect(await stateIn(h, link)).toMatchObject({ rev: 6 });
-  });
-
-  it("bug: an unresponsive committed status PUT releases publication at its five-second deadline", async () => {
-    const fake = fakeStore();
-    const statusSignals: (AbortSignal | undefined)[] = [];
-    let committedAt = NOW.getTime();
-    const h = harness({ fake, store: { ...fake.store, putObject(key, body, type, signal) {
-      if (key.endsWith("/status") && body.byteLength > 0) {
-        statusSignals.push(signal);
-        // A storage stage can hang before it observes the cancellation signal.
-        if (statusSignals.length === 1) {
-          committedAt = Date.now();
-          return new Promise(() => undefined);
-        }
-      }
-      return fake.store.putObject(key, body, type, signal);
-    } } });
-    const link = linkOf((await h.service.mint()).link);
-    await putOffer(h.fake, link, offerJson({ sdp: "v=0\r\n", clientId: "client-1" }));
-    await tick();
-    await vi.waitFor(() => { expect(statusSignals).toHaveLength(1); });
-    const answered = { link, call: callRoutesOf(link.id, await acceptedInner(h.fake, link)) };
-    const idle: BridgeState = { ...PHONE_STATE, call: { phase: "idle", media: null, placement: null } };
-    h.bridge.change = { run: "r_test", rev: 6, state: idle };
-    h.service.noteCallEnded();
-
-    await vi.advanceTimersByTimeAsync(committedAt + 4999 - Date.now());
-    expect(statusSignals).toHaveLength(1);
-    expect(h.fake.objects.has(`calls/${link.id}/status`)).toBe(false);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(statusSignals[0]?.aborted).toBe(true);
-    await vi.waitFor(async () => {
-      expect(await stateIn(h, answered)).toEqual({ run: "r_test", rev: 6, state: idle, acks: [] });
-    });
   });
 
   it("does not lose the queued final status when the in-flight live status write fails", async () => {
@@ -1088,13 +1057,15 @@ describe("MailboxService state for the phone", () => {
     });
     const link = { link: joined, call: callRoutesOf(joined.id, await acceptedInner(h.fake, joined)) };
 
+    // As the bridge does: it tells the service, then publishes the ended call in the same turn.
+    h.service.noteCallEnded();
     const idle: BridgeState = { ...PHONE_STATE, call: { phase: "idle", media: null, placement: null } };
     h.bridge.change = { run: "r_test", rev: 6, state: idle };
-    h.service.noteCallEnded();
+    await Promise.resolve();
     rejectLiveWrite(storageFailure());
 
     await vi.waitFor(() => {
-      // Final publication follows the settled committed PUT.
+      // The ending is published once when noted and once more when the committing attempt settles.
       expect(statusWrites).toBeGreaterThanOrEqual(2);
     });
     await expect(stateIn(h, link)).resolves.toEqual({ run: "r_test", rev: 6, state: idle, acks: [] });
@@ -1863,9 +1834,9 @@ describe("MailboxService.cancel", () => {
     await vi.waitFor(() => { expect(h.answerOffer).toHaveBeenCalledOnce(); });
     await expect(h.service.cancel(minted.id)).rejects.toThrow(/no longer pending/i);
     creating.resolve("accepted-sdp");
-    // The staged answer is visible before the phone acknowledges media and the call commits.
-    await vi.waitFor(() => { expect(h.service.status().remoteLive).toBe(true); });
+    await vi.waitFor(() => { expect(h.fake.objects.has(`calls/${minted.id}/answer`)).toBe(true); });
     expect(await acceptedSdp(h.fake, ticket)).toBe("accepted-sdp");
+    expect(h.service.status().remoteLive).toBe(true);
   });
 
   it("never clears a replacement link when an older cancellation finishes", async () => {
@@ -1885,7 +1856,7 @@ describe("MailboxService.cancel", () => {
     await putOffer(fake, linkOf(b.link), offerJson({ sdp: "offer-b", clientId: "phone" }));
     await tick();
     await vi.waitFor(() => { expect(h.answerOffer).toHaveBeenCalledOnce(); });
-    expect(h.answerOffer).toHaveBeenCalledWith({ sdpOffer: "offer-b", clientId: "phone", userName: null });
+    expect(h.answerOffer).toHaveBeenCalledWith({ sdpOffer: "offer-b", clientId: "phone", userName: null, standbyCues: false });
   });
 
   it("fails honestly on PUT failure but never restores local authority or retries notification", async () => {

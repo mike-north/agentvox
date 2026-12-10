@@ -542,7 +542,6 @@ describe("router shutdown", () => {
     r.router.onVoiceReady();
     r.router.onVoiceEnded();
     r.router.onSayWithoutCall();
-    r.router.onMicrophoneReport(true);
     r.router.onSessionBound({ sameSession: true, previous: null });
     r.router.endConversation();
     r.router.acceptSay("hello");

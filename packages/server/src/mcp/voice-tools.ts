@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * Stdio MCP server `vox` (run as `vox mcp`), exposing the agent's `say`, `listen`, `doctor` and
- * `ready` capabilities.
+ * Stdio MCP server `vox` (run as `vox mcp`), exposing `say`, `listen`, `ring`, `doctor` and
+ * `ready` through the bridge's private socket.
  *
  * Say reports an unavailable bridge as an unspoken reply. Listen and doctor report a missing
  * bridge as an error. This stdio server declares no channel and pushes nothing to its host.
@@ -23,14 +23,15 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { bridgeNotRunningMessage, isConnectionFailure, parseBridgePort } from "../bridge-port.js";
 import { DEFAULT_PORT } from "../config.js";
 import { readPackageVersion } from "../package-version.js";
-import { doctorInputSchema, listenInputSchema, readyInputSchema, listenResultSchema, shellSessionIdSchema, SAY_RESULT_TEXT, sayInputSchema, sayResultSchema, sayTokenRefusalSchema, sayReplyUnavailableSchema } from "@agtvox/contracts";
+import { doctorInputSchema, listenInputSchema, listenOfferResultSchema, readyInputSchema, ringInputSchema, shellSessionIdSchema, SAY_RESULT_TEXT, sayInputSchema, sayResultSchema, sayTokenRefusalSchema, sayReplyUnavailableSchema } from "@agtvox/contracts";
+import { requestRing } from "../ring-command.js";
 import { inspectBridge } from "../doctor-command.js";
 import { openBrowser } from "../open-browser.js";
 import { readyCall } from "../ready-command.js";
 import { stopBridge } from "../stop-command.js";
 import { startBridgeForReady } from "../ready-startup.js";
 import { socketFetch } from "../socket-http.js";
-import { checkDelivery, confirmOutput, listenDeadline, listenRequest, writeListenOutput, type ListenRequest, type ListenResult } from "../shell/listen-client.js";
+import { checkDelivery, confirmOutput, isListenDelivery, listenDeadline, listenOutputResult, listenRequest, replyNotHeardText, writeListenOutput, type ListenDelivery, type ListenFailure, type ListenResult } from "../shell/listen-client.js";
 
 /** How long to wait for the local server before giving up on a tool call. */
 const REQUEST_TIMEOUT_MS = 5000;
@@ -131,20 +132,28 @@ function listenToolResult(result: ListenResult, text: string, isError = false): 
   return { ...textResult(text, isError), structuredContent: result };
 }
 
+/** A listen item still needs to pass the final output check at the stdio boundary. */
 interface PendingListenOutput {
   readonly sessionId: string;
-  readonly request: ListenRequest;
+  readonly item: ListenDelivery;
   readonly deadline: AbortSignal;
   readonly forget: () => void;
 }
 
-function failedListen(result: Exclude<ListenResult, ListenRequest>, port: number): CallToolResult {
+function listenWithoutItem(result: ListenFailure, port: number): CallToolResult {
   switch (result.outcome) {
     case "timeout": return listenToolResult(result, "Timed out waiting for a spoken request.");
     case "wrong-session": return listenToolResult(result, "wrong or ended shell session", true);
     case "bridge-unavailable": return listenToolResult(result, bridgeNotRunningMessage(port), true);
     default: return listenToolResult(result, result.outcome, true);
   }
+}
+
+/** Both item kinds carry agent-facing text as well as the structured result. */
+function listenItemText(item: ListenDelivery): string {
+  if (item.outcome === "reply-not-heard") return replyNotHeardText(item.requestId);
+  const lines = item.request.exchange.map((line) => `${line.speaker === "user" ? "User" : "Voice model"}: ${line.text}`);
+  return `Request: ${item.request.id}\n${lines.join("\n")}`;
 }
 
 /** Builds the MCP server with its tools registered against `target`. */
@@ -170,8 +179,8 @@ export function createVoiceToolsServer(
   server.registerTool(
     "listen",
     {
-      title: "Wait for a spoken request",
-      description: "Wait for the next spoken request in a shell session and return its request ID and distinct user and voice model lines. Delivery is at least once. Skip a request ID you already handled and resend its saved reply until the request completes. Set the host tool deadline above the requested timeout plus seven seconds when using a longer wait.",
+      title: "Wait for a spoken request or reply notice",
+      description: "Wait for a spoken request or a reply notice in a shell session. A request includes its ID and distinct user and voice model lines. Delivery is at least once. Skip a request ID you already handled and resend its saved reply until the request completes. A reply-not-heard notice refers to a completed request. Report its saved reply in the terminal and listen again. Set the host tool deadline above the requested timeout plus seven seconds when using a longer wait.",
       inputSchema: listenInputSchema,
     },
     async ({ session, timeout, claimId }, { signal }) => {
@@ -181,9 +190,8 @@ export function createVoiceToolsServer(
       const deadline = listenDeadline(timeout, signal);
       try {
         let result = await listenRequest(target.port, parsedSession.data, timeout, claimId ?? randomUUID(), deadline, fetchImpl);
-        if (result.outcome === "request") {
-          const lines = result.request.exchange.map((line) => `${line.speaker === "user" ? "User" : "Voice model"}: ${line.text}`);
-          const text = `Request: ${result.request.id}\n${lines.join("\n")}`;
+        if (isListenDelivery(result)) {
+          const text = listenItemText(result);
           if (pendingOutput !== undefined) {
             const response = listenToolResult(result, text);
             const deliveryId = result.deliveryId;
@@ -192,18 +200,18 @@ export function createVoiceToolsServer(
               pendingOutput.delete(deliveryId);
               outputDeadline.removeEventListener("abort", forget);
             };
-            pendingOutput.set(deliveryId, { sessionId: parsedSession.data, request: result, deadline, forget });
+            pendingOutput.set(deliveryId, { sessionId: parsedSession.data, item: result, deadline, forget });
             outputDeadline.addEventListener("abort", forget, { once: true });
             if (outputDeadline.aborted) forget();
             return response;
           }
           result = await checkDelivery(target.port, parsedSession.data, result, deadline, "output", fetchImpl);
-          if (result.outcome === "request") {
+          if (isListenDelivery(result)) {
             signal.throwIfAborted();
-            return listenToolResult(result, text);
+            return listenToolResult(listenOutputResult(result), text);
           }
         }
-        return failedListen(result, target.port);
+        return listenWithoutItem(result, target.port);
       } catch (err) {
         if (signal.aborted) return listenToolResult({ outcome: "cancelled" }, "cancelled", true);
         if (isConnectionFailure(err) || deadline.aborted) return listenToolResult({ outcome: "bridge-unavailable" }, bridgeNotRunningMessage(target.port), true);
@@ -227,6 +235,15 @@ export function createVoiceToolsServer(
     },
   );
 
+  server.registerTool("ring", {
+    title: "Ring companion page",
+    description: "Ring the companion page for this Claude Code session. The person picks up on the page. Takes no arguments.",
+    inputSchema: ringInputSchema,
+  }, async () => {
+    if (target.portRefusal !== undefined) return textResult(target.portRefusal, true);
+    const outcome = await requestRing(target.port, target.sessionId, fetchImpl);
+    return textResult(outcome.message, !outcome.ok);
+  });
   server.registerTool(
     "ready",
     {
@@ -259,17 +276,17 @@ export async function main(): Promise<void> {
   const send = transport.send.bind(transport);
   transport.send = async (message) => {
     if (!("result" in message)) return send(message);
-    const content = listenResultSchema.safeParse(message.result["structuredContent"]);
-    if (!content.success || content.data.outcome !== "request") return send(message);
+    const content = listenOfferResultSchema.safeParse(message.result["structuredContent"]);
+    if (!content.success || !isListenDelivery(content.data)) return send(message);
     const { deliveryId, expiresAt } = content.data;
     const pending = pendingOutput.get(deliveryId);
     if (pending === undefined) {
-      return send({ ...message, result: failedListen({ outcome: "delivery-expired" }, target.port) });
+      return send({ ...message, result: listenWithoutItem({ outcome: "delivery-expired" }, target.port) });
     }
     pending.forget();
-    const encoded = `${JSON.stringify(message)}\n`;
-    const result = await checkDelivery(target.port, pending.sessionId, pending.request, pending.deadline, "output");
-    if (result.outcome !== "request") return send({ ...message, result: failedListen(result, target.port) });
+    const encoded = `${JSON.stringify({ ...message, result: { ...message.result, structuredContent: listenOutputResult(content.data) } })}\n`;
+    const result = await checkDelivery(target.port, pending.sessionId, pending.item, pending.deadline, "output");
+    if (!isListenDelivery(result)) return send({ ...message, result: listenWithoutItem(result, target.port) });
     const remaining = expiresAt - Date.now();
     if (remaining <= 0) {
       return send({ ...message, result: listenToolResult({ outcome: "delivery-expired" }, "delivery-expired", true) });

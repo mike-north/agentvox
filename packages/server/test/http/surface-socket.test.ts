@@ -108,8 +108,8 @@ class TestClient {
     });
   }
 
-  static async open(url: string): Promise<TestClient> {
-    const ws = new WebSocket(url);
+  static async open(url: string, browser = true): Promise<TestClient> {
+    const ws = new WebSocket(url, browser ? { headers: { origin: new URL(url.replace(/^ws:/, "http:")).origin } } : undefined);
     const client = new TestClient(ws);
     await new Promise<void>((resolve, reject) => {
       ws.addEventListener("open", () => {
@@ -198,6 +198,20 @@ const NO_RECONNECT_WINDOW = { setupReconnectMs: 0 };
 const P2: SurfaceIdentity = { host: "page", role: "media", id: "p2" };
 
 describe("the surface socket on the assembled bridge", () => {
+  it("refuses an origin-less WebSocket pickup even when it claims the page's role", async () => {
+    const create = vi.fn(() => Promise.resolve());
+    await startBridge(create);
+    const client = await TestClient.open(wsUrl, false);
+    try {
+      client.hello(P1);
+      await client.next("state");
+      client.command("terminal-pickup", "call.start", { sdpOffer: "v=0 offer" });
+      expect(await client.next("rejected")).toMatchObject({ commandId: "terminal-pickup", reason: "not-allowed-now" });
+      expect(create).not.toHaveBeenCalled();
+    } finally {
+      client.close();
+    }
+  });
   let server: AgentVoxServer;
   let httpUrl: string;
   let wsUrl: string;
@@ -209,13 +223,66 @@ describe("the surface socket on the assembled bridge", () => {
 
   /** When set, sessions opened from now on close only once it settles. */
   let sidebandCloseDelay: Promise<void> | undefined;
+  let requestedStandby: unknown;
 
-  async function startBridge(beforeCreate?: () => Promise<void>, opts: { setupReconnectMs?: number } = {}): Promise<void> {
+  it.each([false, true])("only enables standby for a page that can display its cues (%s)", async (supportsCues) => {
+    await startBridge(undefined, { standbyEnabled: true });
+    const page = await TestClient.open(supportsCues ? `${wsUrl}?standby=1` : wsUrl);
+    clients.push(page);
+    page.hello(P1);
+    const { state } = await page.next("state");
+    // Both pages use the current call contract so the standby capability is the only difference.
+    page.command("start", "call.start", {
+      bindingGeneration: state.session?.bindingGeneration ?? null,
+      sdpOffer: "v=0 offer",
+    });
+    const ack = await page.next("ack", (frame) => frame.commandId === "start");
+    expect(ack.result).toEqual({ sdpAnswer: "v=0 answer" });
+    expect(requestedStandby).toBe(supportsCues ? 60 : undefined);
+  });
+
+  it.each([false, true])("warns aloud only when the current page lacks a microphone cue (%s)", async (supportsCues) => {
+    await startBridge(undefined, { standbyEnabled: true });
+    const page = await TestClient.open(supportsCues ? `${wsUrl}?standby=1` : wsUrl);
+    clients.push(page);
+    page.hello(P1);
+    const { state } = await page.next("state");
+    page.command("start", "call.start", { bindingGeneration: state.session?.bindingGeneration ?? null, sdpOffer: "v=0 offer" });
+    await page.next("state", (frame) => frame.state.call.phase === "live");
+    const sideband = sidebands[0];
+    if (sideband === undefined) throw new Error("no sideband");
+    sideband.receive({ type: "session.started", event_id: "ready", session: { id: "live_1" } });
+    if (supportsCues) sideband.receive({ type: "session.paused", event_id: "pause" });
+    for (const [i, lost] of [true, true, false, true].entries()) {
+      const id = `mic-${String(i)}`;
+      page.command(id, "call.reportMicrophone", { lost });
+      await page.next("ack", (frame) => frame.commandId === id);
+    }
+    const commentary = sideband.sent.flatMap((event) => event.type === "session.commentary.append" ? [event.content] : []);
+    expect(commentary).toHaveLength(supportsCues ? 0 : 2);
+    for (const note of commentary) expect(note).toContain("I've lost your microphone.");
+  });
+
+  it("sends standby status only to a page that opts into it", async () => {
+    await startBridge();
+    const older = await connect(P1);
+    const page = await TestClient.open(`${wsUrl}?standby=1`);
+    clients.push(page);
+    page.hello(P2);
+    expect((await older.next("state")).state.call).not.toHaveProperty("standby");
+    expect((await page.next("state")).state.call.standby).toEqual({
+      enabled: false, paused: false, waitingNotes: 0, savings: null,
+    });
+  });
+
+  async function startBridge(beforeCreate?: () => Promise<void>, opts: { setupReconnectMs?: number; standbyEnabled?: boolean } = {}): Promise<void> {
+    const { standbyEnabled = false, ...serverOpts } = opts;
     sidebands = [];
     events = [];
     let created = 0;
     const deps: LiveSessionDeps = {
-      createSession: async () => {
+      createSession: async ({ session }) => {
+        requestedStandby = session.idle_timeout_s;
         await beforeCreate?.();
         created += 1;
         return { session: { id: `live_${String(created)}` }, transport: { type: "webrtc", sdp: "v=0 answer" } };
@@ -227,7 +294,7 @@ describe("the surface socket on the assembled bridge", () => {
       },
     };
     server = new AgentVoxServer({
-      config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "test-key-not-real", openaiProjectId: "test-project" },
+      config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "test-key-not-real", openaiProjectId: "test-project", standbyEnabled },
       publicDir: mkdtempSync(join(tmpdir(), "agentvox-public-")),
       home: privateHome(),
       liveSessionDeps: deps,
@@ -237,7 +304,7 @@ describe("the surface socket on the assembled bridge", () => {
         events.push(event);
         onEvent?.(event);
       },
-      ...opts,
+      ...serverOpts,
     });
     const port = await server.listen();
     httpUrl = `http://127.0.0.1:${String(port)}`;
@@ -528,7 +595,7 @@ describe("the surface socket on the assembled bridge", () => {
       const controller = new AbortController();
       const pending = fetch(url, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", origin: url.origin },
         body: JSON.stringify({ surface: page, command }),
         signal: controller.signal,
       }).catch((error: unknown) => error);
@@ -624,7 +691,7 @@ describe("the surface socket on the assembled bridge", () => {
       if (initial === "HTTP") {
         const pending = fetch(url, {
           method: "POST",
-          headers: { "content-type": "application/json" },
+          headers: { "content-type": "application/json", origin: url.origin },
           body: JSON.stringify({ surface: page, command }),
           signal: controller.signal,
         }).catch((error: unknown) => error);

@@ -56,6 +56,7 @@ import { delimiter, join } from "node:path";
 import { parseArgs } from "node:util";
 import { BRIDGE_RUN_DIR, DELIVERY_STATES, bridgeSocketPath, bridgeStateSchema, phoneLinkReadinessSchema } from "@agtvox/contracts";
 import { z } from "zod";
+import { LONG_REJOIN_WARNING, REJOIN_SIGNING_ADVICE } from "./mailbox/rejoin-policy.js";
 import { bridgeNotRunningMessage, isConnectionFailure } from "./bridge-port.js";
 import {
   configuredUserName,
@@ -70,7 +71,7 @@ import { InvalidMailboxEndpointError, storeFromEnv, type S3StoreOptions } from "
 import { grantsOthersAccess } from "./private-files.js";
 import { privateSocketSupported } from "./private-socket.js";
 import { getOverSocket, socketFetch, type SocketAnswer } from "./socket-http.js";
-import { SURFACE_SNAPSHOT_PATH } from "./http/surface-polling.js";
+import { REJOIN_HEADER, SURFACE_SNAPSHOT_PATH } from "./http/surface-polling.js";
 import { readPackageVersion, staleBuildNote } from "./package-version.js";
 import { isNewerVersion } from "./util/version-order.js";
 
@@ -150,7 +151,7 @@ const snapshotSchema = z.looseObject({
   rev: z.number().int().nonnegative(),
   state: z.looseObject({
     tcp: z.enum(["listening", "port-in-use"]).optional().catch(undefined),
-    call: z.looseObject({ phase: z.string(), media: z.string().nullable() }),
+    call: z.looseObject({ phase: z.string(), media: z.string().nullable(), rejoinUntil: z.number().optional() }),
     session: z
       .looseObject({
         agent: z.string(),
@@ -457,13 +458,24 @@ export async function inspectBridge(
 /** Reads the bridge's own credential resolution and its last classified mint failure. */
 async function phoneLinkSigningLine(fetchImpl: typeof fetch): Promise<string> {
   try {
-    const response = await fetchImpl("http://127.0.0.1/api/phone-link-readiness", { signal: AbortSignal.timeout(DOCTOR_TIMEOUT_MS) });
+    const response = await fetchImpl("http://127.0.0.1/api/phone-link-readiness", {
+      signal: AbortSignal.timeout(DOCTOR_TIMEOUT_MS), headers: { [REJOIN_HEADER]: "1" },
+    });
     if (!response.ok) throw new Error();
     const result = phoneLinkReadinessSchema.parse(await response.json());
     const descriptions = { credentials: "storage credentials are missing, invalid or expired", "access-denied": "the storage service denied access", unreachable: "the storage service could not be reached", unknown: "the cause could not be determined" };
     const current = result.credentials === null ? "credentials resolved" : descriptions[result.credentials];
     const last = result.lastMintFailure === null ? "" : `; last mint failure: ${descriptions[result.lastMintFailure]}`;
-    return `Phone link signing: ${current}${last}`;
+    const { rejoin } = result;
+    const lines = [`Phone link signing: ${current}${last}`];
+    if (rejoin !== undefined) {
+      const { configuredMinutes, effectiveMs, limited } = rejoin;
+      lines.push(configuredMinutes === 0 ? "Phone rejoin: disabled" : `Phone rejoin: ${String(configuredMinutes)} minutes configured`);
+      if (effectiveMs !== null && configuredMinutes !== 0) lines.push(`Effective rejoin time: ${String(Math.floor(effectiveMs / 1000))} seconds`);
+      if (limited) lines.push(`Signed route expiry shortens the rejoin window. ${REJOIN_SIGNING_ADVICE}`);
+      if (configuredMinutes > 1440) lines.push(LONG_REJOIN_WARNING);
+    }
+    return lines.join("\n");
   } catch { return "Phone link signing: could not check the bridge"; }
 }
 
@@ -478,6 +490,7 @@ async function pollSnapshot(port: number, fetchImpl: typeof fetch): Promise<Poll
   try {
     response = await fetchImpl(`http://127.0.0.1:${String(port)}${SURFACE_SNAPSHOT_PATH}?${query.toString()}`, {
       signal: AbortSignal.timeout(DOCTOR_TIMEOUT_MS),
+      headers: { [REJOIN_HEADER]: "1" },
     });
   } catch (err) {
     if (err instanceof DOMException && err.name === "TimeoutError") return failure("Agent Vox did not answer in time");
@@ -597,6 +610,9 @@ function namedFields(names: readonly string[]): string {
 }
 
 function callLine({ call }: Snapshot["state"]): string {
+  if (call.phase === "awaiting-rejoin" && call.rejoinUntil !== undefined) {
+    return `phone reconnecting until ${new Date(call.rejoinUntil).toLocaleTimeString()}`;
+  }
   return call.media === null ? call.phase : `${call.phase} on the ${call.media}`;
 }
 

@@ -28,7 +28,7 @@
  * The terminal is ended by the id `hc run` returned for it, never by a pattern.
  */
 import { randomUUID } from "node:crypto";
-import { copyFileSync, cpSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { exec } from "./system.js";
@@ -534,6 +534,11 @@ export class ScratchSession {
   /** Lets a held `say` through, and every later one: the gate stays open. A no-op when the run holds none. */
   releaseSay(): void {
     if (this.sayRelease !== null) writeFileSync(this.sayRelease, "released\n");
+  }
+
+  /** Whether a say reached the gate while it was still closed. */
+  isSayWaiting(): boolean {
+    return this.sayRelease !== null && !existsSync(this.sayRelease) && existsSync(`${this.sayRelease}.waiting`);
   }
 
   static async start(opts: ScratchSessionOptions): Promise<ScratchSession> {

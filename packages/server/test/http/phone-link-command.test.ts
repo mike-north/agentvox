@@ -20,6 +20,7 @@ import type { AgentVoxServer } from "../../src/server.js";
 import { startBridge, type BridgeExtras } from "../conformance/bridge-fixture.js";
 import { fakeStore } from "../mailbox/fake-store.js";
 import { FAST_MAILBOX_TIMINGS } from "../mailbox/fake-phone.js";
+import { postJson, postSocketJson, requireSocket } from "./helpers.js";
 
 /** The module remains a control surface; it never claims the launcher's role. */
 const BAND: SurfaceIdentity = { host: "claude-code", role: "control", id: "user-link-command" };
@@ -44,10 +45,22 @@ function bind(sessionId: string): void {
   server?.bindSession(sessionFor(sessionId));
 }
 
+/** Drives the competing call through the entry point a person uses for each phase. */
+async function startOtherCall(phase: "live" | "starting"): Promise<void> {
+  const path = "/api/surface/commands";
+  const body = { surface: phase === "live" ? { host: "page", role: "media", id: "other-page" } : BAND,
+    command: { type: "command", id: "other-call", name: phase === "live" ? "call.start" : "call.place",
+      args: phase === "live" ? { sdpOffer: "v=0 synthetic offer", bindingGeneration: server?.stateStore.state.session?.bindingGeneration ?? null }
+        : { sessionId: "other-session" } } };
+  const response = phase === "live" ? await postJson(`${baseUrl}${path}`, body)
+    : await postSocketJson(requireSocket(server?.socketPath ?? null), path, body);
+  expect(response.body).toMatchObject({ type: "ack" });
+}
+
 /** One request with explicit transport choice; responses stay in test memory. */
 async function send(surface: SurfaceIdentity, args: unknown, poll = false): Promise<unknown> {
   const response = await fetch(`${baseUrl}/api/surface/commands`, {
-    method: "POST", headers: { "content-type": "application/json", connection: "close" },
+    method: "POST", headers: { "content-type": "application/json", origin: baseUrl, connection: "close" },
     body: JSON.stringify({ surface,
       command: { type: "command", id: "mint-for-session", name: "remoteLink.mintForSession", args },
       ...(poll ? { answer: "poll" } : {}) }),
@@ -103,6 +116,24 @@ async function listingFixture() {
 }
 
 describe("the session-command invitation capability through the real router", () => {
+  it("preserves an unused person-minted link through an unanswered ring on an unbound bridge", async () => {
+    await fixture(true, undefined, { placementWaitMs: () => 40 });
+    const launched = server;
+    if (launched === undefined) throw new Error("fixture did not start");
+    const socket = requireSocket(launched.socketPath);
+    const mint = await postSocketJson(socket, "/api/surface/commands", {
+      surface: { host: "cli", role: "launcher", id: "person" },
+      command: { type: "command", id: "person-link", name: "remoteLink.mint", args: {} },
+    });
+    expect(mint.body).toMatchObject({ type: "ack" });
+    const link = launched.stateStore.state.remoteLink;
+    expect(link).not.toBeNull();
+    expect((await postSocketJson(socket, "/api/tools/ring", { sessionId: HERE })).status).toBe(200);
+    expect(launched.stateStore.state.remoteLink).toEqual(link);
+    await vi.waitFor(() => { expect(launched.stateStore.state.call.placement?.status).toBe("lapsed"); });
+    expect(launched.stateStore.state.session).toBeNull();
+    expect(launched.stateStore.state.remoteLink).toEqual(link);
+  });
   it("each invitation fixture owns an independent listener", async () => {
     await fixture();
     const first = server;
@@ -115,13 +146,15 @@ describe("the session-command invitation capability through the real router", ()
   });
 
   it("returns the current session's invitation to the control caller, never in shared state", async () => {
-    await fixture();
+    const fake = await fixture();
     bind(HERE);
     const result = bridgeEnvelopeSchema.parse(await send(BAND, { sessionId: HERE }));
     expect(result.type).toBe("ack");
     if (result.type !== "ack") throw new Error("The matching session's command must be accepted");
     const minted = commandResultSchemas["remoteLink.mintForSession"].parse(result.result);
     expect(new URL(minted.link).hash.startsWith("#m=")).toBe(true);
+    const page = fake.objects.get(`calls/${minted.id}/index.html`);
+    expect(new TextDecoder().decode(page)).toContain('<meta name="voice-mailbox-start-on-open" content="yes" />');
     expect(server?.stateStore.state.remoteLink).toEqual({ id: minted.id, expiresAt: minted.expiresAt });
     expect(JSON.stringify(server?.stateStore.state).includes(minted.link)).toBe(false);
   });
@@ -177,13 +210,7 @@ describe("the session-command invitation capability through the real router", ()
     it(`refuses another session's ${phase} call by name without changing it`, async () => {
       const fake = await fixture();
       bind("other-session");
-      const response = await fetch(`${baseUrl}/api/surface/commands`, {
-        method: "POST", headers: { "content-type": "application/json", connection: "close" },
-        body: JSON.stringify({ surface: phase === "live" ? { host: "page", role: "media", id: "other-page" } : BAND,
-          command: { type: "command", id: "other-call", name: phase === "live" ? "call.start" : "call.place",
-            args: phase === "live" ? { bindingGeneration: server?.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 synthetic offer" } : { sessionId: "other-session" } } }),
-      });
-      expect(await response.json()).toMatchObject({ type: "ack" });
+      await startOtherCall(phase);
       const before = structuredClone(server?.stateStore.state);
       expect(await send(BAND, { sessionId: HERE })).toMatchObject({ type: "rejected", reason: "not-allowed-now",
         message: `A call is ${phase === "live" ? "up" : "starting"} in other-project; hang it up before binding another session.` });
@@ -208,7 +235,7 @@ describe("the session-command invitation capability through the real router", ()
     try {
       expect(await Promise.race([entered.then(() => true), pending.then(() => false)])).toBe(true);
       const response = await fetch(`${baseUrl}/api/surface/commands`, {
-        method: "POST", headers: { "content-type": "application/json", connection: "close" },
+        method: "POST", headers: { "content-type": "application/json", origin: baseUrl, connection: "close" },
         body: JSON.stringify({ surface: { host: "page", role: "media", id: "other-page" },
           command: { type: "command", id: "racing-call", name: "call.start", args: { bindingGeneration: server?.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 synthetic offer" } } }),
       });
@@ -271,13 +298,7 @@ describe("the session-command invitation when socket ownership validation is uns
     it(`preserves another session's ${phase} call on an unsupported host`, async () => {
       const { fake, run, resolve, validate } = await listingFixture();
       bind("other-session");
-      const response = await fetch(`${baseUrl}/api/surface/commands`, {
-        method: "POST", headers: { "content-type": "application/json", connection: "close" },
-        body: JSON.stringify({ surface: phase === "live" ? { host: "page", role: "media", id: "other-page" } : BAND,
-          command: { type: "command", id: "other-call", name: phase === "live" ? "call.start" : "call.place",
-            args: phase === "live" ? { bindingGeneration: server?.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 synthetic offer" } : { sessionId: "other-session" } } }),
-      });
-      expect(await response.json()).toMatchObject({ type: "ack" });
+      await startOtherCall(phase);
       const before = structuredClone(server?.stateStore.state);
       expect(await send(BAND, { sessionId: HERE })).toMatchObject({ type: "rejected", reason: "not-allowed-now",
         message: `A call is ${phase === "live" ? "up" : "starting"} in other-project; hang it up before binding another session.` });

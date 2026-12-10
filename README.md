@@ -43,6 +43,7 @@ sign up for and no server run by anyone else in the middle (see [Security model]
 - **A companion page** shows your voice, the agent's work and the model's speech, with an optional
   live transcript.
 - **Join from your phone** (optional) with a one-call link, so you can step away from the desk.
+- **Spend less on quiet calls** with [optional standby](docs/configuration.md#standby-for-quiet-calls).
 
 ## Where you can use it
 
@@ -170,10 +171,15 @@ claude mcp list        # MCP path only: "vox: vox mcp - Connected"
 
 ## Quick start
 
-In the Claude Code session you want to talk to, press **Call** on the bar above the prompt, or run
-`/vox` (`/agentvox:vox` if another command owns `/vox`). Agent Vox starts in the background if it
-isn't running, and the companion page opens at <http://127.0.0.1:7331>. Allow microphone access,
-wait for the greeting, and talk. Use **End** on the page or **Hang up** on the bar to finish.
+In the Claude Code session you want to talk to, press **Call** on the bar above the prompt. You
+can also type `/agentvox:vox` in a host that can verify you typed it. The companion page at
+<http://127.0.0.1:7331> starts the call. Allow microphone access if the browser asks. Use **End**
+on the page or **Hang up** on the bar to finish.
+
+Without the command hook, `/agentvox:vox` rings from the current session. `vox ring` and the
+`ring` tool also request pickup through the running bridge. Press **Start call** on the page
+before the five-minute countdown ends. If the ring expires, you can ring again. A call or
+another session's pending ring must finish before you can ring.
 
 Without the plugin, start Claude Code, then run `vox start` in another terminal in the same
 directory (or `vox start --session <name|id|pid>`). It binds to that session and opens the page.
@@ -207,27 +213,43 @@ flows directly between the phone and OpenAI. The storage secret access key stays
 
 Then type `/agentvox:link` in Claude Code, press **New link** on the companion page, or run
 `vox link` in your terminal. You get a link and QR code good for one call, which normally expires
-in about 15 minutes. Treat the link like a password until you've used it: whoever opens it first
-joins your call.
+in about 15 minutes. Opening it starts the call or takes over your current call. For a shell-session
+invitation, press **Start call** on the phone. Treat the link like a password until you've used it.
+
+If the phone disconnects, it can rejoin the same conversation for up to 60 minutes by
+default. Keep the call tab open. Reloading that tab can also reconnect while its signed
+page address is valid. The bridge keeps the conversation during the drop and opens a new
+voice session when the phone returns. Use **End call** on the laptop page or `vox hang-up`
+in your terminal to revoke rejoin. Starting a laptop call or making a new phone link also
+revokes it.
+
+The phone tab holds a rejoin credential in session storage for the remaining window.
+Short-lived storage credentials can shorten that window if the phone disconnects before it
+receives fresh signed routes. `vox doctor` shows the effective time. Long-lived credentials
+such as an IAM user key or Cloudflare R2 avoid this limit. If you configure rejoin for longer
+than 24 hours, someone who gets physical possession of your phone during that time may be
+able to rejoin the call. Keep the bucket's page retention at least as long as the time you
+expect its signed reload address to work.
 
 ## Configure it
 
 Settings come from your shell or `~/.agentvox/.env` (the shell wins). These are the ones you are
 most likely to change:
 
-| Setting                | What it does                                                                        |
-| ---------------------- | ----------------------------------------------------------------------------------- |
-| `OPENAI_API_KEY`       | Your OpenAI API key. Required for voice.                                            |
-| `OPENAI_PROJECT_ID`    | Your OpenAI project id. Required for voice.                                         |
-| `VOX_USER_NAME`        | Your name, so the voice model calls you by it instead of "the user".                |
-| `VOX_LOG_TRANSCRIPT`   | Set to `off` to keep only the lengths of what was said in the local event log.      |
-| `VOX_EVENTS_DIR`       | Where the local event log is kept (default `~/.agentvox/events`, kept for 14 days). |
-| `VOX_MAILBOX_BUCKET`   | S3 bucket for the phone link. Optional.                                             |
-| `VOX_MAILBOX_ENDPOINT` | HTTPS origin for an S3-compatible service such as R2. Optional.                     |
-| `VOX_MAILBOX_PROFILE`  | AWS shared-config profile for mailbox credentials. Optional.                        |
-| `AWS_REGION`           | Region of that bucket.                                                              |
-| `VOX_PORT`             | Port of the bridge (default `7331`). Read from the shell only.                      |
-| `VOX_BIN`              | Path to `vox`, when Call can't find it on your `PATH`.                              |
+| Setting                    | What it does                                                                        |
+| -------------------------- | ----------------------------------------------------------------------------------- |
+| `OPENAI_API_KEY`           | Your OpenAI API key. Required for voice.                                            |
+| `OPENAI_PROJECT_ID`        | Your OpenAI project id. Required for voice.                                         |
+| `VOX_USER_NAME`            | Your name, so the voice model calls you by it instead of "the user".                |
+| `VOX_LOG_TRANSCRIPT`       | Set to `off` to keep only the lengths of what was said in the local event log.      |
+| `VOX_EVENTS_DIR`           | Where the local event log is kept (default `~/.agentvox/events`, kept for 14 days). |
+| `VOX_MAILBOX_BUCKET`       | S3 bucket for the phone link. Optional.                                             |
+| `VOX_MAILBOX_ENDPOINT`     | HTTPS origin for an S3-compatible service such as R2. Optional.                     |
+| `VOX_MAILBOX_PROFILE`      | AWS shared-config profile for mailbox credentials. Optional.                        |
+| `VOX_PHONE_REJOIN_MINUTES` | Rejoin window in minutes. Defaults to 60. Use 0 to disable. Maximum 10078.          |
+| `AWS_REGION`               | Region of that bucket.                                                              |
+| `VOX_PORT`                 | Port of the bridge (default `7331`). Read from the shell only.                      |
+| `VOX_BIN`                  | Path to `vox`, when Call can't find it on your `PATH`.                              |
 
 `vox start` also takes `--voice <name>` (the GPT-Live voice, default `marin`), `--user <name>`,
 `--port <n>`, `--session <name|id|pid>` and `--no-open`; run `vox start --help` for the list.

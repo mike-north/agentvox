@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { standbyEnabledFromEnv } from "../src/config.js";
 import {
   ENV_FILE_SETTINGS,
   ignoredProjectEnvFiles,
@@ -61,7 +62,7 @@ describe("readUserEnvFile", () => {
     const file = settingsFile(
       "OPENAI_API_KEY=sk-file\nOPENAI_PROJECT_ID=proj-file\nVOX_MAILBOX_BUCKET=my-bucket\nAWS_REGION=us-west-2\n" +
         "VOX_MAILBOX_ENDPOINT=https://fake-storage.example\nVOX_MAILBOX_PROFILE=fake-profile\n" +
-        "VOX_USER_NAME=Ada\nVOX_LOG_TRANSCRIPT=off\nVOX_EVENTS_DIR=/somewhere/events\n",
+        "VOX_USER_NAME=Ada\nVOX_STANDBY=on\nVOX_LOG_TRANSCRIPT=off\nVOX_EVENTS_DIR=/somewhere/events\n",
     );
     const read = readUserEnvFile(file);
     expect(read.file).toBe(file);
@@ -73,6 +74,7 @@ describe("readUserEnvFile", () => {
       VOX_MAILBOX_PROFILE: "fake-profile",
       AWS_REGION: "us-west-2",
       VOX_USER_NAME: "Ada",
+      VOX_STANDBY: "on",
       VOX_LOG_TRANSCRIPT: "off",
       VOX_EVENTS_DIR: "/somewhere/events",
     });
@@ -100,9 +102,19 @@ describe("readUserEnvFile", () => {
         "VOX_MAILBOX_BUCKET",
         "VOX_MAILBOX_ENDPOINT",
         "VOX_MAILBOX_PROFILE",
+        "VOX_PHONE_REJOIN_MINUTES",
+        "VOX_STANDBY",
         "VOX_USER_NAME",
       ].sort(),
     );
+  });
+
+  it("enables standby only for an explicit on and lets the shell override it", () => {
+    const file = readUserEnvFile(settingsFile("VOX_STANDBY=on\n")).values;
+    expect(standbyEnabledFromEnv(resolveSettings({}, file))).toBe(true);
+    expect(standbyEnabledFromEnv(resolveSettings({ VOX_STANDBY: "off" }, file))).toBe(false);
+    expect(standbyEnabledFromEnv(resolveSettings({ VOX_STANDBY: "unknown" }, file))).toBe(false);
+    expect(standbyEnabledFromEnv({})).toBe(false);
   });
 
   it("reports no file, and no values, when there is none", () => {

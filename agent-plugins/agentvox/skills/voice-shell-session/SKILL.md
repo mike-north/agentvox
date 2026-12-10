@@ -49,7 +49,7 @@ in the same environment so the commands can reach its private socket.
    ```
 
 6. If the saved disposition already records completion, listen again. After a send, read the reply
-   outcome even on exit code 0. A sent reply or a `no-live-call` outcome completes the request.
+   outcome even on exit code 0. A sent reply, `no-live-call`, or `not-heard` completes the request.
    Record that disposition and give any unspoken reply in the terminal. If the result says the
    call could not accept the reply yet, keep it pending and retry step 5 with the same ID and
    saved reply. If the result says the reply is held, Agent Vox will speak it to that call itself:
@@ -58,7 +58,9 @@ in the same environment so the commands can reach its private socket.
    completion. On a lost or interrupted send, retry the same ID and saved reply. If the bridge
    refuses the text, correct the saved reply before retrying. Advance to the next request
    after completion. After an idle timeout, listen again. For a busy listener, wait for the
-   active attempt. For an expired delivery, listen again. Read stderr for other failures
+   active attempt. For an expired delivery, listen again. A `reply-not-heard` result from listen
+   gives the ID of a completed request. Give its saved reply in the terminal and listen again.
+   Read stderr for other failures
    before continuing.
 7. When done, stop any follow listener and run `vox session end --session "$session_id"`. Ctrl-C
    or SIGTERM lets follow finish its current bounded poll and output. Ending the session retires
@@ -77,7 +79,7 @@ in the same environment so the commands can reach its private socket.
 | `session start` |    5 | Running bridge refused the binding.                                   |
 | `session start` |    6 | Startup interrupted.                                                  |
 | `session start` |    8 | Output could not flush in time.                                       |
-| `listen`        |    0 | Request printed (one-shot).                                           |
+| `listen`        |    0 | Request or reply notice printed (one-shot).                           |
 | `listen`        |    1 | Unexpected listen or output failure.                                  |
 | `listen`        |    2 | Invalid arguments.                                                    |
 | `listen`        |    3 | Wait timed out (one-shot).                                            |

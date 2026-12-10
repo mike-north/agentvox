@@ -96,7 +96,9 @@ function ready(sessionId: string): Promise<{ status: number; body: unknown }> {
 
 function send(surface: SurfaceIdentity, name: string, args: unknown = {}): Promise<{ status: number; body: unknown }> {
   commandId += 1;
-  return postJson(`${baseUrl}${SURFACE_COMMANDS_PATH}`, { surface, command: { type: "command", id: `c${String(commandId)}`, name, args } });
+  const body = { surface, command: { type: "command", id: `c${String(commandId)}`, name, args } };
+  return name === "call.place" ? postSocketJson(socketPath, SURFACE_COMMANDS_PATH, body)
+    : postJson(`${baseUrl}${SURFACE_COMMANDS_PATH}`, body);
 }
 
 function state(): BridgeState {
