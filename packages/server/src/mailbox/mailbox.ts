@@ -65,6 +65,7 @@ import {
   type MailboxOffer,
   embedCaller,
   embedRoutes,
+  embedStartOnOpen,
   encodeLink,
   offerAad,
   sealCaller,
@@ -522,7 +523,7 @@ export class MailboxService {
    * A binding transaction keeps the prior invitation until its synchronous commit can install the
    * new one.
    */
-  async mint(userName: string | null = null, current: () => boolean = () => true, signal?: AbortSignal, commit?: InvitationCommit): Promise<MintedLink> {
+  async mint(userName: string | null = null, current: () => boolean = () => true, signal?: AbortSignal, commit?: InvitationCommit, startOnOpen = false): Promise<MintedLink> {
     if (this.#opts.liveCall() === "phone") throw new MailboxBusyError();
     signal?.throwIfAborted();
     if (this.#opts.stopping()) throw new Error("The bridge is stopping.");
@@ -546,7 +547,8 @@ export class MailboxService {
       signal?.throwIfAborted();
       const sealedRoutes = await sealRoutes(ticket, { offerPutUrl, answerGetUrl });
       const withRoutes = embedRoutes(new TextDecoder().decode(await this.#opts.pageHtml()), sealedRoutes);
-      const page = userName === null ? withRoutes : embedCaller(withRoutes, await sealCaller(ticket, userName));
+      const addressed = userName === null ? withRoutes : embedCaller(withRoutes, await sealCaller(ticket, userName));
+      const page = startOnOpen ? embedStartOnOpen(addressed) : addressed;
       signal?.throwIfAborted();
       const pageVersion = await store.putObject(pageKey(id), new TextEncoder().encode(page), "text/html; charset=utf-8", signal);
       signal?.throwIfAborted();

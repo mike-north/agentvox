@@ -27,6 +27,12 @@ export function visibleState(state: BridgeState, role: SurfaceRole, extensions: 
   const { dropped, tokenGeneration, ...base } = state.call;
   const call = {
     ...base,
+    // The deadline is used by the local companion page. Older terminal clients validate
+    // placement strictly, so keep their existing waiting/lapsed projection.
+    placement: role === "media" || base.placement === null
+      ? base.placement
+      : { id: base.placement.id, status: base.placement.status,
+        ...(role === "control" && base.placement.sessionId !== undefined ? { sessionId: base.placement.sessionId } : {}) },
     ...(extensions.callDrop === true && dropped !== undefined ? { dropped } : {}),
     ...(extensions.tokenGeneration === true && tokenGeneration !== undefined ? { tokenGeneration } : {}),
   };

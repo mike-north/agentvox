@@ -75,7 +75,7 @@ export function deriveBridgeState(input: BridgeStateInput): BridgeState {
         rejoinUntil: input.rejoin.until,
         ...(input.rejoin.limited ? { rejoinLimited: true as const } : {}),
       }),
-      placement: input.placement === null ? null : { id: input.placement.id, status: input.placement.status },
+      placement: input.placement,
     },
     muted: callUp && input.muted,
     session:

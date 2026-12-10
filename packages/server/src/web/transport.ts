@@ -58,6 +58,7 @@ function bridgeExchange(bridge: BridgeLink, userName: string | null): SdpExchang
     const outcome = bridge.send("call.start", {
       sdpOffer: sdp,
       bindingGeneration: selection?.bindingGeneration ?? null,
+      ...(selection?.ring === undefined ? {} : { ring: selection.ring }),
       ...(userName === null ? {} : { user: userName }),
     });
     return new Promise((resolve, reject) => {

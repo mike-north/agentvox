@@ -17,19 +17,19 @@ longer read, so keep them in `~/.aws/credentials` (the AWS SDK default chain) or
 file is kept readable by you alone; if other users could read it, the bridge narrows it and says
 so. Agent Vox always talks to OpenAI's own API, so `OPENAI_BASE_URL` is ignored.
 
-| Setting                | Purpose                                                                                                                                                                                                                                                                                                                                                |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `OPENAI_API_KEY`       | OpenAI API key used to create GPT-Live sessions. Required for voice.                                                                                                                                                                                                                                                                                   |
-| `OPENAI_PROJECT_ID`    | OpenAI project, sent as the `OpenAI-Project` header. Required for voice.                                                                                                                                                                                                                                                                               |
-| `VOX_USER_NAME`        | Your name, for the voice model to call you by. Optional; see [Your name](#your-name).                                                                                                                                                                                                                                                                  |
-| `VOX_LOG_TRANSCRIPT`   | Set to `off` to keep only the length of spoken text in the event log. Optional.                                                                                                                                                                                                                                                                        |
-| `VOX_EVENTS_DIR`       | Where the event log is kept (default `~/.agentvox/events`). A directory the bridge creates is readable by you alone; an existing one is left as it is. Optional.                                                                                                                                                                                       |
-| `VOX_PORT`             | Port of the bridge (default `7331`; digits only, 1 to 65535; a set value that is not a port, an empty one included, is refused, never replaced by the default; only unset means 7331), for the plugin's bridge start, `vox say`, `vox link`, `vox doctor`, `vox stop` and the `say` tool. Read from the shell only. See [Another port](#another-port). |
-| `VOX_BIN`              | Path to the `vox` command, for when Call cannot find it on your `PATH`.                                                                                                                                                                                                                                                                                |
-| `VOX_MAILBOX_BUCKET`   | S3 bucket that carries phone links. Turns on the [phone link](phone-link.md) together with `AWS_REGION`.                                                                                                                                                                                                                                               |
-| `VOX_MAILBOX_ENDPOINT` | Optional HTTPS origin for [Cloudflare R2](phone-link.md#cloudflare-r2) or another S3-compatible service.                                                                                                                                                                                                                                               |
-| `VOX_MAILBOX_PROFILE`  | Optional AWS shared-config profile for the mailbox. The SDK uses its default credential chain when this setting is empty or unset.                                                                                                                                                                                                                     |
-| `AWS_REGION`           | Signing region for the bucket. Use `auto` for Cloudflare R2.                                                                                                                                                                                                                                                                                           |
+| Setting                | Purpose                                                                                                                                                                                                                                                                                                                                                                        |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `OPENAI_API_KEY`       | OpenAI API key used to create GPT-Live sessions. Required for voice.                                                                                                                                                                                                                                                                                                           |
+| `OPENAI_PROJECT_ID`    | OpenAI project, sent as the `OpenAI-Project` header. Required for voice.                                                                                                                                                                                                                                                                                                       |
+| `VOX_USER_NAME`        | Your name, for the voice model to call you by. Optional; see [Your name](#your-name).                                                                                                                                                                                                                                                                                          |
+| `VOX_LOG_TRANSCRIPT`   | Set to `off` to keep only the length of spoken text in the event log. Optional.                                                                                                                                                                                                                                                                                                |
+| `VOX_EVENTS_DIR`       | Where the event log is kept (default `~/.agentvox/events`). A directory the bridge creates is readable by you alone; an existing one is left as it is. Optional.                                                                                                                                                                                                               |
+| `VOX_PORT`             | Port of the bridge (default `7331`; digits only, 1 to 65535; a set value that is not a port, an empty one included, is refused, never replaced by the default; only unset means 7331), for the plugin's bridge start, `vox say`, `vox ring`, `vox link`, `vox doctor`, `vox stop` and the `say` and `ring` tools. Read from the shell only. See [Another port](#another-port). |
+| `VOX_BIN`              | Path to the `vox` command, for when Call cannot find it on your `PATH`.                                                                                                                                                                                                                                                                                                        |
+| `VOX_MAILBOX_BUCKET`   | S3 bucket that carries phone links. Turns on the [phone link](phone-link.md) together with `AWS_REGION`.                                                                                                                                                                                                                                                                       |
+| `VOX_MAILBOX_ENDPOINT` | Optional HTTPS origin for [Cloudflare R2](phone-link.md#cloudflare-r2) or another S3-compatible service.                                                                                                                                                                                                                                                                       |
+| `VOX_MAILBOX_PROFILE`  | Optional AWS shared-config profile for the mailbox. The SDK uses its default credential chain when this setting is empty or unset.                                                                                                                                                                                                                                             |
+| `AWS_REGION`           | Signing region for the bucket. Use `auto` for Cloudflare R2.                                                                                                                                                                                                                                                                                                                   |
 
 Treat `~/.agentvox/.env` as a [trust root](security.md). Its mailbox settings can select who
 serves the phone page and which credentials the bridge uses.
@@ -57,7 +57,7 @@ stops and says so; start Claude Code and press Call (or run `/agentvox:vox`) the
 
 ## Another port
 
-The bridge, `vox say` and the `say` tool all follow `VOX_PORT`. The MCP server gets it from the
+The bridge, `vox say`, `vox ring` and their MCP tools all follow `VOX_PORT`. The MCP server gets it from the
 environment Claude Code gives it, so register it with the port:
 `claude mcp add -s user vox -e VOX_PORT=7444 -- vox mcp` (the server name goes before `-e`).
 
@@ -139,7 +139,7 @@ project's `.claude/settings.json`. For the MCP tool:
 ```json
 {
   "permissions": {
-    "allow": ["mcp__vox__say"]
+    "allow": ["mcp__vox__say", "mcp__vox__ring"]
   }
 }
 ```
@@ -149,10 +149,13 @@ For the CLI:
 ```json
 {
   "permissions": {
-    "allow": ["Bash(vox say:*)"]
+    "allow": ["Bash(vox say:*)", "Bash(vox ring)"]
   }
 }
 ```
+
+The `ring` tool and `vox ring` ask the person to pick up on the companion page. If you renamed
+the MCP server, use `mcp__<name>__ring` in the permission rule.
 
 Both paths also give Claude a read-only `doctor`: it reports what the running bridge is doing
 (the call, the bound session, spoken requests in flight, a pending permission, whether remote
@@ -169,8 +172,8 @@ strict JSON, so no comments and no trailing commas. Allow lists from different s
 add up, so the rule needs to be in only one of them. Run `/status` in Claude Code to confirm the
 file loaded.
 
-**With Claude Code's sandbox on (CLI path).** The sandbox can refuse the private socket connection `vox say`
-makes, so spoken replies can fail even though the bridge is running. Add the
+**With Claude Code's sandbox on (CLI path).** The sandbox can block the private socket used by
+`vox say` and `vox ring` even while the bridge is running. Add the
 exclusion and the allow rule together to your user settings, `~/.claude/settings.json` (the
 exclusion also ends the sandbox's auto-approval, so without the rule every reply asks for
 approval), or choose the MCP tool, which the sandbox does not confine:
@@ -178,17 +181,17 @@ approval), or choose the MCP tool, which the sandbox does not confine:
 ```json
 {
   "sandbox": {
-    "excludedCommands": ["vox say *", "vox doctor"]
+    "excludedCommands": ["vox say *", "vox ring", "vox doctor"]
   },
   "permissions": {
-    "allow": ["Bash(vox say:*)"]
+    "allow": ["Bash(vox say:*)", "Bash(vox ring)"]
   }
 }
 ```
 
 The exclusion matches only a single command that begins with `vox`: `vox say "<text>"` on its own,
 with no `VOX_PORT=` prefix, full path, pipe, heredoc, `&&` or `;`. A command written any other way
-stays sandboxed. These settings exclude `vox say` and `vox doctor`. A project's `.claude/settings.json`
+stays sandboxed. The listed exclusions cover `vox say`, `vox ring`, and `vox doctor`. A project's `.claude/settings.json`
 works only when neither your user settings nor an organization's managed settings set
 `allowUnsandboxedCommands: false`; where an organization's policy forbids exclusions, the MCP tool
 is the path. If `vox say` runs inside the sandbox without the exclusion, it says the sandbox is the

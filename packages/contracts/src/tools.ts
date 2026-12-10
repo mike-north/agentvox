@@ -220,6 +220,14 @@ export const sayReplyUnavailableSchema = z.strictObject({
  */
 export const doctorInputSchema = z.strictObject({});
 
+/** The tool takes no arguments. Its client supplies a caller-controlled session identity, which cannot authorize pickup. */
+export const ringInputSchema = z.strictObject({});
+
+/** Requests pickup for the named session, subject to the bridge's binding and availability checks. */
+export const ringRequestSchema = ringInputSchema.extend({ sessionId: z.string().trim().min(1).max(128) });
+
+/** Both terminal surfaces relay the same pickup or refusal text. */
+export const ringResultSchema = z.strictObject({ ok: z.boolean(), message: z.string() });
 /**
  * The `ready` tool's input: none. `ready` gets a call ready for the asking agent's own session:
  * it binds an idle bridge to that session and brings the companion page up, so the person only

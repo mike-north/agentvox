@@ -170,6 +170,8 @@ export interface EventCatalogue {
    * carries no socket path: that path is resolved on the bridge and stays off the wire.
    */
   "session.bound": { readonly label: string; readonly socketPath?: string; readonly interrupt: string };
+  /** A temporary binding was released when its unanswered placement expired. */
+  "session.unbound": { readonly label: string };
   /** The bound session's id was unknown and was adopted from its first hook. */
   "session.adopted": NoData;
   /** The first hook from the bound session arrived. */

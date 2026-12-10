@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * Stdio MCP server `vox` (run as `vox mcp`), exposing the agent's `say`, `listen`, `doctor` and
- * `ready` capabilities.
+ * Stdio MCP server `vox` (run as `vox mcp`), exposing `say`, `listen`, `ring`, `doctor` and
+ * `ready` through the bridge's private socket.
  *
  * Say reports an unavailable bridge as an unspoken reply. Listen and doctor report a missing
  * bridge as an error. This stdio server declares no channel and pushes nothing to its host.
@@ -23,7 +23,8 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { bridgeNotRunningMessage, isConnectionFailure, parseBridgePort } from "../bridge-port.js";
 import { DEFAULT_PORT } from "../config.js";
 import { readPackageVersion } from "../package-version.js";
-import { doctorInputSchema, listenInputSchema, readyInputSchema, listenResultSchema, shellSessionIdSchema, SAY_RESULT_TEXT, sayInputSchema, sayResultSchema, sayTokenRefusalSchema, sayReplyUnavailableSchema } from "@agtvox/contracts";
+import { doctorInputSchema, listenInputSchema, listenResultSchema, readyInputSchema, ringInputSchema, shellSessionIdSchema, SAY_RESULT_TEXT, sayInputSchema, sayResultSchema, sayTokenRefusalSchema, sayReplyUnavailableSchema } from "@agtvox/contracts";
+import { requestRing } from "../ring-command.js";
 import { inspectBridge } from "../doctor-command.js";
 import { openBrowser } from "../open-browser.js";
 import { readyCall } from "../ready-command.js";
@@ -225,6 +226,15 @@ export function createVoiceToolsServer(
     },
   );
 
+  server.registerTool("ring", {
+    title: "Ring companion page",
+    description: "Ring the companion page for this Claude Code session. The person picks up on the page. Takes no arguments.",
+    inputSchema: ringInputSchema,
+  }, async () => {
+    if (target.portRefusal !== undefined) return textResult(target.portRefusal, true);
+    const outcome = await requestRing(target.port, target.sessionId, fetchImpl);
+    return textResult(outcome.message, !outcome.ok);
+  });
   server.registerTool(
     "ready",
     {

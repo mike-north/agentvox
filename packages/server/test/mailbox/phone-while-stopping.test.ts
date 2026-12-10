@@ -70,7 +70,7 @@ afterEach(async () => {
 async function command(surface: SurfaceIdentity, id: string, name: string, args: unknown): Promise<{ type: string; result?: { link: string } }> {
   const res = await fetch(`${baseUrl}/api/surface/commands`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", origin: baseUrl },
     body: JSON.stringify({ surface, command: { type: "command", id, name, args } }),
   });
   return (await res.json()) as { type: string; result?: { link: string } };

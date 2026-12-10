@@ -235,9 +235,9 @@ describe("shell session CLI", () => {
       .toMatchObject({ code: 2, stdout: "", stderr: expect.stringContaining("--reply-token exceeds 64 characters") as unknown });
   });
 
-  it("bug: top-level help omits the MCP listen and doctor tools", async () => {
+  it("lists the full MCP tool set in top-level help", async () => {
     const help = (await run(["--help"])).stdout;
-    expect(help).toContain("run the stdio MCP server for `say`, `listen`, `doctor` and `ready`");
+    expect(help).toContain('run the stdio MCP server for `say`, `listen`, `doctor`, `ring` and `ready`');
     expect(help).toContain("voice-shell-session skill");
     expect(help).toContain("npx skills add mike-north/agentvox");
   });
@@ -1027,6 +1027,14 @@ beforeEach(async () => {
   snapshotAnswer = snapshotOf(bridgeState());
   snapshotQueries = [];
   const router = new Router();
+  router.on("POST", "/api/tools/ring", async (_req, res, ctx) => {
+    const body = await ctx.json();
+    if (ctx.listener === "socket" && JSON.stringify(body) === '{"sessionId":"ring-session"}') {
+      sendJson(res, 200, { ok: true, message: "Ringing. Press Start call." });
+    } else {
+      sendJson(res, 409, { ok: false, message: "Wrong session or transport." });
+    }
+  });
   router.on("GET", "/api/surface/snapshot", (_req, res, ctx) => {
     snapshotQueries.push(ctx.url.searchParams);
     if (snapshotAnswer === null) sendJson(res, 404, { error: "not found" });
@@ -2882,7 +2890,7 @@ describe("vox node subcommands, reached through a PATH symlink", () => {
     try {
       expect(client.getServerVersion()).toEqual({ name: "vox", version: readPackageVersion() });
       const { tools } = await client.listTools();
-      expect(tools.map((t) => t.name)).toEqual(["say", "listen", "doctor", "ready"]);
+      expect(tools.map((t) => t.name)).toEqual(["say", "listen", "doctor", "ring", "ready"]);
     } finally {
       await client.close();
     }
@@ -3144,7 +3152,7 @@ describe("vox start, naming the user in the page address", () => {
     expect(stderr).toContain(`vox: VOX_USER_NAME in ~/.agentvox/.env not used: contains a square bracket ([); ${NAME_RULE}\n`);
   });
 
-  it("starts the bridge through Call's own path with a VOX_USER_NAME the page cannot use", async () => {
+  it.each([false, true])("starts through the session script with an unusable page name (ring only: %s)", async (ringOnly) => {
     // Regression: Call and /agentvox:vox run start-bridge.sh, which runs `vox start --no-open` with
     // the session's environment; a refused VOX_USER_NAME made the bridge exit, so Call failed with
     // only "did not start; see the log". The bridge runs on a free test port with a throwaway HOME.
@@ -3183,21 +3191,28 @@ describe("vox start, naming the user in the page address", () => {
     writeFileSync(join(fakeBin, "claude"), "#!/bin/sh\necho '[]'\n", { mode: 0o755 });
     const script = fileURLToPath(new URL("../../../../agent-plugins/agentvox/scripts/start-bridge.sh", import.meta.url));
     try {
-      const res = await run([script, "session-1", work], {
+      const env = {
+        ...NODE_SUBCOMMAND_ENV, HOME: home, PATH: `${fakeBin}:${NODE_PATH}`,
+        VOX_PORT: String(bridgePort), VOX_BIN: voxBin, VOX_USER_NAME: 'Robert "Bob" Smith',
+        OPENAI_API_KEY: "test-key-not-real", OPENAI_PROJECT_ID: "test-project", CLAUDE_CODE_SESSION_ID: "session-1",
+      };
+      const res = await run([script, "session-1", work, ...(ringOnly ? ["--for-ring"] : [])], {
         command: "bash",
-        env: {
-          ...NODE_SUBCOMMAND_ENV,
-          HOME: home,
-          PATH: `${fakeBin}:${NODE_PATH}`,
-          VOX_PORT: String(bridgePort),
-          VOX_BIN: voxBin,
-          VOX_USER_NAME: 'Robert "Bob" Smith',
-        },
+        env,
       });
 
       expect(res.stderr).toBe("");
       expect(res.stdout).toContain("vox: Agent Vox started");
       expect(res.code).toBe(0);
+      if (ringOnly) {
+        const local = socketFetch(bridgePort, home);
+        const base = `http://127.0.0.1:${String(bridgePort)}`;
+        const snapshot = () => local(`${base}/api/surface/snapshot?host=cli&role=launcher&surfaceId=test`);
+        expect(await (await snapshot()).json()).toMatchObject({ state: { session: null } });
+        const ring = await run(["ring"], { command: installFixture({ built: true }), env });
+        expect(ring).toMatchObject({ code: 0 });
+        expect(await (await snapshot()).json()).toMatchObject({ state: { session: { id: "session-1" }, call: { placement: { status: "waiting" } } } });
+      }
       expect(readFileSync(join(home, ".agentvox", "server.log"), "utf8")).toContain(
         `vox: VOX_USER_NAME not used: contains a double quote ("); ${NAME_RULE}\n`,
       );
@@ -4014,6 +4029,30 @@ describe("vox stop", () => {
     const help = await stop(["--help"], port);
     expect(help.code).toBe(0);
     expect(help.stdout).toContain("vox stop [--hang-up]");
+  });
+});
+
+describe("vox ring", () => {
+  it("explains sandbox restrictions when the private bridge is unreachable", async () => {
+    const result = await run(["ring"], {
+      command: installFixture({ built: true }),
+      env: { ...NODE_SUBCOMMAND_ENV, HOME: privateHome(), VOX_PORT: String(await freePort()), CLAUDE_CODE_SESSION_ID: "ring-session", SANDBOX_RUNTIME: "1" },
+    });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("sandbox");
+    expect(result.stderr).toContain("vox ring");
+  });
+  it("requests a pickup window through the private socket for the invoking session", async () => {
+    const result = await run(["ring"], {
+      command: installFixture({ built: true }),
+      env: { ...NODE_SUBCOMMAND_ENV, HOME: TEST_HOME, VOX_PORT: String(port), CLAUDE_CODE_SESSION_ID: "ring-session" },
+    });
+    expect(result).toMatchObject({ code: 0, stdout: "Ringing. Press Start call.\n", stderr: "" });
+  });
+
+  it("refuses a session override", async () => {
+    const result = await run(["ring", "--session", "elsewhere"], { command: installFixture({ built: true }), env: NODE_SUBCOMMAND_ENV });
+    expect(result).toMatchObject({ code: 2, stdout: "", stderr: "vox: ring takes no arguments. See vox ring --help.\n" });
   });
 });
 

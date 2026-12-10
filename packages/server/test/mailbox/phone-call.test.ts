@@ -24,6 +24,7 @@ import type { LinkState } from "../../src/web/bridge-connection.js";
 import type { MailboxConnection } from "../../src/web/mailbox-connection.js";
 import { MuteControl, muteSyncFailureKind } from "../../src/web/mute-control.js";
 import { FAKE_SDP_ANSWER, startBridge } from "../conformance/bridge-fixture.js";
+import { postSocketJson, requireSocket } from "../http/helpers.js";
 import { FAST_MAILBOX_TIMINGS, openOnPhone, type FakePhone } from "./fake-phone.js";
 import { fakeStore, type FakeStore } from "./fake-store.js";
 
@@ -323,7 +324,7 @@ describe("a phone's call through the mailbox", () => {
 
   it("a move from the laptop to the phone produces no drop warning", async () => {
     const res = await fetch(`${baseUrl}/api/surface/commands`, {
-      method: "POST", headers: { "content-type": "application/json" },
+      method: "POST", headers: { "content-type": "application/json", origin: baseUrl },
       body: JSON.stringify({ surface: { host: "page", role: "media", id: "laptop" }, command: { type: "command", id: "start-laptop", name: "call.start", args: { bindingGeneration: null, sdpOffer: "v=0 offer" } } }),
     });
     expect((await res.json())).toMatchObject({ type: "ack" });
@@ -340,13 +341,10 @@ describe("a phone's call through the mailbox", () => {
   it("answers Call from a session with busy, naming the call as the phone's", async () => {
     await phoneOnCall();
     const band: SurfaceIdentity = { host: "claude-code", role: "control", id: "band-1" };
-    const res = await fetch(`${baseUrl}/api/surface/commands`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ surface: band, command: { type: "command", id: "place-1", name: "call.place", args: { sessionId: "s-other" } } }),
+    const res = await postSocketJson(requireSocket(server.socketPath), "/api/surface/commands", {
+      surface: band, command: { type: "command", id: "place-1", name: "call.place", args: { sessionId: "s-other" } },
     });
-    const body = (await res.json()) as { type: string; result: unknown };
-    expect(body).toMatchObject({ type: "ack", result: { outcome: "busy", starting: false, media: "phone" } });
+    expect(res.body).toMatchObject({ type: "ack", result: { outcome: "busy", starting: false, media: "phone" } });
     expect(server.stateStore.state.call.phase).toBe("live");
   });
 
@@ -471,7 +469,7 @@ describe("a phone's call through the mailbox", () => {
     // A call taken from the laptop is the phone's from then on: it can mute and end it.
     it("leaves the phone that took the call from the laptop able to mute and hang up", async () => {
       const res = await fetch(`${baseUrl}/api/surface/commands`, {
-        method: "POST", headers: { "content-type": "application/json" },
+        method: "POST", headers: { "content-type": "application/json", origin: baseUrl },
         body: JSON.stringify({ surface: { host: "page", role: "media", id: "laptop" }, command: { type: "command", id: "start-laptop", name: "call.start", args: { bindingGeneration: null, sdpOffer: "v=0 offer" } } }),
       });
       expect(await res.json()).toMatchObject({ type: "ack" });
@@ -518,7 +516,7 @@ describe("mint / cancel / open", () => {
     const command = { surface: { host: "claude-code", role: "control", id: "band" },
       command: { type: "command", id: "cancel-a", name: "remoteLink.cancel", args: { id } } };
     const cancel = async (): Promise<unknown> => {
-      const response = await fetch(`${baseUrl}/api/surface/commands`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(command) });
+      const response = await fetch(`${baseUrl}/api/surface/commands`, { method: "POST", headers: { "content-type": "application/json", origin: baseUrl }, body: JSON.stringify(command) });
       return response.json();
     };
     const answer = await cancel();
@@ -536,7 +534,7 @@ it("fails the real cancellation command honestly when storage rejects its notice
   const link = await mint();
   const id = server.stateStore.state.remoteLink?.id;
   const put = vi.spyOn(fake.store, "putObject").mockRejectedValueOnce(new Error("bucket unavailable"));
-  const res = await fetch(`${baseUrl}/api/surface/commands`, { method: "POST", headers: { "content-type": "application/json" },
+  const res = await fetch(`${baseUrl}/api/surface/commands`, { method: "POST", headers: { "content-type": "application/json", origin: baseUrl },
     body: JSON.stringify({ surface: { host: "claude-code", role: "control", id: "band" }, command: { type: "command", id: "cancel-outage", name: "remoteLink.cancel", args: { id } } }) });
   const answer: unknown = await res.json();
   expect(answer).toMatchObject({ type: "rejected", reason: "failed" });
@@ -596,7 +594,7 @@ it("regression: a hang-up from the phone tells laptop pages it was the phone, no
 it("a laptop call taken over by a phone is told to the laptop page as moved to the phone, with no hang-up logged", async () => {
   const ended = await watchForCallEnded("laptop");
   const res = await fetch(`${baseUrl}/api/surface/commands`, {
-    method: "POST", headers: { "content-type": "application/json" },
+    method: "POST", headers: { "content-type": "application/json", origin: baseUrl },
     body: JSON.stringify({ surface: { host: "page", role: "media", id: "laptop" }, command: { type: "command", id: "start-laptop", name: "call.start", args: { bindingGeneration: null, sdpOffer: "v=0 offer" } } }),
   });
   expect(await res.json()).toMatchObject({ type: "ack" });
@@ -631,7 +629,7 @@ it("refuses a consumed-link cancellation through real dispatch without touching 
   const { phone, followed } = await phoneOnCall();
   const key = `calls/${phone.link.id}/answer`;
   const accepted = fake.objects.get(key);
-  const res = await fetch(`${baseUrl}/api/surface/commands`, { method: "POST", headers: { "content-type": "application/json" },
+  const res = await fetch(`${baseUrl}/api/surface/commands`, { method: "POST", headers: { "content-type": "application/json", origin: baseUrl },
     body: JSON.stringify({ surface: { host: "claude-code", role: "control", id: "band" }, command: { type: "command", id: "cancel-consumed", name: "remoteLink.cancel", args: { id: phone.link.id } } }) });
   expect(await res.json()).toMatchObject({ type: "rejected", reason: "not-allowed-now" });
   expect(server.stateStore.state.call).toMatchObject({ phase: "live", media: "phone" });
@@ -644,7 +642,7 @@ it("a replayed cancellation for A cannot retire a later real minted B", async ()
   const id = server.stateStore.state.remoteLink?.id;
   const command = { surface: { host: "claude-code", role: "control", id: "band" }, command: { type: "command", id: "cancel-a", name: "remoteLink.cancel", args: { id } } };
   const cancel = async (): Promise<unknown> => {
-    const response = await fetch(`${baseUrl}/api/surface/commands`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(command) });
+    const response = await fetch(`${baseUrl}/api/surface/commands`, { method: "POST", headers: { "content-type": "application/json", origin: baseUrl }, body: JSON.stringify(command) });
     return response.json();
   };
   const ack = await cancel();
