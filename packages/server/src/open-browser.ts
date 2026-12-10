@@ -3,7 +3,8 @@
  * (`open`, `xdg-open`, or `cmd /c start`). The opener is started with a scrubbed environment
  * ({@link scrubbedEnv}), so a loader hook or credential in the bridge's own environment never
  * reaches it. Best effort: a failure to open is not reported, because the page address is printed
- * regardless.
+ * regardless. That holds for an opener that cannot even be started (a sandbox refusing to run it
+ * makes `spawn` throw at once on macOS), so opening never fails the command that asked for it.
  *
  * The process spawner is a parameter so tests can observe what would be run and with what
  * environment without opening a browser.
@@ -33,5 +34,9 @@ export function openBrowser(
       : platform === "win32"
         ? ["cmd", ["/c", "start", "", url]]
         : ["xdg-open", [url]];
-  launch(file, args, { env: scrubbedEnv() });
+  try {
+    launch(file, args, { env: scrubbedEnv() });
+  } catch {
+    // The caller already has the page address.
+  }
 }
