@@ -1031,6 +1031,7 @@ export class DelegationRouter {
       this.#earlyOutcomeWords.quiet();
       const tail = this.#splitter.flushStamped();
       if (tail !== null) this.#handleAssistantSentence(tail, this.#heldSentenceSpan());
+      this.#replies.voiceQuiet();
     }, this.#deps.quietFlushMs ?? DEFAULT_QUIET_FLUSH_MS);
     if (this.#questionWait !== null) this.#armQuestionPause();
   }
@@ -1602,6 +1603,10 @@ export class DelegationRouter {
    */
   onVoiceEnded(end: { readonly dropped: boolean } = { dropped: false }): void {
     if (this.#isClosed()) return;
+    // No later fragment can extend the tail after the call ends. It can veto earlier evidence
+    // even if its last words arrived without a sentence terminator.
+    const tail = this.#splitter.flushStamped();
+    if (tail !== null) this.#replies.checkContradiction(tail);
     if (this.#recapActive) this.#gap ??= { turnsEnded: 0, requestsEnded: 0, notTakenUp: 0, trackingLost: 0 };
     this.#earlyOutcomeWords.reset();
     this.#cancelQuietTimer?.();
@@ -2534,6 +2539,7 @@ export class DelegationRouter {
     // Before the reply goes, the older reply for this request is settled by it: replaced if the
     // model never began it or is saying it now, voiced if it began and stopped. That holds even
     // when the voice then refuses this reply. A cut reply's re-offer is left pending.
+    this.#checkBufferedReplyContradiction();
     this.#replies.supersede(requestId);
     const append: { id: string | null } = { id: null };
     if (!this.#voice({ kind: "commentary", delegationId: this.#keyFor(requestId), content }, "say", (id) => {
@@ -2833,6 +2839,7 @@ export class DelegationRouter {
     }
     // Sent at once, the question still cuts into a reply the model began and paused in; that reply
     // is judged now, as after a wait.
+    this.#checkBufferedReplyContradiction();
     this.#replies.floorTaken();
     this.#sendPermissionQuestion(this.#pending);
   }
@@ -2982,6 +2989,7 @@ export class DelegationRouter {
     this.#pending = asked;
     // The question cuts into the reply it waited for, if the model was still telling it; that
     // reply is judged now, so the user's answer cannot count as speaking over it.
+    this.#checkBufferedReplyContradiction();
     this.#replies.floorTaken();
     this.#emit({
       level: "info",
@@ -3096,6 +3104,12 @@ export class DelegationRouter {
     return span;
   }
 
+  /** Lets a terminated tail veto delivery before a boundary can settle the offered reply. */
+  #checkBufferedReplyContradiction(): void {
+    const tail = this.#splitter.peekTerminatedStamped();
+    if (tail !== null) this.#replies.checkContradiction(tail);
+  }
+
   /**
    * One complete sentence of the voice model's, spoken over `span` on the call's timeline: from
    * the start of its first output fragment to the end of the fragment that held its terminator.
@@ -3111,7 +3125,7 @@ export class DelegationRouter {
       const late = detectTrigger(sentence, { codeword: retired });
       if (late?.kind === "approve" || late?.kind === "deny") said = maskWords(said, retired, "[codeword]");
     }
-    this.#replies.voiceSaid({ text: sentence, startMs: span.startMs, endMs: span.endMs, arrivedSince: (atMs) => stamped.arrivedSince(atMs) });
+    this.#replies.voiceSaid({ ...stamped, startMs: span.startMs, endMs: span.endMs });
     this.#emit({
       level: "info",
       kind: "voice.said",
