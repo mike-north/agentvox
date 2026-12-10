@@ -50,7 +50,9 @@ What the bridge decides, atomically:
 Idle means no call in any phase (including a laptop call still closing while a phone takes it
 over), no placement, no shell call and no outstanding phone invitation, since a rebind would
 retire an unused link. The bridge checks this on entry and again just before binding, because
-the session lookup yields. It binds only a session whose id
+the session lookup yields. An ended phone call whose first status upload is still settling
+no longer counts as an invitation once the bridge has captured its ending: the old phone
+receives only that captured ending, never the new binding. It binds only a session whose id
 is exactly the caller's (a listing lookup also matches names). Ready checks that the inbox still
 exists after interrupt discovery, before the final freshness and idle checks. If the inbox has
 vanished, an otherwise idle bridge returns `unknown-session`. Ready reuses an existing binding

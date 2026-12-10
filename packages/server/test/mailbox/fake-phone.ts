@@ -14,8 +14,8 @@
  * link key. A real holder has no presigned URL to them at all, so this fake is more capable than
  * any real one, and the bridge must still neither tell it the call's state nor act on its writes.
  */
-import { CONTROL_POLL_MS, ENDED_STATUS_KEPT_MS, MEDIA_POLL_MS,
-  COMMIT_RETRY_MS, OFFER_POLL_MS, STATUS_HEARTBEAT_MS, type MailboxTimings } from "../../src/mailbox/mailbox.js";
+import { CONTROL_POLL_MS, ENDED_STATUS_KEPT_MS, MEDIA_POLL_MS, COMMIT_RETRY_MS, COMMITTED_STATUS_PUT_DEADLINE_MS,
+  OFFER_POLL_MS, STATUS_HEARTBEAT_MS, type MailboxTimings } from "../../src/mailbox/mailbox.js";
 import { sealMediaReady } from "../../src/mailbox/call-objects.js";
 import { open, seal } from "../../src/mailbox/crypto.js";
 import {
@@ -43,6 +43,7 @@ export const FAST_MAILBOX_TIMINGS: MailboxTimings = {
   controlPollMs: CONTROL_POLL_MS / TIME_SCALE,
   mediaPollMs: MEDIA_POLL_MS / TIME_SCALE,
   commitRetryMs: COMMIT_RETRY_MS / TIME_SCALE,
+  committedStatusPutDeadlineMs: COMMITTED_STATUS_PUT_DEADLINE_MS / TIME_SCALE,
   endedStatusKeptMs: ENDED_STATUS_KEPT_MS / TIME_SCALE,
 };
 
