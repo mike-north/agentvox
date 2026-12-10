@@ -22,12 +22,22 @@
 export { estimateSayTokens, SAY_TOKEN_BUDGET, SAY_TOKEN_LIMIT, SAY_TOKEN_REFUSAL_PREFIX, SAY_TOKEN_WEIGHTS, sayTooManyTokensMessage } from "./say-tokens.js";
 export {
   doctorInputSchema,
+  ringInputSchema,
+  ringRequestSchema,
+  ringResultSchema,
   DEFAULT_LISTEN_TIMEOUT,
   SHELL_SESSION_ID_RE,
   shellSessionIdSchema,
   listenInputSchema,
   listenResultSchema,
-  type ListenResult,
+  type ListenResult, type ListenOfferResult, LISTEN_TIMEOUT_RANGE_MESSAGE,
+  SAY_NOT_HEARD_OUTCOME, SAY_HELD_FOR_CALL_OUTCOME, SHELL_END_NO_NOTICE, SHELL_END_HANDED_TO_CALL,
+  listenOfferResultSchema,
+  LISTEN_RECEIPTS_HEADER,
+  LISTEN_REPLY_NOTICE_RECEIPT,
+  SHELL_END_CALLER_NOTICES,
+  shellEndResultSchema,
+  type ShellEndCallerNotice,
   SAY_EMPTY_MESSAGE,
   SAY_MAX_CHARS,
   MAX_HELD_SAYS,
@@ -56,6 +66,10 @@ export {
   type SayRefusalOutcome,
   sayTooLongMessage,
   type SayOutcome,
+  readyInputSchema,
+  readyRequestSchema,
+  readyResultSchema,
+  type ReadyResult,
 } from "./tools.js";
 export {
   containsReplyToken,
@@ -105,9 +119,11 @@ export {
   STOP_BLOCKING_PHASES,
   stopBridgeRequestSchema,
   stopBridgeResponseSchema,
+  stopUnconfirmedSpeechSchema,
   type StopBlockingPhase,
   type StopBridgeRequest,
   type StopBridgeResponse,
+  type StopUnconfirmedSpeech,
 } from "./bridge-stop.js";
 export { voiceCommandSchema, type VoiceCommand } from "./voice.js";
 export {
@@ -128,6 +144,9 @@ export {
   type CallDropRecovery,
   VOICE_SETTINGS,
   bridgeStateSchema,
+  callStandbySavingsSchema,
+  type CallStandby,
+  type CallStandbySavings,
   type BridgeFeatures,
   type BridgeSessionState,
   type BridgeState,
@@ -205,7 +224,7 @@ export { mailboxFailureCauseSchema, type MailboxFailureCause } from "./mailbox-f
 
 export { DELEGATION_RE, DELEGATION_TAG_RE, ENVELOPE_RE, EXCHANGE_RE, envelopeTag, quotedLine, quotedTurnText, requestHeader, UNNAMED_SPEAKER, userLineLabel, VOICE_LINE_LABEL } from "./claude-envelope.js";
 
-export { HEALTH_PATH, SAY_PATH, SURFACE_SNAPSHOT_PATH, SURFACE_COMMANDS_PATH, REPLY_TOKEN_PATH, SESSION_REPORT_PATH, SESSION_RETIREMENT_PATH, REQUEST_CLAIM_PATH, REQUEST_DELIVERED_PATH, REQUEST_DROPPED_PATH, CONTEXT_CLAIM_PATH, CONTEXT_RECEIPT_PATH, CONTEXT_FALLBACK_PATH, SESSION_ID_HEADER, CALL_DROP_HEADER, TOKEN_GENERATION_HEADER } from "./plugin-routes.js";
+export { HEALTH_PATH, READY_PATH, RING_PATH, REJOIN_HEADER, SAY_PATH, SURFACE_SNAPSHOT_PATH, SURFACE_COMMANDS_PATH, REPLY_TOKEN_PATH, SESSION_REPORT_PATH, SESSION_RETIREMENT_PATH, REQUEST_CLAIM_PATH, REQUEST_DELIVERED_PATH, REQUEST_DROPPED_PATH, CONTEXT_CLAIM_PATH, CONTEXT_RECEIPT_PATH, CONTEXT_FALLBACK_PATH, SESSION_ID_HEADER, CALL_DROP_HEADER, TOKEN_GENERATION_HEADER } from "./plugin-routes.js";
 
 export { receivedPollingSnapshotSchema, surfaceAnswerSchema, type PollingAnswer, type PollingSnapshot } from "./surface-polling.js";
 

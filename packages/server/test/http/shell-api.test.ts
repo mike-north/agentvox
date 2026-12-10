@@ -10,12 +10,68 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import { registerShellRoutes } from "../../src/http/shell-api.js";
 import { Router } from "../../src/http/router.js";
 import { ShellAgentAdapter } from "../../src/shell/adapter.js";
+import { socketFetch } from "../../src/socket-http.js";
 import { listen, listenPrivately, postSocketJson } from "./helpers.js";
 
 describe("shell routes", () => {
+  it("lets a pre-upgrade listener pass a pending notice and receive its next request", async () => {
+    const id = "10000000-0000-4000-8000-000000000001";
+    // The previous client accepts lease fields on requests but rejects them on reply notices.
+    const legacyResult = z.discriminatedUnion("outcome", [
+      z.object({ outcome: z.literal("request"), deliveryId: z.uuidv4(), expiresAt: z.number().int(),
+        request: z.object({ id: z.string(), exchange: z.array(z.object({ speaker: z.enum(["user", "voice"]), text: z.string() })) }) }),
+      z.strictObject({ outcome: z.literal("reply-not-heard"), requestId: z.string() }),
+    ]);
+    const adapter = new ShellAgentAdapter(id);
+    const router = new Router();
+    registerShellRoutes(router, {
+      start: () => Promise.resolve(null), startResult: () => null, end: () => null,
+      listen: (...args) => adapter.listen(...args),
+      validateDelivery: (_id, deliveryId) => adapter.validateDelivery(deliveryId) ? "current" : "delivery-expired",
+      beginOutput: (_id, deliveryId) => adapter.beginOutput(deliveryId) ? "current" : "delivery-expired",
+      confirmOutput: (deliveryId) => { adapter.confirmOutput(deliveryId); },
+      mint: () => Promise.resolve("unconfigured"), status: () => null,
+    });
+    const home = mkdtempSync(join(tmpdir(), "vox-shell-compat-"));
+    const port = 49171;
+    const socket = await listenPrivately(router, home, port);
+    try {
+      await adapter.post({ id: "completed", exchange: [] });
+      const original = await adapter.listen(id, 0);
+      if (original.outcome !== "request") throw new Error("missing original request");
+      expect(adapter.validateDelivery(original.deliveryId)).toBe(true);
+      expect(adapter.reply("completed", () => "sent")).toBe("sent");
+      adapter.replyNotHeard("completed");
+      await adapter.post({ id: "next", exchange: [] });
+
+      const old = await postSocketJson(socket.path, "/api/tools/listen", { sessionId: id, timeout: 0, claimId: randomUUID() });
+      expect(old.status).toBe(200);
+      const result = legacyResult.parse(old.body);
+      if (result.outcome !== "request") throw new Error("legacy listener did not advance to the queued request");
+      expect(result.request.id).toBe("next");
+      const delivery = { sessionId: id, deliveryId: result.deliveryId };
+      expect((await postSocketJson(socket.path, "/api/tools/listen/validate", delivery)).status).toBe(200);
+      expect((await postSocketJson(socket.path, "/api/tools/listen/output", delivery)).status).toBe(200);
+      expect((await postSocketJson(socket.path, "/api/tools/listen/receipt", { deliveryId: result.deliveryId })).status).toBe(200);
+      expect(adapter.reply("next", () => "sent")).toBe("sent");
+
+      const modern = await socketFetch(port, home)(`http://127.0.0.1:${String(port)}/api/tools/listen`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "agentvox-listen-receipts": "reply-not-heard" },
+        body: JSON.stringify({ sessionId: id, timeout: 0, claimId: randomUUID() }),
+      });
+      expect(modern.status).toBe(200);
+      expect(await modern.json()).toMatchObject({ outcome: "reply-not-heard", requestId: "completed", deliveryId: expect.any(String) as unknown });
+    } finally {
+      adapter.close();
+      await socket.close();
+    }
+  });
+
   it("bug: a real socket disconnect after reservation loses the oldest request", async () => {
     const id = "10000000-0000-4000-8000-000000000001";
     let adapter: ShellAgentAdapter | null = null;
@@ -27,15 +83,15 @@ describe("shell routes", () => {
       start: (sessionId) => { adapter = new ShellAgentAdapter(sessionId); return Promise.resolve({ link: null }); },
       startResult: (sessionId) => adapter?.matches(sessionId) === true ? { link: null } : null,
       end: (sessionId) => {
-        if (adapter?.matches(sessionId) !== true) return false;
+        if (adapter?.matches(sessionId) !== true) return null;
         adapter.close();
-        return true;
+        return "none";
       },
-      listen: async (sessionId, timeoutMs, signal, claimId) => {
-        const result = await adapter?.listen(sessionId, timeoutMs, signal, claimId) ?? { outcome: "wrong-session" };
+      listen: async (...args) => {
+        const result = await adapter?.listen(...args) ?? { outcome: "wrong-session" };
         if (holdResponse) {
           reserved();
-          await new Promise<void>((resolve) => { signal.addEventListener("abort", () => { resolve(); }, { once: true }); });
+          await new Promise<void>((resolve) => { args[2].addEventListener("abort", () => { resolve(); }, { once: true }); });
         }
         return result;
       },

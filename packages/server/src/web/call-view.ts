@@ -95,6 +95,8 @@ export interface CallFacts {
   readonly bridge: BridgeFacts | null;
   /** The page's own lifecycle: still useful, finished, or deferring to another tab. */
   readonly page: "active" | "ended" | "duplicate";
+  /** Local media was released and the bridge is settling the end of the call. */
+  readonly awaitingEnding?: boolean;
   /** How the page ended, when it did: hung up, or its call moved to a phone. */
   readonly endedHow: "ended" | "moved" | null;
   /** Why the page ended, when it did. */
@@ -104,9 +106,9 @@ export interface CallFacts {
   /**
    * Why the bridge would not give this phone the call, if it would not: `busy`, another phone
    * already holds the bridge's call; `taken`, another phone opened this same link first;
-   * `stopping`, the laptop's Agent Vox has agreed to stop and takes no new call.
+   * `stopping`, the laptop's Agent Vox has agreed to stop. `start-failed`, voice setup failed.
    */
-  readonly linkRefused: "busy" | "taken" | "stopping" | null;
+  readonly linkRefused: "busy" | "taken" | "stopping" | "start-failed" | null;
   /**
    * A mute press on this page has not yet been recorded by the bridge. The press already acted on
    * the microphone; this only drives a cue, never what the button says.
@@ -117,6 +119,8 @@ export interface CallFacts {
 /** What the page renders. */
 export interface CallView {
   readonly screen: Screen;
+  /** The bound session's label beside the local Call button, while the bridge state is current. */
+  readonly callDestination: string | null;
   readonly nodes: readonly PipelineNode[];
   /** `links[i]` joins `nodes[i]` and `nodes[i + 1]`. */
   readonly links: readonly LinkState[];
@@ -217,6 +221,10 @@ function sessionNode(f: CallFacts): PipelineNode {
   // The node shows only whether the session is connected: bound and still running. Whether Claude
   // is working is the thinking wheel's job.
   const session = state.session;
+  const placement = state.call.placement;
+  if (placement?.status === "waiting" && placement.sessionLabel !== undefined) {
+    return { ...base, state: "connecting", description: `Claude session: ${placement.sessionLabel}, waiting for pickup` };
+  }
   if (session === null) return { ...base, state: "off", description: "Claude session: none bound" };
   if (!session.reachable) {
     return { ...base, state: "warning", description: `Claude session: ${session.label}, disconnected` };
@@ -251,7 +259,7 @@ export function linkBetween(left: NodeState, right: NodeState): LinkState {
 
 function visualAndStatus(f: CallFacts, nodes: readonly PipelineNode[]): Pick<CallView, "visual" | "status"> {
   if (f.voice === "connecting") return { visual: "quiet", status: { text: "Connecting", tone: "pending" } };
-  if (f.voice === "closing") return { visual: "quiet", status: { text: "Ending the call", tone: "pending" } };
+  if (f.voice === "closing" || f.awaitingEnding === true) return { visual: "quiet", status: { text: "Ending the call", tone: "pending" } };
   if (f.voice === "idle") {
     return { visual: "quiet", status: { text: f.error ?? "Not in a call", tone: f.error !== null ? "problem" : "pending" } };
   }
@@ -266,7 +274,7 @@ function visualAndStatus(f: CallFacts, nodes: readonly PipelineNode[]): Pick<Cal
 
 function screenFor(f: CallFacts): Screen {
   if (f.page === "duplicate") return { kind: "duplicate", canRaise: f.mode === "local" };
-  const dropped = f.bridge?.state?.call.dropped ?? f.dropped;
+  const dropped = f.endedHow === "moved" ? undefined : (f.bridge?.state?.call.dropped ?? f.dropped);
   if (dropped !== undefined) {
     // Media remains controllable until it has actually stopped, regardless of a received notice.
     if (f.voice !== "idle" && f.page === "ended") return { kind: "call" };
@@ -293,6 +301,13 @@ function screenFor(f: CallFacts): Screen {
       detail: "Ask for a fresh link once it is running again.",
     };
   }
+  if (f.linkRefused === "start-failed" && f.voice === "idle") {
+    return {
+      kind: "ended",
+      title: "Couldn't start the call on your phone",
+      detail: "Ask for a new link on the laptop.",
+    };
+  }
   if (f.linkRefused === "busy" && f.voice === "idle") {
     return {
       kind: "ended",
@@ -307,6 +322,7 @@ function screenFor(f: CallFacts): Screen {
       detail: f.error ?? "Ask the laptop for a fresh remote link.",
     };
   }
+  if (f.awaitingEnding === true) return { kind: "call" };
   if (f.needsAudioTap) return { kind: "start", label: "Tap to start audio", hint: "The browser needs one tap first" };
   if (f.voice === "idle") return { kind: "start", label: "Start call", hint: f.error };
   return { kind: "call" };
@@ -316,8 +332,12 @@ function screenFor(f: CallFacts): Screen {
 export function deriveCallView(f: CallFacts): CallView {
   const nodes = [micNode(f), voiceNode(f), bridgeNode(f), sessionNode(f)];
   const links = nodes.slice(1).map((right, i) => linkBetween(nodes[i]?.state ?? "off", right.state));
+  const screen = screenFor(f);
+  const callDestination = f.mode === "local" && screen.kind === "start" && screen.label === "Start call" &&
+    f.bridge?.stream === "open" ? (f.bridge.state?.session?.label ?? null) : null;
   return {
-    screen: screenFor(f),
+    screen,
+    callDestination,
     nodes,
     links,
     healthy: nodes.every((n) => n.state === "on"),
@@ -385,10 +405,10 @@ function remoteLinkFor(f: CallFacts): CallView["remoteLink"] {
   // Only the local page mints links; the phone copy has no bridge to ask.
   if (f.mode === "remote" || f.bridge === null) return { canMint: false, hint: null };
   const call = f.bridge.state?.call;
-  if (call !== undefined && call.phase !== "idle" && call.media === "phone") {
+  if (call !== undefined && call.phase !== "idle" && call.phase !== "awaiting-rejoin" && call.media === "phone") {
     return { canMint: false, hint: "The phone has the call." };
   }
-  const callUp = f.voice !== "idle" || (call !== undefined && call.phase !== "idle");
+  const callUp = f.voice !== "idle" || (call !== undefined && call.phase !== "idle" && call.phase !== "awaiting-rejoin");
   if (callUp) return { canMint: true, hint: "Opening the link moves this call to the phone." };
   return { canMint: true, hint: null };
 }

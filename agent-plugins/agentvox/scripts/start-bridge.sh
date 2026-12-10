@@ -1,15 +1,20 @@
 #!/usr/bin/env bash
 # Starts the Agent Vox bridge in the background when none answers on its private socket, bound to the
-# Claude Code session that asked: usage `start-bridge.sh <session id> [<session cwd>]`. The vox
+# Claude Code session that asked: usage `start-bridge.sh <session id> [<session cwd>] [--for-ring]`.
+# A ring startup records the inbox without binding until a ring requests it. The vox
 # hooks module runs it when Call is pressed (or `/agentvox:vox` run) with no bridge up.
 #
-# It only starts the bridge. It sends no command and opens no page: the band then places the
-# call (`call.place`) and raises the page itself, so starting and calling share one path. The
-# bridge receives the session id and folder here and its inbox socket and token through the
+# It only starts the bridge. It sends no command and opens no page: the caller then requests a
+# call through the band or a ring through `vox ring`. The bridge receives the session id and folder here
+# and its inbox socket and token through the
 # inherited session environment. The credential is never placed in a process argument.
 #
+# Starting a bridge requires a private log. An existing log must be a user-owned regular file
+# at the log path itself.
+#
 # Exit status: 0 when a bridge answers (already, or once started; stdout says which); 1 when it
-# could not be found or did not come up (stderr says why, with the bridge's last log lines);
+# could not be found, startup was refused or the bridge did not come up (stderr says why and
+# includes the bridge's last log lines if it was launched);
 # 2 when called without a session id.
 #
 # Server resolution: $VOX_BIN (a path to the `vox` command), then `vox` on PATH, both run as
@@ -20,8 +25,12 @@ set -euo pipefail
 
 SESSION_ID="${1:-}"
 CWD="${2:-${PWD}}"
+RING_STARTUP=0
+if [ "${3:-}" = "--for-ring" ]; then
+  RING_STARTUP=1
+fi
 if [ -z "${SESSION_ID}" ]; then
-  echo "usage: start-bridge.sh <session id> [<session cwd>]" >&2
+  echo "usage: start-bridge.sh <session id> [<session cwd>] [--for-ring]" >&2
   exit 2
 fi
 
@@ -109,15 +118,18 @@ fi
 # The log holds session ids and working directories, so it is for this user only: the directory
 # 0700 and the file 0600. The umask makes both private from creation; a safe existing parent is
 # left alone, and the log file is narrowed if needed.
-# A symlinked directory or log is refused, since writing through it would put the log (or the
-# chmod) somewhere this script did not choose; so is any step that cannot make them private.
+# Refuse symlinks so neither append nor chmod follows a redirect. Opening a FIFO for append
+# could wait indefinitely for a reader.
 [ -L "${LOG_FILE}" ] && refuse_log "${LOG_FILE}"
+if [ -e "${LOG_FILE}" ]; then
+  [ -f "${LOG_FILE}" ] && [ -O "${LOG_FILE}" ] || refuse_log "${LOG_FILE}"
+fi
 (umask 077 && mkdir -p "${LOG_DIR}" && : >>"${LOG_FILE}") 2>/dev/null || refuse_log "${LOG_DIR}"
 chmod 600 "${LOG_FILE}" 2>/dev/null || refuse_log "${LOG_DIR}"
 # Record this start's boundary; another concurrent start can still append within the same slice.
 LOG_OFFSET=$(($(wc -c < "${LOG_FILE}") + 1))
 # Detached from the caller: every stream goes to the log, so nothing holds the caller's pipes.
-VOX_SESSION_HANDOFF=1 nohup "${SERVER_CMD[@]}" --port "${PORT}" --no-open --session-id "${SESSION_ID}" --cwd "${CWD}" \
+VOX_SESSION_HANDOFF=1 VOX_RING_STARTUP="${RING_STARTUP}" nohup "${SERVER_CMD[@]}" --port "${PORT}" --no-open --session-id "${SESSION_ID}" --cwd "${CWD}" \
   </dev/null >>"${LOG_FILE}" 2>&1 &
 SERVER_PID=$!
 disown || true

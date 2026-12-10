@@ -11,8 +11,9 @@
  */
 import type { ChildProcess } from "node:child_process";
 import WebSocket from "ws";
+import { childEnv } from "./child-env.js";
 import { launchChrome, stopProcessGroup } from "./headless-chrome.js";
-import { PLAY_INTO_MICROPHONE, SILENT_MICROPHONE_SCRIPT } from "./silent-microphone.js";
+import { OUTBOUND_MICROPHONE_STATS, PLAY_INTO_MICROPHONE, SILENT_MICROPHONE_SCRIPT } from "./silent-microphone.js";
 
 /** How long one DevTools call may go unanswered before it fails; no call the loop makes takes close to this. */
 export const DEVTOOLS_CALL_TIMEOUT_MS = 30_000;
@@ -128,6 +129,18 @@ export class PageSession {
     return result.result?.value;
   }
 
+  /** Presses a visible control with trusted browser input, as pickup requires. */
+  async click(id: string): Promise<void> {
+    const point = await this.evaluate(`(() => {
+      const rect = document.getElementById(${JSON.stringify(id)})?.getBoundingClientRect();
+      return rect && { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+    })()`);
+    if (typeof point !== "object" || point === null || !("x" in point) || typeof point.x !== "number" ||
+        !("y" in point) || typeof point.y !== "number") throw new Error(`page: missing control ${id}`);
+    await this.send("Input.dispatchMouseEvent", { type: "mousePressed", x: point.x, y: point.y, button: "left", clickCount: 1 });
+    await this.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: point.x, y: point.y, button: "left", clickCount: 1 });
+  }
+
   close(): void {
     this.#ws.close();
   }
@@ -153,6 +166,7 @@ export class HeadlessChrome {
    */
   static async launch(opts: { profileDir: string; wav: string; url: string; onSpawn: (pid: number) => void }): Promise<HeadlessChrome> {
     const launched = await launchChrome({
+      env: childEnv(),
       profileDir: opts.profileDir,
       args: [
         `--use-file-for-fake-audio-capture=${opts.wav}`,
@@ -192,9 +206,25 @@ export class HeadlessChrome {
    * Resolves once the clip has started, to its length in seconds.
    */
   async playIntoMicrophone(clip: Buffer): Promise<number> {
-    const seconds = await this.page.evaluate(`globalThis[${JSON.stringify(PLAY_INTO_MICROPHONE)}](${JSON.stringify(clip.toString("base64"))})`);
-    if (typeof seconds !== "number" || seconds <= 0) throw new Error("page: no silent microphone to play into");
-    return seconds;
+    return (await this.startMicrophoneClip(clip)).seconds;
+  }
+
+  /** Starts a clip and returns the browser's timestamp at the audio source, before CDP returns. */
+  async startMicrophoneClip(clip: Buffer): Promise<{ seconds: number; startedAt: number }> {
+    const result = await this.page.evaluate(`globalThis[${JSON.stringify(PLAY_INTO_MICROPHONE)}](${JSON.stringify(clip.toString("base64"))})`) as { seconds?: unknown; startedAt?: unknown } | null;
+    if (typeof result?.seconds !== "number" || result.seconds <= 0 || typeof result.startedAt !== "number") {
+      throw new Error("page: no silent microphone to play into");
+    }
+    return { seconds: result.seconds, startedAt: result.startedAt };
+  }
+
+  /** Samples the silent microphone's source energy and the packets sent from its WebRTC sender. */
+  async outboundMicrophoneStats(): Promise<{ trackId: string; packets: number; energy: number } | null> {
+    const stats = await this.page.evaluate(`globalThis[${JSON.stringify(OUTBOUND_MICROPHONE_STATS)}]()`) as {
+      trackId?: unknown; packets?: unknown; energy?: unknown;
+    } | null;
+    if (typeof stats?.trackId !== "string" || typeof stats.packets !== "number" || typeof stats.energy !== "number") return null;
+    return { trackId: stats.trackId, packets: stats.packets, energy: stats.energy };
   }
 
   /** Waits until `expression` is truthy in the page, failing with `what` after `timeoutMs`. */

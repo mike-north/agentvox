@@ -24,16 +24,18 @@
  * is queued as a `not-allowed` rejection and its result never reaches the queue. Events are not
  * polled: state alone is enough to render.
  *
- * A `control` surface that names its own session in the `x-agentvox-session-id` header also
- * receives, once, any say notices the bridge is holding for that session (`notices`, see
- * `say-notice-handoff.ts`). They are a transient display hand-off, not state and not an answer:
- * they carry no sequence, are never redelivered, and go to no other role or session. A caller
- * that sends no such header (an older plugin) sees the answer exactly as before.
+ * A `control` surface polling through the private listener that names its own session in the
+ * `x-agentvox-session-id` header also receives, once, any say notices the bridge is holding for
+ * that session (`notices`, see `say-notice-handoff.ts`). They are a transient display hand-off,
+ * not state and not an answer: they carry no sequence, are never redelivered, and go to no other
+ * role or session. The session id selects attributed notices but does not authorize a TCP caller
+ * to read or consume them. A caller that sends no such header (an older plugin) sees the answer
+ * exactly as before.
  *
- * A poll that names a session is therefore not idempotent: answering it removes what it hands over.
- * Anything added around the snapshot route later (response caching, conditional responses,
- * coalescing concurrent polls, retry wrappers) must vary on that header and must never replay or
- * share such an answer.
+ * A private-listener poll that names a session is therefore not idempotent: answering it removes
+ * what it hands over. Anything added around the snapshot route later (response caching,
+ * conditional responses, coalescing concurrent polls, retry wrappers) must vary on that header
+ * and must never replay or share such an answer.
  *
  * It does not decide who may send what (the dispatcher's allow list) or what a role may see
  * (`surface-visibility.ts`).
@@ -42,7 +44,7 @@
  * @see ../../../../docs/plans/2026-11-02-architecture-plan.md (Task 20; "Where the plan cannot follow the design", items 10 and 11)
  */
 import {
-  SURFACE_SNAPSHOT_PATH, SESSION_ID_HEADER, CALL_DROP_HEADER, TOKEN_GENERATION_HEADER,
+  SURFACE_SNAPSHOT_PATH, SESSION_ID_HEADER, CALL_DROP_HEADER, TOKEN_GENERATION_HEADER, REJOIN_HEADER,
   SURFACE_ROLES,
   surfaceIdentitySchema,
   type PollingAnswer,
@@ -120,9 +122,12 @@ export class SurfacePolling {
       const snapshot = this.#snapshot({ host, role, id: surfaceId }, run, since, seen, {
         callDrop: req.headers[CALL_DROP_HEADER] === "1",
         tokenGeneration: req.headers[TOKEN_GENERATION_HEADER] === "1",
+        rejoin: req.headers[REJOIN_HEADER] === "1",
       });
       const session = req.headers[SESSION_ID_HEADER];
-      const notices = role === "control" && typeof session === "string" ? (this.#notices?.take(session) ?? []) : [];
+      const notices = ctx.listener === "socket" && role === "control" && typeof session === "string"
+        ? (this.#notices?.take(session) ?? [])
+        : [];
       sendJson(res, 200, notices.length === 0 ? snapshot : { ...snapshot, notices });
     });
   }
@@ -173,6 +178,6 @@ export class SurfacePolling {
   }
 }
 
-export { SESSION_ID_HEADER, CALL_DROP_HEADER, TOKEN_GENERATION_HEADER } from "@agtvox/contracts";
+export { SESSION_ID_HEADER, CALL_DROP_HEADER, TOKEN_GENERATION_HEADER, REJOIN_HEADER } from "@agtvox/contracts";
 
 export type { PollingAnswer, PollingSnapshot } from "@agtvox/contracts";

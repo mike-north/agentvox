@@ -14,13 +14,12 @@
  *
  * When remote links are configured it asks the bridge to resolve its signing credentials and
  * reports the last classified mint failure, without exposing provider details. It also reports
- * the mailbox bucket, read-only and bounded,
- * with the caller's bucket and region (the shell's, else `~/.agentvox/.env`'s):
- * whether it keeps object versions (`s3:GetBucketVersioning`; only a versioned bucket lets a phone
- * link pin its page) and whether the lifecycle rules the setup guide documents are applied
- * (`s3:GetLifecycleConfiguration`), naming any that are missing. A setting that cannot be read gets
- * one plain line naming the class of failure, and the permission only when S3 refused. See
- * `mailbox/bucket-report.ts`.
+ * the mailbox bucket, read-only and bounded, using the inspector's storage settings and
+ * credentials. The caller's shell takes precedence over `~/.agentvox/.env` for those settings.
+ * The bucket lines explain whether the store supports pinning a phone page to an object version
+ * and whether the applicable lifecycle rules are in place. The R2 host establishes versioning
+ * support without a request. If the R2 token cannot read lifecycle rules, the report points to
+ * the operator's separate bucket settings access. See `mailbox/bucket-report.ts`.
  *
  * It also says when the configured `VOX_USER_NAME` (the environment it runs in, the session's for
  * both surfaces, else `~/.agentvox/.env`, read as `vox start` reads it but without narrowing it)
@@ -50,7 +49,7 @@
  * @see ../../../docs/plans/2026-11-02-architecture-plan.md (Task 22)
  */
 import { errorMessage } from "./util/error-message.js";
-import { SANDBOX_EXCLUDED_COMMANDS, SANDBOX_EXCLUSIONS_FIELD, SANDBOX_SAY_ALLOW_RULE, SANDBOX_SETTINGS } from "./claude/sandbox-settings.js";
+import { SANDBOX_EXCLUDED_COMMANDS, SANDBOX_SETTINGS } from "./claude/sandbox-settings.js";
 import { randomUUID } from "node:crypto";
 import { accessSync, constants as fsConstants, existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -58,22 +57,25 @@ import { delimiter, join } from "node:path";
 import { parseArgs } from "node:util";
 import { BRIDGE_RUN_DIR, DELIVERY_STATES, HEALTH_PATH, SHELL_STATUS_PATH, bridgeSocketPath, bridgeStateSchema, phoneLinkReadinessSchema, shellStatusSchema } from "@agtvox/contracts";
 import { z } from "zod";
+import { LONG_REJOIN_WARNING, REJOIN_SIGNING_ADVICE } from "./mailbox/rejoin-policy.js";
 import { bridgeNotRunningMessage, isConnectionFailure } from "./bridge-port.js";
 import { DEFAULT_PORT } from "./config.js";
 import {
   configuredUserName,
   ignoredProjectEnvFiles,
+  resolveSettings,
   readUserEnvFile,
   userEnvFilePath,
   userNameSetIn,
 } from "./env-file.js";
 import { bucketReportLines, type BucketSettings } from "./mailbox/bucket-report.js";
-import type { S3StoreOptions } from "./mailbox/s3-store.js";
+import { InvalidMailboxEndpointError, storeFromEnv, type S3StoreOptions } from "./mailbox/settings.js";
 import { grantsOthersAccess } from "./private-files.js";
 import { privateSocketSupported } from "./private-socket.js";
 import { getOverSocket, socketFetch, type SocketAnswer } from "./socket-http.js";
-import { SURFACE_SNAPSHOT_PATH } from "./http/surface-polling.js";
-import { readPackageVersion } from "./package-version.js";
+import { REJOIN_HEADER, SURFACE_SNAPSHOT_PATH } from "./http/surface-polling.js";
+import { readPackageVersion, staleBuildNote } from "./package-version.js";
+import { isNewerVersion } from "./util/version-order.js";
 
 /** How long a diagnostic waits for the bridge: a snapshot is a cheap read. */
 const DOCTOR_TIMEOUT_MS = 5_000;
@@ -148,7 +150,7 @@ const snapshotSchema = z.looseObject({
   rev: z.number().int().nonnegative(),
   state: z.looseObject({
     tcp: z.enum(["listening", "port-in-use"]).optional().catch(undefined),
-    call: z.looseObject({ phase: z.string(), media: z.string().nullable() }),
+    call: z.looseObject({ phase: z.string(), media: z.string().nullable(), rejoinUntil: z.number().optional() }),
     session: z
       .looseObject({
         agent: z.string(),
@@ -209,7 +211,7 @@ function configLines({ cwd, home }: InspectLocation, missing: readonly string[])
   }
   if (grantsOthersAccess(userFile)) {
     lines.push(
-      "Note: ~/.agentvox/.env can be read by other users; the bridge narrows it to your account when it starts",
+      "Note: ~/.agentvox/.env can be read by other users. Restrict access and treat its keys as seen.",
     );
   }
   return lines;
@@ -268,7 +270,7 @@ function sandboxSettingsLines(home: string): string[] {
     if (sandbox?.enabled !== true) return [];
     const exclusions = sandbox.excludedCommands ?? [];
     if (exclusions.includes("vox *") || SANDBOX_EXCLUDED_COMMANDS.every((command) => exclusions.includes(command))) return [];
-    return [`Claude Code's sandbox may be blocking vox. In ~/.claude/settings.json, add ${SANDBOX_EXCLUSIONS_FIELD} under "sandbox" and allow ${SANDBOX_SAY_ALLOW_RULE}, then run vox say as a command on its own. If a managed policy forbids exclusions, use the MCP say tool.`];
+    return [`Claude Code's sandbox may be blocking vox. Merge ${SANDBOX_SETTINGS} into ~/.claude/settings.json and run each vox command on its own. If a managed policy forbids exclusions, use the MCP tools.`];
   } catch {
     return [];
   }
@@ -295,20 +297,21 @@ type BucketReader = (opts: S3StoreOptions) => Promise<BucketSettings>;
 const readBucket: BucketReader = async (opts) => (await import("./mailbox/s3-store.js")).readBucketSettings(opts);
 
 /**
- * The report's lines about the phone link's bucket, or none when no bucket and region are
- * configured (the shell's, else `~/.agentvox/.env`'s). They name settings, the class of a failure
- * and the permission S3 refused, never a credential, a policy or the bucket's name.
+ * Validates the inspector's mailbox settings even when the bridge cannot be reached. Only a
+ * bridge with remote links enabled warrants contacting the configured bucket.
  */
-async function bucketLines(
+function mailboxSettingsForDoctor(
   env: Readonly<Record<string, string | undefined>>,
   home: string,
-  read: BucketReader,
-): Promise<string[]> {
-  const fromFile = readUserEnvFile(userEnvFilePath(home)).values;
-  const bucket = env["VOX_MAILBOX_BUCKET"] ?? fromFile.VOX_MAILBOX_BUCKET;
-  const region = env["AWS_REGION"] ?? fromFile.AWS_REGION;
-  if (bucket === undefined || bucket === "" || region === undefined || region === "") return [];
-  return ["Note: phone link bucket checks use this process's AWS configuration and credentials.", ...bucketReportLines(await read({ bucket, region }))];
+): { readonly options: S3StoreOptions | null; readonly notes: readonly string[] } {
+  const file = readUserEnvFile(userEnvFilePath(home), "diagnose");
+  const settings = resolveSettings(env, file.values);
+  try {
+    return { options: storeFromEnv(settings), notes: [] };
+  } catch (err) {
+    if (!(err instanceof InvalidMailboxEndpointError)) throw err;
+    return { options: null, notes: [`Note: this process's mailbox settings are invalid. ${err.message}`] };
+  }
 }
 
 /** How `doctor` reaches the private socket, and on which platform; the real ones by default (tests replace them). */
@@ -395,6 +398,7 @@ export async function inspectBridge(
     inspectSocket(port, location.home, inspection),
   ]);
   const nameNotUsed = configuredNameNotUsed(env, location.home);
+  const mailbox = mailboxSettingsForDoctor(env, location.home);
   if (!polled.ok) {
     const nameNote = nameNotUsed === null ? [] : [`Note: ${nameNotUsed}`];
     const socketNote =
@@ -404,7 +408,7 @@ export async function inspectBridge(
     const message =
       polled.connectionFailed && env["SANDBOX_RUNTIME"] === "1" ? sandboxUnreachableMessage(port) : polled.message;
     return failure(
-      [message, ...socketNote, ...nameNote, ...configLines(location, []), ...environmentLines(env), ...sandboxSettingsLines(location.home)].join("\n"),
+      [message, ...socketNote, ...nameNote, ...mailbox.notes, ...configLines(location, []), ...environmentLines(env), ...sandboxSettingsLines(location.home)].join("\n"),
     );
   }
   const { snapshot, raw } = polled;
@@ -420,7 +424,9 @@ export async function inspectBridge(
       } else shellLine = "Shell: status unavailable";
     } catch { shellLine = "Shell: status unavailable"; }
   }
-  const bucket = snapshot.state.features.remoteLinks ? await bucketLines(env, location.home, readBucketSettings) : [];
+  const bucket = snapshot.state.features.remoteLinks && mailbox.options !== null
+    ? ["Note: phone link bucket checks use this process's storage settings and credentials.", ...bucketReportLines(await readBucketSettings(mailbox.options))]
+    : [];
   const signing = snapshot.state.features.remoteLinks ? [await phoneLinkSigningLine(fetchImpl)] : [];
   return {
     ok: true,
@@ -429,6 +435,7 @@ export async function inspectBridge(
       ...(shellLine === null ? [] : [shellLine]),
       ...signing,
       ...bucket,
+      ...mailbox.notes,
       ...configLines(location, snapshot.state.features.voice?.missing ?? []),
       ...environmentLines(env),
       ...sandboxSettingsLines(location.home),
@@ -436,16 +443,27 @@ export async function inspectBridge(
   };
 }
 
-/** Reads the bridge's own credential resolution and its last mint failure, without AWS details. */
+/** Reads the bridge's own credential resolution and its last classified mint failure. */
 async function phoneLinkSigningLine(fetchImpl: typeof fetch): Promise<string> {
   try {
-    const response = await fetchImpl("http://127.0.0.1/api/phone-link-readiness", { signal: AbortSignal.timeout(DOCTOR_TIMEOUT_MS) });
+    const response = await fetchImpl("http://127.0.0.1/api/phone-link-readiness", {
+      signal: AbortSignal.timeout(DOCTOR_TIMEOUT_MS), headers: { [REJOIN_HEADER]: "1" },
+    });
     if (!response.ok) throw new Error();
     const result = phoneLinkReadinessSchema.parse(await response.json());
-    const descriptions = { credentials: "AWS credentials have expired or are missing", "access-denied": "AWS access was denied", unreachable: "S3 was unreachable", unknown: "the cause could not be determined" };
+    const descriptions = { credentials: "storage credentials are missing, invalid or expired", "access-denied": "the storage service denied access", unreachable: "the storage service could not be reached", unknown: "the cause could not be determined" };
     const current = result.credentials === null ? "credentials resolved" : descriptions[result.credentials];
     const last = result.lastMintFailure === null ? "" : `; last mint failure: ${descriptions[result.lastMintFailure]}`;
-    return `Phone link signing: ${current}${last}`;
+    const { rejoin } = result;
+    const lines = [`Phone link signing: ${current}${last}`];
+    if (rejoin !== undefined) {
+      const { configuredMinutes, effectiveMs, limited } = rejoin;
+      lines.push(configuredMinutes === 0 ? "Phone rejoin: disabled" : `Phone rejoin: ${String(configuredMinutes)} minutes configured`);
+      if (effectiveMs !== null && configuredMinutes !== 0) lines.push(`Effective rejoin time: ${String(Math.floor(effectiveMs / 1000))} seconds`);
+      if (limited) lines.push(`Signed route expiry shortens the rejoin window. ${REJOIN_SIGNING_ADVICE}`);
+      if (configuredMinutes > 1440) lines.push(LONG_REJOIN_WARNING);
+    }
+    return lines.join("\n");
   } catch { return "Phone link signing: could not check the bridge"; }
 }
 
@@ -460,6 +478,7 @@ async function pollSnapshot(port: number, fetchImpl: typeof fetch): Promise<Poll
   try {
     response = await fetchImpl(`http://127.0.0.1:${String(port)}${SURFACE_SNAPSHOT_PATH}?${query.toString()}`, {
       signal: AbortSignal.timeout(DOCTOR_TIMEOUT_MS),
+      headers: { [REJOIN_HEADER]: "1" },
     });
   } catch (err) {
     if (err instanceof DOMException && err.name === "TimeoutError") return failure("Agent Vox did not answer in time");
@@ -502,24 +521,6 @@ async function readBridgeIdentity(port: number, fetchImpl: typeof fetch): Promis
   } catch {
     return null;
   }
-}
-
-/** `major.minor.patch` of a version string, or null when it does not start with one. */
-function parseVersion(version: string): readonly [number, number, number] | null {
-  const match = /^(\d+)\.(\d+)\.(\d+)/.exec(version);
-  return match === null ? null : [Number(match[1]), Number(match[2]), Number(match[3])];
-}
-
-/** Whether version `a` is strictly newer than `b`; false when either is not a version. */
-function isNewer(a: string, b: string): boolean {
-  const left = parseVersion(a);
-  const right = parseVersion(b);
-  if (left === null || right === null) return false;
-  for (const [index, part] of left.entries()) {
-    const other = right[index] ?? 0;
-    if (part !== other) return part > other;
-  }
-  return false;
 }
 
 /**
@@ -571,11 +572,13 @@ function formatReport(
       `Note: the bridge build is ${bridgeIdentity.version}, but its source package is ${bridgeIdentity.sourceVersion}; rebuild and restart to run the source version`,
     );
   }
-  if (bridgeVersion !== null && isNewer(bridgeVersion, thisVersion)) {
+  if (bridgeVersion !== null && isNewerVersion(bridgeVersion, thisVersion)) {
     lines.push(
       `Note: the bridge is ${bridgeVersion}, newer than this vox (${thisVersion}); update vox to see everything it reports`,
     );
   }
+  const stale = staleBuildNote();
+  if (stale !== null) lines.push(`Note: ${stale}`);
   if (unknown.length > 0) lines.push(`Note: the snapshot has fields this vox does not know: ${namedFields(unknown)}`);
   if (nameNotUsed !== null) lines.push(`Note: ${nameNotUsed}`);
   return lines.join("\n");
@@ -595,6 +598,9 @@ function namedFields(names: readonly string[]): string {
 }
 
 function callLine({ call }: Snapshot["state"]): string {
+  if (call.phase === "awaiting-rejoin" && call.rejoinUntil !== undefined) {
+    return `phone reconnecting until ${new Date(call.rejoinUntil).toLocaleTimeString()}`;
+  }
   return call.media === null ? call.phase : `${call.phase} on the ${call.media}`;
 }
 

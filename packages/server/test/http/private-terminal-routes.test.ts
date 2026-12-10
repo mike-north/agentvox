@@ -12,7 +12,11 @@ import { expect, it } from "vitest";
 import { registerApiRoutes } from "../../src/http/api.js";
 import { registerBridgeRoutes } from "../../src/http/bridge-api.js";
 import { registerContextRoutes } from "../../src/http/context-api.js";
-import { registerRequestRoutes } from "../../src/http/requests-api.js";
+import {
+  REQUEST_DELIVERED_PATH,
+  REQUEST_DROPPED_PATH,
+  registerRequestRoutes,
+} from "../../src/http/requests-api.js";
 import { postToBridge } from "../../e2e/scenarios/rebind-last-request.js";
 import { Router } from "../../src/http/router.js";
 import { listen, listenPrivately } from "./helpers.js";
@@ -32,7 +36,7 @@ function postSocket(socketPath: string, path: string, body: object = { sessionId
 it.each(["/api/reply-token", "/api/requests/claim"])("serves %s only on the private socket", async (path) => {
   const home = await mkdtemp(join(tmpdir(), "vox-terminal-routes-"));
   const router = new Router();
-  registerApiRoutes(router, { run: "test", say: () => "no-live-call", replyToken: () => ({ token: null, handoff: null }) });
+  registerApiRoutes(router, { ready: () => Promise.resolve({ outcome: "unknown-session" as const, message: "not under test" }), run: "test", say: () => "no-live-call", replyToken: () => ({ token: null, handoff: null }) });
   registerRequestRoutes(router, { claim: () => null, delivered: () => true, dropped: () => true });
   const tcp = await listen(router);
   const socket = await listenPrivately(router, home, Number(new URL(tcp.baseUrl).port));
@@ -42,6 +46,43 @@ it.each(["/api/reply-token", "/api/requests/claim"])("serves %s only on the priv
     });
     expect(response.status).toBe(404);
     expect(await postSocket(socket.path, path)).toBe(200);
+  } finally {
+    await socket.close();
+    await tcp.close();
+  }
+});
+
+it("does not let a TCP peer falsify request lifecycle reports", async () => {
+  const home = await mkdtemp(join(tmpdir(), "vox-request-reports-"));
+  const router = new Router();
+  const reports: string[] = [];
+  registerRequestRoutes(router, {
+    claim: () => null,
+    delivered: ({ requestId }) => {
+      reports.push(`delivered:${requestId}`);
+      return true;
+    },
+    dropped: ({ requestId }) => {
+      reports.push(`dropped:${requestId}`);
+      return true;
+    },
+  });
+  const tcp = await listen(router);
+  const socket = await listenPrivately(router, home, Number(new URL(tcp.baseUrl).port));
+  const delivered = { sessionId: "session", requestId: "request-delivered" };
+  const dropped = { sessionId: "session", requestId: "request-dropped", reason: "session refused it" };
+  try {
+    expect((await fetch(`${tcp.baseUrl}${REQUEST_DELIVERED_PATH}`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(delivered),
+    })).status).toBe(404);
+    expect((await fetch(`${tcp.baseUrl}${REQUEST_DROPPED_PATH}`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(dropped),
+    })).status).toBe(404);
+    expect(reports).toEqual([]);
+
+    expect(await postSocket(socket.path, REQUEST_DELIVERED_PATH, delivered)).toBe(200);
+    expect(await postSocket(socket.path, REQUEST_DROPPED_PATH, dropped)).toBe(200);
+    expect(reports).toEqual(["delivered:request-delivered", "dropped:request-dropped"]);
   } finally {
     await socket.close();
     await tcp.close();

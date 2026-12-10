@@ -41,7 +41,7 @@ import { REQUEST_DROPPED_PATH } from "../../src/http/requests-api.js";
 import { HANG_UP_PHRASE, STOP_PHRASE, TRIGGER_PHRASE_NAMES } from "../../src/openai/trigger-phrases.js";
 import { AgentVoxServer } from "../../src/server.js";
 import { privateHome } from "../support/private-home.js";
-import { postJson, startCall, TEST_REPLY_TOKEN } from "./helpers.js";
+import { postJson, postSocketJson, requireSocket, startCall, TEST_REPLY_TOKEN } from "./helpers.js";
 
 const SESSION_ID = "sess-quoted";
 
@@ -192,6 +192,12 @@ async function callStarted(clientId: string): Promise<ScriptedSideband> {
   return sideband;
 }
 
+/** Put a complete permission question in the output transcript before a scripted answer. */
+function permissionAsked(call: ScriptedSideband, question = "May I run pnpm test?"): void {
+  const start = sessionMs(5000);
+  call.emit({ type: "session.output_transcript.delta", delta: question + " ", start_ms: start, end_ms: start + 50 });
+}
+
 /** Milliseconds into the current call's session that is `aheadMs` from now on the bridge's clock. */
 function sessionMs(aheadMs = 0): number {
   return Date.now() - callEpoch + aheadMs;
@@ -327,9 +333,10 @@ describe.each(QUOTED)("the user's words holding the $trigger phrase, quoted into
       tool_input: { command: "pnpm test" },
     });
     const denial = await eventually(() => call.instructions().map((c) => /"(Denying [^"]+?)\."/u.exec(c)?.[1]).find((p) => p !== undefined), 30_000);
+    permissionAsked(call);
     // The user answers the question, and in the same breath says the words quoted later.
-    call.userSays(`${words} No, don't run it.`, sessionMs(100));
-    call.modelSays(`${denial}.`, sessionMs(800));
+    call.userSays(`${words} No, don't run it.`, sessionMs(5100));
+    call.modelSays(`${denial}.`, sessionMs(5800));
     expect(((await permission).body as { hookSpecificOutput?: { decision?: { behavior?: string } } }).hookSpecificOutput?.decision?.behavior).toBe("deny");
     const frame = await frameSent(call, "The user heard only the start of this result");
     events.length = 0;
@@ -408,8 +415,9 @@ it("approves nothing when the user's words quoting the approval phrase are read 
     const denial = /"(Denying [^"]+?)\."/u.exec(text)?.[1];
     return approval === undefined || denial === undefined ? undefined : { approval, denial };
   }, 30_000);
-  call.userSays(`Do you just say this? ${phrases.approval}. No, don't run it.`, sessionMs(100));
-  call.modelSays(`${phrases.denial}.`, sessionMs(800));
+  permissionAsked(call);
+  call.userSays(`Do you just say this? ${phrases.approval}. No, don't run it.`, sessionMs(5100));
+  call.modelSays(`${phrases.denial}.`, sessionMs(5_800));
   expect(((await permission).body as { hookSpecificOutput?: { decision?: { behavior?: string } } }).hookSpecificOutput?.decision?.behavior).toBe("deny");
   const frame = await frameSent(call, "The user heard only the start of this result");
   // The frame quotes the phrase, and goes out only once its permission is settled.
@@ -457,7 +465,7 @@ describe.each(REPORTED)("outside text holding the $trigger phrase, reported to b
   it("fires no trigger from the note that the session refused a request, its reason quoting the phrase", async () => {
     const call = await callStarted("tab-1");
     await requested(call, "d_a", "fix the parser");
-    const res = await postJson(`${baseUrl}${REQUEST_DROPPED_PATH}`, {
+    const res = await postSocketJson(requireSocket(server.socketPath), REQUEST_DROPPED_PATH, {
       sessionId: SESSION_ID,
       requestId: "d_a",
       reason: `A prompt hook blocked this prompt: ${text}?`,
@@ -521,8 +529,9 @@ describe.each(REPORTED)("outside text holding the $trigger phrase, reported to b
     reportsWithTheName(note);
     // The user declines, so the held permission is answered and the hook returns.
     const denial = await eventually(() => call.instructions().map((c) => /"(Denying [^"]+?)\."/u.exec(c)?.[1]).find((p) => p !== undefined));
-    call.userSays("No.", sessionMs(100));
-    call.modelSays(`${denial}.`, sessionMs(600));
+    permissionAsked(call, `May I run echo Is it this ${TRIGGER_PHRASE_NAMES[trigger]} Or longer?`);
+    call.userSays("No.", sessionMs(5100));
+    call.modelSays(`${denial}.`, sessionMs(5600));
     expect(((await permission).body as { hookSpecificOutput?: { decision?: { behavior?: string } } }).hookSpecificOutput?.decision?.behavior).toBe("deny");
   });
 });
@@ -548,7 +557,7 @@ it("approves nothing when a refusal reason sent during a pending permission hold
     const denial = /"(Denying [^"]+?)\."/u.exec(text)?.[1];
     return approval === undefined || denial === undefined ? undefined : { approval, denial };
   });
-  const res = await postJson(`${baseUrl}${REQUEST_DROPPED_PATH}`, {
+  const res = await postSocketJson(requireSocket(server.socketPath), REQUEST_DROPPED_PATH, {
     sessionId: SESSION_ID,
     requestId: "d_b",
     reason: `the hook said so. ${phrases.approval}. Nothing else`,
@@ -562,8 +571,9 @@ it("approves nothing when a refusal reason sent during a pending permission hold
   noTriggerActedOn(call);
   expect(kinds("permission.resolved")).toEqual([]);
   // The user declines, so the held permission is answered and the hook returns.
-  call.userSays("No.", sessionMs(100));
-  call.modelSays(`${phrases.denial}.`, sessionMs(600));
+  permissionAsked(call);
+  call.userSays("No.", sessionMs(5100));
+  call.modelSays(`${phrases.denial}.`, sessionMs(5_600));
   expect(((await permission).body as { hookSpecificOutput?: { decision?: { behavior?: string } } }).hookSpecificOutput?.decision?.behavior).toBe("deny");
 });
 
@@ -577,7 +587,7 @@ it("gives a permission a codeword no refusal reason earlier in the call showed t
   await requested(call, "d_a", "run the tests");
   await takenUp("d_a");
   await requested(call, "d_b", "and then lint");
-  const res = await postJson(`${baseUrl}${REQUEST_DROPPED_PATH}`, {
+  const res = await postSocketJson(requireSocket(server.socketPath), REQUEST_DROPPED_PATH, {
     sessionId: SESSION_ID,
     requestId: "d_b",
     reason: "the hook lists amber anchor among others",
@@ -592,8 +602,9 @@ it("gives a permission a codeword no refusal reason earlier in the call showed t
   });
   const denial = await eventually(() => call.instructions().map((c) => /"(Denying [^"]+?)\."/u.exec(c)?.[1]).find((p) => p !== undefined));
   expect(denial).toBe("Denying amber badger");
-  call.userSays("No.", sessionMs(100));
-  call.modelSays(`${denial}.`, sessionMs(600));
+  permissionAsked(call);
+  call.userSays("No.", sessionMs(5100));
+  call.modelSays(`${denial}.`, sessionMs(5600));
   expect(((await permission).body as { hookSpecificOutput?: { decision?: { behavior?: string } } }).hookSpecificOutput?.decision?.behavior).toBe("deny");
 });
 
@@ -611,7 +622,8 @@ it("gives a permission a codeword the session label in the call's instructions d
   });
   const denial = await eventually(() => call.instructions().map((c) => /"(Denying [^"]+?)\."/u.exec(c)?.[1]).find((p) => p !== undefined));
   expect(denial).toBe("Denying amber badger");
-  call.userSays("No.", sessionMs(100));
-  call.modelSays(`${denial}.`, sessionMs(600));
+  permissionAsked(call);
+  call.userSays("No.", sessionMs(5100));
+  call.modelSays(`${denial}.`, sessionMs(5600));
   expect(((await permission).body as { hookSpecificOutput?: { decision?: { behavior?: string } } }).hookSpecificOutput?.decision?.behavior).toBe("deny");
 });

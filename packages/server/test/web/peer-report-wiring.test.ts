@@ -12,7 +12,8 @@ const main = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../s
 
 describe("main.ts peer-state wiring", () => {
   it("passes peerTransitionReporter, built on the laptop page's bridge link, as the voice client's onPeerTransition", () => {
-    expect(main).toMatch(/onPeerTransition:\s*peerTransitionReporter\(\s*bridge\s*\)/u);
+    expect(main).toMatch(/const reportPeer = peerTransitionReporter\(bridge\)/u);
+    expect(main).toMatch(/onPeerTransition:\s*\(states\)\s*=>\s*\{\s*reportPeer\(states\)/u);
   });
 
   it("imports peerTransitionReporter from peer-report.js", () => {

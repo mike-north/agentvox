@@ -147,7 +147,7 @@ describe("commandArgsSchemas and commandResultSchemas", () => {
   });
 
   it("type each command's arguments and result as the design's table gives them", () => {
-    expectTypeOf<CommandArgs<"call.start">>().toEqualTypeOf<{ sdpOffer: string; user?: string }>();
+    expectTypeOf<CommandArgs<"call.start">>().toEqualTypeOf<{ sdpOffer: string; user?: string; bindingGeneration: number | null; ring?: string }>();
     expectTypeOf<CommandArgs<"call.setMuted">>().toEqualTypeOf<{ muted: boolean }>();
     expectTypeOf<CommandResult<"call.start">>().toEqualTypeOf<{ sdpAnswer: string }>();
     expectTypeOf<CommandResult<"call.setMuted">>().toEqualTypeOf<undefined>();
@@ -184,19 +184,24 @@ describe("commandArgsSchemas and commandResultSchemas", () => {
   });
 
   it("keeps call.start's SDP offer byte for byte, final CRLF included", () => {
-    expect(commandArgsSchemas["call.start"].parse({ sdpOffer: "v=0\r\n" })).toEqual({ sdpOffer: "v=0\r\n" });
+    expect(commandArgsSchemas["call.start"].parse({ sdpOffer: "v=0\r\n", bindingGeneration: 1 })).toEqual({ sdpOffer: "v=0\r\n", bindingGeneration: 1 });
   });
 
   it("rejects a blank SDP offer", () => {
-    expect(commandArgsSchemas["call.start"].safeParse({ sdpOffer: " \r\n" }).success).toBe(false);
+    expect(commandArgsSchemas["call.start"].safeParse({ sdpOffer: " \r\n", bindingGeneration: null }).success).toBe(false);
+  });
+
+  it("rejects a Call offer without the generation selected by the page", () => {
+    expect(commandArgsSchemas["call.start"].safeParse({ sdpOffer: "v=0\r\n" }).success).toBe(false);
   });
 
   it("trims call.start's user name and rejects an unusable one", () => {
-    expect(commandArgsSchemas["call.start"].parse({ sdpOffer: "v=0\r\n", user: " Ada " })).toEqual({
+    expect(commandArgsSchemas["call.start"].parse({ sdpOffer: "v=0\r\n", user: " Ada ", bindingGeneration: null })).toEqual({
       sdpOffer: "v=0\r\n",
       user: "Ada",
+      bindingGeneration: null,
     });
-    expect(commandArgsSchemas["call.start"].safeParse({ sdpOffer: "v=0\r\n", user: "A\nB" }).success).toBe(false);
+    expect(commandArgsSchemas["call.start"].safeParse({ sdpOffer: "v=0\r\n", user: "A\nB", bindingGeneration: null }).success).toBe(false);
   });
 
   it("rejects extra arguments, so a command cannot smuggle fields", () => {
@@ -333,8 +338,10 @@ describe("bridgeStateSchema", () => {
     const at = (placement: unknown) => ({ ...LIVE_STATE, call: { phase: "idle", media: null, placement } });
     expect(bridgeStateSchema.parse(at({ id: "call-1", status: "waiting" })).call.placement).toEqual({ id: "call-1", status: "waiting" });
     expect(bridgeStateSchema.parse(at({ id: "call-1", status: "lapsed" })).call.placement).toEqual({ id: "call-1", status: "lapsed" });
+    expect(bridgeStateSchema.parse(at({ id: "call-1", status: "lapsed", sessionId: "s-2" })).call.placement?.sessionId).toBe("s-2");
     expect(bridgeStateSchema.safeParse(at({ id: "call-1", status: "started" })).success).toBe(false);
-    expect(bridgeStateSchema.safeParse(at({ id: "call-1", status: "waiting", sessionId: "s-2" })).success).toBe(false);
+    expect(bridgeStateSchema.parse(at({ id: "call-1", status: "waiting", sessionId: "s-2" })).call.placement?.sessionId).toBe("s-2");
+    expect(bridgeStateSchema.parse(at({ id: "call-1", status: "waiting", startOnArrival: true })).call.placement?.startOnArrival).toBe(true);
     const { placement: _placement, ...withoutPlacement } = LIVE_STATE.call;
     expect(bridgeStateSchema.safeParse({ ...LIVE_STATE, call: withoutPlacement }).success).toBe(false);
   });
@@ -430,7 +437,7 @@ describe("bridgeEnvelopeSchema", () => {
     expectTypeOf<z.output<typeof bridgeEnvelopeSchema>>().toExtend<BridgeEnvelope>();
     expectTypeOf<BridgeEnvelope>().toExtend<z.output<typeof bridgeEnvelopeSchema>>();
     expectTypeOf<RejectReason>().toEqualTypeOf<
-      "unknown-command" | "invalid-args" | "not-allowed" | "not-allowed-now" | "unavailable" | "failed"
+      "unknown-command" | "invalid-args" | "not-allowed" | "not-allowed-now" | "unavailable" | "superseded" | "failed"
     >();
   });
 

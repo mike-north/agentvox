@@ -15,6 +15,8 @@ for (const surface of ["terminal", "desktop"] as const) {
     ["sent", "📨 Tests passed. Ready. 😀"],
     ["no-live-call", "🔇 Not spoken (no-live-call): Tests passed. Ready. 😀"],
     ["kept-for-next-call", "🔇 Not spoken yet: the call dropped; it may be offered on your next call: Tests passed. Ready. 😀"],
+    ["append-rejected", "🔇 Not spoken (call refused the note): Tests passed. Ready. 😀"],
+    ["not-heard", "🔇 Speech not confirmed: Tests passed. Ready. 😀"],
   ] as const) {
     test(`the bridge's ${outcome} notice is one display-only line (${surface})`, async ($, on) => {
       const clock = mock.clock(on, { now: 1_700_000_000_000 });
@@ -94,6 +96,21 @@ for (const surface of ["terminal", "desktop"] as const) {
     expect(lines).toEqual(["📨 Good."]);
     expect(engine.bridge.otherPaths().filter((path) => path === "/api/requests/claim").length).toBeGreaterThanOrEqual(claimsBefore + 3);
     expect(engine.bridge.polls().length).toBeGreaterThanOrEqual(4);
+  });
+
+  test(`a notice with an object-valued constructor field leaves valid notices and claims working (${surface})`, async ($, on) => {
+    const clock = mock.clock(on, { now: 1_700_000_000_000 });
+    const engine = standIn(on, HERE, liveState(HERE));
+    const lines: string[] = [];
+    on("ui.log", (_, e) => { lines.push(e.text); return { value: undefined }; });
+    engine.bridge.nextNotices = [
+      { ...note("sent", "Malformed."), constructor: {} },
+      note("sent", "Good."),
+    ];
+    await $.session.start({ cwd: "/repo", surface, isInteractive: true });
+    await clock.advance(1000);
+    expect(lines).toEqual(["📨 Good."]);
+    expect(engine.bridge.otherPaths()).toContain("/api/requests/claim");
   });
 
   // The state check duplicates the bridge's own: a later change may hide the session id from roles

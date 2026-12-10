@@ -9,10 +9,12 @@
  * Expected text is written by hand from the report's wording; the secrets must appear nowhere.
  *
  * @see ../../../../docs/plans/2026-11-02-architecture-plan.md (Task 22; "cannot follow" item 14)
+ * @see https://developers.cloudflare.com/r2/api/error-codes/#authentication-and-authorization-errors
+ * @see https://developers.cloudflare.com/workers/wrangler/commands/r2/#r2-bucket-lifecycle-list
  * @see https://modelcontextprotocol.io/docs/concepts/tools
  */
 import { execFile } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -159,7 +161,7 @@ describe("doctor on both agent surfaces", () => {
   // D34-style environment lines come from the one inspector, so both surfaces say the same.
   describe("environment lines", () => {
     const SANDBOX_SETTINGS =
-      '{"sandbox": {"excludedCommands": ["vox say *", "vox doctor"]}, "permissions": {"allow": ["Bash(vox say:*)"]}}';
+      '{"sandbox": {"excludedCommands": ["vox say *", "vox doctor", "vox ready"]}, "permissions": {"allow": ["Bash(vox say:*)", "Bash(vox ready:*)"]}}';
     const SANDBOX_LINE = `Note: Claude Code's sandbox is on for this command, and it can refuse a connection to the bridge that is running. Add ${SANDBOX_SETTINGS} to your Claude Code user settings (~/.claude/settings.json); it exempts only a single command that begins with vox, with no VOX_PORT= prefix, full path, pipe, heredoc, && or ;. Or use the MCP tool; an organization's managed settings may not allow the exclusion`;
     const NO_CURL_LINE =
       "Warning: curl is not on this command's PATH: `vox say` can not run, and the hooks can not reach the bridge if Claude Code's own PATH lacks it too";
@@ -177,13 +179,14 @@ describe("doctor on both agent surfaces", () => {
     it.each([
       { excludedCommands: ["vox doctor"], missing: "vox say *" },
       { excludedCommands: ["vox say *"], missing: "vox doctor" },
-      { excludedCommands: ["vox say *", "vox doctor"], missing: null },
-    ])("uses the same field-level sandbox advice on both surfaces (missing: $missing)", async ({ excludedCommands, missing }) => {
+      { excludedCommands: ["vox say *", "vox doctor"], missing: "vox ready" },
+      { excludedCommands: ["vox say *", "vox doctor", "vox ready"], missing: null },
+    ])("uses the same sandbox settings advice on both surfaces (missing: $missing)", async ({ excludedCommands, missing }) => {
       const settingsDir = join(home, ".claude");
       mkdirSync(settingsDir);
       writeFileSync(join(settingsDir, "settings.json"), JSON.stringify({
         sandbox: { enabled: true, excludedCommands },
-        permissions: { allow: ["Bash(vox say:*)"] },
+        permissions: { allow: ["Bash(vox say:*)", "Bash(vox ready:*)"] },
       }));
 
       const [cli, mcp] = await Promise.all([cliReport(), mcpReport()]);
@@ -192,7 +195,7 @@ describe("doctor on both agent surfaces", () => {
         expect(mcp).not.toContain("sandbox may be blocking vox");
       } else {
         expect(mcp.split("\n")).toContain(
-          `Claude Code's sandbox may be blocking vox. In ~/.claude/settings.json, add "excludedCommands": ["vox say *", "vox doctor"] under "sandbox" and allow Bash(vox say:*), then run vox say as a command on its own. If a managed policy forbids exclusions, use the MCP say tool.`,
+          `Claude Code's sandbox may be blocking vox. Merge ${SANDBOX_SETTINGS} into ~/.claude/settings.json and run each vox command on its own. If a managed policy forbids exclusions, use the MCP tools.`,
         );
       }
     });
@@ -264,18 +267,14 @@ describe("doctor on both agent surfaces", () => {
     port = await server.listen();
     const [cli, mcp] = await Promise.all([cliReport(), mcpReport()]);
     expect(cli.stdout).toBe(`${mcp}\n`);
-    expect(mcp).toContain("Phone link signing: AWS credentials have expired or are missing");
+    expect(mcp).toContain("Phone link signing: storage credentials are missing, invalid or expired");
     expect(mcp).not.toContain("sensitive upstream detail");
   });
 
   // The bucket lines come from the one inspector, so both surfaces give the same ones.
   describe("the phone link's bucket", () => {
-    it("reports the same bucket lines from vox doctor and the MCP tool, reading only", async () => {
-      const s3 = await startFakeS3();
-      s3.answers = {
-        versioning: versioningAnswer("Enabled"),
-        lifecycle: lifecycleAnswer([EXPIRE_CALLS]),
-      };
+    /** Makes the bridge advertise phone links while doctor reads bucket settings in each child. */
+    async function listenWithMailbox(bucket: string, region: string): Promise<void> {
       await server.close();
       server = new AgentVoxServer({
         config: {
@@ -284,7 +283,7 @@ describe("doctor on both agent surfaces", () => {
           openBrowser: false,
           openaiApiKey: "test-key-not-real",
           openaiProjectId: "test-project",
-          mailbox: { bucket: "parity-bucket", region: "us-east-1" },
+          mailbox: { bucket, region },
         },
         mailboxStore: fakeStore().store,
         publicDir: mkdtempSync(join(tmpdir(), "agentvox-public-")),
@@ -301,28 +300,96 @@ describe("doctor on both agent surfaces", () => {
         cwd: "/x/proj",
         interrupt: { kind: "none" },
       });
+    }
+
+    it("leaves broadly readable settings unchanged while both surfaces report their permission issue and bucket", async () => {
+      const s3 = await startFakeS3();
+      s3.answers = {
+        versioning: versioningAnswer("Enabled"),
+        lifecycle: lifecycleAnswer([EXPIRE_CALLS]),
+      };
+      await listenWithMailbox("parity-bucket", "us-east-1");
+      const settingsFile = join(home, ".agentvox", ".env");
+      writeFileSync(settingsFile, "VOX_MAILBOX_BUCKET=parity-bucket\nAWS_REGION=us-east-1\n");
+      chmodSync(settingsFile, 0o644);
       const bucketEnv = {
-        VOX_MAILBOX_BUCKET: "parity-bucket",
-        AWS_REGION: "us-east-1",
-        AWS_ENDPOINT_URL: s3.endpoint,
+        VOX_MAILBOX_ENDPOINT: s3.endpoint,
+        NODE_EXTRA_CA_CERTS: s3.certificatePath,
         AWS_ACCESS_KEY_ID: "not-real",
         AWS_SECRET_ACCESS_KEY: "not-real",
       };
       try {
         const [cli, mcp] = await Promise.all([cliReport(bucketEnv), mcpReport(bucketEnv)]);
+        const settingsMode = statSync(settingsFile).mode & 0o777;
 
         expect(cli.stdout).toBe(`${mcp}\n`);
-        expect(mcp).toContain("Note: phone link bucket checks use this process's AWS configuration and credentials.");
-        expect(mcp.split("\n").filter((l) => l.startsWith("Phone link bucket"))).toEqual([
-          "Phone link bucket versioning: enabled",
-          'Phone link bucket lifecycle rules: missing remove-expired-delete-markers; apply lifecycle.json so call objects and older versions expire (docs/phone-link.md, "Bucket setup")',
-        ]);
+        for (const output of [cli.stdout, mcp]) {
+          expect(output).toContain(
+            "Note: ~/.agentvox/.env can be read by other users. Restrict access and treat its keys as seen.",
+          );
+          expect(output).toContain("Note: phone link bucket checks use this process's storage settings and credentials.");
+          expect(output.split("\n").filter((line) => line.startsWith("Phone link bucket"))).toEqual([
+            "Phone link bucket versioning: enabled",
+            'Phone link bucket lifecycle rules: missing remove-expired-delete-markers; apply lifecycle.json so call objects and older versions expire (docs/phone-link.md, "Bucket setup")',
+          ]);
+        }
+        expect(settingsMode).toBe(0o644);
         expect(s3.requests.length).toBeGreaterThan(0);
         expect(s3.requests.every((r) => r.startsWith("GET "))).toBe(true);
         for (const output of [cli.stdout, mcp]) {
           expect(output).not.toContain("not-real");
           expect(output).not.toContain("parity-bucket");
         }
+      } finally {
+        await s3.close();
+      }
+    });
+
+    it("reports unpinned R2 links and a refused lifecycle read on both surfaces without exposing the bucket or account", async () => {
+      const bucket = "private-r2-parity-bucket";
+      const account = "facefacefacefacefacefacefaceface";
+      const hostname = `${account}.eu.r2.cloudflarestorage.com`;
+      const s3 = await startFakeS3();
+      try {
+        s3.answers.lifecycle = { error: "AccessDenied", status: 403, message: `Access to ${bucket} at ${hostname} denied` };
+        await listenWithMailbox(bucket, "auto");
+
+        // Keep the R2 hostname through SDK endpoint resolution and signing. Only the final HTTPS
+        // transport goes to the local fixture, and it refuses any other destination.
+        const preload = join(workdir, "offline-r2.cjs");
+        const fixturePort = new URL(s3.endpoint).port;
+        writeFileSync(preload, `
+          const https = require("node:https");
+          const request = https.request;
+          https.request = (options, callback) => {
+            if (options.host !== ${JSON.stringify(`${bucket}.${hostname}`)}) {
+              throw new Error("Unexpected HTTPS destination in the R2 doctor fixture");
+            }
+            return request({ ...options, host: "127.0.0.1", port: ${fixturePort}, servername: "" }, callback);
+          };
+        `);
+        const bucketEnv = {
+          VOX_MAILBOX_BUCKET: bucket,
+          VOX_MAILBOX_ENDPOINT: `https://${hostname}`,
+          AWS_REGION: "auto",
+          AWS_ACCESS_KEY_ID: "fake-r2-id",
+          AWS_SECRET_ACCESS_KEY: "fake-r2-secret",
+          AWS_EC2_METADATA_DISABLED: "true",
+          NODE_EXTRA_CA_CERTS: s3.certificatePath,
+          NODE_OPTIONS: `--require ${JSON.stringify(preload)}`,
+        };
+        const [cli, mcp] = await Promise.all([cliReport(bucketEnv), mcpReport(bucketEnv)]);
+
+        expect(cli.stdout).toBe(`${mcp}\n`);
+        expect(mcp.split("\n").filter((line) => line.startsWith("Phone link bucket"))).toEqual([
+          "Phone link bucket versioning: this storage does not keep object versions, so phone pages are not pinned; keep the bucket to a single writer (docs/phone-link.md)",
+          "Phone link bucket lifecycle rules: the storage token cannot read bucket settings. This is expected for an object-only token scoped to this bucket. If phone links also fail, check that the token is scoped to the configured bucket. Run npx wrangler r2 bucket lifecycle list <bucket> --jurisdiction eu with bucket administration access to see the rules.",
+        ]);
+        for (const output of [cli.stdout, cli.stderr, mcp]) {
+          expect(output).not.toContain(bucket);
+          expect(output).not.toContain(account);
+        }
+        expect(s3.requests).toEqual(["GET /?lifecycle=", "GET /?lifecycle="]);
       } finally {
         await s3.close();
       }

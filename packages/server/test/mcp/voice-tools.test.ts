@@ -157,6 +157,16 @@ afterEach(async () => {
 });
 
 describe("vox MCP server", () => {
+  it("rings on the private socket for the invoking session and offers no session override", async () => {
+    const bridge = await withBridge(200, { ok: true, message: "Ringing. Press Start call." });
+    const client = await connectHost({ VOX_PORT: String(bridge.port), CLAUDE_CODE_SESSION_ID: "ring-session" });
+    const { tools } = await client.listTools();
+    expect(tools.find((tool) => tool.name === "ring")?.inputSchema).toMatchObject({ properties: {}, additionalProperties: false });
+    const result = await client.callTool({ name: "ring", arguments: {} });
+    expect(result.isError).toBe(false);
+    expect(textOf(result)).toBe("Ringing. Press Start call.");
+    expect(bridge.requests).toEqual([{ method: "POST", url: "/api/tools/ring", body: { sessionId: "ring-session" } }]);
+  });
   it.each(["say", "doctor"])("%s never reaches a TCP-only bridge", async (tool) => {
     const bridge = await withBridge();
     const client = await connectHost({ VOX_PORT: String(bridge.port), HOME: privateHome() });
@@ -169,7 +179,7 @@ describe("vox MCP server", () => {
 
     expect(client.getServerVersion()).toEqual({ name: "vox", version: readPackageVersion() });
     const { tools } = await client.listTools();
-    expect(tools.map((t) => t.name)).toEqual(["say", "listen", "doctor"]);
+    expect(tools.map((t) => t.name)).toEqual(["say", "listen", "doctor", "ring", "ready"]);
     const say = tools.find((t) => t.name === "say");
     expect(say?.description).toContain(
       "as short as you can while giving them what they need to understand and decide, at most six sentences",
@@ -258,9 +268,9 @@ describe("vox MCP server", () => {
     const adapter = new ShellAgentAdapter(id);
     const router = new Router();
     registerShellRoutes(router, {
-      start: () => Promise.resolve(null), end: () => false,
+      start: () => Promise.resolve(null), end: () => null,
       startResult: () => null,
-      listen: (session, timeout, signal, claimId) => adapter.listen(session, timeout, signal, claimId),
+      listen: (...args) => adapter.listen(...args),
       validateDelivery: (session, deliveryId) => !adapter.matches(session) ? "wrong-session" : adapter.validateDelivery(deliveryId) ? "current" : "delivery-expired",
       beginOutput: (session, deliveryId) => !adapter.matches(session) ? "wrong-session" : adapter.beginOutput(deliveryId) ? "current" : "delivery-expired",
       confirmOutput: (deliveryId) => { adapter.confirmOutput(deliveryId); },
@@ -306,9 +316,9 @@ describe("vox MCP server", () => {
     const adapter = new ShellAgentAdapter(id);
     const router = new Router();
     registerShellRoutes(router, {
-      start: () => Promise.resolve(null), end: () => false,
+      start: () => Promise.resolve(null), end: () => null,
       startResult: () => null,
-      listen: (session, timeout, signal, claim) => adapter.listen(session, timeout, signal, claim),
+      listen: (...args) => adapter.listen(...args),
       validateDelivery: (_session, delivery) => adapter.validateDelivery(delivery) ? "current" : "delivery-expired",
       beginOutput: (_session, delivery) => adapter.beginOutput(delivery) ? "current" : "delivery-expired",
       confirmOutput: (deliveryId) => { adapter.confirmOutput(deliveryId); },
@@ -352,9 +362,9 @@ describe("vox MCP server", () => {
     const adapter = new ShellAgentAdapter(id);
     const router = new Router();
     registerShellRoutes(router, {
-      start: () => Promise.resolve(null), end: () => false,
+      start: () => Promise.resolve(null), end: () => null,
       startResult: () => null,
-      listen: (session, timeout, signal, claim) => adapter.listen(session, timeout, signal, claim),
+      listen: (...args) => adapter.listen(...args),
       validateDelivery: () => "delivery-expired", beginOutput: () => "delivery-expired", confirmOutput: () => undefined, status: () => null, mint: () => Promise.resolve(null),
     });
     const port = await closedPort();
@@ -431,6 +441,24 @@ describe("vox MCP server", () => {
 
     expect(bridge.requests).toEqual([
       { method: "POST", url: "/api/tools/say", body: { text: "Tests pass.", replyToken: token, sessionId: "sess-42" } },
+    ]);
+  });
+
+  // @see ../../../../docs/superpowers/specs/2026-11-09-reply-token.md ("The say contract")
+  it.each(["x", "😀"])("forwards a 64-code-point reply token and rejects 65 before delivery (%s)", async (point) => {
+    const bridge = await withBridge();
+    const client = await connectHost({ VOX_PORT: String(bridge.port), CLAUDE_CODE_SESSION_ID: "sess-42" });
+    const replyToken = point.repeat(64);
+
+    const accepted = await client.callTool({ name: "say", arguments: { text: "Hi.", replyToken } });
+    const refused = await client.callTool({ name: "say", arguments: { text: "Hi.", replyToken: point.repeat(65) } });
+
+    expect(accepted.isError).toBe(false);
+    expect(refused.isError).toBe(true);
+    expect(textOf(refused)).toContain("replyToken");
+    expect(textOf(refused)).toContain("64");
+    expect(bridge.requests).toEqual([
+      { method: "POST", url: "/api/tools/say", body: { text: "Hi.", replyToken, sessionId: "sess-42" } },
     ]);
   });
 
@@ -590,8 +618,23 @@ describe("vox MCP server", () => {
     },
   );
 
+  it.each(["\uFFFD", "\0"])("counts the replacement character or NUL at the cap: %j", async (character) => {
+    const bridge = await withBridge();
+    const client = await connectHost({ VOX_PORT: String(bridge.port) });
+    const text = "Before \\0" + character + " after.";
+
+    expect((await client.callTool({ name: "say", arguments: { text } })).isError).toBe(false);
+    expect(bridge.requests[0]?.body).toEqual({ text, sessionId: null });
+
+    const tooLong = await client.callTool({ name: "say", arguments: { text: ENGLISH_AT_CAP + character } });
+    expect(tooLong.isError).toBe(true);
+    expect(JSON.stringify(tooLong)).toContain("say text is 901 characters; the limit is 900");
+    expect(bridge.requests).toHaveLength(1);
+  });
+
   it.each([
     ["ordinary English", ENGLISH_AT_CAP],
+    ["nonbreaking space padding", `\u00a0${ENGLISH_AT_CAP}\u00a0`],
     ["English after a Unicode byte-order mark", `\uFEFF${ENGLISH_AT_CAP}`],
   ])("sends text at the character cap to the bridge: %s", async (_label, text) => {
     const bridge = await withBridge();
@@ -600,7 +643,7 @@ describe("vox MCP server", () => {
     const result = await client.callTool({ name: "say", arguments: { text } });
 
     expect(result.isError).toBe(false);
-    expect(bridge.requests).toHaveLength(1);
+    expect(bridge.requests[0]?.body).toEqual({ text: ENGLISH_AT_CAP, sessionId: null });
   });
 
   /**
@@ -638,11 +681,11 @@ describe("vox MCP server", () => {
     });
   });
 
-  it("rejects whitespace-only say text with the shared wording", async () => {
+  it.each(["  \n", "\u00a0\u00a0"])("rejects whitespace-only say text %j with the shared wording", async (text) => {
     const bridge = await withBridge();
     const client = await connectHost({ VOX_PORT: String(bridge.port) });
 
-    const result = await client.callTool({ name: "say", arguments: { text: "  \n" } });
+    const result = await client.callTool({ name: "say", arguments: { text } });
 
     expect(result.isError).toBe(true);
     expect(textOf(result)).toContain(SAY_EMPTY_MESSAGE);
@@ -784,7 +827,7 @@ describe("vox MCP server with an invalid VOX_PORT", () => {
   it("still lists its tools, so the host can start it and the tools can explain", async () => {
     const client = await connectHost({ VOX_PORT: "abc", VOX_TEST_DEFAULT_PORT_BLOCKED: "1" });
     const { tools } = await client.listTools();
-    expect(tools.map((t) => t.name)).toEqual(["say", "listen", "doctor"]);
+    expect(tools.map((t) => t.name)).toEqual(["say", "listen", "doctor", "ring", "ready"]);
   });
 });
 

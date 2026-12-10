@@ -20,6 +20,7 @@ import { SANDBOX_SAY_ALLOW_RULE } from "../../src/claude/sandbox-settings.js";
 import { loadHandoverPhrases, type HandoverNotePhrases } from "../harness/handover-phrases.js";
 import { noteHas as has, noWorkingNoteCheck, queuedNoteCheck, startedNoteChecks } from "../harness/queued-handover.js";
 import { requestAudioCheck } from "../harness/run-checks.js";
+import { namesBranch } from "../harness/spoken-branch.js";
 import { exec } from "../harness/system.js";
 import type { Scenario, ScenarioContext } from "../harness/scenario.js";
 import type { RecordedCommand } from "../harness/voice-stand-in.js";
@@ -106,7 +107,7 @@ const queuedHandover: Scenario = {
     await standIn.waitFor("the started note", () => notesFor(ctx, queued).find((n) => has(n, phrases?.started)));
 
     const reply = await standIn.waitForCommand("the queued request's reply to speak", (c) => c.type === "session.commentary.append" && c.delegationId === queued);
-    ctx.check("Claude's reply to the queued request was voiced", reply.content?.includes(branch) === true, `commentary for ${queued}: ${JSON.stringify(reply.content)}`);
+    ctx.check("Claude's reply to the queued request was voiced", namesBranch(reply.content, branch), `commentary for ${queued}: ${JSON.stringify(reply.content)}`);
     standIn.voiceSays(reply.content ?? "");
     await ctx.waitForEvent("the queued request's turn to end", (e) => e.kind === "request.answered" && e.request === queued);
     for (const check of startedNoteChecks(notesFor(ctx, queued), phrases)) ctx.check(check.name, check.ok, check.evidence);

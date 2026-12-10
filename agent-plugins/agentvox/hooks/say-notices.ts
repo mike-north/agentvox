@@ -37,7 +37,11 @@ export function formatSayNotice(notice: SayNotice): string {
       ? "📨 "
       : notice.outcome === "kept-for-next-call"
         ? KEPT_NOTICE_PREFIX
-        : `🔇 Not spoken (${notice.outcome}): `;
+        : notice.outcome === "append-rejected"
+          ? "🔇 Not spoken (call refused the note): "
+          : notice.outcome === "not-heard"
+            ? "🔇 Speech not confirmed: "
+            : `🔇 Not spoken (${notice.outcome}): `;
   const points = Array.from((prefix + text).trimEnd());
   return points.length <= SAY_NOTICE_MAX_POINTS
     ? points.join("")

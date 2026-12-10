@@ -30,11 +30,12 @@
 import { MASKED_REPLY_TOKEN, REPLY_TOKEN_FRAGMENT_IN_TEXT } from "@agtvox/contracts";
 import { EMPTY_MESSAGE, NOT_DIGITS_MESSAGE, OUT_OF_RANGE_MESSAGE } from "../../src/bridge-port.js";
 import { randomUUID } from "node:crypto";
-import { copyFileSync, cpSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { exec } from "./system.js";
 import { LIVE_BRIDGE_PORT } from "./bridge.js";
+import { GIT_REPOSITORY_ENV } from "./child-env.js";
 import { patchScratchPlugin } from "./settled-delivery.js";
 import { readGuardLog, type GuardConfig, type GuardRecord } from "./port-guard.js";
 
@@ -60,13 +61,11 @@ export const SANDBOX_WRAPPER = join(dirname(fileURLToPath(import.meta.url)), "..
 export const SANDBOX_CANARY_PORT = 9;
 
 /**
- * Unsets every `CLAUDE*` variable, then runs its arguments. hc starts a terminal with its own
- * daemon's environment, not the caller's, so the names to drop are only known inside the
- * terminal. A daemon started from a Claude Code session carries that session's markers (its
- * messaging socket, session id, "child session"); with them the scratch session would pose as
- * that one and could not be bound.
+ * Clears inherited Git repository context and Claude session markers inside the terminal,
+ * because hc starts it with the daemon's environment. The scratch session must use its own
+ * repository and must bind independently of any Claude session that started the daemon.
  */
-const SCRUB_CLAUDE_ENV = 'for v in $(env | sed -n "s/^\\(CLAUDE[A-Za-z0-9_]*\\)=.*/\\1/p"); do unset "$v"; done; exec "$@"';
+const SCRUB_SESSION_ENV = `unset ${[...GIT_REPOSITORY_ENV].join(" ")}; ` + 'for v in $(env | sed -n "s/^\\(CLAUDE[A-Za-z0-9_]*\\)=.*/\\1/p"); do unset "$v"; done; exec "$@"';
 
 /** One patch to the scratch plugin: a file, the text it must hold exactly once, and its replacement. */
 interface PortPatch {
@@ -435,7 +434,7 @@ export function scratchCommand(opts: {
   return [
     "/bin/sh",
     "-c",
-    SCRUB_CLAUDE_ENV,
+    SCRUB_SESSION_ENV,
     "sh",
     "env",
     "-u",
@@ -536,6 +535,11 @@ export class ScratchSession {
   /** Lets a held `say` through, and every later one: the gate stays open. A no-op when the run holds none. */
   releaseSay(): void {
     if (this.sayRelease !== null) writeFileSync(this.sayRelease, "released\n");
+  }
+
+  /** Whether a say reached the gate while it was still closed. */
+  isSayWaiting(): boolean {
+    return this.sayRelease !== null && !existsSync(this.sayRelease) && existsSync(`${this.sayRelease}.waiting`);
   }
 
   static async start(opts: ScratchSessionOptions): Promise<ScratchSession> {

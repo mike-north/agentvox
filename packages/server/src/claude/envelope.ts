@@ -12,12 +12,12 @@
  * never carries a line break.
  */
 import { oneLine } from "../util/text.js";
-import { CALL_START_TAG, DELEGATION_TAG_RE, envelopeTag, quotedLine, requestHeader, userLineLabel, VOICE_LINE_LABEL, type ExchangeLine } from "@agtvox/contracts";
+import { SAY_SENTENCE_GUIDANCE, CALL_START_TAG, DELEGATION_TAG_RE, envelopeTag, quotedLine, requestHeader, userLineLabel, VOICE_LINE_LABEL, type ExchangeLine } from "@agtvox/contracts";
 import { addressee } from "../core/user-name.js";
 
 /**
  * The instruction that closes every envelope. It states the guidance for `say`: as short as can
- * be while giving the user what they need to understand and decide, at most six sentences; a
+ * be while giving the user what they need to understand and decide, at the shared sentence limit; a
  * choice put to the user is explained aloud (several are counted and named in one sentence with
  * the first in the same reply, then put one per reply; all at once if asked); detail stays in the
  * terminal. On the shell form it says `vox say` runs alone in its Bash call, because a composed
@@ -27,7 +27,7 @@ import { addressee } from "../core/user-name.js";
  * change without a plugin release.
  */
 const REPLY_LINE =
-  "Reply for voice with the `say` tool, or the `vox say` shell command, alone in its Bash call (fetch any value in an earlier call and write it into the text), if the tool is missing: as short as you can while giving the user what they need to understand and decide, at most six sentences. If you put a choice or question to the user, explain it aloud with the options. Several questions or decisions: say how many and name them in one sentence, then put the first one in that same reply, then one per reply, waiting for each answer; if the user asks for them all at once, give them all. Code, paths, lists and long output stay in the terminal. Act on the request as transcribed; ask one short question first only if the words look garbled or cut off, or make no sense for this project.";
+  `Reply for voice with the \`say\` tool, or the \`vox say\` shell command, alone in its Bash call (fetch any value in an earlier call and write it into the text), if the tool is missing: as short as you can while giving the user what they need to understand and decide, at most ${SAY_SENTENCE_GUIDANCE}. If you put a choice or question to the user, explain it aloud with the options. Several questions or decisions: say how many and name them in one sentence, then put the first one in that same reply, then one per reply, waiting for each answer; if the user asks for them all at once, give them all. Code, paths, lists and long output stay in the terminal. Act on the request as transcribed; ask one short question first only if the words look garbled or cut off, or make no sense for this project.`;
 
 /**
  * How Claude is told to use the call's reply token: on every `say`, on both surfaces, never aloud

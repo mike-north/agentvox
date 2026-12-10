@@ -7,7 +7,7 @@
 #    outcome. Built for speed: bash and curl only, no Node startup per spoken reply. Fields travel
 #    form-encoded (`curl --data-urlencode`), so no JSON encoding happens in the shell; the bridge
 #    validates them against the same schema the MCP tool uses.
-#  - `vox start`, `vox probe`, `vox link`, `vox doctor`, `vox stop` and `vox mcp` hand over to the Node programs in this
+#  - `vox start`, `vox probe`, `vox link`, `vox ring`, `vox ready`, `vox doctor`, `vox stop` and `vox mcp` hand over to the Node programs in this
 #    package's `dist/` (the bridge server's CLI and the stdio MCP server). They are found relative to this
 #    script's real location, following symlinks, because the script is usually symlinked onto
 #    PATH from somewhere else.
@@ -83,7 +83,7 @@ REPLY_TOKEN_FIELD_MAX_CHARS='64'
 REPLY_TOKEN_PREFIX='vrt_'
 SAY_TOKEN_LIMIT='500'
 SAY_TRIM_SPACE_BYTES='\x09|\x0a|\x0b|\x0c|\x0d|\x20|\xc2\xa0|\xe1\x9a\x80|\xe2\x80\x80|\xe2\x80\x81|\xe2\x80\x82|\xe2\x80\x83|\xe2\x80\x84|\xe2\x80\x85|\xe2\x80\x86|\xe2\x80\x87|\xe2\x80\x88|\xe2\x80\x89|\xe2\x80\x8a|\xe2\x80\xa8|\xe2\x80\xa9|\xe2\x80\xaf|\xe2\x81\x9f|\xe3\x80\x80|\xef\xbb\xbf'
-SANDBOX_SETTINGS='{"sandbox": {"excludedCommands": ["vox say *", "vox doctor"]}, "permissions": {"allow": ["Bash(vox say:*)"]}}'
+SANDBOX_SETTINGS='{"sandbox": {"excludedCommands": ["vox say *", "vox doctor", "vox ready"]}, "permissions": {"allow": ["Bash(vox say:*)", "Bash(vox ready:*)"]}}'
 SANDBOX_SAY_ALLOW_RULE='Bash(vox say:*)'
 SAY_MAX_CHARS='900'
 SAY_SENTENCE_GUIDANCE='six sentences'
@@ -106,8 +106,10 @@ is_say_refusal() {
 
 print_say_result() {
   case $1 in
+    *'"outcome":"not-heard"'*) printf '%s\n' 'Speech not confirmed for this reply. Put your reply in the terminal. The request is complete. Do not send it again.' ;;
     *'"outcome":"no-live-call"'*) printf '%s\n' 'Not spoken: no live call could accept this reply; nobody heard it. Put your reply in the terminal.' ;;
     *'"outcome":"reply-unavailable"'*) printf '%s\n' 'Not spoken yet: the call could not accept this reply. Keep it pending and retry the same request ID and saved reply.' ;;
+    *'"outcome":"held-for-call"'*) printf '%s\n' 'Held: the call kept refusing this reply, so Agent Vox will speak it to that same call once it can, and never to another caller. The request is complete: do not send it again; listen for the next request.' ;;
     *'"outcome":"not-bound-session"'*) printf '%s\n' 'Not spoken: Agent Vox is bound to another session; carry on in the terminal.' ;;
     *'"outcome":"wrong-request"'*) printf '%s\n' 'Not spoken: give the request ID from listen for the current shell turn.' ;;
     *'"outcome":"held-for-permission"'*) printf '%s\n' 'Held: a permission question is waiting for the user'\''s spoken answer. This reply plays once it is answered or passes to the terminal, within about a minute. If the call drops first, it may be offered on the user'\''s next call; if the call ends any other way, nobody hears it. Do not send it again.' ;;
@@ -132,13 +134,16 @@ usage() {
   vox start [options]        start the bridge and open the companion page (vox start --help)
   vox probe [options] <text> post <text> into the session inbox and print the reply
   vox link [options]         mint a link for one phone call and print it
+  vox hang-up                end the current call
   vox doctor                 report what the running bridge is doing (read-only)
+  vox ring                   ring the companion page for the invoking session
+  vox ready                  get a call ready for this Claude Code session, without starting it
   vox stop [--hang-up]       stop the running bridge (refuses while a call is up)
-  vox mcp                    run the stdio MCP server for `say`, `listen`, and `doctor`
+  vox mcp                    run the stdio MCP server for `say`, `listen`, `doctor`, `ring` and `ready`
   vox --version              print the version
 
 Run `vox say --help`, `vox start --help`, `vox probe --help`, `vox link --help`,
-`vox doctor --help`, `vox stop --help` or `vox mcp --help` for a subcommand'\''s details.
+`vox doctor --help`, `vox ring --help`, `vox ready --help`, `vox stop --help` or `vox mcp --help` for a subcommand'\''s details.
 
 For Bash-only voice, install the voice-shell-session skill with
 `npx skills add mike-north/agentvox`.
@@ -188,7 +193,7 @@ Environment: VOX_PORT (default '"$DEFAULT_PORT"'), CLAUDE_CODE_SESSION_ID (set b
 # Registration help is available without starting Node or the stdio MCP server.
 mcp_usage() {
   printf '%s\n' 'Usage:
-  vox mcp                    run the stdio MCP server for `say`, `listen`, and `doctor`
+  vox mcp                    run the stdio MCP server for `say`, `listen`, `doctor`, `ring` and `ready`
 
 Claude Code starts this server itself; you register it once:
   claude mcp add -s user vox -- vox mcp
@@ -214,8 +219,44 @@ say_usage_error() {
   exit "${SAY_USAGE_ERROR}"
 }
 
-# In UTF-8 every byte outside 80-BF starts a code point. Callers bound each chunk
-# so Bash's pattern substitution does constant work per byte.
+# Match the form decoder, which replaces each malformed UTF-8 subsequence with
+# U+FFFD. An incomplete sequence at a chunk boundary can borrow the next bytes.
+normalize_chunk() {
+  local valid_prefix
+  local remaining=$1 continued=$2
+  local two=$'[\xc2-\xdf]'
+  local three=$'(\xe0[\xa0-\xbf]|\xed[\x80-\x9f]|[\xe1-\xec\xee-\xef][\x80-\xbf])'
+  local four=$'(\xf0[\x90-\xbf]|[\xf1-\xf3][\x80-\xbf]|\xf4[\x80-\x8f])'
+  local cont=$'[\x80-\xbf]'
+  local valid="^("$'[\x01-\x7f]'"|$two$cont|$three$cont|$four$cont$cont)+"
+  local partial="^($two|"$'[\xe0-\xef\xf0-\xf4]'"|$three|$four$cont?)"
+  NORMALIZED=''
+  carry=''
+  if [[ $remaining != *[$'\x80'-$'\xff']* ]]; then
+    NORMALIZED=$remaining
+    return
+  fi
+  while [ -n "$remaining" ]; do
+    if [[ $remaining =~ $valid ]]; then
+      valid_prefix=${BASH_REMATCH[0]}
+      NORMALIZED=$NORMALIZED$valid_prefix
+      remaining=${remaining#"$valid_prefix"}
+    elif [[ $remaining =~ $partial ]]; then
+      valid_prefix=${BASH_REMATCH[0]}
+      remaining=${remaining#"$valid_prefix"}
+      if [ -z "$remaining" ] && [ "$continued" -eq 1 ]; then
+        carry=$valid_prefix
+      else
+        NORMALIZED=$NORMALIZED$'\xef\xbf\xbd'
+      fi
+    else
+      NORMALIZED=$NORMALIZED$'\xef\xbf\xbd'
+      remaining=${remaining:1}
+    fi
+  done
+}
+
+# Normalized UTF-8 has one lead byte per Unicode code point.
 count_chunk() {
   local LC_ALL=C
   local leading=${1//[$'\x80'-$'\xbf']/}
@@ -226,25 +267,22 @@ count_chunk() {
 # valid reply, and count trailing whitespace only if more non-space text follows.
 scan_say_text() {
   local LC_ALL=C
-  local chunk suffix carry='' tail trimmed pending='' bytes total=0 points=0
-  local partial=$'([\xc2-\xdf]|[\xe0-\xef][\x80-\xbf]?|[\xf0-\xf4][\x80-\xbf]{0,2})$'
-  local SAY_TRIM_SPACE
+  local chunk suffix carry='' NORMALIZED tail trimmed pending='' encoded rc more total=0 points=0
+  # Keep Bash's ERE submatch work bounded for very large UTF-8 pipes.
+  local chunk_size=256 SAY_TRIM_SPACE
   printf -v SAY_TRIM_SPACE '%b' "$SAY_TRIM_SPACE_BYTES"
   local start_space="^($SAY_TRIM_SPACE)+" end_space="($SAY_TRIM_SPACE)+$"
   local last_space="($SAY_TRIM_SPACE)$"
   SAY_TEXT=''
+  SAY_TEXT_BYTES=''
+  SAY_TEXT_HAS_NUL=0
   while :; do
-    IFS= read -r -d '' -n 4096 chunk
-    bytes=${#chunk}
-    chunk=$carry$chunk
-    carry=''
-    suffix=$chunk
-    if [ "${#chunk}" -gt 3 ]; then suffix=${chunk: -3}; fi
-    # Keep a split code point together so its whitespace status can be recognized.
-    if [ "$bytes" -eq 4096 ] && [[ $suffix =~ $partial ]]; then
-      carry=${BASH_REMATCH[0]}
-      chunk=${chunk%"$carry"}
-    fi
+    rc=0
+    IFS= read -r -d '' -n "$chunk_size" chunk || rc=$?
+    more=0
+    if [ "${#chunk}" -eq "$chunk_size" ]; then more=1; fi
+    normalize_chunk "$carry$chunk" "$more"
+    chunk=$NORMALIZED
     if [ "$points" -eq 0 ] && [[ $chunk =~ $start_space ]]; then
       chunk=${chunk#"${BASH_REMATCH[0]}"}
     fi
@@ -261,7 +299,9 @@ scan_say_text() {
         points=$((total + TEXT_POINTS))
         total=$points
         if [ "$points" -le "$SAY_MAX_CHARS" ]; then
-          SAY_TEXT=$SAY_TEXT$pending$trimmed
+          encoded=$pending$trimmed
+          SAY_TEXT=$SAY_TEXT$encoded
+          SAY_TEXT_BYTES=$SAY_TEXT_BYTES${encoded//\\/\\\\}
         fi
         pending=''
       fi
@@ -271,7 +311,18 @@ scan_say_text() {
         pending=$pending$tail
       fi
     fi
-    [ "$bytes" -eq 4096 ] || break
+    if [ "$more" -eq 1 ]; then continue; fi
+    if [ "$rc" -ne 0 ]; then break; fi
+    # A successful short read ended at NUL. Preserve it in printf's byte
+    # format and pass the reconstructed bytes to curl on stdin.
+    SAY_TEXT_HAS_NUL=1
+    total=$((total + 1))
+    points=$total
+    if [ "$points" -le "$SAY_MAX_CHARS" ]; then
+      SAY_TEXT=$SAY_TEXT$pending$'\001'
+      SAY_TEXT_BYTES=$SAY_TEXT_BYTES${pending//\\/\\\\}'\0000'
+    fi
+    pending=''
   done
   if [ "$points" -eq 0 ]; then
     SAY_PROBLEM=$SAY_EMPTY
@@ -284,14 +335,13 @@ scan_say_text() {
 }
 
 check_reply_token_length() {
-  local LC_ALL=C chunk
-  local points=0
+  local LC_ALL=C
+  local carry='' NORMALIZED
   [ "${#1}" -le "$REPLY_TOKEN_FIELD_MAX_CHARS" ] && return 0
-  while IFS= read -r -d '' -n 4096 chunk || [ -n "$chunk" ]; do
-    count_chunk "$chunk"
-    points=$((points + TEXT_POINTS))
-    [ "$points" -le "$REPLY_TOKEN_FIELD_MAX_CHARS" ] || return 1
-  done < <(printf '%s' "$1")
+  [ "${#1}" -le "$((REPLY_TOKEN_FIELD_MAX_CHARS * 4))" ] || return 1
+  normalize_chunk "$1" 0
+  count_chunk "$NORMALIZED"
+  [ "$TEXT_POINTS" -le "$REPLY_TOKEN_FIELD_MAX_CHARS" ]
 }
 
 # Refuses text that holds a reply token, as the schema's refinement does; text already refused
@@ -417,7 +467,7 @@ cmd_say() {
   # A refused connection in Claude Code's sandbox is indistinguishable from a stopped bridge.
   SANDBOX_REFUSED="Agent Vox could not be reached on port ${PORT}. Claude Code's sandbox is on and is the likely cause: Agent Vox may well be running. Add this to your Claude Code user settings (~/.claude/settings.json): ${SANDBOX_SETTINGS} It exempts only a single command that begins with vox, such as vox say \"<text>\" on its own, with no VOX_PORT= prefix, full path, pipe, heredoc, && or ;. Or speak with the vox MCP tool instead (see the README); an organization's managed settings may not allow the exclusion. If Agent Vox really is not running, start it with /agentvox:vox."
   # With no arguments a terminal supplies no text, while a pipe supplies a complete reply.
-  local SAY_PROBLEM='' SAY_TEXT
+  local SAY_PROBLEM='' SAY_TEXT SAY_TEXT_BYTES SAY_TEXT_HAS_NUL
   if [ $# -eq 0 ] && [ ! -t 0 ]; then
     scan_say_text
   else
@@ -438,7 +488,12 @@ cmd_say() {
   local token_args=()
   [ -n "${reply_token}" ] && token_args=(--data-urlencode "replyToken=${reply_token}")
   [ -z "${request_id}" ] || token_args+=(--data-urlencode "requestId=${request_id}")
-  post "${SAY_PATH}" "${token_args[@]+"${token_args[@]}"}" --data-urlencode "text=${text}"
+  if [ "$SAY_TEXT_HAS_NUL" -eq 1 ]; then
+    post "${SAY_PATH}" "${token_args[@]+"${token_args[@]}"}" --data-urlencode 'text@-' \
+      < <(printf '%b' "$SAY_TEXT_BYTES")
+  else
+    post "${SAY_PATH}" "${token_args[@]+"${token_args[@]}"}" --data-urlencode "text=${text}"
+  fi
   # The bridge answers compact JSON (JSON.stringify). Explicit unspoken outcomes take precedence;
   # any other body keeps the legacy sent result, including an older bridge with no outcome.
   print_say_result "${RESPONSE_BODY}"
@@ -479,7 +534,10 @@ case ${1:-} in
   probe) shift; run_node dist/cli.js probe "$@" ;;
   link) shift; run_node dist/cli.js link "$@" ;;
   doctor) shift; run_node dist/cli.js doctor "$@" ;;
+  ring) shift; run_node dist/cli.js ring "$@" ;;
+  ready) shift; run_node dist/cli.js ready "$@" ;;
   stop) shift; run_node dist/cli.js stop "$@" ;;
+  hang-up) shift; run_node dist/cli.js hang-up "$@" ;;
   mcp)
     shift
     case ${1:-} in -h | --help) mcp_usage; exit 0 ;; esac

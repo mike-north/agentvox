@@ -2,7 +2,8 @@
  * The envelopes a surface and the bridge exchange, the same on every transport (WebSocket,
  * polling, the phone's mailbox): a surface says `hello` and sends `command`s; the bridge answers
  * with the full `state` (after `hello` and after every change), an `ack` or `rejected` for each
- * command, and `event`s that enrich state but are never needed to render it.
+ * command, and `event`s that enrich state but are never needed to render it. Command names are
+ * length-bounded because transports may retain command outcomes for idempotency and polling.
  *
  * A surface is identified by `{ host, role, id }`. The role says what it is and is what the allow
  * list and field visibility key on; the host only names where it runs, so a new host needs no
@@ -53,22 +54,26 @@ export interface HelloEnvelope {
 }
 
 /**
- * An intent from a surface. `name` is any string, so an unknown command still parses and can be
- * rejected by its `id`; `id` is unique per surface, and a repeated id is the same command.
+ * An intent from a surface. `name` is any string up to 128 characters, so an ordinary unknown
+ * command still parses and can be rejected by its `id`; `id` is unique per surface, and a repeated
+ * id is the same command.
  */
 export interface CommandEnvelope {
   readonly type: "command";
   readonly id: string;
   readonly name: string;
   readonly args: unknown;
+  /** Requests the outcome of an earlier call start or takes over its pending answer. */
+  readonly resume?: true;
 }
 
 /** Runtime schema of a {@link CommandEnvelope}. */
 export const commandEnvelopeSchema = z.strictObject({
   type: z.literal("command"),
   id: z.string().min(1).max(128),
-  name: z.string(),
+  name: z.string().max(128),
   args: z.unknown(),
+  resume: z.literal(true).exactOptional(),
 });
 
 /** Anything a surface sends the bridge. */
@@ -113,7 +118,10 @@ export interface RejectedEnvelope {
  * `moved-to-phone` is a phone taking the call over. `page-lost` (the page holding the call
  * vanished past the grace period) and `phone-link-failed` (the bridge ended a phone call whose
  * answer never reached the phone) are the bridge acting alone: no person asked, so a page names
- * no one. This is what the bridge emits and is closed, so it cannot send a value outside it; a
+ * no one. The bridge ends a call `phone-link-failed` only when that call's answer could not be
+ * written to the mailbox, and it does not broadcast the end of a call whose answer is unwritten,
+ * so pages are not told this value for that call; it is recorded in the event log and the call
+ * summary. This is what the bridge emits and is closed, so it cannot send a value outside it; a
  * surface that receives frames reads it through {@link receivedBridgeEnvelopeSchema}, which
  * tolerates a value it does not know.
  */
@@ -125,6 +133,8 @@ export const callEndedBySchema = z.enum([
   "moved-to-phone",
   "page-lost",
   "phone-link-failed",
+  "phone-rejoin-expired",
+  "ended-from-laptop",
 ]);
 
 /** Who or what ended a call; see {@link callEndedBySchema}. */

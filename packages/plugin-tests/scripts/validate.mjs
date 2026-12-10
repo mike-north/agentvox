@@ -117,17 +117,17 @@ if (!existsSync(join(pluginRoot, "scripts", "bridge-hook.sh")))
 
 // --- command and skill ---------------------------------------------------------------------
 // `/agentvox:vox` is named by this file and answered by the hooks module's `command.run` hook, so it
-// spends no model turn. The global `/vox` shortcut is registered only if the host grants its
+// spends no model turn when the band is loaded. The global `/vox` shortcut is registered only if the host grants its
 // name; the qualified file command remains available when that shortcut belongs to another plugin.
-// The file is only a fallback for a session where the module did not load, so it must run nothing.
+// The file offers the bound startup path on hosts without the module.
 const voicePath = join(pluginRoot, "commands", "vox.md");
 if (!existsSync(voicePath)) fail("commands/vox.md is missing (it names /agentvox:vox)");
 else {
   const voice = readFileSync(voicePath, "utf8");
-  if (!/^disable-model-invocation:\s*true\s*$/m.test(frontmatter(voicePath)))
-    fail("commands/vox.md: frontmatter must set `disable-model-invocation: true`");
-  if (/allowed-tools|```/.test(voice))
-    fail("commands/vox.md must run nothing (no allowed-tools, no command block)");
+  if (/^disable-model-invocation:\s*true\s*$/m.test(frontmatter(voicePath)))
+    fail("commands/vox.md must be model-invocable");
+  if (!voice.includes("vox ring") || !voice.includes("CLAUDE_CODE_SESSION_ID"))
+    fail("commands/vox.md must ring for the invoking session without the band");
 }
 // The phone-link file can reach the model, even with its invocation intent declared. It is
 // help only: shell expansion or tool grants here would bypass the command hook's origin gate.
@@ -226,7 +226,7 @@ walkInstalled(pluginRoot);
 // plugin ships may mention it, and no user skill may share a name with one (the name would then
 // mean two things in a contributor's session). `scripts/check-contributor-skills.ts` at the repo
 // root guards the other direction.
-const USER_SKILLS = new Set(["voice-etiquette", "voice-shell-session", "vox-feedback"]);
+const USER_SKILLS = new Set(["ready-call", "voice-etiquette", "voice-shell-session", "vox-feedback"]);
 
 // The contributor plugin is the one plugin under `.claude/skills/` (the root guard holds it to a
 // single entry named like its manifest), so its name is read from its own manifest, not repeated.

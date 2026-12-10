@@ -11,7 +11,8 @@
  * the CLI refuses Claude Code's inherited agent-tool marker, and the plugin refuses explicit
  * Bash mint calls. Deliberately disguised same-user code can evade those checks; they are not
  * process authentication or a supported programmatic mint path. The CLI writes the link to
- * stdout; its caller controls where that output goes. The separate user-typed
+ * stdout; its caller controls where that output goes. When that is a terminal, the CLI also draws
+ * the link's QR code there (`link-qr.ts`); this module only hands it the link. The separate user-typed
  * `/agentvox:link` deliberately prints an invitation into the session's conversation, with disclosure
  * of history, remote-viewer and model exposure. Refusals and errors never contain a partial link.
  *
@@ -37,11 +38,12 @@ import { bridgeNotRunningMessage, isConnectionFailure } from "./bridge-port.js";
 import { DEFAULT_PORT } from "./config.js";
 import { userNameSetting } from "./core/user-name.js";
 import { SURFACE_COMMANDS_PATH } from "./http/commands-api.js";
+import { INVALID_MAILBOX_ENDPOINT } from "./mailbox/settings.js";
 import { socketFetch } from "./socket-http.js";
 
 /**
  * How long `vox link` waits for the bridge's answer. Longer than `vox say`'s five seconds: a mint
- * presigns several URLs and uploads the phone's page copy to S3 before it answers.
+ * presigns several URLs and uploads the phone's page copy to storage before it answers.
  */
 const LINK_TIMEOUT_MS = 20_000;
 
@@ -59,8 +61,9 @@ export const LINK_HELP = `Usage:
 Mints a link for one phone call through the running bridge and prints it: the link on a line
 of its own, then when it expires. Open it on your phone (or send it to yourself) and the call
 starts there. It does what "New remote link" does on the companion page, and needs the bridge
-to have remote links turned on (VOX_MAILBOX_BUCKET and AWS_REGION when it starts; see the
-phone link guide).
+to have remote links turned on when it starts. Set VOX_MAILBOX_BUCKET and AWS_REGION there,
+with VOX_MAILBOX_ENDPOINT and VOX_MAILBOX_PROFILE for custom storage as needed. See the phone
+link guide.
 
 The link's #m= fragment is its key. Anyone with an unused copy can join and take over the call
 before it expires. If it enters a conversation, it stays in conversation history, syncs to remote viewers,
@@ -72,7 +75,14 @@ limit of same-user processes, not a supported route.
 Options:
   --user <name>     name the voice agent calls you on the phone (or set VOX_USER_NAME);
                     without it, "the user"
+  --no-qr           print only the link, with no QR code
   --help, -h        this help
+
+When the output is a terminal, a QR code of the link follows it, to scan with your phone's
+camera: drawn in the terminal by Kitty, Ghostty, iTerm2 and WezTerm (not inside tmux or
+screen), otherwise saved as an image in a private temporary folder whose path is printed.
+The image holds the link, so delete it once the call has started. Output to a pipe or a file
+is the link text alone.
 
 Exit status: 0 when the link was printed; 1 when no bridge is running on the port or the
 bridge did not mint a link, with the reason on stderr; 2 for a usage error.
@@ -94,6 +104,8 @@ export type LinkRequest =
   | {
       readonly help: false;
       readonly user: string | null;
+      /** Whether the person asked for the link alone, with no QR code (`--no-qr`). */
+      readonly noQr: boolean;
       /** Why a configured name was left out, for stderr; absent when nothing was left out. */
       readonly warning?: string;
     };
@@ -111,7 +123,7 @@ export function parseLinkArgs(argv: readonly string[], env: NodeJS.ProcessEnv): 
       args: [...argv],
       allowPositionals: true,
       strict: true,
-      options: { user: { type: "string" }, help: { type: "boolean", short: "h" } },
+      options: { user: { type: "string" }, "no-qr": { type: "boolean" }, help: { type: "boolean", short: "h" } },
     });
   } catch (err) {
     const code = (err as { code?: unknown }).code;
@@ -124,22 +136,25 @@ export function parseLinkArgs(argv: readonly string[], env: NodeJS.ProcessEnv): 
   const { values, positionals } = parsed;
   if (values.help === true) return { help: true };
   if (positionals.length > 0) throw new LinkUsageError(`link: unexpected argument: ${positionals.join(" ")}`);
+  const noQr = values["no-qr"] === true;
   if (values.user === undefined) {
     const setting = userNameSetting(env["VOX_USER_NAME"], "VOX_USER_NAME");
-    return { help: false, user: setting.name, ...optional({ warning: setting.notUsed }, true) };
+    return { help: false, user: setting.name, noQr, ...optional({ warning: setting.notUsed }, true) };
   }
-  if (values.user.trim() === "") return { help: false, user: null };
+  if (values.user.trim() === "") return { help: false, user: null, noQr };
   // The contract's own wording: what was found, and what a name may hold.
   const name = userNameSchema.safeParse(values.user);
   if (!name.success) {
     throw new LinkUsageError(`invalid --user: ${name.error.issues[0]?.message ?? "not a usable name"}`);
   }
-  return { help: false, user: name.data };
+  return { help: false, user: name.data, noQr };
 }
 
 /** What `vox link` ends with: the text for each stream and the exit status. */
 export interface LinkOutcome {
   readonly code: 0 | 1;
+  /** The minted link when there is one, for a caller that also draws its QR code. */
+  readonly link?: string;
   readonly stdout: string;
   readonly stderr: string;
 }
@@ -188,6 +203,7 @@ export async function mintLink(port: number, user: string | null, fetchImpl: typ
   const { link, expiresAt } = minted.data;
   return {
     code: 0,
+    link,
     stdout:
       `${link}\n` +
       `Good for one call; expires at ${expiresAt}.\n` +
@@ -202,6 +218,7 @@ export async function mintLink(port: number, user: string | null, fetchImpl: typ
 function refusal(reason: string, message: string): LinkOutcome {
   switch (reason) {
     case "unavailable":
+      if (message === INVALID_MAILBOX_ENDPOINT) return failure(`remote links are off. ${message}`);
       return failure(
         "remote links are not configured in Agent Vox: start it with VOX_MAILBOX_BUCKET and AWS_REGION set (see the phone link guide)",
       );

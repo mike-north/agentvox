@@ -133,6 +133,8 @@ it("check:plugins rejects a stale but type-valid generated plugin bundle", async
   expect(fresh.status, fresh.output).toBe(0);
 
   const bundle = join(root, "agent-plugins/agentvox/hooks/contracts.generated.js");
+  // The engine loads this file for hooks, so unused Zod exports must stay out of the install.
+  expect(Buffer.byteLength(readFileSync(bundle))).toBeLessThan(150_000);
   writeFileSync(bundle, readFileSync(bundle, "utf8") + "\n// Stale generated output\n");
   const stale = await checkPlugins(root, env);
 
@@ -182,6 +184,7 @@ import { callBridge, createVoiceToolsServer } from "./src/mcp/voice-tools.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { parseBridgePort } from "./src/bridge-port.js";
+import { renderActSignal, renderDelegationEnvelope } from "./src/claude/envelope.js";
 const tooLong = sayInputSchema.safeParse({ text: "a".repeat(900) });
 const refusal = sayRefusalOutcomeOf(418, { ok: false, outcome: "test-token-refused", error: "Fixture response detail" });
 const oldStatus = sayRefusalOutcomeOf(403, { ok: false, outcome: "test-token-refused", error: "Fixture response detail" });
@@ -254,6 +257,8 @@ console.log(JSON.stringify({
   timeout: timeout.content[0].text,
   missing: missing.content[0].text,
   help: help.description.includes("at most five sentences"),
+  envelopes: [renderActSignal("r1", 1, 2, null), renderDelegationEnvelope("r1", [], null)]
+    .map((envelope) => envelope.includes("at most five sentences.")),
   schemaCap: help.inputSchema.properties.text.maxLength,
   schemaFieldCap: help.inputSchema.properties.replyToken.maxLength,
   ports: [BRIDGE_PORT, LIVE_BRIDGE_PORT, parseBridgePort(undefined).port],
@@ -491,6 +496,7 @@ it("regenerated shell clients follow changed routes, port, allow rule, refusal o
     timeout: "Test timeout",
     missing: "Test missing request",
     help: true,
+    envelopes: [true, true],
     schemaCap: 899,
     schemaFieldCap: 65,
     ports: [48123, 48123, 48123],
@@ -600,6 +606,8 @@ it.each([
 
   const generated = await run("pnpm", ["generate:contracts"], root, env);
   expect(generated.status, generated.output).toBe(0);
+  const etiquette = readFileSync(join(root, "agent-plugins/agentvox/skills/voice-etiquette/SKILL.md"), "utf8");
+  expect(etiquette).toContain(`Each call has one, \`${prefix}\` and ${String(bodyLength)} more characters`);
   const declarations = await run("pnpm", ["--filter", "@agtvox/contracts", "build"], root, env);
   expect(declarations.status, declarations.output).toBe(0);
 
@@ -619,4 +627,147 @@ it.each([
   const help = await run("/bin/bash", [vox, "say", "--help"], root, callerEnv);
   expect(help.status, help.output).toBe(0);
   expect(help.stdout).toContain("starts with " + prefix);
+}, 90_000);
+
+const ADAPTER_SURFACE_PROBE = `
+import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { listenInputSchema, shellEndResultSchema } from "@agtvox/contracts";
+import { REJOIN_HEADER, RING_PATH, ringResultSchema } from "../../agent-plugins/agentvox/hooks/contracts.generated.js";
+import { DEFAULT_CONFIG } from "./src/config.js";
+import { AgentVoxServer } from "./src/server.js";
+import { readyCall } from "./src/ready-command.js";
+import { requestRing } from "./src/ring-command.js";
+import { ShellAgentAdapter } from "./src/shell/adapter.js";
+import { OwedSpeech } from "./src/shell/owed-speech.js";
+import { runShellCommand } from "./src/shell/command.js";
+import { listenRequest, replyNotHeardText } from "./src/shell/listen-client.js";
+import { socketFetch } from "./src/socket-http.js";
+
+const home = mkdtempSync(join(tmpdir(), "av-"));
+const bridge = new AgentVoxServer({ home, publicDir: home, config: { ...DEFAULT_CONFIG, port: 0 }, emit() {} });
+const sessionId = "10000000-0000-4000-8000-000000000001";
+const signal = new AbortController().signal;
+try {
+  const port = await bridge.listen();
+  const fetch = socketFetch(port, home);
+  const paths = [];
+  const statuses = new Map();
+  const record = async (url, init) => {
+    const path = new URL(url).pathname;
+    paths.push(path);
+    const result = await fetch(url, init);
+    statuses.set(path, result.status);
+    return result;
+  };
+  assert.equal(REJOIN_HEADER, "x-agentvox-test-rejoin");
+  assert.equal(RING_PATH, "/api/tools/test-ring");
+  assert.equal(ringResultSchema.safeParse({ message: "missing disposition" }).success, false);
+  const ready = await readyCall(port, "missing-claude-session", {
+    fetch: record, version: "0.0.0",
+    start() { throw Error("Ready used the wrong route"); },
+    stop() { throw Error("Ready tried to stop the bridge"); },
+    startRefusal: () => null, exclusive: (work) => work(), open() {},
+  });
+  assert.equal(ready.ok, false);
+  assert.equal(statuses.get("/api/tools/test-ready"), 200);
+  assert.doesNotMatch(ready.text, /HTTP|older than|did not return|unreachable/);
+  const ring = await requestRing(port, "missing-claude-session", record);
+  assert.equal(ring.ok, false);
+  assert.notEqual(ring.message, "Can't ring: Agent Vox did not return a ring result.");
+  assert.equal(statuses.get("/api/tools/test-ring"), 409);
+
+  assert.equal(await bridge.startShellSession(sessionId), true);
+  assert.equal(listenInputSchema.parse({}).timeout, 46);
+  assert.equal(listenInputSchema.safeParse({ timeout: 600 }).success, false);
+  process.env.HOME = home;
+  process.env.VOX_PORT = String(port);
+  process.env.VOX_SESSION = sessionId;
+  assert.equal(await runShellCommand(["listen", "--timeout", "600"]), 2);
+  const listen = await listenRequest(port, sessionId, 0, sessionId, signal, record);
+  assert.deepEqual(listen, { outcome: "timeout" });
+  assert.ok(paths.includes("/api/tools/test-listen"));
+  const end = await fetch("http://127.0.0.1:" + port + "/api/shell/test-end", {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId }),
+  });
+  assert.deepEqual(shellEndResultSchema.parse(await end.json()), { ok: true, callerNotice: "test-none" });
+  assert.equal(await runShellCommand(["session", "end"]), 0);
+
+  const adapter = new ShellAgentAdapter(sessionId);
+  try {
+    await adapter.post({ id: "request-id", exchange: [{ speaker: "user", text: "Check the build" }] });
+    const offer = await adapter.listen(sessionId, 0);
+    assert.equal(offer.outcome, "request");
+    assert.equal(adapter.validateDelivery(offer.deliveryId), true);
+    assert.equal(adapter.beginOutput(offer.deliveryId), true);
+    adapter.confirmOutput(offer.deliveryId);
+    const owed = new OwedSpeech({
+      speak: () => "refused",
+      settle: (id, outcome) => { assert.equal(adapter.settle(id, outcome), true); },
+      spoken() {},
+      retryNotices: () => false,
+    });
+    try {
+      const call = Symbol();
+      owed.hold(call, "request-id", "Tests passed.");
+      owed.settleAll(call);
+      assert.equal(adapter.completion("request-id"), "test-held-for-call");
+    } finally {
+      owed.clear();
+    }
+    adapter.replyNotHeard("request-id");
+    assert.equal(adapter.completion("request-id"), "test-not-heard");
+    const notice = await adapter.listen(sessionId, 0, signal, sessionId, true);
+    // Run the real listen client with the offer and check the capability it advertises.
+    const publication = await listenRequest(port, sessionId, 0, sessionId, signal, async (url, init) => {
+      if (new URL(url).pathname !== "/api/tools/test-listen") return Response.json({ outcome: "current" });
+      assert.equal(new Headers(init.headers).get("agentvox-test-listen-receipts"), "test-reply-not-heard");
+      return Response.json(notice);
+    });
+    assert.equal(publication.outcome, "test-reply-not-heard");
+    assert.match(replyNotHeardText("request-id"), /Speech not confirmed/);
+  } finally {
+    adapter.close();
+  }
+} finally {
+  await bridge.close();
+}
+`;
+
+it("moves ready, ring, listen receipts, and session end with their shared definitions", async () => {
+  const root = copyOfMarketplace();
+  const env = validationEnvironment("");
+  copyBridge(root);
+  for (const [file, from, to] of [
+    ["plugin-routes.ts", '"/api/tools/ready"', '"/api/tools/test-ready"'],
+    ["plugin-routes.ts", '"/api/tools/ring"', '"/api/tools/test-ring"'],
+    ["plugin-routes.ts", '"x-agentvox-rejoin"', '"x-agentvox-test-rejoin"'],
+    ["shell-routes.ts", '"/api/tools/listen"', '"/api/tools/test-listen"'],
+    ["shell-routes.ts", '"/api/shell/end"', '"/api/shell/test-end"'],
+    ["tools.ts", 'LISTEN_RECEIPTS_HEADER = "agentvox-listen-receipts"', 'LISTEN_RECEIPTS_HEADER = "agentvox-test-listen-receipts"'],
+    ["tools.ts", 'LISTEN_REPLY_NOTICE_RECEIPT = "reply-not-heard"', 'LISTEN_REPLY_NOTICE_RECEIPT = "test-reply-not-heard"'],
+    ["tools.ts", 'SAY_HELD_FOR_CALL_OUTCOME = "held-for-call"', 'SAY_HELD_FOR_CALL_OUTCOME = "test-held-for-call"'],
+    ["tools.ts", 'SAY_NOT_HEARD_OUTCOME = "not-heard"', 'SAY_NOT_HEARD_OUTCOME = "test-not-heard"'],
+    ["tools.ts", "DEFAULT_LISTEN_TIMEOUT = 45", "DEFAULT_LISTEN_TIMEOUT = 46"],
+    ["tools.ts", "MAX_LISTEN_TIMEOUT = 600", "MAX_LISTEN_TIMEOUT = 599"],
+    ["tools.ts", 'SHELL_END_NO_NOTICE = "none"', 'SHELL_END_NO_NOTICE = "test-none"'],
+  ] as const) {
+    mutateDefinition(join(root, "packages/contracts/src", file), from, to);
+  }
+  const generated = await run("pnpm", ["generate:contracts"], root, env);
+  expect(generated.status, generated.output).toBe(0);
+  const build = await run("pnpm", ["--filter", "@agtvox/contracts", "build"], root, env);
+  expect(build.status, build.output).toBe(0);
+
+  const skill = readFileSync(join(root, "agent-plugins/agentvox/skills/voice-shell-session/SKILL.md"), "utf8");
+  expect(skill).toContain("One-shot listen waits 46 seconds");
+  const server = join(root, "packages/server");
+  const probeFile = join(server, "adapter-contract-probe.mts");
+  writeFileSync(probeFile, ADAPTER_SURFACE_PROBE);
+  const probe = await run(process.execPath, ["--import", "tsx", probeFile], server, env);
+  expect(probe.status, probe.output).toBe(0);
+  expect(probe.stderr).toContain("timeout must be a whole number from 0 to 599 seconds");
+  expect(probe.stdout).toContain("Shell session ended.");
 }, 90_000);

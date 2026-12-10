@@ -37,6 +37,15 @@ and `pnpm check` fails if they ever drift.
    and creates a GitHub release. Merge it only with the owner's go-ahead: a published version
    cannot be taken back.
 
+The release workflow runs only after CI passes on `main`. It starts when the CI workflow
+completes successfully for a push to `main`, checks out exactly the commit CI tested, and does
+nothing if CI failed or was cancelled, or if `main` has already moved on to a newer commit (that
+commit's own CI run releases it). The version and publish steps check the tip of `main` again
+right before they act, so a run that waited (for example for approval of the `npm` environment)
+while `main` moved on does nothing either. Only a commit whose CI passed is ever versioned or
+published; a push that lands in the few seconds between that last check and the publish can
+still race it.
+
 `pnpm changeset status --verbose` shows what the next release will contain.
 
 ## The 0.x policy
@@ -53,9 +62,10 @@ Agent Vox stays on 0.x until the owner deliberately decides to release 1.0. Whil
 Changesets turns a `major` bump of a 0.x package into 1.0.0, so a single wrong choice would
 publish 1.0 by accident. `scripts/check-zero-major.ts` prevents that: it fails if any released
 package's version is already 1.0.0 or higher, or if a pending changeset asks for a `major` bump
-of one. It runs in `pnpm check`, as its own `zero-major` CI check, and once more right before
-the release workflow packs a release. Leaving 0.x means changing or removing that guard on
-purpose, in its own pull request.
+of one. It runs in `pnpm check`, as its own `zero-major` CI check, and at the start of
+`pnpm version-packages`, before Changesets writes any release files. The release workflow
+also checks before packing. Leaving 0.x means changing or removing that guard on purpose, in
+its own pull request.
 
 ## CI checks
 
@@ -67,7 +77,8 @@ These job names are stable; require them in branch protection for `main`:
 | `zero-major` | `ci.yml`        | The 0.x release guard on its own.                              |
 | `changeset`  | `changeset.yml` | Requires a changeset for changes to shipped files.             |
 
-The release workflow (`release.yml`) runs only on `main`, so it is not a pull request check.
+The release workflow (`release.yml`) runs only after CI passes on `main`, so it is not a pull
+request check.
 
 ## One-time setup (repository owner)
 
@@ -125,8 +136,12 @@ Pick one. Trusted publishing is preferred: there is no long-lived secret to leak
 ## If something goes wrong
 
 - **No Version Packages pull request:** there are no pending changesets on `main`, the
-  _Allow GitHub Actions to create and approve pull requests_ setting is off, or the release
-  workflow failed; check its run in the Actions tab.
+  _Allow GitHub Actions to create and approve pull requests_ setting is off, CI did not pass on
+  the tip of `main` (so the release workflow never started, or skipped its jobs), or the release
+  workflow failed; check both runs in the Actions tab.
+- **CI failed on `main` for a flaky reason:** re-run the failed CI jobs on the tip of `main`. A
+  successful re-run starts the release workflow. Re-running an older commit's CI does nothing once
+  `main` has moved past it.
 - **Publish failed:** read the `publish` job log. A 404 or E401 from npm means neither trusted
   publishing nor `NPM_TOKEN` is set up for `agentvox`. Fix the setup and re-run the job; never
   publish from a laptop to work around it.

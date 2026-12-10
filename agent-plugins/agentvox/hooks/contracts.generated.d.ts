@@ -2,9 +2,9 @@
 export declare const BRIDGE_PORT: number;
 export {
   CALL_DROP_HEADER, CONTEXT_CLAIM_PATH, CONTEXT_FALLBACK_PATH, CONTEXT_RECEIPT_PATH, DELEGATION_RE,
-  ENVELOPE_RE, EXCHANGE_RE, REPLY_TOKEN_PATH, REQUEST_CLAIM_PATH, REQUEST_DELIVERED_PATH, REQUEST_DROPPED_PATH,
+  ENVELOPE_RE, EXCHANGE_RE, REJOIN_HEADER, REPLY_TOKEN_PATH, REQUEST_CLAIM_PATH, REQUEST_DELIVERED_PATH, REQUEST_DROPPED_PATH, RING_PATH,
   SESSION_ID_HEADER, SESSION_REPORT_PATH, SESSION_RETIREMENT_PATH, SURFACE_COMMANDS_PATH, SURFACE_SNAPSHOT_PATH,
   TOKEN_GENERATION_HEADER, UNNAMED_SPEAKER, commandResultSchemas, contextClaimedSchema, maskReplyTokens,
-  quotedTurnText, receivedPollingSnapshotSchema, replyTokenAnswerSchema, requestClaimedSchema, sayNoticeSchema, surfaceAnswerSchema,
+  quotedTurnText, receivedPollingSnapshotSchema, replyTokenAnswerSchema, requestClaimedSchema, ringResultSchema, sayNoticeSchema, surfaceAnswerSchema,
   userLineLabel,
 } from "@agtvox/contracts";

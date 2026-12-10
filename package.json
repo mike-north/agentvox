@@ -36,7 +36,7 @@
     "e2e:temp-leaks": "pnpm --filter agentvox e2e:temp-leaks",
     "clean": "pnpm -r --if-present run clean && rm -rf node_modules",
     "changeset": "changeset",
-    "version-packages": "changeset version && node scripts/sync-plugin-versions.ts",
+    "version-packages": "pnpm check:zero-major && changeset version && node scripts/sync-plugin-versions.ts",
     "release": "pnpm build && changeset publish",
     "generate:contracts": "pnpm --filter agentvox exec tsx ../../scripts/generate-vox-constants.ts && pnpm --filter agentvox exec node scripts/generate-plugin-contracts.mjs",
     "check:generated-contracts": "pnpm --filter agentvox exec tsx ../../scripts/generate-vox-constants.ts --check && pnpm --filter agentvox exec node scripts/generate-plugin-contracts.mjs --check"

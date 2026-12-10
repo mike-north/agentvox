@@ -72,6 +72,34 @@ const LIVE_LOCAL: CallFacts = {
 
 const IDLE_LOCAL: CallFacts = { ...LIVE_LOCAL, voice: "idle", microphone: "off" };
 
+describe("the destination beside Start call", () => {
+  it("shows the current binding, including the replacement after an offer is refused", () => {
+    expect(deriveCallView(IDLE_LOCAL).callDestination).toBe("agentvox");
+    const replaced: CallFacts = {
+      ...IDLE_LOCAL,
+      error: "The selected session changed. Press Call again.",
+      bridge: { stream: "open", state: withSession({ id: "s-2", label: "Another project", bindingGeneration: 2 }) },
+    };
+    expect(deriveCallView(replaced).callDestination).toBe("Another project");
+    expect(deriveCallView({
+      ...replaced,
+      bridge: { stream: "open", state: { ...HEALTHY_STATE, session: null } },
+    }).callDestination).toBeNull();
+  });
+
+  it("shows no destination for a stale snapshot, on a phone or without a Call button", () => {
+    for (const facts of [
+      { ...IDLE_LOCAL, bridge: null },
+      { ...IDLE_LOCAL, bridge: { stream: "waiting", state: HEALTHY_STATE } },
+      { ...IDLE_LOCAL, mode: "remote" },
+      { ...IDLE_LOCAL, needsAudioTap: true },
+      LIVE_LOCAL,
+    ] as const) {
+      expect(deriveCallView(facts).callDestination).toBeNull();
+    }
+  });
+});
+
 function node(facts: CallFacts, id: NodeId): PipelineNode {
   const found = deriveCallView(facts).nodes.find((n) => n.id === id);
   if (found === undefined) throw new Error(`no ${id} node`);
@@ -132,6 +160,15 @@ describe("deriveCallView screens", () => {
       kind: "ended",
       title: "Agent Vox on the laptop is stopping",
       detail: "Ask for a fresh link once it is running again.",
+    });
+  });
+
+  it("shows the failed phone start and asks for a fresh link", () => {
+    const refused: CallFacts = { ...IDLE_LOCAL, mode: "remote", bridge: null, linkSpent: true, linkRefused: "start-failed" };
+    expect(deriveCallView(refused).screen).toEqual({
+      kind: "ended",
+      title: "Couldn't start the call on your phone",
+      detail: "Ask for a new link on the laptop.",
     });
   });
 

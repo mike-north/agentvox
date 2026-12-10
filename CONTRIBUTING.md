@@ -86,9 +86,9 @@ Pick the layer that matches the change, and usually more than one:
   injected fakes. Most of `test/` is this layer.
 - **Integration** tests where a change crosses a boundary: the HTTP routes run on a real listener
   (`test/http/helpers.ts`), the mailbox against an in-memory store with the real crypto.
-- **UAT** for anything user-visible: `test/cli/vox.test.ts` runs the real `bin/vox` as a subprocess
-  and checks stdout, stderr and exit status. Change CLI output, flags or exit codes, and this test
-  changes too.
+- **UAT** for anything user-visible: the suites in `test/cli/` run the real `bin/vox` as a subprocess
+  and check stdout, stderr and exit status. Change CLI output, flags or exit codes, and update the
+  suite that exercises them.
 - **Structural page tests** (`test/web/*-page.test.ts`) read `public/index.html` and `style.css`
   and assert on the markup and CSS rules a design decision depends on.
 

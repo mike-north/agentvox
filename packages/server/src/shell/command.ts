@@ -11,11 +11,11 @@ import { optional } from "../util/optional.js";
 import { errorMessage } from "../util/error-message.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
-import { SHELL_INVITATION_PATH, SHELL_LIFECYCLE_PATHS, DEFAULT_LISTEN_TIMEOUT, listenInputSchema, shellSessionIdSchema, userNameSchema } from "@agtvox/contracts";
+import { LISTEN_REPLY_NOTICE_RECEIPT, LISTEN_TIMEOUT_RANGE_MESSAGE, SAY_HELD_FOR_CALL_OUTCOME, SHELL_INVITATION_PATH, SHELL_LIFECYCLE_PATHS, DEFAULT_LISTEN_TIMEOUT, listenInputSchema, shellEndResultSchema, shellSessionIdSchema, userNameSchema } from "@agtvox/contracts";
 import { parseBridgePort } from "../bridge-port.js";
 import { companionPageUrl } from "../page-url.js";
 import { agentToolEnvironment, PHONE_LINK_REFUSAL } from "../link-command.js";
-import { bridgeReady, checkDelivery, confirmOutput, listenDeadline, listenRequest, shellPost, writeListenOutput, writeOutput, type ListenRequest, type ListenResult } from "./listen-client.js";
+import { bridgeReady, checkDelivery, confirmOutput, isListenDelivery, listenDeadline, listenOutputResult, listenRequest, replyNotHeardText, shellPost, writeListenOutput, writeOutput, type ListenDelivery, type ListenResult } from "./listen-client.js";
 
 const EXIT = {
   success: 0,
@@ -36,6 +36,12 @@ function problem(message: string, code: ExitCode = EXIT.usage): ExitCode {
   return code;
 }
 
+/**
+ * What `session end` prints when the caller has not been told yet: the session did end, so the
+ * exit status stays success, and the line says what is unresolved.
+ */
+export const SHELL_END_HELD = "Shell session ended, but the caller has not been told yet: the call could not accept the notice. Agent Vox holds it and speaks it to that call once it can.";
+
 const EXIT_HELP = {
   start: [
     [EXIT.success, "Session and join link printed."],
@@ -47,7 +53,7 @@ const EXIT_HELP = {
     [EXIT.blockedOutput, "Output could not flush in time."],
   ],
   listen: [
-    [EXIT.success, "Request printed (one-shot)."],
+    [EXIT.success, "Request or reply notice printed (one-shot)."],
     [EXIT.failed, "Unexpected listen or output failure."],
     [EXIT.usage, "Invalid arguments."],
     [EXIT.timeout, "Wait timed out (one-shot)."],
@@ -68,19 +74,21 @@ const EXIT_HELP = {
 
 const LISTEN_HELP = `Usage: vox listen [--session id] [--timeout seconds] [--claim id] [--follow] [--json]
 
-Wait for one spoken request (default wait: ${String(DEFAULT_LISTEN_TIMEOUT)} seconds). VOX_SESSION supplies the session ID.
+Wait for a spoken request or reply notice (default wait: ${String(DEFAULT_LISTEN_TIMEOUT)} seconds). VOX_SESSION supplies the session ID.
 Delivery is at least once. Skip work for an ID you already handled and resend its saved reply.
 Reuse --claim with the same UUID to recover an attempt that has yet to receive
 permission to publish. After permission is granted, retry after the lease expires.
-With --follow, print one flushed line per request until stopped. With --json, each line
+With --follow, print one flushed line per request or notice until stopped. With --json, each line
 is a listen result JSON object.
 Follow mode is equivalent to calling the MCP listen tool repeatedly. Reply with vox say
 using the printed request ID to finish each turn. Follow retries busy and idle polls.
 Ctrl-C or SIGTERM lets the current bounded poll and any resulting output finish.
 `;
 
-function formatRequest(result: ListenRequest, json: boolean, follow: boolean): string {
-  if (json) return JSON.stringify(result);
+/** Formats an offered item before the last check that its lease still grants publication. */
+function formatListenItem(result: ListenDelivery, json: boolean, follow: boolean): string {
+  if (json) return JSON.stringify(listenOutputResult(result));
+  if (result.outcome === LISTEN_REPLY_NOTICE_RECEIPT) return replyNotHeardText(result.requestId);
   const lines = [
     `Request: ${result.request.id}`,
     ...result.request.exchange.map(({ speaker, text }) => `${speaker === "user" ? "User" : "Voice model"}: ${text}`),
@@ -90,6 +98,7 @@ function formatRequest(result: ListenRequest, json: boolean, follow: boolean): s
 
 function listenExit(result: ListenResult): ExitCode {
   switch (result.outcome) {
+    case LISTEN_REPLY_NOTICE_RECEIPT:
     case "request": return EXIT.success;
     case "timeout": return EXIT.timeout;
     case "bridge-unavailable": return problem("bridge is not running or did not respond", EXIT.noBridge);
@@ -113,10 +122,10 @@ async function runListen(port: number, sessionId: string, timeout: number, json:
     while (!isStopping()) {
       const deadline = listenDeadline(pollTimeout);
       let result = await listenRequest(port, sessionId, pollTimeout, claimId ?? randomUUID(), deadline);
-      if (result.outcome === "request") {
-        const output = `${formatRequest(result, json, follow)}\n`;
+      if (isListenDelivery(result)) {
+        const output = `${formatListenItem(result, json, follow)}\n`;
         result = await checkDelivery(port, sessionId, result, deadline, "output");
-        if (result.outcome === "request") {
+        if (isListenDelivery(result)) {
           const { deliveryId, expiresAt } = result;
           await writeListenOutput(output, expiresAt, isStopping);
           await confirmOutput(port, deliveryId);
@@ -152,10 +161,29 @@ async function lifecyclePost(port: number, action: "start" | "start-result" | "e
   }
 }
 
+/**
+ * The QR code of a phone link for a person reading `vox session start` in a terminal, or nothing:
+ * not for a program reading the output, and not for the local companion page, which a phone
+ * cannot open. A code that cannot be saved never fails the session.
+ */
+async function phoneLinkQr(link: string): Promise<string> {
+  if (!process.stdout.isTTY || new URL(link).protocol !== "https:") return "";
+  try {
+    // Loaded only here: the encoder is a dependency the other commands never need.
+    const { presentLinkQr } = await import("../link-qr.js");
+    return presentLinkQr(link, { env: process.env }).text;
+  } catch (err) {
+    process.stderr.write(`vox: could not save the QR code: ${errorMessage(err)}\n`);
+    return "";
+  }
+}
+
 const startupMessage = z.object({ type: z.literal("shell-ready"), sessionId: shellSessionIdSchema });
+/** Why a bridge this command spawned is not starting, as the bridge tells it over the startup channel. */
+const startupFailure = z.object({ type: z.literal("shell-start-failed"), sessionId: shellSessionIdSchema, message: z.string().min(1).max(1000) });
 const invitation = z.object({ link: z.url().nullable() });
 
-async function startShell(port: number, user: string | null, voice: string | undefined, json: boolean, recoverId?: string): Promise<ExitCode> {
+async function startShell(port: number, user: string | null, voice: string | undefined, json: boolean, noQr: boolean, recoverId?: string): Promise<ExitCode> {
   const id = recoverId ?? randomUUID();
   const stopping = new AbortController();
   const stop = (): void => { stopping.abort(); };
@@ -188,37 +216,42 @@ async function startShell(port: number, user: string | null, voice: string | und
         detached: true, stdio: ["ignore", "ignore", "ignore", "ipc"], env: { ...process.env, VOX_PORT: String(port) },
       });
       const spawned = child;
+      // The bridge's reason, when it reported one before giving up; its own output is discarded.
+      let bridgeReason: string | undefined;
       const ready = await new Promise<boolean>((resolve) => {
         const deadline = AbortSignal.any([stopping.signal, AbortSignal.timeout(5000)]);
         const failed = (): void => { finish(false); };
         const message = (value: unknown): void => {
+          const failure = startupFailure.safeParse(value);
+          if (failure.success && failure.data.sessionId === id) bridgeReason = failure.data.message;
           const parsed = startupMessage.safeParse(value);
           finish(parsed.success && parsed.data.sessionId === id);
         };
         const finish = (ok: boolean): void => {
           deadline.removeEventListener("abort", failed);
           spawned.off("message", message);
-          spawned.off("exit", failed);
           spawned.off("disconnect", failed);
           resolve(ok);
         };
         deadline.addEventListener("abort", failed, { once: true });
         spawned.once("message", message);
-        spawned.once("exit", failed);
+        // Not "exit": Node may report the exit before messages the bridge sent just before it,
+        // which would drop its reason. The channel's "disconnect" comes only once it has drained.
         spawned.once("disconnect", failed);
         spawned.once("error", failed);
       });
       if (!ready) {
         if (isStopping()) return EXIT.busyOrCancelled;
         if (agentToolEnvironment(process.env) && await bridgeReady(port)) return problem(PHONE_LINK_REFUSAL, EXIT.failed);
-        return problem("owned bridge did not start with the requested shell session", EXIT.noBridge);
+        return problem(bridgeReason === undefined ? "owned bridge did not start with the requested shell session"
+          : `owned bridge did not start: ${bridgeReason}`, EXIT.noBridge);
       }
       response = await shellPost(port, SHELL_INVITATION_PATH, { sessionId: id, user }, AbortSignal.any([stopping.signal, AbortSignal.timeout(20_000)]));
     }
     if (!response.ok) return problem(`cannot make shell join link: ${await response.text()}`, EXIT.failed);
     const link = invitation.parse(await response.json()).link ?? companionPageUrl(port, user);
     if (isStopping()) return EXIT.busyOrCancelled;
-    await writeOutput(json ? `${JSON.stringify({ sessionId: id, link })}\n` : `Session: ${id}\nOpen: ${link}\n`, {
+    await writeOutput(json ? `${JSON.stringify({ sessionId: id, link })}\n` : `Session: ${id}\nOpen: ${link}\n${noQr ? "" : await phoneLinkQr(link)}`, {
       ms: 2000,
       signal: stopping.signal,
       onTimeout: () => {
@@ -260,6 +293,7 @@ export async function runShellCommand(argv: readonly string[]): Promise<ExitCode
         session: { type: "string" }, timeout: { type: "string" }, port: { type: "string" },
         user: { type: "string" }, voice: { type: "string" }, json: { type: "boolean" },
         help: { type: "boolean", short: "h" },
+        ...(action === "start" ? { "no-qr": { type: "boolean" as const } } : {}),
         ...(action === "listen" ? { follow: { type: "boolean" as const }, claim: { type: "string" as const } } : {}),
       },
     });
@@ -267,7 +301,7 @@ export async function runShellCommand(argv: readonly string[]): Promise<ExitCode
   const options = parsed.values;
   if (options.help === true) {
     const usage = action === "listen" ? LISTEN_HELP
-      : action === "start" ? "Usage: vox session start [--user name] [--voice voice] [--port N] [--json] [--session id]\nRetry with the same --session UUID to recover a reused bridge’s start result.\n"
+      : action === "start" ? "Usage: vox session start [--user name] [--voice voice] [--port N] [--json] [--no-qr] [--session id]\nRetry with the same --session UUID to recover a reused bridge’s start result.\nIn a terminal, a phone link is followed by its QR code: drawn inline by Kitty, Ghostty, iTerm2\nand WezTerm, otherwise saved as a private PNG whose path is printed. --no-qr leaves it out.\n"
       : "Usage: vox session end [--session id] [--port N] (VOX_SESSION supplies the session ID)\n";
     const codes = EXIT_HELP[action].map(([code, description]) => `  ${String(code)} ${description}`).join("\n");
     process.stdout.write(`${usage}\nExit codes:\n${codes}\n`);
@@ -281,7 +315,7 @@ export async function runShellCommand(argv: readonly string[]): Promise<ExitCode
     if (action === "start") {
       if (options.user !== undefined && !userNameSchema.safeParse(options.user).success) return problem("invalid --user name");
       if (options.session !== undefined && !shellSessionIdSchema.safeParse(options.session).success) return problem("session must be a UUID");
-      return await startShell(port.port, options.user ?? null, options.voice, options.json === true, options.session);
+      return await startShell(port.port, options.user ?? null, options.voice, options.json === true, options["no-qr"] === true, options.session);
     }
     if (!sessionId) return problem("a session ID is required (--session or VOX_SESSION)");
     if (!shellSessionIdSchema.safeParse(sessionId).success) return problem("session must be a UUID");
@@ -289,11 +323,12 @@ export async function runShellCommand(argv: readonly string[]): Promise<ExitCode
       if (!(await bridgeReady(port.port))) return problem("bridge is not running", EXIT.noBridge);
       const response = await lifecyclePost(port.port, "end", sessionId, AbortSignal.timeout(5000));
       if (!response.ok) return problem("wrong or ended shell session", EXIT.wrongSession);
-      process.stdout.write("Shell session ended.\n");
+      const ended = shellEndResultSchema.safeParse(await response.json().catch(() => null));
+      process.stdout.write(ended.success && ended.data.callerNotice === SAY_HELD_FOR_CALL_OUTCOME ? `${SHELL_END_HELD}\n` : "Shell session ended.\n");
       return EXIT.success;
     }
     const timeout = options.timeout === undefined ? DEFAULT_LISTEN_TIMEOUT : Number(options.timeout);
-    if (options.timeout === "" || !listenInputSchema.shape.timeout.safeParse(timeout).success) return problem("timeout must be a whole number from 0 to 600 seconds");
+    if (options.timeout === "" || !listenInputSchema.shape.timeout.safeParse(timeout).success) return problem(LISTEN_TIMEOUT_RANGE_MESSAGE);
     const claim = listenInputSchema.shape.claimId.safeParse(options.claim);
     if (!claim.success || (claim.data !== undefined && options.follow === true)) return problem("--claim needs a UUID v4 and a one-shot listen");
     return await runListen(port.port, sessionId, timeout, options.json === true, options.follow === true, claim.data);

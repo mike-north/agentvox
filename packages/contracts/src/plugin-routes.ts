@@ -1,6 +1,12 @@
 /** Local HTTP endpoints and poll headers shared by the bridge and the Claude Code plugin. */
 
 export const HEALTH_PATH = "/api/health";
+export const READY_PATH = "/api/tools/ready";
+export const RING_PATH = "/api/tools/ring";
+
+/** Opts a polling client into the retained phone call phase and deadline. */
+export const REJOIN_HEADER = "x-agentvox-rejoin";
+
 export const SAY_PATH = "/api/tools/say";
 export const SURFACE_SNAPSHOT_PATH = "/api/surface/snapshot";
 export const SURFACE_COMMANDS_PATH = "/api/surface/commands";

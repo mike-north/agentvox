@@ -48,13 +48,14 @@ user speech. Save the handled ID with its reply and disposition before attemptin
 replay, skip the work and resend the saved reply until the bridge reports completion or the
 session is gone.
 
-One delivery attempt owns the request at a time. The lease expires after ten seconds. A one-shot
+One delivery attempt owns a request or notice at a time. The lease expires after ten seconds. A one-shot
 retry with the same `--claim` UUID or MCP `claimId` can recover it sooner until the final output
 check grants permission to publish. Each retry rotates the delivery ID. CLI and MCP recheck
 ownership after formatting the result and just before handing it to the stdout pipe, including
 the MCP SDK’s stdio send boundary. Once
-the check grants permission, the attempt keeps that lease until it expires or the request
-completes. A stalled or cancelled publisher at that point can be retried after lease expiry.
+the check grants permission, the attempt keeps that lease until it expires, the request completes,
+or the bridge receives the notice's output receipt. A stalled or cancelled publisher at that point
+can be retried after lease expiry.
 
 There is a residual window between the final bridge check and the consumer reading the output.
 A suspended process or a backpressured pipe can delay delivery. Neither transport can revoke
@@ -68,11 +69,27 @@ confirms handoff to its transport. A matching reply also confirms receipt. A flu
 prove the host started an agent turn. Ending or gracefully stopping the session settles all
 outstanding work. On a live call the issuing caller is told which requests were dropped, which
 had uncertain receipt, and which were handed to the host transport but can no longer get a
-spoken reply. Session end and graceful bridge stop summarize long lists by disposition. Both
-refuse new delegations aloud. The bridge waits up to twelve seconds for attributed speech of
-the notices themselves, with an allowance for estimated playout. Stop then closes the call.
+spoken reply. Session end and graceful bridge stop list requests only while the notice fits the
+append's token limit and about twenty seconds of expected speech (at about 150 words a minute);
+longer lists are summarized by the count of each disposition that occurred. Both refuse new
+delegations aloud. The bridge waits for attributed speech of the notices themselves: speech must
+begin within twelve seconds of an append, and once it is flowing the wait follows it, allowing for
+the words still to be said, pauses between transcript deltas and estimated playout. The whole wait
+never exceeds thirty seconds from the notice's append; for a stop, the thirty seconds run from when
+it began waiting for the call to take speech (below), so a stop never waits longer than that for
+speech in total. During a stop, a delegation that arrives in
+that window gets a spoken refusal with its own twelve-second start allowance, within the same
+thirty-second cap. Stop then closes the call. If the closing notice or any late refusal was not
+confirmed when the wait ends, the stop result names that in `unconfirmed` (whether the notice was
+unconfirmed, and how many refusals) and `vox stop` prints a note on stderr; the stop itself still
+succeeds.
 Session end leaves the call open, observes its notice in the background, and retains
-unconfirmed dispositions for a committed handover.
+unconfirmed dispositions for a committed handover. Replies the bridge holds are spoken before
+either notice and are not reported as lost. If the call cannot take the session-end notice, the
+bridge holds it for that call and speaks it once when it can; `session end` then reports that
+the caller has not been told yet (`callerNotice: "held-for-call"`). A graceful stop waits up to
+twelve seconds for such a call to take held replies and its closing notice before hanging up;
+that time comes out of the closing notice's thirty seconds.
 The bridge logs an unconfirmed-notice warning if it lacks transcript evidence. The voice
 transcript is evidence of what the model said. The bridge has no listener-side playback receipt.
 A disconnected caller cannot receive speech.
@@ -81,11 +98,22 @@ A bridge crash loses its in-memory queue. Neither the queue nor these notices su
 The agent replies with `vox say --session <id> --request <request-id>` and then arms another
 `vox listen`. MCP say takes the same request ID as `requestId`. A sent reply completes the
 request. A temporary sideband refusal returns `reply-unavailable` and leaves the request at the
-head of the queue. Retry with the same ID and saved reply. A committed phone handover or a
+head of the queue. Retry with the same ID and saved reply. The bridge also holds the refused reply
+for the call it came from and speaks it, once, as soon as that call can take it, never to another
+caller. If the call still refuses it after one delivery lease, the request settles: the queue moves
+on and a retry returns `held-for-call`, which completes the request. The reply stays held for that
+call, and a retry returns `sent` once the bridge has spoken it. A committed phone handover or a
 reconnect from the media surface whose call dropped can continue that call. The reply stays
 retryable during the interruption. A reply for a call that ended with a hang-up or replacement
 returns terminal `no-live-call` even if another caller is connected. Retries of a completed
-request return its original outcome without speaking again.
+request return its latest outcome without speaking again. A standby reply whose speech cannot
+be confirmed updates that outcome to `not-heard`. The session's listener receives
+`reply-not-heard` with the completed request's ID and can give the saved reply in the terminal.
+The notice shares the listener's delivery lease and leaves the request FIFO unchanged. If the
+listener drops before the bridge receives its output receipt, the same notice can be delivered
+again within the session. A receipt after lease expiry leaves the notice pending. CLI and MCP
+advertise receipt support in the private listen request. Older clients continue to receive
+ordinary requests while notices wait for a listener that supports their receipts.
 
 Both commands and `session end` accept `VOX_SESSION` as the default session ID. MCP `listen` and
 `say` share validation and outcomes with the CLI. MCP listen returns structured outcomes as well
@@ -95,15 +123,15 @@ requested wait plus seven seconds. MCP cancellation and stdin EOF cancel pending
 host agent or answer its permission prompts.
 
 `vox listen --follow` is equivalent to calling the MCP `listen` tool repeatedly. Each delivery
-prints one complete line with the request ID and speaker-labelled text in exchange order. Plain
-text folds embedded line breaks into spaces. With `--json`, each line is the same result object as
+prints one complete line for a request or notice. Requests include the ID and speaker-labelled
+text in exchange order. Plain text folds embedded line breaks into spaces. With `--json`, each line is the same result object as
 the one-shot listen. Follow mode retries timeout and busy outcomes, caps the server wait at one
 second per poll, and leaves a zero-second poll non-blocking.
 
 CLI and MCP use the requested wait plus five seconds for the socket exchange. Both allow
-up to two seconds to flush a request, within the delivery lease. Consumers of follow output should act only on complete lines.
+up to two seconds to flush an item, within the delivery lease. Consumers of follow output should act only on complete lines.
 Ctrl-C or SIGTERM lets the current bounded poll and output finish before exiting with code 6.
-One-shot listen exits with 0 for a request, 3 for timeout, 4 for transport loss, 5 for the wrong
+One-shot listen exits with 0 for a request or notice, 3 for timeout, 4 for transport loss, 5 for the wrong
 or ended session, 6 for busy or cancelled, and 7 for an expired or superseded delivery.
 Code 8 means the process reached its stdout flush deadline before the lease expired. Session
 startup also bounds output and abandons its provisional child on timeout or interruption before

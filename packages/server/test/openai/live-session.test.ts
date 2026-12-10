@@ -5,7 +5,9 @@
  *
  * @see https://developers.openai.com/api/docs/guides/live-delegation
  * @see https://developers.openai.com/api/docs/guides/voice-server-controls?api=live
+ * @see https://developers.openai.com/api/docs/guides/live-conversations
  */
+import { APIError } from "openai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   DelegationCreatedEvent,
@@ -25,6 +27,8 @@ import {
   CLOSE_TIMEOUT_MS,
   LiveVoiceSession,
   CLOSE_REASON_MAX_BYTES,
+  STAGED_TRANSCRIPT_LIMIT,
+  type StagedConversationDrop,
   boundCloseReason,
   buildSessionConfig,
   type LiveSessionError,
@@ -70,9 +74,12 @@ class FakeSideband implements SidebandLike {
     this.closeCalls += 1;
   }
 
-  /** Delivers a decoded server event as the SDK's "event" channel would. */
-  receive(event: ConnectServerEvent): void {
-    for (const l of this.#listeners.event) l(event);
+  /**
+   * Delivers a decoded JSON value as the SDK's "event" channel does. The SDK asserts its static
+   * event union after checking only the top-level `type`, so malformed known events belong here.
+   */
+  receive(event: unknown): void {
+    for (const l of this.#listeners.event) l(event as ConnectServerEvent);
   }
 
   fail(error: Error): void {
@@ -107,6 +114,15 @@ const closedEvent: SessionClosedEvent = {
 };
 
 describe("event fan-out", () => {
+  it("ignores a standby transition with malformed wire correlation fields", () => {
+    const { session, sideband } = setup();
+    const paused = vi.fn();
+    session.on("paused", paused);
+    // The SDK can decode JSON that does not match its declaration.
+    sideband.receive({ type: "session.paused", event_id: 123 });
+    expect(paused).not.toHaveBeenCalled();
+  });
+
   it("say-no-call: only a currently open sideband accepts a reply; closing, closed and send failures refuse it", async () => {
     const { session, sideband } = setup(1);
     const command = { kind: "commentary", delegationId: null, content: "Test reply." } as const;
@@ -114,7 +130,7 @@ describe("event fan-out", () => {
     expect(session.trySend(command)).toBe(false);
     expect(sideband.sent).toEqual([]);
     sideband.isOpen = true;
-    expect(session.trySend(command)).toBe(true);
+    expect(session.tryAppend(command)).toBe("vc_1");
     sideband.failSend = true;
     expect(session.trySend(command)).toBe(false);
     sideband.failSend = false;
@@ -175,6 +191,73 @@ describe("event fan-out", () => {
     expect(inputs).toEqual([inputEvt]);
     expect(outputs).toEqual([outputEvt]);
     expect(closed).toEqual([closedEvent]);
+  });
+
+  it("regression: a malformed delegation event reports a bounded error and leaves the next delegation usable", () => {
+    const { session, sideband } = setup();
+    const errors: LiveSessionError[] = [];
+    const delegations: DelegationCreatedEvent[] = [];
+    session.on("error", (error) => errors.push(error));
+    session.on("delegation", (event) => delegations.push(event));
+    const validDelegation: DelegationCreatedEvent = {
+      type: "session.delegation.created",
+      event_id: "event_valid_delegation",
+      offset_ms: 4200,
+      delegation: { id: "deleg_valid", target: "client", type: "delegation" },
+    };
+
+    sideband.receive({
+      type: "session.delegation.created",
+      event_id: "event_without_delegation",
+      offset_ms: 4100,
+    });
+    sideband.receive(validDelegation);
+
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatchObject({
+      source: "transport",
+      error: { message: "Invalid session.delegation.created event from the Live sideband" },
+    });
+    expect(delegations).toEqual([validDelegation]);
+  });
+
+  it.each([
+    ["session.input_transcript.delta", "inputTranscript"],
+    ["session.output_transcript.delta", "outputTranscript"],
+  ] as const)("drops malformed %s payloads and forwards the next transcript", (type, channel) => {
+    const { session, sideband } = setup();
+    const errors: LiveSessionError[] = [];
+    const transcripts: unknown[] = [];
+    session.on("error", (error) => errors.push(error));
+    session.on(channel, (event) => transcripts.push(event));
+
+    const valid = { type, event_id: "valid", delta: "hello", start_ms: 100, end_ms: 400 };
+    sideband.receive({ ...valid, delta: null });
+    sideband.receive({ ...valid, start_ms: "100" });
+    sideband.receive(valid);
+
+    expect(transcripts).toEqual([valid]);
+    expect(errors).toHaveLength(2);
+    for (const error of errors) {
+      expect(error).toMatchObject({
+        source: "transport",
+        error: { message: `Invalid ${type} event from the Live sideband` },
+      });
+    }
+  });
+
+  it("reports a malformed API error as a bounded diagnostic", () => {
+    const { session, sideband } = setup();
+    const errors: LiveSessionError[] = [];
+    session.on("error", (error) => errors.push(error));
+
+    sideband.receive({ type: "error", event_id: "missing_error_details" });
+
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatchObject({
+      source: "transport",
+      error: { message: "Invalid error event from the Live sideband" },
+    });
   });
 
   it("surfaces API error events as server errors with their client_event_id", () => {
@@ -275,6 +358,78 @@ describe("event fan-out", () => {
   });
 });
 
+describe("staged conversation", () => {
+  const outputDelta = (n: number): OutputTranscriptDeltaEvent => ({
+    type: "session.output_transcript.delta",
+    event_id: `out_${String(n)}`,
+    delta: "x",
+    start_ms: n,
+    end_ms: n + 1,
+  });
+  const delegation: DelegationCreatedEvent = {
+    type: "session.delegation.created",
+    event_id: "deleg_evt",
+    offset_ms: 9000,
+    delegation: { id: "deleg_late", target: "client", type: "delegation" },
+  };
+
+  it("a delegation staged after the transcript bound is full is still delivered on promotion (staging buffer dropped delegations)", () => {
+    const { session, sideband } = setup();
+    session.stageConversation();
+    for (let n = 0; n < STAGED_TRANSCRIPT_LIMIT; n += 1) sideband.receive(outputDelta(n));
+    sideband.receive(delegation);
+    const delegations: DelegationCreatedEvent[] = [];
+    const outputs: OutputTranscriptDeltaEvent[] = [];
+    session.on("delegation", (e) => delegations.push(e));
+    session.on("outputTranscript", (e) => outputs.push(e));
+    session.promoteConversation();
+    expect(delegations).toEqual([delegation]);
+    expect(outputs).toHaveLength(STAGED_TRANSCRIPT_LIMIT);
+  });
+
+  it("reports transcript deltas dropped past the bound once, at promotion, and keeps arrival order", () => {
+    const { session, sideband } = setup();
+    const drops: StagedConversationDrop[] = [];
+    session.on("stagedConversationDropped", (d) => drops.push(d));
+    session.stageConversation();
+    sideband.receive(delegation);
+    for (let n = 0; n < STAGED_TRANSCRIPT_LIMIT + 3; n += 1) sideband.receive(outputDelta(n));
+    expect(drops).toEqual([]);
+    const order: string[] = [];
+    session.on("delegation", (e) => order.push(e.event_id));
+    session.on("outputTranscript", (e) => order.push(e.event_id));
+    session.promoteConversation();
+    expect(drops).toEqual([{ transcriptDeltas: 3, delegations: 0 }]);
+    expect(order[0]).toBe("deleg_evt");
+    expect(order.at(-1)).toBe(`out_${String(STAGED_TRANSCRIPT_LIMIT - 1)}`);
+  });
+
+  it("reports nothing when nothing was dropped", () => {
+    const { session, sideband } = setup();
+    const drops: StagedConversationDrop[] = [];
+    session.on("stagedConversationDropped", (d) => drops.push(d));
+    session.stageConversation();
+    sideband.receive(outputDelta(1));
+    session.promoteConversation();
+    expect(drops).toEqual([]);
+  });
+
+  it("reports every staged event as dropped when the session ends before promotion", () => {
+    const { session, sideband } = setup();
+    const drops: StagedConversationDrop[] = [];
+    const delegations: DelegationCreatedEvent[] = [];
+    session.on("stagedConversationDropped", (d) => drops.push(d));
+    session.on("delegation", (e) => delegations.push(e));
+    session.stageConversation();
+    sideband.receive(outputDelta(1));
+    sideband.receive(delegation);
+    sideband.receive(closedEvent);
+    session.promoteConversation();
+    expect(drops).toEqual([{ transcriptDeltas: 1, delegations: 1 }]);
+    expect(delegations).toEqual([]);
+  });
+});
+
 describe("send", () => {
   it.each([
     ["thinking", "session.thinking.append"],
@@ -355,6 +510,33 @@ describe("close handshake", () => {
     expect(sideband.closeCalls).toBe(1);
   });
 
+  it("ignores a retired sideband's speech and errors while retaining its close reason", async () => {
+    const { session, sideband } = setup();
+    const transcript = vi.fn();
+    const closed = vi.fn();
+    const error = vi.fn();
+    session.on("error", error);
+    session.on("outputTranscript", transcript);
+    session.on("closed", closed);
+
+    const done = session.close();
+    await vi.advanceTimersByTimeAsync(CLOSE_TIMEOUT_MS);
+    await done;
+
+    sideband.receive({
+      type: "session.output_transcript.delta",
+      event_id: "late-output",
+      delta: "Old call speech.",
+      start_ms: 100,
+      end_ms: 200,
+    });
+    sideband.fail(new Error("Old transport closed."));
+    sideband.receive(closedEvent);
+    expect(transcript).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
+    expect(closed).toHaveBeenCalledExactlyOnceWith(closedEvent);
+  });
+
   it("resolves early if the sideband drops mid-handshake", async () => {
     const { session, sideband } = setup();
     const done = session.close();
@@ -408,7 +590,30 @@ describe("buildSessionConfig", () => {
     expect(config.audio).toEqual({ output: { voice: "marin" } });
   });
 
-  it("restricts the browser data channel to captions and lifecycle events and sends nothing", () => {
+  it("omits both wire fields when standby is disabled", () => {
+    expect(config).not.toHaveProperty("wake_policy");
+    expect(config).not.toHaveProperty("idle_timeout_s");
+  });
+
+  it("puts the standby timeout at session scope and the VAD threshold in the speech policy", () => {
+    const custom = buildSessionConfig({
+      model: "gpt-live-1.1", voice: "marin", instructions: "be brief",
+      standby: { idleTimeoutS: 8, vadThreshold: 0.6 },
+    });
+    expect(custom.wake_policy).toEqual({ type: "speech", vad_threshold: 0.6 });
+    expect(custom.idle_timeout_s).toBe(8);
+  });
+
+  it("leaves the VAD threshold to OpenAI when omitted", () => {
+    const custom = buildSessionConfig({
+      model: "gpt-live-1.1", voice: "marin", instructions: "be brief",
+      standby: { idleTimeoutS: 8 },
+    });
+    expect(custom.wake_policy).toStrictEqual({ type: "speech" });
+    expect(custom.idle_timeout_s).toBe(8);
+  });
+
+  it("regression: keeps raw OpenAI errors off the browser data channel", () => {
     expect(config.client?.data_channel).toEqual({
       allowed_client_events: ["session.close", "session.input_audio.mute", "session.input_audio.unmute"],
       allowed_server_events: [
@@ -416,9 +621,9 @@ describe("buildSessionConfig", () => {
         { type: "session.closed" },
         { type: "session.input_transcript.delta" },
         { type: "session.output_transcript.delta" },
-        { type: "error" },
       ],
     });
+    expect(BROWSER_VISIBLE_SERVER_EVENTS).not.toContain("error");
     expect(BROWSER_VISIBLE_SERVER_EVENTS).not.toContain("session.delegation.created");
   });
 });
@@ -474,6 +679,63 @@ describe("LiveVoiceSession.create", () => {
       ),
     ).rejects.toThrow("The call couldn't start at OpenAI. Try again.");
     expect(connect).not.toHaveBeenCalled();
+  });
+});
+
+describe("LiveVoiceSession.create retries", () => {
+  const opts = { apiKey: "sk-test", model: "gpt-live-1", voice: "marin", instructions: "hi", sdpOffer: "o" };
+  const provider = (status: number): APIError =>
+    APIError.generate(status, { error: { message: "x" } }, undefined, new Headers());
+  const answer = { session: { id: "live_1" }, transport: { type: "webrtc", sdp: "a" } } as const;
+
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("retries a rate-limited create, telling the caller each time, then opens one session", async () => {
+    const createSession = vi.fn()
+      .mockRejectedValueOnce(provider(429))
+      .mockRejectedValueOnce(provider(429))
+      .mockResolvedValueOnce(answer);
+    const told: unknown[] = [];
+    const created = LiveVoiceSession.create({ ...opts, onCreateRetry: (r) => told.push(r) }, { createSession, connect: () => new FakeSideband() });
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect((await created).sessionId).toBe("live_1");
+    expect(createSession).toHaveBeenCalledTimes(3);
+    expect(told).toEqual([{ attempt: 1, of: 2, delayMs: 1_000 }, { attempt: 2, of: 2, delayMs: 3_000 }]);
+  });
+
+  it("fails with the rate-limit reason once the retries are used up", async () => {
+    const createSession = vi.fn().mockRejectedValue(provider(429));
+    const created = LiveVoiceSession.create(opts, { createSession, connect: () => new FakeSideband() });
+    const outcome = expect(created).rejects.toThrow("OpenAI is limiting requests (429)");
+    await vi.advanceTimersByTimeAsync(4_000);
+    await outcome;
+    expect(createSession).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([500, 503])("never retries a %i, which may follow a session the provider opened", async (status) => {
+    const createSession = vi.fn().mockRejectedValue(provider(status));
+    await expect(LiveVoiceSession.create(opts, { createSession, connect: () => new FakeSideband() })).rejects.toThrow();
+    expect(createSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not retry a 429 that says the quota is spent", async () => {
+    const quota = APIError.generate(429, { error: { code: "insufficient_quota", message: "x" } }, undefined, new Headers());
+    const createSession = vi.fn().mockRejectedValue(quota);
+    await expect(LiveVoiceSession.create(opts, { createSession, connect: () => new FakeSideband() })).rejects.toThrow();
+    expect(createSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops waiting between retries when the call is cancelled", async () => {
+    const createSession = vi.fn().mockRejectedValue(provider(429));
+    const abort = new AbortController();
+    const created = LiveVoiceSession.create(opts, { createSession, connect: () => new FakeSideband() }, abort.signal);
+    const outcome = expect(created).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(10);
+    abort.abort();
+    await vi.advanceTimersByTimeAsync(0);
+    await outcome;
+    expect(createSession).toHaveBeenCalledTimes(1);
   });
 });
 

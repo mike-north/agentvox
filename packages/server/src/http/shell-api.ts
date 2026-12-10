@@ -6,12 +6,14 @@
  */
 import { errorMessage } from "../util/error-message.js";
 import { z } from "zod";
-import { LISTEN_DELIVERY_PATHS, LISTEN_PATH, LISTEN_RECEIPT_PATH, SHELL_INVITATION_PATH, SHELL_LIFECYCLE_PATHS, SHELL_STATUS_PATH, type shellStatusSchema, listenInputSchema, shellSessionIdSchema, userNameSchema } from "@agtvox/contracts";
+import { LISTEN_DELIVERY_PATHS, LISTEN_PATH, LISTEN_RECEIPT_PATH, SHELL_INVITATION_PATH, SHELL_LIFECYCLE_PATHS, SHELL_STATUS_PATH, LISTEN_RECEIPTS_HEADER, LISTEN_REPLY_NOTICE_RECEIPT, type ShellEndCallerNotice, type shellEndResultSchema, type shellStatusSchema, listenInputSchema, shellSessionIdSchema, userNameSchema } from "@agtvox/contracts";
 import { CommandRefusal } from "../bridge/commands.js";
 import type { Router } from "./router.js";
 import { sendJson } from "./router.js";
 import { disconnectSignal, parseBody, registerLocalPost } from "./api.js";
-import type { ShellListenResult } from "../shell/adapter.js";
+import type { ListenResult } from "../shell/adapter.js";
+
+type ShellEndResult = z.infer<typeof shellEndResultSchema>;
 
 const sessionInput = z.strictObject({ sessionId: shellSessionIdSchema });
 const listenInput = sessionInput.extend({ timeout: listenInputSchema.shape.timeout, claimId: listenInputSchema.shape.claimId.unwrap() });
@@ -23,8 +25,9 @@ const startInput = mintInput.extend({ user: mintInput.shape.user.default(null) }
 export interface ShellRouteDeps {
   readonly start: (id: string, user: string | null, signal: AbortSignal) => Promise<{ link: string | null } | null>;
   readonly startResult: (id: string) => { link: string | null } | null;
-  readonly end: (id: string, signal: AbortSignal) => boolean | Promise<boolean>;
-  readonly listen: (id: string, timeoutMs: number, signal: AbortSignal, claimId: string) => Promise<ShellListenResult>;
+  /** Ends the session and answers what its caller was told; null for a wrong or ended session. */
+  readonly end: (id: string, signal: AbortSignal) => ShellEndCallerNotice | null | Promise<ShellEndCallerNotice | null>;
+  readonly listen: (id: string, timeoutMs: number, signal: AbortSignal, claimId: string, acceptsReplyNotices: boolean) => Promise<ListenResult>;
   readonly validateDelivery: (id: string, deliveryId: string) => "current" | "wrong-session" | "delivery-expired";
   readonly beginOutput: (id: string, deliveryId: string) => "current" | "wrong-session" | "delivery-expired";
   readonly confirmOutput: (deliveryId: string) => void;
@@ -60,20 +63,21 @@ export function registerShellRoutes(router: Router, deps: ShellRouteDeps): void 
   registerLocalPost(router, SHELL_LIFECYCLE_PATHS.end, async (res, ctx) => {
     const parsed = await parseBody(sessionInput, res, ctx);
     if (!parsed.ok) return;
-    const ended = await deps.end(parsed.value.sessionId, disconnectSignal(res));
+    const callerNotice = await deps.end(parsed.value.sessionId, disconnectSignal(res));
     if (res.destroyed) return;
-    if (!ended) {
+    if (callerNotice === null) {
       sendJson(res, 409, { error: "Wrong or ended shell session" });
       return;
     }
-    sendJson(res, 200, { ok: true });
+    sendJson(res, 200, { ok: true, callerNotice } satisfies ShellEndResult);
   }, { socketOnly: true });
 
-  registerLocalPost(router, LISTEN_PATH, async (res, ctx) => {
+  registerLocalPost(router, LISTEN_PATH, async (res, ctx, req) => {
     const parsed = await parseBody(listenInput, res, ctx);
     if (!parsed.ok) return;
     const { sessionId, timeout, claimId } = parsed.value;
-    const result = await deps.listen(sessionId, timeout * 1000, disconnectSignal(res), claimId);
+    const acceptsReplyNotices = req.headers[LISTEN_RECEIPTS_HEADER] === LISTEN_REPLY_NOTICE_RECEIPT;
+    const result = await deps.listen(sessionId, timeout * 1000, disconnectSignal(res), claimId, acceptsReplyNotices);
     if (res.writableEnded || res.destroyed) return;
     if (result.outcome === "wrong-session") res.setHeader("Connection", "close");
     sendJson(res, result.outcome === "wrong-session" ? 409 : 200, result);

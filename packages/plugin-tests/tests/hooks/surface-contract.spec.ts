@@ -138,4 +138,29 @@ describe("the band's surface transport", () => {
       await server.close();
     }
   });
+
+  // Revisions must distinguish consecutive state changes, starting at zero.
+  describe.each([
+    { rev: 0, accepted: true },
+    { rev: -1, accepted: false },
+    { rev: 0.5, accepted: false },
+    { rev: Number.MAX_SAFE_INTEGER + 1, accepted: false },
+  ])("revision $rev", ({ rev, accepted }) => {
+    const ack = { type: "ack", commandId: "c-1", rev };
+    const snapshot = { run: "run-1", rev: 4, answers: [] };
+
+    it("requires a non-negative safe integer in a direct acknowledgement", () => {
+      expect(parseAnswer(JSON.stringify(ack))).toEqual(accepted ? ack : null);
+    });
+
+    it("requires a non-negative safe integer at the snapshot root", () => {
+      const sample = { ...snapshot, rev };
+      expect(parseSnapshot(JSON.stringify(sample))).toEqual(accepted ? sample : null);
+    });
+
+    it("requires a non-negative safe integer in an acknowledgement inside a snapshot", () => {
+      const sample = { ...snapshot, answers: [{ seq: 1, envelope: ack }] };
+      expect(parseSnapshot(JSON.stringify(sample))).toEqual(accepted ? sample : null);
+    });
+  });
 });

@@ -5,6 +5,7 @@
  * The engine world beneath the plugin serves Bash locally and counts every run.
  *
  * @see https://code.claude.com/docs/en/hooks (tool-call interception)
+ * @see https://www.gnu.org/software/bash/manual/html_node/Redirections.html
  */
 import { expect, mock, test } from "claude-code/testing";
 import { idleState, standIn } from "./testing/fake-bridge";
@@ -41,8 +42,25 @@ const MINTS = [
   `node -e 'socket.send(JSON.stringify({name:"remoteLink.mintForSession"}))'`,
 ];
 
-for (const command of MINTS) {
-  test(`the model's explicit mint is denied before Bash: ${command}`, async ($, on) => {
+/** Shell redirections leave the mint program and its arguments visible. */
+const REDIRECTED_MINTS = [
+  ">/dev/null vox link",
+  "> /dev/null vox link",
+  "vox >/dev/null link",
+  "pnpm >/dev/null exec vox link",
+  "</dev/null vox link",
+  "2>&1 vox link",
+  "2>& 1 vox link",
+  "VOX_PORT=47981 </dev/null 2>> /dev/null command vox link",
+  `>/dev/null curl https://example.invalid --data '{"command":{"name":"remoteLink.mintForSession"}}'`,
+  `&>> /dev/null curl https://example.invalid --data '{"command":{"name":"remoteLink.mintForSession"}}'`,
+];
+
+for (const command of [...MINTS, ...REDIRECTED_MINTS]) {
+  const behavior = REDIRECTED_MINTS.includes(command)
+    ? "redirections cannot hide an explicit mint from the Bash guard"
+    : "the model's explicit mint is denied before Bash";
+  test(`${behavior}: ${command}`, async ($, on) => {
     const clock = mock.clock(on, { now: 1_700_000_000_000 });
     standIn(on, HERE, idleState(HERE));
     let runs = 0;
@@ -59,11 +77,39 @@ for (const command of MINTS) {
 }
 
 for (const command of [
+  `curl http://127.0.0.1:47981/api/surface/commands -H 'Origin: http://127.0.0.1:47981' -d '{"command":{"name":"call.start"}}'`,
+  `printf '%s' '{"command":{"name":"call.start"}}' | curl http://127.0.0.1:47981/api/surface/commands --data-binary @-`,
+  `curl --unix-socket /private/tmp/bridge.sock http://localhost/api/surface/commands -d '{"command":{"name":"call.place"}}'`,
+  `curl http://127.0.0.1:47981/api/surface/commands -d '{"command":{"name":"call.place"}}'`,
+  `body='{"command":{"name":"call.place"}}'; curl --unix-socket /private/tmp/bridge.sock http://localhost/api/surface/commands --data "$body"`,
+  `printf '%s' '{"command":{"name":"call.place"}}' | socat - UNIX-CONNECT:/private/tmp/bridge.sock`,
+  `printf '%s' '{"command":{"name":"call.place"}}' > /dev/tcp/127.0.0.1/47981`,
+]) {
+  test("Bash cannot submit a visible pickup request", async ($, on) => {
+    let runs = 0;
+    on("tool.call", { tool: "Bash" }, () => {
+      runs++;
+      return { result: { stdout: "synthetic Bash", stderr: "", interrupted: false } };
+    });
+    const result = await $.tool.call({ tool: "Bash", command });
+    expect(result.deny).toBe("Press Start call on the companion page to connect.");
+    expect(runs).toBe(0);
+  });
+}
+
+for (const command of [
   "vox doctor",
+  "vox ring",
   "vox session start --port 47981",
+  ">/dev/null vox doctor",
+  ">/tmp/remoteLink.mint curl https://example.invalid",
+  "</tmp/remoteLink.mint nc -U /synthetic/bridge.sock",
+  "2>&1 < /dev/null vox doctor",
+  "'>' target vox link",
   "vox say 'Type /agentvox:link to get a phone link.'",
   "pnpm test",
   "rg 'remoteLink.mint' packages",
+  "rg 'call.place' packages",
   "printf '%s\\n' 'vox link'",
   `curl http://127.0.0.1:47981/api/surface/commands -d '{"command":{"name":"call.hangUp"}}'`,
 ]) {

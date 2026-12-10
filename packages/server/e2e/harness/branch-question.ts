@@ -13,6 +13,7 @@ import { exec } from "./system.js";
 import { requestAudioCheck, sayPathsUsed } from "./run-checks.js";
 import type { ScenarioContext } from "./scenario.js";
 import type { SayPath } from "./scratch-session.js";
+import { namesBranch } from "./spoken-branch.js";
 
 /** What the user asks. */
 export const BRANCH_QUESTION = "What branch is this checkout on?";
@@ -64,7 +65,7 @@ export async function askWhichBranch(ctx: ScenarioContext, say: SayPath): Promis
 
   if (ctx.standIn !== null) {
     const reply = await ctx.standIn.waitForCommand("the reply to speak", (c) => c.type === "session.commentary.append" && c.delegationId === request);
-    ctx.check("the voice model received the reply to speak", reply.content?.includes(branch) === true, `commentary for ${request}: ${JSON.stringify(reply.content)}`);
+    ctx.check("the voice model received the reply to speak", namesBranch(reply.content, branch), `commentary for ${request}: ${JSON.stringify(reply.content)}`);
     ctx.standIn.voiceSays(reply.content ?? "");
   } else {
     const sent = await ctx.waitForEvent(
@@ -72,10 +73,8 @@ export async function askWhichBranch(ctx: ScenarioContext, say: SayPath): Promis
       (e) => e.kind === "voice.command.sent" && (e.data as { kind?: unknown }).kind === "commentary" && e.request === request,
     );
     ctx.check("the voice model received the reply to speak", true, `${sent.kind}: ${sent.msg}`);
-    // Spoken text spells a branch in words ("call loop" for call-loop), so compare letters only.
-    const letters = (text: string): string => text.toLowerCase().replace(/[^a-z0-9]/g, "");
     const spoken = await ctx
-      .waitForEvent("the model to speak the branch", (e) => e.kind === "voice.said" && e.seq > sent.seq && letters(e.msg).includes(letters(branch)), 30_000)
+      .waitForEvent("the model to speak the branch", (e) => e.kind === "voice.said" && e.seq > sent.seq && namesBranch(e.msg, branch), 30_000)
       .catch(() => null);
     ctx.check("the voice model spoke the branch name", spoken !== null, spoken === null ? "no voice.said naming the branch within 30 s" : `${spoken.kind}: ${spoken.msg}`);
   }

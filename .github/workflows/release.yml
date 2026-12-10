@@ -1,11 +1,25 @@
-# Versions and publishes released packages with Changesets on every push to main.
+# Versions and publishes released packages with Changesets once CI passes on a push to main.
+#
+# Release never runs on a commit CI has not passed. It starts when the CI workflow completes
+# successfully for a push to main in this repository, and every job checks out exactly the commit
+# CI tested. A commit whose CI fails, is cancelled or is still running is never versioned or
+# published. If main has already moved past the tested commit, the run does nothing: the newer
+# commit's own CI run releases it, and if that CI fails nothing is released. The version and
+# publish steps check main's live tip again right before they act, because a run can wait (for a
+# concurrency slot, or for approval of the npm environment) while main moves on. That check is not
+# atomic: a push landing in the seconds between it and the Changesets step can still race it, and
+# the commit released is then still one whose CI passed. To release after a
+# flaky failure, re-run the failed CI jobs on the tip of main; a successful re-run starts Release.
+#
+# A workflow_run workflow always runs from the default branch's copy of this file, so a change
+# here takes effect once it is on main.
 #
 # The flow is the one Changesets recommends for npm trusted publishing, split into jobs so that
 # only the final publish job can mint an npm OIDC token:
 #   select-mode - decides what main needs: "version" (pending changesets), "publish" (versions in
 #                 package.json not yet on npm), or "none".
-#   version     - runs `pnpm version-packages` (changeset version, then the plugin version sync)
-#                 and opens or updates the "Version Packages" pull request.
+#   version     - runs `pnpm version-packages` to enforce the 0.x policy before applying changesets
+#                 and syncing plugin metadata, then opens or updates the "Version Packages" pull request.
 #   pack        - builds and packs the tarballs to publish.
 #   publish     - publishes those tarballs to npm, tags the release and creates GitHub releases.
 #
@@ -21,20 +35,41 @@
 # @see https://docs.npmjs.com/trusted-publishers
 name: Release
 
+# @see https://docs.github.com/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run
 on:
-  push:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
     branches: [main]
 
 permissions: {}
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # GitHub keeps one pending run per group, and a newer pending run replaces it. Only runs that
+  # can release share the group; any other CI completion on main (failed, cancelled, not a push,
+  # or a re-run for a commit main has moved past) gets a group of its own, so it can never
+  # displace a queued release before its jobs skip.
+  group: >-
+    ${{ github.workflow }}-${{ (github.event.workflow_run.conclusion == 'success' &&
+    github.event.workflow_run.event == 'push' &&
+    github.event.workflow_run.head_repository.full_name == github.repository &&
+    github.event.workflow_run.head_sha == github.sha) &&
+    github.ref || github.run_id }}
   # Never cancel a release midway; a newer push waits for the current run instead.
   cancel-in-progress: false
 
 jobs:
   select-mode:
     name: select-mode
+    # Only a successful CI run for a push to this repository's main, and only while that commit
+    # is still the tip of main (github.sha is main's tip when the event fired). The second
+    # condition keeps every action that reads github.sha pointed at the commit CI tested.
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.head_sha == github.sha
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -43,9 +78,10 @@ jobs:
       mode: ${{ steps.select-mode.outputs.mode }}
       publish-plan-artifact-id: ${{ steps.select-mode.outputs.publish-plan-artifact-id }}
     steps:
-      - name: Check out repo
+      - name: Check out the commit CI tested
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.workflow_run.head_sha }}
           persist-credentials: false
 
       - name: Set up pnpm (version from packageManager)
@@ -77,9 +113,10 @@ jobs:
       # Full history: `changeset version` looks up the commit that added each changeset for the
       # changelog, and in a shallow clone it would try to fetch more history, which fails without
       # persisted credentials.
-      - name: Check out repo
+      - name: Check out the commit CI tested
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.workflow_run.head_sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -102,14 +139,31 @@ jobs:
       - name: Create GitHub App token
         id: app-token
         if: vars.RELEASE_APP_CLIENT_ID != ''
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: write
 
+      # github.sha was main's tip when CI finished; main may have moved while this run waited.
+      - name: Check that the tested commit is still the tip of main
+        id: tip
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          current="$(gh api "repos/${REPOSITORY}/git/ref/heads/main" --jq .object.sha)"
+          if [ "$current" = "$TESTED_SHA" ]; then
+            echo "is-tip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "is-tip=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::main moved from ${TESTED_SHA} to ${current}; that commit's own CI run releases it."
+          fi
+
       - name: Version packages
+        if: steps.tip.outputs.is-tip == 'true'
         uses: changesets/action/version@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
         with:
           script: pnpm version-packages
@@ -129,9 +183,10 @@ jobs:
     outputs:
       pack-dir-artifact-id: ${{ steps.pack.outputs.pack-dir-artifact-id }}
     steps:
-      - name: Check out repo
+      - name: Check out the commit CI tested
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.workflow_run.head_sha }}
           persist-credentials: false
 
       - name: Set up pnpm (version from packageManager)
@@ -174,9 +229,10 @@ jobs:
       contents: write
       id-token: write
     steps:
-      - name: Check out repo
+      - name: Check out the commit CI tested
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.workflow_run.head_sha }}
           persist-credentials: false
 
       - name: Set up pnpm (version from packageManager)
@@ -196,7 +252,24 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      # github.sha was main's tip when CI finished; main may have moved while this run waited.
+      - name: Check that the tested commit is still the tip of main
+        id: tip
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          current="$(gh api "repos/${REPOSITORY}/git/ref/heads/main" --jq .object.sha)"
+          if [ "$current" = "$TESTED_SHA" ]; then
+            echo "is-tip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "is-tip=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::main moved from ${TESTED_SHA} to ${current}; that commit's own CI run releases it."
+          fi
+
       - name: Publish packages
+        if: steps.tip.outputs.is-tip == 'true'
         uses: changesets/action/publish@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
         with:
           pack-dir-artifact-id: ${{ needs.pack.outputs.pack-dir-artifact-id }}

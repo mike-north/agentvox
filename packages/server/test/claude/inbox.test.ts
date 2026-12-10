@@ -96,6 +96,47 @@ describe("postToSession", () => {
     }
   });
 
+  it.each([false, true])("times out and closes a backpressured write with early peer EOF = %s", async (earlyEof) => {
+    const socketPath = join(dir, "backpressured.sock");
+    let accept: ((socket: Socket) => void) | undefined;
+    const accepted = new Promise<Socket>((resolve) => {
+      accept = resolve;
+    });
+    const server = createServer({ pauseOnConnect: true }, (socket) => {
+      socket.on("error", () => undefined);
+      // End only the reply side. The inbox still has not accepted the payload.
+      if (earlyEof) socket.end();
+      accept?.(socket);
+    });
+    servers.push(server);
+    await new Promise<void>((ready) => server.listen(socketPath, ready));
+
+    const timeoutMs = 100;
+    const cancellation = new AbortController();
+    const fallbackTimer = setTimeout(() => {
+      cancellation.abort(new Error("The write did not honor its transport deadline."));
+    }, timeoutMs * 10);
+    const posting = postToSession({ socketPath, token: null }, "x".repeat(16 * 1024 * 1024), {
+      signal: cancellation.signal,
+      timeoutMs,
+    });
+    const peer = await accepted;
+    const peerClosed = new Promise<void>((resolve) => peer.once("close", resolve));
+
+    try {
+      const outcome = await posting.catch((error: unknown) => error);
+      peer.resume();
+      await peerClosed;
+      expect(outcome).toEqual(expect.objectContaining({
+        message: `Timed out after ${String(timeoutMs)} ms writing to inbox socket ${socketPath}`,
+      }));
+    } finally {
+      clearTimeout(fallbackTimer);
+      cancellation.abort();
+      peer.destroy();
+    }
+  });
+
   it("does not start a post whose owner has already cancelled it", async () => {
     const cancellation = new AbortController();
     cancellation.abort(new Error("fixture cancellation"));

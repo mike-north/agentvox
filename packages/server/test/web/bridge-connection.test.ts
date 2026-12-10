@@ -234,7 +234,7 @@ describe("BridgeConnection commands", () => {
     const h = harness();
     h.connection.start();
     const s = h.greet(0, "r1", 1);
-    const outcome = h.connection.send("call.start", { sdpOffer: "v=0\r\n" });
+    const outcome = h.connection.send("call.start", { bindingGeneration: null, sdpOffer: "v=0\r\n" });
     s.receive({ type: "ack", commandId: "c1", rev: 2, result: { sdpAnswer: "v=0 a" } });
     await expect(outcome).resolves.toEqual({ ok: true, rev: 2, result: { sdpAnswer: "v=0 a" } });
   });
@@ -337,7 +337,7 @@ describe("BridgeConnection across a bridge restart (review focus 4)", () => {
     const h = harness();
     h.connection.start();
     h.greet(0, "r1", 1);
-    const outcome = h.connection.send("call.start", { sdpOffer: "v=0\r\n" });
+    const outcome = h.connection.send("call.start", { bindingGeneration: null, sdpOffer: "v=0\r\n" });
     expect(h.socket(0).commands()).toHaveLength(1);
     h.socket(0).drop();
     h.clock.advance(1_000);
@@ -352,11 +352,27 @@ describe("BridgeConnection across a bridge restart (review focus 4)", () => {
     h.connection.start();
     h.greet(0, "r1", 1);
     h.socket(0).drop();
-    const outcome = h.connection.send("call.start", { sdpOffer: "v=0\r\n" });
+    const outcome = h.connection.send("call.start", { bindingGeneration: null, sdpOffer: "v=0\r\n" });
     h.clock.advance(1_000);
     const s = h.greet(1, "r2", 0);
     await expect(outcome).resolves.toMatchObject({ ok: false, reason: "bridge-restarted" });
     expect(s.commands()).toEqual([]);
+  });
+
+  it("marks a previously sent call start as a resume and a queued first start as fresh", () => {
+    const h = harness();
+    h.connection.start();
+    const initial = h.greet(0, "r1", 1);
+    const args = { bindingGeneration: null, sdpOffer: "v=0 offer" };
+    void h.connection.send("call.start", args);
+    expect(initial.commands()).toEqual([{ type: "command", id: "c1", name: "call.start", args }]);
+    initial.drop();
+    void h.connection.send("call.start", args);
+    h.clock.advance(1_000);
+    expect(h.greet(1, "r1", 2).commands()).toEqual([
+      { type: "command", id: "c1", name: "call.start", args, resume: true },
+      { type: "command", id: "c2", name: "call.start", args },
+    ]);
   });
 
   it("resends a pending call.setMuted with its original id after a reconnect to the same run", async () => {

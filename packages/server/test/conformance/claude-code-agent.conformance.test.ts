@@ -15,6 +15,7 @@
  * @see ../../../../docs/superpowers/specs/2026-11-02-idle-session-delivery.md (the claim leg)
  * @see https://code.claude.com/docs/en/hooks
  */
+import { unboundAgent } from "../support/adapter-delivery.js";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { DelegationCreatedEvent } from "openai/resources/live/live";
@@ -24,7 +25,8 @@ import { z } from "zod";
 import { ClaudeCodeAdapter } from "../../src/claude/adapter.js";
 import type { BoundSession } from "../../src/claude/bound-session.js";
 import { delegationIdOfPrompt } from "../../src/claude/envelope.js";
-import { HOOK_NAMES, registerHookRoutes } from "../../src/claude/hooks-receiver.js";
+import { registerHookRoutes } from "../../src/claude/hooks-receiver.js";
+import { HOOK_NAMES } from "../../src/observability/event-types.js";
 import { DEFAULT_REPLY_WINDOW_MS } from "../../src/claude/inbox.js";
 import { DelegationRouter } from "../../src/core/delegation-router.js";
 import { registerApiRoutes } from "../../src/http/api.js";
@@ -241,6 +243,15 @@ class ClaudeCodeHarness implements AgentHarness {
       case "voice": {
         const phrase = line.trigger === "approve" ? approvalPhrase(FIXTURE_CODEWORD) : STOP_PHRASE;
         const offset = this.#clock.now() - T0;
+        if (line.trigger === "approve") {
+          this.#bound().router.onOutputTranscript({
+            type: "session.output_transcript.delta",
+            event_id: "out_permission_question",
+            delta: "May I run command 1? ",
+            start_ms: offset - 2000,
+            end_ms: offset - 1600,
+          });
+        }
         // The voice model speaks a trigger phrase only in answer to the user, and the bridge acts
         // on it only once the user's speech since the question (or the call's start) is transcribed.
         this.#bound().router.onInputTranscript({
@@ -280,7 +291,7 @@ class ClaudeCodeHarness implements AgentHarness {
       interrupt: { kind: "tmux", paneId: "%0" },
     };
     let adapterRef: ClaudeCodeAdapter | null = null;
-    const router = new DelegationRouter({
+    const router = new DelegationRouter({ ...unboundAgent,
       agent: () => adapterRef,
       sendVoice: (command) => {
         this.#voice.push(command);
@@ -329,7 +340,7 @@ class ClaudeCodeHarness implements AgentHarness {
       delivered: (report) => adapter.delivered(report),
       dropped: (report) => adapter.dropped(report),
     });
-    registerApiRoutes(http, { replyToken: () => ({ token: null, handoff: null }), say: (call) => adapter.acceptSay(call, () => router.acceptSay(call.text)), run: "r_test01" });
+    registerApiRoutes(http, { ready: () => Promise.resolve({ outcome: "unknown-session" as const, message: "not under test" }), replyToken: () => ({ token: null, handoff: null }), say: (call) => adapter.acceptSay(call, () => router.acceptSay(call.text)), run: "r_test01" });
     const server = await listen(http);
     const composition: Composition = {
       adapter,

@@ -47,7 +47,7 @@ started, not a repeat of what the user said.
    reach the bridge. If the reply needs a value, get it in its own Bash call first, then run
    `vox say "<text>"` alone with the value written into the text. Everything below applies to
    either form.
-   - **The reply token.** Each call has one, `vrt_` and 32 more characters, in the last line of
+   - **The reply token.** Each call has one, `vrt_` and 32 more characters, in the last line of <!-- vox-contract: reply-token-format -->
      every `[agentvox · request]` message and in a hidden `[agentvox · call]` row at the start of
      the call. Pass the latest one with every `say`: as `replyToken` on the tool, as
      `--reply-token` on `vox say`. Without it the bridge does not speak the reply. Never put the

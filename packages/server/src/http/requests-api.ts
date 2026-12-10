@@ -17,6 +17,9 @@
  * read tolerantly (surrounding whitespace trimmed, unknown fields dropped, a missing drop reason
  * taken as empty, ids bounded), then validated against the agent leg's shared claim wire data
  * (`agent-envelopes.ts` in `@agtvox/contracts`) and handed to the bound session's adapter.
+ * Every route is private-socket-only because claiming or reporting a request changes what the
+ * bridge believes entered the session. Session and request ids identify the hand-off; they do not
+ * authorize a TCP caller to change its lifecycle.
  *
  * @see ../../../contracts/src/agent-envelopes.ts
  */
@@ -89,7 +92,7 @@ export function registerRequestRoutes(router: Router, deps: RequestRouteDeps): v
       return;
     }
     sendJson(res, 200, { ok: true });
-  });
+  }, { socketOnly: true });
 
   registerLocalPost(router, REQUEST_DROPPED_PATH, async (res, ctx) => {
     const parsed = await parseBody(droppedRequestSchema, res, ctx);
@@ -99,5 +102,5 @@ export function registerRequestRoutes(router: Router, deps: RequestRouteDeps): v
       return;
     }
     sendJson(res, 200, { ok: true });
-  });
+  }, { socketOnly: true });
 }

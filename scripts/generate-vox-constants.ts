@@ -3,6 +3,8 @@ import { readFileSync, writeFileSync } from "node:fs";
 import {
   HEALTH_PATH,
   MASKED_REPLY_TOKEN,
+  DEFAULT_LISTEN_TIMEOUT,
+  REPLY_TOKEN_BODY_CHARS,
   REPLY_TOKEN_FRAGMENT_IN_TEXT,
   SAY_PATH,
   REPLY_TOKEN_IN_TEXT,
@@ -169,6 +171,8 @@ function generateSkillLine(path: string, key: string, line: string): void {
 }
 
 const etiquette = "../agent-plugins/agentvox/skills/voice-etiquette/SKILL.md";
+generateSkillLine(etiquette, "reply-token-format",
+  `   - **The reply token.** Each call has one, \`${REPLY_TOKEN_PREFIX}\` and ${String(REPLY_TOKEN_BODY_CHARS)} more characters, in the last line of`);
 generateSkillLine(etiquette, "say-sentences",
   `   decide, at most ${SAY_SENTENCE_GUIDANCE}: what you did or found, or the question you need answered.`);
 generateSkillLine(etiquette, "say-max-chars",
@@ -177,3 +181,5 @@ generateSkillLine(etiquette, "say-examples",
   `anything longer than ${SAY_SENTENCE_GUIDANCE}, or a choice you only point at ("see the terminal for the options") when a few spoken sentences could explain it.`);
 generateSkillLine("../agent-plugins/agentvox/skills/voice-shell-session/SKILL.md", "say-limits",
   `   with at most ${SAY_SENTENCE_GUIDANCE} and at most ${String(SAY_MAX_CHARS)} characters. Keep code, paths, lists, and long output in the`);
+generateSkillLine("../agent-plugins/agentvox/skills/voice-shell-session/SKILL.md", "listen-timeout",
+  `   save as \`listener_pid\` and pass to \`wait "$listener_pid"\`. One-shot listen waits ${String(DEFAULT_LISTEN_TIMEOUT)} seconds by default.`);

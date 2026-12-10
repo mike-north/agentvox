@@ -63,6 +63,7 @@
  *
  * Every decision is appended to the run's guard log (JSON lines), which the runner reads to prove
  * that the guard loaded before the call and that every tool call the session made went through it.
+ * If hook processing or audit logging fails, the hook exits with the blocking status 2.
  *
  * Claude Code runs it as `node <this file> <config.json>`. Node strips the types itself, so the
  * file imports only Node built-ins and uses only syntax that stripping can erase.
@@ -616,17 +617,10 @@ export function probeKernel(port: number): Promise<KernelOutcome> {
 
 /** Runs as a hook: reads the payload on stdin and answers by exit code. Fails closed. */
 async function main(configPath: string): Promise<void> {
-  let config: GuardConfig;
-  let payload: Record<string, unknown>;
-  try {
-    config = JSON.parse(readFileSync(configPath, "utf8")) as GuardConfig;
-    const parsed: unknown = JSON.parse(readFileSync(0, "utf8"));
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new Error("the hook payload is not an object");
-    payload = parsed as Record<string, unknown>;
-  } catch (err) {
-    process.stderr.write(`port guard: ${err instanceof Error ? err.message : String(err)}; refusing\n`);
-    process.exit(2);
-  }
+  const config = JSON.parse(readFileSync(configPath, "utf8")) as GuardConfig;
+  const parsed: unknown = JSON.parse(readFileSync(0, "utf8"));
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new Error("the hook payload is not an object");
+  const payload = parsed as Record<string, unknown>;
   const sessionId = field(payload, "session_id");
   const record = (line: GuardRecord): void => {
     appendFileSync(config.log, `${JSON.stringify(line)}\n`);
@@ -657,5 +651,8 @@ if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.a
     process.stderr.write("port guard: no config path; refusing\n");
     process.exit(2);
   }
-  void main(configPath);
+  void main(configPath).catch((err: unknown) => {
+    process.stderr.write(`port guard: ${err instanceof Error ? err.message : String(err)}; refusing\n`);
+    process.exit(2);
+  });
 }

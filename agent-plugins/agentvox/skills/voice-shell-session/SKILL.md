@@ -22,8 +22,8 @@ in the same environment so the commands can reach its private socket.
    other local commands.
 2. Run `vox listen --session "$session_id" &` as a background job. Save its job handle or Bash
    PID and wait for its result in the same shell. Bash exposes the PID as `$!`, which you can
-   save as `listener_pid` and pass to `wait "$listener_pid"`. One-shot listen waits 45 seconds
-   by default. If you can watch live output, use `vox listen --session "$session_id" --follow`
+   save as `listener_pid` and pass to `wait "$listener_pid"`. One-shot listen waits 45 seconds by default. <!-- vox-contract: listen-timeout -->
+   If you can watch live output, use `vox listen --session "$session_id" --follow`
    instead. Read only complete lines from a follow stream.
 3. Delivery is at least once. After a listener stalls or its lease expires, two hosts can both
    see the same request ID. Run a single listener if the hosts do not share their handled IDs.
@@ -49,19 +49,24 @@ in the same environment so the commands can reach its private socket.
    ```
 
 6. If the saved disposition already records completion, listen again. After a send, read the reply
-   outcome even on exit code 0. A sent reply or a `no-live-call` outcome completes the request.
+   outcome even on exit code 0. A sent reply, `no-live-call`, or `not-heard` completes the request.
    Record that disposition and give any unspoken reply in the terminal. If the result says the
    call could not accept the reply yet, keep it pending and retry step 5 with the same ID and
-   saved reply. If the bridge is down, give the reply in the terminal and
+   saved reply. If the result says the reply is held, Agent Vox will speak it to that call itself:
+   record the request as complete and listen again. If the bridge is down, give the reply in the terminal and
    keep the saved reply pending until the session is confirmed gone or the bridge reports
    completion. On a lost or interrupted send, retry the same ID and saved reply. If the bridge
    refuses the text, correct the saved reply before retrying. Advance to the next request
    after completion. After an idle timeout, listen again. For a busy listener, wait for the
-   active attempt. For an expired delivery, listen again. Read stderr for other failures
+   active attempt. For an expired delivery, listen again. A `reply-not-heard` result from listen
+   gives the ID of a completed request. Give its saved reply in the terminal and listen again.
+   Read stderr for other failures
    before continuing.
 7. When done, stop any follow listener and run `vox session end --session "$session_id"`. Ctrl-C
    or SIGTERM lets follow finish its current bounded poll and output. Ending the session retires
-   the invitation and outstanding requests. The user can hang up the still-open call.
+   the invitation and outstanding requests. If it says the caller has not been told yet, Agent Vox
+   holds the notice and speaks it once the call can take it. The user can hang up the still-open
+   call.
 
 ## Exit codes
 
@@ -74,7 +79,7 @@ in the same environment so the commands can reach its private socket.
 | `session start` |    5 | Running bridge refused the binding.                                   |
 | `session start` |    6 | Startup interrupted.                                                  |
 | `session start` |    8 | Output could not flush in time.                                       |
-| `listen`        |    0 | Request printed (one-shot).                                           |
+| `listen`        |    0 | Request or reply notice printed (one-shot).                           |
 | `listen`        |    1 | Unexpected listen or output failure.                                  |
 | `listen`        |    2 | Invalid arguments.                                                    |
 | `listen`        |    3 | Wait timed out (one-shot).                                            |
@@ -104,6 +109,25 @@ endpoint (normally `<bucket>.s3.<region>.amazonaws.com`), and any endpoints your
 provider uses. The caller's browser needs the bucket and OpenAI for the join page and WebRTC
 audio. The bridge uses loopback and a private Unix socket for local access. If installation
 runs inside the container, also allow access to the package registry and GitHub.
+
+## Sandboxed agents
+
+The bridge that step 1 starts runs inside the same sandbox as the agent's commands.
+It needs to write to `~/.agentvox`, where its private socket and logs live, and to use the
+network, for its loopback port and for OpenAI and S3. The other commands need only the network,
+to reach the bridge's socket. When the sandbox refuses the bridge, start exits 4 and says which
+one the system refused. Do not retry in a loop. If network access is refused, ask the user to
+turn it on; for Codex's `workspace-write` sandbox that is this setting in `~/.codex/config.toml`:
+
+```toml
+[sandbox_workspace_write]
+network_access = true
+```
+
+If the folder is refused, request approval to run that one start command outside the sandbox, once
+per session; the user approves it. Only if the user would rather not approve each start, they can
+add `writable_roots = ["~/.agentvox"]` to that table instead, which lets every command the agent
+runs change that folder.
 
 ## Voice limits
 

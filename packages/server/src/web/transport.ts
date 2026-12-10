@@ -19,10 +19,10 @@
  */
 import { SURFACE_COMMANDS_PATH, type CommandEnvelope, type SurfaceIdentity } from "@agtvox/contracts";
 import { decodeLink } from "../mailbox/link.js";
-import { mailboxTransport, type PageSeals } from "./mailbox-transport.js";
-import { newClientId, type BridgeLink, type SdpExchange, type Transport } from "./transport-types.js";
+import { mailboxTransport, type PageSeals, type PhoneContinuation } from "./mailbox-transport.js";
+import { newClientId, type BridgeLink, type LocalBridgeLink, type SdpExchange, type Transport } from "./transport-types.js";
 
-export { newClientId, type BridgeFollower, type BridgeLink, type CallBridgeLink, type SdpExchange, type Transport } from "./transport-types.js";
+export { newClientId, type BridgeFollower, type BridgeLink, type CallBridgeLink, type LocalBridgeLink, type SdpExchange, type Transport } from "./transport-types.js";
 export type { PageSeals } from "./mailbox-transport.js";
 
 /** The bridge's surface WebSocket; mirrors `http/surface-socket.ts`. */
@@ -61,11 +61,17 @@ function abortReason(signal: AbortSignal): Error {
  * holds the API key and calls OpenAI itself). A refusal rejects with the bridge's message.
  * Aborting abandons the exchange: it rejects at once, ignores the bridge's late answer, and hangs
  * up, which cancels the bridge's set-up so no call is left up that this page will never use.
+ * A superseded exchange rejects locally. Once settled, its cleanup cannot hang up the new holder.
  */
 function bridgeExchange(bridge: BridgeLink, userName: string | null): SdpExchange {
-  return (sdp, _clientId, signal) => {
+  return (sdp, _clientId, signal, selection) => {
     if (signal.aborted) return Promise.reject(abortReason(signal));
-    const outcome = bridge.send("call.start", userName === null ? { sdpOffer: sdp } : { sdpOffer: sdp, user: userName });
+    const outcome = bridge.send("call.start", {
+      sdpOffer: sdp,
+      bindingGeneration: selection?.bindingGeneration ?? null,
+      ...(selection?.ring === undefined ? {} : { ring: selection.ring }),
+      ...(userName === null ? {} : { user: userName }),
+    });
     return new Promise((resolve, reject) => {
       const onAbort = (): void => {
         void bridge.send("call.hangUp", {});
@@ -86,7 +92,7 @@ function bridgeExchange(bridge: BridgeLink, userName: string | null): SdpExchang
  * Transport for a page served by the local bridge: everything goes over `bridge`, its connection
  * to the bridge. `userName` is the call's user from the page's URL (null: none).
  */
-export function localTransport(clientId: string, userName: string | null, bridge: BridgeLink): Transport {
+export function localTransport(clientId: string, userName: string | null, bridge: LocalBridgeLink): Transport {
   return {
     mode: "local",
     clientId,
@@ -111,10 +117,11 @@ export function resolveTransport(
   hash: string,
   seals: PageSeals,
   userName: string | null,
-  connectBridge: (surface: SurfaceIdentity) => BridgeLink,
+  connectBridge: (surface: SurfaceIdentity) => LocalBridgeLink,
+  continuation?: PhoneContinuation,
 ): Transport {
   const ticket = decodeLink(hash);
-  if (ticket !== null) return mailboxTransport(ticket, seals);
+  if (ticket !== null) return mailboxTransport(ticket, seals, undefined, undefined, continuation);
   const clientId = newClientId();
   return localTransport(clientId, userName, connectBridge(pageSurface(clientId)));
 }

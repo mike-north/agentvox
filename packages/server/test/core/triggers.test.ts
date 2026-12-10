@@ -140,9 +140,19 @@ describe("SentenceSplitter", () => {
       expect(s.pushStamped("Okay, so ", 100)).toEqual([]);
       const [sentence] = s.pushStamped("the parser is fixed. Next", 300);
       expect(sentence?.text).toBe("Okay, so the parser is fixed.");
+      expect(sentence?.beganAtOrAfter(100)).toBe(true);
+      expect(sentence?.beganAtOrAfter(200)).toBe(false);
       expect(sentence?.arrivedSince(100)).toBe("Okay, so the parser is fixed.");
       expect(sentence?.arrivedSince(200)).toBe("the parser is fixed.");
       expect(sentence?.arrivedSince(301)).toBe("");
+    });
+
+    it("dates the start of a sentence by its first character after leading whitespace", () => {
+      const s = new SentenceSplitter();
+      s.pushStamped("  ", 100);
+      const [sentence] = s.pushStamped("The parser is fixed. ", 300);
+      expect(sentence?.beganAtOrAfter(300)).toBe(true);
+      expect(sentence?.beganAtOrAfter(301)).toBe(false);
     });
 
     it("dates the rest of a fragment that completed a sentence with that fragment", () => {

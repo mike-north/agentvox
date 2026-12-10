@@ -18,12 +18,13 @@
 // Source maps carry no `sourcesContent`, as tsc's maps never did: the package ships no `src/`,
 // and the maps' only job is line numbers in stack traces.
 //
-// `--outdir <dir>` writes the same build somewhere other than `dist/`. The test run uses it to bundle
-// the entry points it spawns once per run, from the current sources, without replacing a `dist/`
-// that a running bridge may still load chunks from.
+// `--outdir <dir>` writes the same build somewhere other than `dist/`. Custom destinations must be
+// absent, empty or marked as output from this script, so cleanup cannot erase unrelated files. The
+// test run uses this option to bundle the entry points it spawns once per run, from the current
+// sources, without replacing a `dist/` that a running bridge may still load chunks from.
 //
-// Usage: node scripts/build-server.mjs [--outdir <dir>]
-import { chmodSync, readFileSync, rmSync } from "node:fs";
+// Usage: node scripts/build-server.mjs [--outdir <dir>]   (typechecking stays in `pnpm check`)
+import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -31,14 +32,42 @@ import { build } from "esbuild";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const { values } = parseArgs({ options: { outdir: { type: "string" } } });
-const outdir = values.outdir === undefined ? join(root, "dist") : resolve(values.outdir);
+const defaultOutdir = join(root, "dist");
+const outdir = values.outdir === undefined ? defaultOutdir : resolve(values.outdir);
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 if (typeof pkg.version !== "string" || pkg.version.length === 0) throw new Error("agentvox package.json needs a version");
 const external = Object.keys(pkg.dependencies ?? {}).flatMap((name) => [name, `${name}/*`]);
 const entries = { cli: "src/cli.ts", "mcp/voice-tools": "src/mcp/voice-tools.ts" };
 
-// A clean dist, so no output of an earlier build is packed.
+/** Identifies a custom directory whose contents this script may replace on a later build. */
+const CUSTOM_OUTDIR_MARKER = ".agentvox-server-build";
+/** Exact marker contents distinguish build ownership from an unrelated file with the same name. */
+const CUSTOM_OUTDIR_MARKER_CONTENT = "agentvox server build output\n";
+
+/** Refuses cleanup when a custom destination contains files this build did not create. */
+function assertCustomOutdirReplaceable(dir) {
+  let contents;
+  try {
+    contents = readdirSync(dir);
+  } catch (error) {
+    if (error !== null && typeof error === "object" && "code" in error && error.code === "ENOENT") return;
+    throw error;
+  }
+  if (contents.length === 0) return;
+  const marker = join(dir, CUSTOM_OUTDIR_MARKER);
+  if (contents.includes(CUSTOM_OUTDIR_MARKER) && lstatSync(marker).isFile() && readFileSync(marker, "utf8") === CUSTOM_OUTDIR_MARKER_CONTENT) return;
+  throw new Error(`Refusing to replace populated custom output directory: ${dir}`);
+}
+
+const customOutdir = outdir !== defaultOutdir;
+if (customOutdir) assertCustomOutdirReplaceable(outdir);
+
+// Start from owned output only, so no artifact from an earlier build is packed.
 rmSync(outdir, { recursive: true, force: true });
+if (customOutdir) {
+  mkdirSync(outdir, { recursive: true });
+  writeFileSync(join(outdir, CUSTOM_OUTDIR_MARKER), CUSTOM_OUTDIR_MARKER_CONTENT, { flag: "wx" });
+}
 
 await build({
   absWorkingDir: root,

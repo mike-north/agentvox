@@ -12,7 +12,7 @@
  */
 import { existsSync, lstatSync, mkdirSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer, request, type IncomingHttpHeaders } from "node:http";
-import { connect, createServer } from "node:net";
+import { Server as NetServer, connect, createServer } from "node:net";
 import { spawn } from "node:child_process";
 import { homedir, tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
@@ -429,6 +429,27 @@ describe("start-up refusals", () => {
     const server = bridge(home, port);
     expect(await server.listen()).toBe(port);
     expect((await send({ socketPath: path }, "GET", "/api/health")).status).toBe(200);
+  });
+
+  // A sandbox without network access (Codex's workspace-write default) denied the TCP bind, and
+  // the bridge reported only the raw "listen EPERM" instead of what to allow.
+  it.each(["EPERM", "EACCES"])("bug: a TCP bind the system denies (%s) is not explained", async (code) => {
+    const denied = vi.spyOn(NetServer.prototype, "listen").mockImplementationOnce(function (this: NetServer) {
+      process.nextTick(() => this.emit("error", Object.assign(new Error(`listen ${code}`), { code })));
+      return this;
+    });
+    try {
+      const home = privateHome();
+      const err: unknown = await bridge(home, 47995).listen().then(() => null, (e: unknown) => e);
+      expect(err).toBeInstanceOf(PrivateSocketRefusal);
+      expect((err as PrivateSocketRefusal).reason).toBe("not-permitted");
+      expect((err as Error).message).toBe(
+        `Agent Vox won't start: it is not allowed to listen on 127.0.0.1 (${code}). If a sandbox runs this command, such as a coding agent's, allow it network access and start again.`,
+      );
+      expect(existsSync(bridgeSocketPath(home, 47995))).toBe(false);
+    } finally {
+      denied.mockRestore();
+    }
   });
 
   it("names the occupied port when TCP is taken, leaving no socket behind", async () => {
