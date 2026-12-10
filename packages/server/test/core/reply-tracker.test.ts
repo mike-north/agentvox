@@ -167,6 +167,8 @@ describe("what counts as the model saying a reply", () => {
       ["PR 322 is ready for review.", "PR no 322 is ready for review."],
       ["Build no 322 passed the staging smoke tests.", "Build 322 passed the staging smoke tests."],
       ["Run no 322 passed the staging smoke tests.", "Run 322 passed the staging smoke tests."],
+      ["Wouldn’t you like me to rerun the regression tests on the release branch?", "Would you like me to rerun the regression tests on the release branch?"],
+      ["Would you like me to rerun the regression tests on the release branch?", "Wouldn't you like me to rerun the regression tests on the release branch?"],
     ])("voices %s as %s", (reply, ...sentences) => {
       const { tracker, verdicts, say, advance } = rig();
       tracker.offer({ ...offer, text: reply, askedWith: "" });
@@ -198,6 +200,10 @@ describe("what counts as the model saying a reply", () => {
     ["The staging build cannot ship today.", "The staging build can ship today."],
     ["The staging dashboard build can, under current policy, go to production.", "The staging dashboard build cannot, under current policy, go to production."],
     ["The staging dashboard build cannot, under current policy, go to production.", "The staging dashboard build can, under current policy, go to production."],
+    ["The staging dashboard build can—under current policy—go to production.", "The staging dashboard build cannot—under current policy—go to production."],
+    ["The staging dashboard build cannot—under current policy—go to production.", "The staging dashboard build can — under current policy — go to production."],
+    ["The staging dashboard build is (ready).", "The staging dashboard build is (not ready)."],
+    ["The staging dashboard build is (not ready).", "The staging dashboard build is ready."],
     ["The latest build is never ready.", "The latest build is never not ready."],
     ["The latest build is never not ready.", "The latest build is never ready."],
     ["No errors appeared. The latest build is ready.", "The latest build is not ready."],

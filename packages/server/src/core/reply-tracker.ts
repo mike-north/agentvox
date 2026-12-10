@@ -36,10 +36,11 @@
  * A backchannel ("Mm-hmm.") never counts, and neither does a question unless the reply asks one:
  * the model asking "So you want the tests passing, is that right?" is checking the request, not
  * telling the user the result, even when it shares the result's words.
- * An otherwise identical sentence with one added or dropped `not`, `n't`, `never` or `cannot`
- * supplies no match evidence. Other differences are left to the stem matcher, so equivalent
- * rewordings such as "didn't pass" and "failed" can still count. Word matching cannot reliably
- * detect negation expressed by "no", exclusivity changes involving "not only" or "not just",
+ * In statements, one added or dropped `not`, `n't`, `never` or `cannot` among otherwise
+ * identical word tokens supplies no match evidence. Questions are exempt so a negative question
+ * can still count as asking the same thing. Other differences are left to the stem matcher,
+ * so equivalent rewordings such as "didn't pass" and "failed" can still count. Word matching
+ * cannot reliably detect negation expressed by "no", exclusivity changes involving "not only" or "not just",
  * swapped counts, changed numbers, opposite-outcome words, clause-scoped negation, or omitted
  * sentences.
  *
@@ -79,7 +80,7 @@
  *
  * @see https://developers.openai.com/api/docs/guides/live-conversations ("mark a spoken message as delivered only after checking its playback")
  */
-import { contentStems, wordStems } from "./content-words.js";
+import { contentStems, wordStems, wordTokens } from "./content-words.js";
 import { isFiller } from "./exchange.js";
 import { SentenceSplitter, nameTriggerPhrases } from "./triggers.js";
 import { DEFAULT_TURN_GAP_MS } from "./turns.js";
@@ -223,40 +224,41 @@ export interface ReplyTrackerDeps {
 interface ReplyWords {
   readonly content: ReadonlySet<string>;
   readonly all: ReadonlySet<string>;
-  /** Sentence forms for checking a negation edit without borrowing words from other sentences. */
-  readonly sentences: readonly SentenceNegation[];
+  /** Statement forms for checking a negation edit without borrowing words from other sentences. */
+  readonly statements: readonly SentenceNegation[];
   readonly ending: { readonly last: string; readonly earlier: string } | null;
 }
 
-/** One sentence's wording and its alternatives after removing exactly one explicit negation. */
+/** Ordered word tokens and their alternatives after removing exactly one explicit negation. */
 interface SentenceNegation {
-  readonly text: string;
-  readonly withoutNegation: readonly string[];
+  readonly words: readonly string[];
+  readonly withoutNegation: readonly (readonly string[])[];
 }
 
-/** Negation markers after expansion, excluding phrases that can introduce affirmative emphasis. */
-const NEGATION = /(?<![\p{L}\p{N}_'-])(?:not(?! (?:just|only)\b)|never)(?![\p{L}\p{N}_'-])/gu;
-
-/** Space around a clause's punctuation does not change the wording. */
-function normalizeSentenceSpacing(text: string): string {
-  return text.replace(/\s+/gu, " ").replace(/ +(?=[,;:])/gu, "").trim();
-}
-
-/** Normalize forms that can vary without changing the sentence's polarity. */
+/** Expand negation before tokenizing so punctuation cannot hide a change in wording. */
 function sentenceNegation(sentence: string): SentenceNegation {
-  const text = normalizeSentenceSpacing(sentence.trim().toLowerCase().replaceAll("’", "'")
+  const words = wordTokens(sentence.toLowerCase().replaceAll("’", "'")
     .replace(/\b(?:can't|cannot)\b/gu, "can not").replace(/\bwon't\b/gu, "will not").replace(/\bshan't\b/gu, "shall not")
-    .replace(/\b([a-z]+)n't\b/gu, "$1 not")
-    .replace(/[.!?…]+(["'”’)\]]*)$/u, "$1"));
-  const withoutNegation = Array.from(text.matchAll(NEGATION), ({ 0: marker, index }) =>
-    normalizeSentenceSpacing(`${text.slice(0, index)}${text.slice(index + marker.length)}`));
-  return { text, withoutNegation };
+    .replace(/\b([a-z]+)n't\b/gu, "$1 not"));
+  const withoutNegation = words.flatMap((word, index) => {
+    // “Not only” and “not just” can affirm the words they introduce.
+    const next = words[index + 1];
+    const isNegation = word === "never" || (word === "not" && next !== "only" && next !== "just");
+    return isNegation ? [[...words.slice(0, index), ...words.slice(index + 1)]] : [];
+  });
+  return { words, withoutNegation };
+}
+
+/** Equality preserves word order and repetition. */
+function sameWords(first: readonly string[], second: readonly string[]): boolean {
+  return first.length === second.length && first.every((word, index) => word === second[index]);
 }
 
 /** A lone negation edit to the same wording is stronger evidence than overlap in its stems. */
 function flipsNegation(spoken: SentenceNegation, reply: readonly SentenceNegation[]): boolean {
-  return !reply.some(({ text }) => text === spoken.text)
-    && reply.some(({ text, withoutNegation }) => spoken.withoutNegation.includes(text) || withoutNegation.includes(spoken.text));
+  return !reply.some(({ words }) => sameWords(words, spoken.words))
+    && reply.some(({ words, withoutNegation }) => spoken.withoutNegation.some((variant) => sameWords(variant, words))
+      || withoutNegation.some((variant) => sameWords(variant, spoken.words)));
 }
 
 /** `reply`'s words; see {@link ReplyWords}. */
@@ -265,10 +267,10 @@ function replyWords(reply: string): ReplyWords {
   const sentences = splitter.push(reply);
   const tail = splitter.flush();
   if (tail !== null) sentences.push(tail);
-  const negation = sentences.map(sentenceNegation);
+  const statements = sentences.filter((sentence) => !asks(sentence)).map(sentenceNegation);
   const last = sentences.pop();
   const ending = last === undefined || sentences.length === 0 ? null : { last, earlier: sentences.join(" ") };
-  return { content: contentStems(reply), all: wordStems(reply), sentences: negation, ending };
+  return { content: contentStems(reply), all: wordStems(reply), statements, ending };
 }
 
 /**
@@ -401,10 +403,11 @@ export class ReplyTracker {
     const now = this.#deps.now();
     if (this.#lastVoiceEndMs !== null && sentence.startMs - this.#lastVoiceEndMs > (this.#deps.speechGapMs ?? DEFAULT_TURN_GAP_MS)) this.#forgetHeard();
     this.#lastVoiceEndMs = Math.max(this.#lastVoiceEndMs ?? sentence.endMs, sentence.endMs);
-    const negation = sentenceNegation(sentence.text);
+    const negation = asks(sentence.text) ? null : sentenceNegation(sentence.text);
     for (const entry of [...this.#pending]) {
       const since = sentence.arrivedSince(entry.reply.offeredAt);
-      const counts = since !== "" && this.#counts(sentence.text, since, entry) && !flipsNegation(negation, entry.words.sentences);
+      const counts = since !== "" && this.#counts(sentence.text, since, entry)
+        && (negation === null || !flipsNegation(negation, entry.words.statements));
       if (counts) for (const word of wordStems(since)) entry.heard.add(word);
       if (counts && this.#carries(since, entry)) {
         entry.said = { untilMs: Math.max(entry.said?.untilMs ?? sentence.endMs, sentence.endMs), audioUntil: Math.max(entry.said?.audioUntil ?? now, now) };
