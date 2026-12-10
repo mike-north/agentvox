@@ -12,21 +12,25 @@
  */
 import { execFile } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { basename, delimiter, join } from "node:path";
 import { promisify } from "node:util";
 import { bridgeSocketPath } from "@agtvox/contracts";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BoundSession } from "../../src/claude/bound-session.js";
-import { validateSessionSocket } from "../../src/claude/session-report.js";
+import { socketValidationSupported, validateSessionSocket } from "../../src/claude/session-report.js";
 import { SessionResolutionError } from "../../src/claude/sessions.js";
-import { DEFAULT_CONFIG } from "../../src/config.js";
-import { READY_SERVER_DEADLINE_MS } from "../../src/http/api.js";
+import { CLAUDE_SOCKET_DIR, DEFAULT_CONFIG } from "../../src/config.js";
 import { SURFACE_COMMANDS_PATH } from "../../src/http/commands-api.js";
-import { AgentVoxServer } from "../../src/server.js";
+import { readPackageVersion } from "../../src/package-version.js";
+import { AgentVoxServer, READY_SERVER_DEADLINE_MS } from "../../src/server.js";
+import { socketFetch } from "../../src/socket-http.js";
 import { postSocketJson } from "../http/helpers.js";
+import { ownPidFile } from "../support/owned-children.js";
 import { CLI_BUNDLE, MCP_BUNDLE } from "../support/server-build.js";
 
 const run = promisify(execFile);
@@ -164,8 +168,8 @@ function gate<T>(): { promise: Promise<T>; resolve: (value: T) => void; reject: 
   return { promise, resolve, reject };
 }
 
-const READY_TEXT = (url: string): string =>
-  `Ready: Agent Vox is set to talk to this session (proj-s-thread). Asked the browser to open the Agent Vox page; if it did not appear, the user can open ${url}. No call has started; tell the user to press Call there when they want to talk.`;
+const READY_TEXT = (url: string, label = "proj-s-thread"): string =>
+  `Ready: Agent Vox is set to talk to this session (${label}). Asked the browser to open the Agent Vox page; if it did not appear, the user can open ${url}. No call has started; tell the user to press Call there when they want to talk.`;
 
 describe("ready on both agent surfaces", () => {
   it("vox ready binds the caller's own session, opens the page and starts no call", async () => {
@@ -456,14 +460,143 @@ describe("ready on both agent surfaces", () => {
 });
 
 describe("ready without a reachable private socket", () => {
-  it("both report a missing socket even with a TCP listener and suggest vox doctor", async () => {
-    const env = { CLAUDE_CODE_SESSION_ID: "s-thread", HOME: mkdtempSync(join(tmpdir(), "vh-missing-")) };
-    const [cli, mcp] = await Promise.all([cliReady(env), mcpReady(env)]);
-    const text = `Not readied: No Agent Vox bridge is reachable on the private socket for port ${String(port)}. Run vox doctor to check the bridge.`;
+  it("both refuse to start without the required voice settings", async () => {
+    const coldHome = mkdtempSync(join(tmpdir(), "vh-empty-"));
+    const extra = { CLAUDE_CODE_SESSION_ID: "s-thread", HOME: coldHome };
+    const [cli, mcp] = await Promise.all([cliReady(extra), mcpReady(extra)]);
+    const text = "Not readied: Set OPENAI_API_KEY and OPENAI_PROJECT_ID in ~/.agentvox/.env or your shell, then try again.";
     expect(cli).toEqual({ code: 1, stdout: "", stderr: `vox: ${text}\n` });
     expect(mcp).toEqual({ isError: true, text });
-    expect(server.stateStore.state.session).toBeNull();
+    expect(existsSync(bridgeSocketPath(coldHome, port))).toBe(false);
     expect(opened()).toEqual([]);
+  });
+
+  it.skipIf(process.platform === "win32").each([
+    ["CLI", "plugin report"], ["MCP", "plugin report"], ["CLI", "inherited inbox"], ["MCP", "inherited inbox"],
+    // Regression: with a bridge too old to have ready, the agent told the user to restart it.
+    ["CLI", "inherited inbox, in place of an idle older bridge"], ["MCP", "inherited inbox, in place of an idle older bridge"],
+  ] as const)("%s starts an idle bridge that outlives the caller and opens one page using the %s", async (surface, handoff) => {
+    await server.close();
+    const coldHome = mkdtempSync(join(tmpdir(), "vh-cold-"));
+    mkdirSync(join(coldHome, ".agentvox"), { mode: 0o700 });
+    writeFileSync(join(coldHome, ".agentvox", ".env"), [
+      "OPENAI_API_KEY=fake-ready-key",
+      "OPENAI_PROJECT_ID=fake-ready-project",
+      "VOX_MAILBOX_BUCKET=fake-ready-bucket",
+      "AWS_REGION=us-east-1",
+    ].join("\n"), { mode: 0o600 });
+    const pidFile = join(coldHome, "bridge.pid");
+    const outboundLog = join(coldHome, "outbound.log");
+    ownPidFile(pidFile);
+    const preload = join(coldHome, "observe.mjs");
+    // Observe the real child and reject outbound service connections even with a mailbox configured.
+    writeFileSync(preload, `
+      import { appendFileSync, writeFileSync } from "node:fs";
+      import { Socket } from "node:net";
+      if (process.argv[2] === "start") {
+        writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+        const connect = Socket.prototype.connect;
+        Socket.prototype.connect = function (options, ...rest) {
+          const address = Array.isArray(options) ? options[0] : options;
+          if (address?.host && !["127.0.0.1", "localhost", "::1"].includes(address.host)) {
+            appendFileSync(${JSON.stringify(outboundLog)}, address.host + "\\n");
+            throw new Error("Unexpected outbound service connection");
+          }
+          return connect.call(this, options, ...rest);
+        };
+      }
+    `);
+    writeFileSync(join(openerBin, "pgrep"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    const sessionId = "s-thread";
+    const inbox = createServer();
+    mkdirSync(CLAUDE_SOCKET_DIR, { recursive: true, mode: 0o700 });
+    const socketPath = join(CLAUDE_SOCKET_DIR, `${String(process.pid)}.sock`);
+    await new Promise<void>((resolve, reject) => { inbox.once("error", reject); inbox.listen(socketPath, resolve); });
+    const url = `http://127.0.0.1:${String(port)}/`;
+    const socket = bridgeSocketPath(coldHome, port);
+    const post = { sessionId, cwd: workdir, socketPath, token: "fake-inbox-token", sequence: 1 };
+    const older = handoff.endsWith("older bridge");
+    let olderStopped: Promise<void> = Promise.resolve();
+    if (older) {
+      // An idle bridge from before ready: no ready route and no version, but the stop route.
+      mkdirSync(join(coldHome, ".agentvox", "run"), { recursive: true, mode: 0o700 });
+      const stub = createHttpServer((req, res) => {
+        if (req.method === "POST" && req.url === "/api/bridge/stop") {
+          res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ok: true, outcome: "stopping" }), () => {
+            // As the old process exits, every connection it held goes with it.
+            stub.close();
+            stub.closeAllConnections();
+          });
+          return;
+        }
+        res.writeHead(404).end();
+      });
+      olderStopped = new Promise<void>((resolve) => { stub.once("close", resolve); });
+      await new Promise<void>((resolve, reject) => { stub.once("error", reject); stub.listen(socket, resolve); });
+    }
+    const extra = {
+      CLAUDE_CODE_SESSION_ID: sessionId, HOME: coldHome, VOX_PORT: `00${String(port)}`,
+      NODE_OPTIONS: `--import=${preload}`,
+      ...(handoff.startsWith("inherited inbox") ? {
+        CLAUDE_CODE_MESSAGING_SOCKET: socketPath, CLAUDE_CODE_MESSAGING_TOKEN: post.token,
+      } : {}),
+    };
+    // On hosts without the inbox verifier, the bridge uses its existing Claude listing path.
+    writeFileSync(join(openerBin, "claude"), `#!/bin/sh\necho '${JSON.stringify([{ kind: "interactive", sessionId, cwd: post.cwd, pid: process.pid }])}'\n`, { mode: 0o755 });
+    const pending = surface === "MCP" ? mcpReady(extra) : cliReady(extra);
+    try {
+      await olderStopped;
+      // The report that was lost while the bridge was down is sent again when its socket appears.
+      await vi.waitFor(() => { expect(existsSync(socket)).toBe(true); }, 8_000);
+      if (handoff === "plugin report" && await socketValidationSupported()) {
+        expect((await postSocketJson(socket, "/api/session-report", post)).status).toBe(200);
+      }
+      const readyText = (older ? `Restarted Agent Vox (it was an older version; this vox is ${readPackageVersion()}). ` : "") + READY_TEXT(url, basename(workdir));
+      expect(await pending).toEqual(surface === "MCP"
+        ? { isError: false, text: readyText }
+        : { code: 0, stdout: `${readyText}\n`, stderr: "" });
+      await client?.close();
+      const snapshot = await socketFetch(port, coldHome)(`${url}api/surface/snapshot?host=cli&role=launcher&surfaceId=ready-uat`);
+      expect(await snapshot.json()).toMatchObject({ state: { session: { id: sessionId }, call: { phase: "idle", placement: null } } });
+      expect(existsSync(pidFile)).toBe(true);
+      expect(existsSync(outboundLog)).toBe(false);
+      await vi.waitFor(() => { expect(opened()).toEqual([url]); });
+    } finally {
+      await new Promise<void>((resolve) => { inbox.close(() => { resolve(); }); });
+      await pending;
+    }
+  }, 30_000);
+
+  it.skipIf(process.platform === "win32")("both leave an older bridge with a call up running and say why", async () => {
+    await server.close();
+    const busyHome = mkdtempSync(join(tmpdir(), "vh-busy-"));
+    mkdirSync(join(busyHome, ".agentvox", "run"), { recursive: true, mode: 0o700 });
+    // With settings a replacement could start, so the old bridge's own refusal is what stops it.
+    writeFileSync(join(busyHome, ".agentvox", ".env"), "OPENAI_API_KEY=fake-ready-key\nOPENAI_PROJECT_ID=fake-ready-project\n", { mode: 0o600 });
+    const stops: string[] = [];
+    const stub = createHttpServer((req, res) => {
+      if (req.method === "POST" && req.url === "/api/bridge/stop") {
+        stops.push(req.url);
+        res.writeHead(409, { "content-type": "application/json" })
+          .end(JSON.stringify({ ok: false, outcome: "call-not-idle", phase: "live", session: "proj" }));
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    const busySocket = bridgeSocketPath(busyHome, port);
+    await new Promise<void>((resolve, reject) => { stub.once("error", reject); stub.listen(busySocket, resolve); });
+    try {
+      const extra = { CLAUDE_CODE_SESSION_ID: "s-thread", HOME: busyHome };
+      const [cli, mcp] = await Promise.all([cliReady(extra), mcpReady(extra)]);
+      expect(mcp.isError).toBe(true);
+      expect(mcp.text).toMatch(/^Not readied: the running Agent Vox is older than this vox and has no ready, and it could not be restarted: .*proj/);
+      expect(cli).toEqual({ code: 1, stdout: "", stderr: `vox: ${mcp.text}\n` });
+      expect(stops).toHaveLength(2);
+      expect(existsSync(busySocket)).toBe(true);
+      expect(opened()).toEqual([]);
+    } finally {
+      await new Promise<void>((resolve) => { stub.close(() => { resolve(); }); });
+    }
   });
 
   it("both point a private socket permission refusal to the exact-command sandbox setup", async () => {

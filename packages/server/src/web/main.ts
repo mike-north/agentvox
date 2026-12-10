@@ -5,8 +5,8 @@
  *  - the {@link VoiceClient} for the microphone/WebRTC call and the live transcript,
  *  - an {@link AudioMeter} that drives the visualiser and judges who is speaking,
  *  - the page's one WebSocket to the bridge ({@link BridgeConnection}, local page only), which
- *    brings the bridge's state for the pipeline's bridge and session nodes and the remote-link
- *    card, its events (captions, log lines, hang-ups from elsewhere), and carries the page's
+ *    brings the bridge's state for the Call destination, pipeline and remote-link card, delivers
+ *    events (captions, log lines, hang-ups from elsewhere), and carries the page's
  *    commands (start the call, mute, hang up, end the conversation, mint a link, raise a tab),
  *  - a {@link Transport} chosen at load time from the URL fragment.
  *
@@ -72,6 +72,7 @@ const wheelEl = requireElement("wheel", SVGSVGElement);
 const reelEl = wheelEl.querySelector<SVGGElement>(".reel");
 const startButton = requireElement("start", HTMLButtonElement);
 const startLabel = requireElement("start-label", HTMLElement);
+const callDestination = requireElement("call-destination", HTMLElement);
 const startHint = requireElement("start-hint", HTMLElement);
 const statusEl = requireElement("status", HTMLElement);
 const statusText = requireElement("status-text", HTMLElement);
@@ -280,6 +281,8 @@ function render(): void {
   startButton.hidden = !starting;
   // Only a snapshot can establish the destination of a local Call press.
   startButton.disabled = starting && screen.label === "Start call" && isLocal && bridgeState === null;
+  callDestination.hidden = view.callDestination === null;
+  callDestination.textContent = view.callDestination === null ? "" : `To ${view.callDestination}`;
   startHint.classList.remove("ring-expired");
   viz.hidden = starting;
   if (starting) {

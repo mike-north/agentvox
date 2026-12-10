@@ -208,17 +208,17 @@ approval), or choose the MCP tool, which the sandbox does not confine:
 ```json
 {
   "sandbox": {
-    "excludedCommands": ["vox say *", "vox ring", "vox doctor"]
+    "excludedCommands": ["vox say *", "vox ring", "vox doctor", "vox ready"]
   },
   "permissions": {
-    "allow": ["Bash(vox say:*)", "Bash(vox ring)"]
+    "allow": ["Bash(vox say:*)", "Bash(vox ring)", "Bash(vox ready:*)"]
   }
 }
 ```
 
 The exclusion matches only a single command that begins with `vox`: `vox say "<text>"` on its own,
 with no `VOX_PORT=` prefix, full path, pipe, heredoc, `&&` or `;`. A command written any other way
-stays sandboxed. The listed exclusions cover `vox say`, `vox ring`, and `vox doctor`. A project's `.claude/settings.json`
+stays sandboxed. The listed exclusions cover `vox say`, `vox ring`, `vox doctor` and `vox ready`. A project's `.claude/settings.json`
 works only when neither your user settings nor an organization's managed settings set
 `allowUnsandboxedCommands: false`; where an organization's policy forbids exclusions, the MCP tool
 is the path. If `vox say` runs inside the sandbox without the exclusion, it says the sandbox is the
@@ -238,7 +238,7 @@ arrays.
     "excludedCommands": ["vox ready"]
   },
   "permissions": {
-    "allow": ["Bash(vox ready)"]
+    "allow": ["Bash(vox ready:*)"]
   }
 }
 ```

@@ -119,6 +119,8 @@ export interface CallFacts {
 /** What the page renders. */
 export interface CallView {
   readonly screen: Screen;
+  /** The bound session's label beside the local Call button, while the bridge state is current. */
+  readonly callDestination: string | null;
   readonly nodes: readonly PipelineNode[];
   /** `links[i]` joins `nodes[i]` and `nodes[i + 1]`. */
   readonly links: readonly LinkState[];
@@ -330,8 +332,12 @@ function screenFor(f: CallFacts): Screen {
 export function deriveCallView(f: CallFacts): CallView {
   const nodes = [micNode(f), voiceNode(f), bridgeNode(f), sessionNode(f)];
   const links = nodes.slice(1).map((right, i) => linkBetween(nodes[i]?.state ?? "off", right.state));
+  const screen = screenFor(f);
+  const callDestination = f.mode === "local" && screen.kind === "start" && screen.label === "Start call" &&
+    f.bridge?.stream === "open" ? (f.bridge.state?.session?.label ?? null) : null;
   return {
-    screen: screenFor(f),
+    screen,
+    callDestination,
     nodes,
     links,
     healthy: nodes.every((n) => n.state === "on"),

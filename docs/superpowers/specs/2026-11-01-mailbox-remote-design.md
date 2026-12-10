@@ -250,6 +250,11 @@ browser, S3, OpenAI.
 6. **End.** The call ends when the phone states `call: "ended"` (its End call button, which also
    sends `session.close` while media is live), on an explicit hang-up from the laptop, or when
    the rejoin window expires. A drop ends the call immediately when rejoin is disabled. The
+   bridge captures the ended call's state at once, before anything can rebind it, and only that
+   snapshot is ever published to this phone afterwards. A call that ends while its first
+   committed status is still uploading waits for that upload at most
+   `COMMITTED_STATUS_PUT_DEADLINE_MS` (5 seconds, each attempt's own deadline), then publishes
+   the snapshot; meanwhile it holds no invitation, so the bridge may be rebound. The
    bridge writes the status once more with the ended call, keeps it for `ENDED_STATUS_KEPT_MS`
    (20 seconds, enough for the phone's 15-second bounded read of how its call ended plus one
    poll), then overwrites it with an empty object, so the call's last state (session label,

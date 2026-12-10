@@ -16,7 +16,7 @@ import { optional } from "../util/optional.js";
 import { errorMessage } from "../util/error-message.js";
 import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -28,6 +28,8 @@ import { requestRing } from "../ring-command.js";
 import { inspectBridge } from "../doctor-command.js";
 import { openBrowser } from "../open-browser.js";
 import { readyCall } from "../ready-command.js";
+import { stopBridge } from "../stop-command.js";
+import { readyStartupRefusal, startBridgeForReady, withRestartLock } from "../ready-startup.js";
 import { socketFetch } from "../socket-http.js";
 import { checkDelivery, confirmOutput, isListenDelivery, listenDeadline, listenOutputResult, listenRequest, replyNotHeardText, writeListenOutput, type ListenDelivery, type ListenFailure, type ListenResult } from "../shell/listen-client.js";
 
@@ -247,12 +249,19 @@ export function createVoiceToolsServer(
     {
       title: "Get a voice call ready",
       description:
-        "Use only when the user asks to talk or for a voice call. Gets an Agent Vox call ready for this session: binds the voice bridge here when no call is up or starting anywhere, and brings up the companion page. It never starts a call; the user presses Call on the page. If a call is up elsewhere it changes nothing and says where.",
+        "Use only when the user asks to talk or for a voice call. Gets an Agent Vox call ready for this session. It starts the bridge if needed (or restarts one older than this vox while no call is up), binds it here when no call is up or starting anywhere, and brings up the companion page. The user presses Call on the page to start the call. If a call is up elsewhere it changes nothing and says where.",
       inputSchema: readyInputSchema,
     },
     async (_args, { signal }) => {
       if (target.portRefusal !== undefined) return textResult(target.portRefusal, true);
-      const outcome = await readyCall(target.port, target.sessionId, { fetch: fetchImpl, open: openPage }, signal);
+      const outcome = await readyCall(target.port, target.sessionId, {
+        fetch: fetchImpl,
+        open: openPage,
+        start: (startupSignal) => startBridgeForReady(fileURLToPath(new URL("../cli.js", import.meta.url)), target.port, startupSignal),
+        stop: () => stopBridge(target.port, false, { fetchImpl }),
+        startRefusal: () => readyStartupRefusal(),
+        exclusive: (work) => withRestartLock(target.port, work),
+      }, signal);
       return textResult(outcome.text, !outcome.ok);
     },
   );

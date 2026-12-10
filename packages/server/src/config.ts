@@ -1,7 +1,8 @@
 /**
  * Runtime configuration for the Agent Vox bridge server. Values come from CLI flags and the
- * environment; this module only defines the shape and defaults so every component agrees.
+ * environment. It defines defaults and the voice settings required before a call can go ahead.
  */
+import type { VoiceSetting } from "@agtvox/contracts";
 import type { S3StoreOptions } from "./mailbox/settings.js";
 
 /** Default TCP port for the local HTTP server (companion page, hooks, MCP tool proxy). */
@@ -57,6 +58,14 @@ export interface ServerConfig {
  * `AgentVoxServerOptions.rereadVoiceSettings`.
  */
 export type VoiceSettings = Pick<ServerConfig, "openaiApiKey" | "openaiProjectId">;
+
+/** The required voice settings that are absent or empty, identified by name only. */
+export function missingVoiceSettings({ openaiApiKey, openaiProjectId }: VoiceSettings): VoiceSetting[] {
+  const missing: VoiceSetting[] = [];
+  if (openaiApiKey === null || openaiApiKey === "") missing.push("OPENAI_API_KEY");
+  if (openaiProjectId === null || openaiProjectId === "") missing.push("OPENAI_PROJECT_ID");
+  return missing;
+}
 
 export const DEFAULT_CONFIG: Omit<ServerConfig, "openaiApiKey" | "openaiProjectId"> = {
   port: DEFAULT_PORT,

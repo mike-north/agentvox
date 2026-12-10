@@ -50,7 +50,8 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
-import { readPackageVersion } from "./package-version.js";
+import { sessionReportSchema } from "@agtvox/contracts";
+import { readPackageVersion, staleBuildNote } from "./package-version.js";
 import { DEFAULT_CONFIG, standbyEnabledFromEnv } from "./config.js";
 import {
   configuredUserName,
@@ -81,6 +82,7 @@ import { companionPageUrl } from "./page-url.js";
 import { parseBridgePort } from "./bridge-port.js";
 import { DOCTOR_HELP, DoctorUsageError, inspectBridge, parseDoctorArgs } from "./doctor-command.js";
 import { READY_HELP, ReadyUsageError, parseReadyArgs, readyCall } from "./ready-command.js";
+import { READY_STARTUP_ENV, readyStartupRefusal, startBridgeForReady, withRestartLock, type ReadyStartupResult } from "./ready-startup.js";
 import { socketFetch } from "./socket-http.js";
 import { hangUpCall } from "./hang-up-command.js";
 import { LONG_REJOIN_WARNING, phoneRejoinMinutes } from "./mailbox/rejoin-policy.js";
@@ -352,7 +354,8 @@ function reportSettingsRead(emit: EventSink, userEnv: UserEnvFile): void {
   });
 }
 
-async function runServer(cli: ParsedCli): Promise<void> {
+/** Runs the bridge. Ready starts it unbound so the ordinary queued Ready choice owns binding. */
+async function runServer(cli: ParsedCli, readyStartup: boolean): Promise<void> {
   // The socket's identity rests on this directory. Check it before reading settings or opening
   // logs, which may otherwise narrow its mode and conceal an unsafe pre-existing directory.
   if (process.platform !== "win32") checkStateDir(AGENTVOX_HOME, process.getuid?.() ?? -1);
@@ -362,6 +365,11 @@ async function runServer(cli: ParsedCli): Promise<void> {
   const shell = process.env;
   const userEnv = readUserEnvFile();
   const settings = resolveSettings(shell, userEnv.values);
+  const voiceSettings = voiceSettingsFrom(settings);
+  if (readyStartup) {
+    const refusal = readyStartupRefusal(shell);
+    if (refusal !== null) throw new Error(refusal);
+  }
   const rejoinMinutes = phoneRejoinMinutes(settings.VOX_PHONE_REJOIN_MINUTES);
   if (rejoinMinutes > 1440) process.stderr.write(`vox: ${LONG_REJOIN_WARNING}\n`);
   const userName = pageUserName(cli.user, shell, userEnv.values);
@@ -386,7 +394,7 @@ async function runServer(cli: ParsedCli): Promise<void> {
       port: cli.port,
       voice: cli.voice,
       openBrowser: cli.open,
-      ...voiceSettingsFrom(settings),
+      ...voiceSettings,
       mailbox,
       mailboxEndpointInvalid,
       phoneRejoinMinutes: rejoinMinutes,
@@ -441,7 +449,7 @@ async function runServer(cli: ParsedCli): Promise<void> {
   }
   let session: BoundSession | null = null;
   try {
-    if (cli.shellId === undefined) session = await resolveBoundSession(cli, commands.run, events.emit);
+    if (cli.shellId === undefined && !readyStartup) session = await resolveBoundSession(cli, commands.run, events.emit);
   } catch (err) {
     // A stop that arrived mid-lookup ended the lookup; the shutdown it started exits the process.
     if (lifecycle.stopping) return;
@@ -459,13 +467,21 @@ async function runServer(cli: ParsedCli): Promise<void> {
   if (session !== null && ringStartup) server.prepareRingStartup(session, listingBased);
   let port: number;
   try {
-    port = await server.listen();
+    // Like the band's launcher, the child can take inbox credentials from the session
+    // environment. The first plugin report supersedes this initial report.
+    const inheritedInbox = readyStartup ? sessionReportSchema.safeParse({
+      sessionId: shell["CLAUDE_CODE_SESSION_ID"], cwd: cli.cwd,
+      socketPath: shell["CLAUDE_CODE_MESSAGING_SOCKET"], token: shell["CLAUDE_CODE_MESSAGING_TOKEN"],
+      sequence: 0,
+    }).data : undefined;
+    port = await server.listen(inheritedInbox);
   } catch (err) {
     if (!(err instanceof PrivateSocketRefusal)) throw err;
     // The refusal is the user's whole answer: logged once, as an error the terminal also shows.
     events.emit({ level: "error", src: "cli", kind: "bridge.start-refused", msg: err.message, data: { reason: err.reason } });
     await events.close();
     await summaries.flush();
+    if (readyStartup) throw err;
     process.exit(1);
   }
   listening = true;
@@ -518,7 +534,17 @@ async function runServer(cli: ParsedCli): Promise<void> {
       data: { name: "OPENAI_PROJECT_ID" },
     });
   }
-  if (cli.open) openBrowser(url);
+  if (readyStartup) await reportReadyStartup(null);
+  else if (cli.open) openBrowser(url);
+}
+
+/** Acknowledges listener readiness or refusal before the detached child leaves the channel. */
+function reportReadyStartup(refusal: string | null): Promise<void> {
+  const result: ReadyStartupResult = { type: "ready-startup", refusal };
+  return new Promise((resolve) => {
+    if (process.send === undefined || !process.connected) resolve();
+    else process.send(result, () => { resolve(); });
+  });
 }
 
 /**
@@ -633,6 +659,10 @@ async function runReady(argv: readonly string[]): Promise<void> {
   const sessionId = process.env["CLAUDE_CODE_SESSION_ID"];
   const outcome = await readyCall(port.port, sessionId === undefined || sessionId === "" ? null : sessionId, {
     fetch: socketFetch(port.port),
+    start: (signal) => startBridgeForReady(fileURLToPath(import.meta.url), port.port, signal),
+    stop: () => stopBridge(port.port, false),
+    startRefusal: () => readyStartupRefusal(),
+    exclusive: (work) => withRestartLock(port.port, work),
     open: (url) => { openBrowser(url); },
   });
   (outcome.ok ? process.stdout : process.stderr).write(`${outcome.ok ? "" : "vox: "}${outcome.text}\n`);
@@ -697,6 +727,10 @@ async function runHangUp(argv: readonly string[]): Promise<void> {
 
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
+  // A stale checkout build is said once per command, on stderr so no result is altered.
+  // doctor reports it in its own text, on both surfaces, so it is not said twice there.
+  const stale = argv[0] === "doctor" ? null : staleBuildNote();
+  if (stale !== null) process.stderr.write(`vox: note: ${stale}\n`);
   if (argv[0] === "ring") {
     const args = argv.slice(1);
     if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
@@ -751,8 +785,18 @@ async function main(): Promise<void> {
     process.stdout.write(parsed.help === "probe" ? PROBE_HELP : START_HELP);
     return;
   }
-  if (parsed.command === "probe") await runProbe(parsed);
-  else await runServer(parsed);
+  if (parsed.command === "probe") {
+    await runProbe(parsed);
+    return;
+  }
+  // A caller that disappears during startup must still leave an unbound bridge.
+  const readyStartup = process.env[READY_STARTUP_ENV] === "1";
+  try {
+    await runServer(parsed, readyStartup);
+  } catch (err) {
+    if (readyStartup) await reportReadyStartup(errorMessage(err));
+    throw err;
+  }
 }
 
 main().catch((err: unknown) => {
