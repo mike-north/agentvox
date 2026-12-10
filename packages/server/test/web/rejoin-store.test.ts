@@ -9,6 +9,8 @@ import { newKey, toBase64Url } from "../../src/mailbox/crypto.js";
 it("recovers by mailbox id, expires without renewal, and removes the mirror on end", () => {
   const memory = new Map<string, string>();
   const storage = {
+    get length() { return memory.size; },
+    key: (index: number) => [...memory.keys()][index] ?? null,
     getItem: (key: string) => memory.get(key) ?? null,
     setItem: (key: string, value: string) => { memory.set(key, value); },
     removeItem: (key: string) => { memory.delete(key); },
@@ -21,8 +23,12 @@ it("recovers by mailbox id, expires without renewal, and removes the mirror on e
   const original = new RejoinStore(storage, new URL(page), () => 100);
   original.save(entry);
   expect(new RejoinStore(storage, new URL(page), () => 200).entry).toEqual(entry);
-  expect(new RejoinStore(storage, new URL(`${origin}/calls/other/index.html`), () => 200).entry).toBeNull();
   expect(new RejoinStore(storage, new URL(page), () => 300).entry).toBeNull();
+  original.save(entry);
+  memory.set("unrelated", "keep");
+  expect(new RejoinStore(storage, new URL(`${origin}/calls/other/index.html#m=invitation`), () => 200).entry).toBeNull();
+  expect([...memory.keys()]).toEqual(["unrelated"]);
+  memory.delete("unrelated");
   original.save(entry);
   original.clear();
   expect(memory.size).toBe(0);

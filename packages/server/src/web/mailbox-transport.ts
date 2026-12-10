@@ -46,6 +46,7 @@ import {
   type MailboxLink,
 } from "../mailbox/link.js";
 import { MailboxConnection } from "./mailbox-connection.js";
+import { openRejoinResponse } from "../mailbox/rejoin-wire.js";
 import { newClientId, type BridgeFollower, type CallBridgeLink, type SdpExchange, type Transport } from "./transport-types.js";
 
 /** Interval between GETs of the answer object. */
@@ -439,6 +440,17 @@ async function claimCall(
     if (status?.ok === true) {
       const committed = await openMailboxState(channel.callKey, channel.id, status.bytes).then(() => true, () => false);
       if (committed) return;
+    }
+    // A committed handover can fail before this phone reads status. Its call-wide ending
+    // stays available after status erasure, so capture does not wait out the commit budget.
+    const endingUrl = channel.rejoin?.routes.rejoinAnswer;
+    if (endingUrl !== undefined) {
+      const ending = await boundedFetch(fetchFn, endingUrl, { cache: "no-store" }, signal, timers);
+      signal.throwIfAborted();
+      if (ending?.ok === true) {
+        const answer = await openRejoinResponse(channel.callKey, channel.id, ending.bytes).catch(() => null);
+        if (answer?.attempt === 0) throw new PhoneStartFailedError();
+      }
     }
     await new Promise<void>((resolve, reject) => {
       const abort = (): void => {

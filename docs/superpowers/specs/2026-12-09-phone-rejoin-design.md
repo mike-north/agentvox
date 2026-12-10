@@ -97,8 +97,8 @@ with the call-time objects and returned in the claimant answer:
   to rejoin: new RTCPeerConnection, new offer, new reply key, PUT `rejoin`, poll
   `rejoin-answer`. Retry with backoff (1, 2, 4, 8, 15 s, then every 15 s) until `rejoinUntil`
   or a terminal refusal.
-- Keep a visible **End call** button during reconnecting; pressing it states `call: "ended"`
-  as today (best effort; the network may be gone) and stops retrying.
+- Keep a visible **End call** button during reconnecting. On any terminal ending the page stops
+  retrying, releases capture and states `call: "ended"` on a best-effort basis.
 - Window passed or revoked: the ended screen says why ("The call ended: you were disconnected
   for longer than <window>." / "The call was ended from the laptop.").
 - Status staleness (`STATUS_STALE_MS`) while reconnecting must not end the page; it means the
@@ -159,6 +159,8 @@ minutes in. Therefore this change also:
 3. **Treats a lost sideband as a drop too.** A sideband close (1006 or any abnormal close) of a
    phone-owned call enters awaiting-rejoin like `connection_lost`. The phone, reading the
    awaiting-rejoin status while its own peer still looks fine, closes that peer and rejoins.
+   A provider close the phone did not request can arrive before that status. The phone uses
+   its continuity channel to check the bridge's disposition in either case.
 4. **Makes drops diagnosable.** The rejoin offer carries `reason` (`peer-failed`,
    `peer-disconnected`, `offline`, `hidden`, `status-awaiting-rejoin`, `reload`) and the last few
    phone peer/ICE/visibility transitions with phone-relative times (no content), logged by the
@@ -169,7 +171,8 @@ minutes in. Therefore this change also:
 iOS Safari often discards background tabs. Build the rejoin state (link id, call key, routes,
 claim, `rejoinUntil`) in one small page module, `web/rejoin-store.ts`, that keeps it in memory
 and mirrors it to `sessionStorage` (tab-scoped) under a key named by the mailbox id. It is
-cleared on any ending, refusal, expiry or revoke, and ignored once past `rejoinUntil`. On load
+cleared on a terminal ending and ignored once past `rejoinUntil`. Busy and failed-start
+refusals leave the proof available for the next attempt. On load
 with no `#m` fragment but a stored, unexpired entry, the page goes straight to reconnecting.
 A reload re-requests the page's address, and the link's page URL is presigned for only 15
 minutes, so the claimant answer also carries a `page` GET URL for the page copy presigned with

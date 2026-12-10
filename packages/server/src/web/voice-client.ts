@@ -480,7 +480,9 @@ export class VoiceClient {
           break;
         case "session.closed": {
           const reason = callDropReason(event.reason ?? "unknown");
-          if (reason === "connection-lost" && this.#state === "live" && this.#events.onReconnect?.("peer-failed") === true) break;
+          // A provider close can follow a lost bridge sideband. Only the page knows whether this
+          // call has a continuity channel that can distinguish a drop from a confirmed ending.
+          if (this.#state === "live" && this.#events.onReconnect?.("peer-failed") === true) break;
           if (reason !== null && this.#state !== "closing") this.#events.onDropped?.(reason);
           this.#cleanup(this.#preserveCapture && this.#state === "connecting");
           break;

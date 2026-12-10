@@ -4,6 +4,7 @@
  * view run together; browser edges are inert and no network or microphone is accessed.
  * @see ../../../../../docs/superpowers/specs/2026-11-01-companion-page-brief.md (dead state)
  * @see ../../../../../docs/superpowers/specs/2026-12-09-ready-call.md (first Call press)
+ * @see ../../../../../docs/superpowers/specs/2026-12-09-phone-rejoin-design.md
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -21,6 +22,9 @@ import { FAST_MAILBOX_TIMINGS, openOnPhone, storeFetch } from "../../mailbox/fak
 import { PhoneStartFailedError } from "../../../src/web/mailbox-transport.js";
 import { seal } from "../../../src/mailbox/crypto.js";
 import { answerAad, encodeLink, ROUTES_META_NAME, sealRoutes } from "../../../src/mailbox/link.js";
+import { openDesiredState } from "../../../src/mailbox/call-objects.js";
+import { fromBase64Url } from "../../../src/mailbox/crypto.js";
+import { sealRejoinResponse } from "../../../src/mailbox/rejoin-wire.js";
 
 /** Read-only test exports appended to the real page entry by the bundler. */
 interface Page {
@@ -161,6 +165,7 @@ it("sends the binding shown at the Call press even if a new binding arrives befo
 /** A fresh, isolated page carrying one real media-client call behind inert browser boundaries. */
 function bootPage(mailbox?: {
   readonly fragment: string; readonly routes: string; readonly fetchFn: typeof fetch; readonly rejectSdp?: boolean; readonly iceStalled?: boolean; readonly startOnOpen?: boolean;
+  readonly address?: URL; readonly storage?: Storage;
 }, sendPageCommand?: (name: string, args: unknown) => Promise<unknown>, localFetch?: typeof fetch): {
   commands: { name: string; args: unknown }[];
   /** Every microphone track the page was granted, so a test can read whether it carries sound. */
@@ -215,6 +220,7 @@ function bootPage(mailbox?: {
   const document = {
     body: new Element(), documentElement: new Element(), title: "Agent Vox",
     querySelector: (selector: string) => {
+      if (mailbox?.address !== undefined && selector.includes("agentvox-page")) return {};
       if (mailbox !== undefined && selector.includes("voice-mailbox-routes")) return { content: mailbox.routes };
       if (mailbox?.startOnOpen === true && selector.includes("voice-mailbox-start-on-open")) return { content: "yes" };
       return null;
@@ -228,7 +234,7 @@ function bootPage(mailbox?: {
   };
   runInNewContext(bundle, {
     module, pageCommands: commands, pageStartAcks: startAcks, sendPageCommand, socketUnavailable: localFetch !== undefined, crypto, URL, URLSearchParams, AbortController, DOMException,
-    TextEncoder, TextDecoder, Uint8Array, Request, atob, btoa, performance,
+    TextEncoder, TextDecoder, Uint8Array, Request, atob, btoa, performance, AbortSignal, queueMicrotask,
     history: { replaceState: () => undefined },
     HTMLElement: Element, HTMLButtonElement: Element, HTMLAudioElement: Element,
     SVGSVGElement: Element, SVGPathElement: Element, RTCPeerConnection: Peer,
@@ -239,9 +245,10 @@ function bootPage(mailbox?: {
     document,
     window: {
       close, addEventListener: () => undefined,
+      sessionStorage: mailbox?.storage,
       matchMedia: () => ({ matches: true, addEventListener: () => undefined }),
     },
-    location: { hash: mailbox?.fragment ?? "", search: "", pathname: "/", protocol: mailbox === undefined ? "http:" : "https:", host: mailbox === undefined ? "127.0.0.1:54321" : "fake.s3" },
+    location: mailbox?.address ?? { hash: mailbox?.fragment ?? "", search: "", pathname: "/", protocol: mailbox === undefined ? "http:" : "https:", host: mailbox === undefined ? "127.0.0.1:54321" : "fake.s3" },
     localStorage: { getItem: () => null, setItem: () => undefined },
     navigator: { mediaDevices: { getUserMedia: () => Promise.resolve(microphone()) } },
     requestAnimationFrame: () => 0, setInterval: () => 0, setTimeout: mailbox === undefined ? () => 0 : setTimeout, clearTimeout,
@@ -266,6 +273,116 @@ function bootPage(mailbox?: {
     },
   };
 }
+
+it("keeps the phone microphone silent and reconnects after a provider close it did not request", async () => {
+  const h = await handoverBridge();
+  const address = new URL(await h.mint());
+  const invite = await openOnPhone(h.fake, address.href);
+  const { id } = invite.link;
+  const html = new TextDecoder().decode(h.fake.objects.get(`calls/${id}/index.html`));
+  const routes = new RegExp(`<meta name="${ROUTES_META_NAME}" content="([A-Za-z0-9_-]+)" />`).exec(html)?.[1];
+  if (routes === undefined) throw new Error("missing test phone routes");
+  const phone = bootPage({ address, fragment: address.hash, routes, fetchFn: storeFetch(h.fake) });
+  try {
+    void phone.page.voice.start();
+    await vi.waitFor(() => { expect(phone.applySdp).toHaveBeenCalledOnce(); }, { timeout: 2000 });
+    const peer = phone.latestChannel();
+    peer.message({ type: "session.started" });
+    await vi.waitFor(() => { expect(phone.page.voice.state).toBe("live"); }, { timeout: 2000 });
+    h.disconnectSideband();
+    peer.message({ type: "session.closed", reason: "close_requested" });
+    expect(phone.elements.get("status-text")?.textContent).toBe("Reconnecting…");
+    expect(phone.microphoneTracks).toHaveLength(1);
+    expect(phone.microphoneTracks[0]?.enabled).toBe(false);
+    expect(phone.stopTrack).not.toHaveBeenCalled();
+  } finally {
+    phone.elements.get("end")?.dispatchEvent(new Event("click"));
+    phone.page.voice.release();
+    await h.server.close();
+  }
+});
+
+it("learns an erased call's terminal disposition on reload before opening the microphone and states its end", async () => {
+  const address = new URL("https://fake.s3/calls/reload-call/index.html");
+  const id = "reload-call";
+  const key = fromBase64Url("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
+  const route = (slot: string) => new URL(slot, address).href;
+  const expiresAt = Date.UTC(2099, 0, 1);
+  const routes = { page: address.href, status: route("status"), control: route("control"), media: route("media"),
+    rejoin: route("rejoin"), rejoinAnswer: route("rejoin-answer"), revision: 1, expiresAt };
+  const stored = new Map([[ `agentvox.rejoin.${id}`, JSON.stringify({
+    id, key: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", claim: "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+    routes, rejoinUntil: Date.now() + 60_000, windowMs: 60 * 60_000, attempt: 0, seq: 3,
+  })]]);
+  const storage: Storage = {
+    get length() { return stored.size; },
+    clear: () => { stored.clear(); },
+    key: (index) => [...stored.keys()][index] ?? null,
+    getItem: (name) => stored.get(name) ?? null,
+    setItem: (name, value) => { stored.set(name, value); },
+    removeItem: (name) => { stored.delete(name); },
+  };
+  const ending = await sealRejoinResponse(key, id, { attempt: 0, outcome: { refused: "revoked" } });
+  const writes: string[] = [];
+  const fetchFn: typeof fetch = async (input, init) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (init?.method === "PUT") {
+      writes.push(url);
+      if (url === routes.control) {
+        const body = new Uint8Array(await new Response(init.body).arrayBuffer());
+        expect(await openDesiredState(key, id, body)).toMatchObject({ seq: 4, call: "ended" });
+      }
+    }
+    return url === routes.rejoinAnswer ? new Response(ending.slice()) : new Response(null, { status: 404 });
+  };
+  const phone = bootPage({ address, fragment: "", routes: "", storage, fetchFn });
+  try {
+    await vi.waitFor(() => {
+      expect(phone.page.view.screen).toMatchObject({ kind: "ended", detail: "The call was ended from the laptop." });
+      expect(writes).toEqual([routes.control]);
+    });
+    expect(phone.microphoneTracks).toHaveLength(0);
+    expect(stored.size).toBe(0);
+  } finally {
+    phone.elements.get("end")?.dispatchEvent(new Event("click"));
+    phone.page.voice.release();
+  }
+});
+
+it("releases the phone waiting for commit when handover fails and its final status is erased", async () => {
+  const h = await handoverBridge();
+  let finishLaptop = (): void => undefined;
+  let releasePhone = (): void => undefined;
+  try {
+    await h.send("call.start", { bindingGeneration: null, sdpOffer: "v=0 laptop" });
+    finishLaptop = h.holdClose();
+    const address = new URL(await h.mint());
+    const { link: { id } } = await openOnPhone(h.fake, address.href);
+    const html = new TextDecoder().decode(h.fake.objects.get(`calls/${id}/index.html`));
+    const routes = new RegExp(`<meta name="${ROUTES_META_NAME}" content="([A-Za-z0-9_-]+)" />`).exec(html)?.[1];
+    if (routes === undefined) throw new Error("missing test phone routes");
+    const read = storeFetch(h.fake);
+    const phone = bootPage({ address, fragment: address.hash, routes, fetchFn: (input, init) => {
+      const url = input instanceof Request ? input.url : String(input);
+      return new URL(url).pathname.endsWith("/status") ? Promise.resolve(new Response(null, { status: 404 })) : read(input, init);
+    } });
+    releasePhone = () => { phone.page.voice.release(); };
+    void phone.page.voice.start();
+    await vi.waitFor(() => { expect(phone.applySdp).toHaveBeenCalledOnce(); }, { timeout: 2000 });
+    phone.latestChannel().message({ type: "session.started" });
+    await vi.waitFor(() => { expect(h.server.stateStore.state.call.phase).toBe("ending"); });
+    h.disconnectSideband();
+    finishLaptop();
+    await vi.waitFor(() => {
+      expect(phone.page.voice.state).toBe("idle");
+      expect(phone.stopTrack).toHaveBeenCalledOnce();
+    });
+  } finally {
+    finishLaptop();
+    releasePhone();
+    await h.server.close();
+  }
+});
 
 /** One explicitly started laptop call whose owning run/revision is known before media loss. */
 async function openCall(): Promise<ReturnType<typeof bootPage> & { channel: Channel }> {

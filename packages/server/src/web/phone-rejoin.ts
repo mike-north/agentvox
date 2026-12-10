@@ -1,10 +1,14 @@
-/** Phone-side continuation handshake, diagnostics and signed route turnover, independent of media. */
+/**
+ * Runs the phone's sealed continuation handshake and follows route revisions. The previous
+ * proof stays authoritative until status confirms the replacement attempt committed. The
+ * page owns capture and retry scheduling, and the bridge decides whether a call can continue.
+ */
 import type { MailboxState } from "../mailbox/call-objects.js";
-import { openMailboxState, sealMediaReady } from "../mailbox/call-objects.js";
+import { openMailboxState, sealDesiredState, sealMediaReady } from "../mailbox/call-objects.js";
 import { fromBase64Url, newKey, toBase64Url } from "../mailbox/crypto.js";
 import type { CallRoutes } from "../mailbox/link.js";
-import { PHONE_COMMIT_WAIT_MS, PHONE_SETUP_BUDGET_MS } from "../mailbox/link.js";
-import type { PhoneTransition, RejoinReason, RejoinRefusal } from "../mailbox/rejoin-wire.js";
+import { PHONE_COMMIT_WAIT_MS, PHONE_SETUP_BUDGET_MS, ROUTE_REFRESH_MARGIN_MS } from "../mailbox/link.js";
+import type { PhoneTransition, RejoinReason, RejoinRefusal, RejoinResponse } from "../mailbox/rejoin-wire.js";
 import { openRejoinAnswer, openRejoinResponse, sealRejoinOffer } from "../mailbox/rejoin-wire.js";
 import { MailboxConnection } from "./mailbox-connection.js";
 import type { RejoinEntry, RejoinStore } from "./rejoin-store.js";
@@ -47,13 +51,16 @@ function pause(ms: number, signal: AbortSignal): Promise<void> {
 export class PhoneRejoin {
   readonly #store: RejoinStore;
   readonly #present: (status: MailboxState) => void;
+  /** Checks the pinned page origin and path before adopting its address for reload. */
+  readonly #adoptPage: (page: URL) => boolean;
   readonly #elapsedFrom = performance.now();
   readonly #transitions: PhoneTransition[] = [];
   #seq = 0;
 
-  constructor(store: RejoinStore, present: (status: MailboxState) => void) {
+  constructor(store: RejoinStore, present: (status: MailboxState) => void, adoptPage: (page: URL) => boolean) {
     this.#store = store;
     this.#present = present;
+    this.#adoptPage = adoptPage;
     this.#seq = store.entry?.seq ?? 0;
   }
 
@@ -68,12 +75,46 @@ export class PhoneRejoin {
     const { claim, routes, windowMs } = continuity;
     this.#save({
       id: call.id, key: toBase64Url(call.callKey), claim, routes, windowMs,
-      rejoinUntil: Math.min(Date.now() + windowMs, routes.expiresAt), attempt: 0, seq: this.#seq,
+      rejoinUntil: Math.min(Date.now() + windowMs, routes.expiresAt - ROUTE_REFRESH_MARGIN_MS), attempt: 0, seq: this.#seq,
     });
   }
 
   clear(): void {
     this.#store.clear();
+  }
+
+  /** States the handset's final intent even if the bridge has already stopped reading control. */
+  async noteEnded(muted: boolean): Promise<void> {
+    const entry = this.entry;
+    if (entry === null || entry.windowMs === 0) return;
+    const seq = this.#nextSeq();
+    try {
+      const body = await sealDesiredState(fromBase64Url(entry.key), entry.id, {
+        seq, call: "ended", muted, microphoneLost: false, routesRevision: entry.routes.revision,
+      });
+      await fetch(entry.routes.control, {
+        method: "PUT", keepalive: true, signal: AbortSignal.timeout(5000),
+        headers: { "content-type": "application/octet-stream" }, body: body.slice(),
+      });
+    } catch {
+      // The tab can release the microphone even when it cannot reach the mailbox.
+    }
+  }
+
+  /** Reads the call-wide ending before a recovering tab needs to open capture. */
+  async finalDisposition(signal: AbortSignal): Promise<string | null> {
+    const entry = this.entry;
+    if (entry === null) return null;
+    const response = await this.#readResponse(entry, fromBase64Url(entry.key), signal);
+    return response?.attempt === 0 && "refused" in response.outcome
+      ? refused(response.outcome.refused, entry.windowMs, response.outcome.continued) : null;
+  }
+
+  #nextSeq(): number {
+    this.#seq += 1;
+    const entry = this.entry;
+    if (entry !== null) this.#store.save({ ...entry, seq: this.#seq });
+    return this.#seq;
   }
 
   /** Records bounded browser observations without microphone or page contents. */
@@ -101,12 +142,7 @@ export class PhoneRejoin {
         this.#updateFrom(status);
         this.#present(status);
       },
-      nextSeq: () => {
-        this.#seq += 1;
-        const entry = this.entry;
-        if (entry !== null) this.#store.save({ ...entry, seq: this.#seq });
-        return this.#seq;
-      },
+      nextSeq: () => this.#nextSeq(),
     });
   }
 
@@ -117,15 +153,16 @@ export class PhoneRejoin {
     if (initial.pending !== undefined) {
       // A reload can interrupt the only page read that would observe the rotated proof commit.
       const status = await this.#readStatus(initial, callKey, signal);
-      if (status === null) throw new Error("Waiting for the previous rejoin.");
-      this.#updateFrom(status);
-      this.#checkEnded(status);
+      if (status !== null) {
+        this.#checkEnded(status);
+        this.#updateFrom(status);
+      }
       if (this.entry?.pending !== undefined) {
         const response = await this.#readResponse(initial, callKey, signal);
         if (response === null || (response.attempt !== 0 && response.attempt !== initial.pending.attempt) || !("refused" in response.outcome)) {
           throw new Error("Waiting for the previous rejoin.");
         }
-        throw new PhoneRejoinEnded(refused(response.outcome.refused, initial.windowMs, response.outcome.continued));
+        throw this.#refusal(response.outcome, initial.windowMs);
       }
     }
     const entry = this.#requireEntry();
@@ -144,7 +181,7 @@ export class PhoneRejoin {
     while (!waiting.aborted) {
       const response = await this.#readResponse(this.#requireEntry(), callKey, waiting);
       if (response?.attempt === attempt || response?.attempt === 0) {
-        if ("refused" in response.outcome) throw new PhoneRejoinEnded(refused(response.outcome.refused, entry.windowMs, response.outcome.continued));
+        if ("refused" in response.outcome) throw this.#refusal(response.outcome, entry.windowMs);
         const accepted = await openRejoinAnswer(replyKey, entry.id, attempt, response.outcome.accepted);
         return {
           sdp: accepted.sdp,
@@ -186,11 +223,20 @@ export class PhoneRejoin {
       }
       const response = await this.#readResponse(entry, key, signal);
       if ((response?.attempt === attempt || response?.attempt === 0) && "refused" in response.outcome) {
-        throw new PhoneRejoinEnded(refused(response.outcome.refused, entry.windowMs, response.outcome.continued));
+        throw this.#refusal(response.outcome, entry.windowMs);
       }
       await pause(250, signal);
     }
     signal.throwIfAborted();
+  }
+
+  /** A failed attempt leaves the prior proof usable. A final refusal retires this tab's entry. */
+  #refusal(outcome: Extract<RejoinResponse["outcome"], { refused: RejoinRefusal }>, windowMs: number): Error {
+    const message = refused(outcome.refused, windowMs, outcome.continued);
+    if (outcome.refused !== "busy" && outcome.refused !== "failed-start") return new PhoneRejoinEnded(message);
+    const entry = this.entry;
+    if (entry?.pending !== undefined) this.#store.save({ ...entry, pending: undefined });
+    return new Error(message);
   }
 
   async #readStatus(entry: RejoinEntry, key: Uint8Array, signal: AbortSignal): Promise<MailboxState | null> {
@@ -244,7 +290,7 @@ export class PhoneRejoin {
       (status.state.call.phase === "live" && (confirmed || !this.reconnecting) ? Date.now() + entry.windowMs : entry.rejoinUntil);
     this.#save({
       ...entry, claim: confirmed ? pending.claim : entry.claim, pending: confirmed ? undefined : pending,
-      routes, rejoinUntil: Math.min(until, routes.expiresAt),
+      routes, rejoinUntil: Math.min(until, routes.expiresAt - ROUTE_REFRESH_MARGIN_MS),
     });
   }
 
@@ -252,15 +298,6 @@ export class PhoneRejoin {
   reconnecting = false;
 
   #save(entry: RejoinEntry): void {
-    const page = new URL(entry.routes.page);
-    if (page.origin !== location.origin || page.pathname !== location.pathname || page.hash !== "") return;
-    this.#store.save(entry);
-    if (page.href !== location.href) {
-      try {
-        history.replaceState(null, "", page.href);
-      } catch {
-        // A restricted history context can still use the active phone channel.
-      }
-    }
+    if (this.#adoptPage(new URL(entry.routes.page))) this.#store.save(entry);
   }
 }

@@ -119,9 +119,23 @@ function tabStorage(): Storage | null {
   try { return window.sessionStorage; } catch { return null; }
 }
 const pageAddress = new URL(`${location.protocol}//${location.host}${location.pathname}${location.search}${location.hash}`);
-const phone = new PhoneRejoin(new RejoinStore(servedAsRemotePage ? tabStorage() : null, pageAddress), onPhonePublication);
+const phone = new PhoneRejoin(new RejoinStore(servedAsRemotePage ? tabStorage() : null, pageAddress), onPhonePublication, (page) => {
+  if (page.origin !== pageAddress.origin || page.pathname !== pageAddress.pathname || page.hash !== "") return false;
+  if (page.href !== location.href) {
+    try {
+      history.replaceState(null, "", page.href);
+    } catch {
+      // A restricted history context can still use the active phone channel.
+    }
+  }
+  return true;
+});
 const reloadedPhone = servedAsRemotePage && location.hash === "" && phone.entry !== null;
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
+/** Releases capture at the deadline even if a replacement peer is still negotiating. */
+let rejoinDeadlineTimer: ReturnType<typeof setTimeout> | null = null;
+/** A bounded ending read belongs to the retry that scheduled it. */
+let retryCheck: AbortController | null = null;
 let retryIndex = 0;
 let rejoinReason: RejoinReason = "reload";
 const REJOIN_BACKOFF_MS = [1000, 2000, 4000, 8000, 15_000] as const;
@@ -991,8 +1005,13 @@ let mailboxAttempted = false;
 
 /** Cancels replacement attempts and releases tab credentials on a terminal disposition. */
 function stopPhoneRejoin(): void {
+  void phone.noteEnded(facts.muted);
   if (retryTimer !== null) clearTimeout(retryTimer);
   retryTimer = null;
+  if (rejoinDeadlineTimer !== null) clearTimeout(rejoinDeadlineTimer);
+  rejoinDeadlineTimer = null;
+  retryCheck?.abort();
+  retryCheck = null;
   phone.reconnecting = false;
   phone.clear();
 }
@@ -1013,24 +1032,42 @@ function beginPhoneRejoin(reason: RejoinReason): boolean {
   phone.reconnecting = true;
   rejoinReason = reason;
   retryIndex = 0;
+  followRejoinDeadline();
   update({ error: null });
   voice.suspend();
   followCallBridge("connecting");
   return true;
 }
 
+/** Status can shorten the local deadline after the phone first notices the outage. */
+function followRejoinDeadline(): void {
+  if (rejoinDeadlineTimer !== null) clearTimeout(rejoinDeadlineTimer);
+  const entry = phone.entry;
+  if (entry === null) return;
+  rejoinDeadlineTimer = setTimeout(() => {
+    endPhoneRejoin(`The call ended: you were disconnected for longer than the available rejoin window (up to ${String(entry.windowMs / 60_000)} minutes).`);
+  }, Math.max(0, entry.rejoinUntil - Date.now()));
+}
+
 function queuePhoneRejoin(waitMs: number): void {
   if (retryTimer !== null) clearTimeout(retryTimer);
+  retryCheck?.abort();
   const entry = phone.entry;
   if (!phone.reconnecting || entry === null) return;
   const delay = Math.max(0, Math.min(waitMs, entry.rejoinUntil - Date.now()));
   retryTimer = setTimeout(() => {
     retryTimer = null;
-    if (Date.now() >= (phone.entry?.rejoinUntil ?? 0)) {
-      endPhoneRejoin(`The call ended: you were disconnected for longer than the available rejoin window (up to ${String(entry.windowMs / 60_000)} minutes).`);
-      return;
-    }
-    void voice.start(undefined, true);
+    const check = new AbortController();
+    retryCheck = check;
+    void phone.finalDisposition(check.signal).then((ending) => {
+      if (check.signal.aborted || !phone.reconnecting) return;
+      retryCheck = null;
+      if (ending !== null) {
+        endPhoneRejoin(ending);
+      } else if (Date.now() < (phone.entry?.rejoinUntil ?? 0)) {
+        void voice.start(undefined, true);
+      }
+    });
   }, delay);
 }
 
@@ -1041,6 +1078,7 @@ function onPhonePublication(status: MailboxState): void {
     endPhoneRejoin(ending);
     return;
   }
+  if (phone.reconnecting) followRejoinDeadline();
   if (phone.reconnecting && status.state.call.phase === "live" && status.rejoinAttempt === phone.entry.attempt) {
     voice.setMuted(status.state.muted);
   }
@@ -1121,6 +1159,8 @@ function followCallBridge(state: VoiceState): void {
 function onVoiceState(state: VoiceState): void {
   if (phone.reconnecting) {
     if (state === "live") {
+      if (rejoinDeadlineTimer !== null) clearTimeout(rejoinDeadlineTimer);
+      rejoinDeadlineTimer = null;
       phone.reconnecting = false;
     } else {
       audioDevices.setActive(false);
@@ -1209,6 +1249,7 @@ const voice = new VoiceClient(
         if (cause instanceof PhoneRejoinEnded) queueMicrotask(() => { endPhoneRejoin(message); });
         return;
       }
+      if (cause instanceof PhoneStartFailedError && callLink !== null) void callLink.send("call.hangUp", {});
       console.warn(message);
       update({ error: message });
     },
@@ -1319,12 +1360,13 @@ endButton.addEventListener("click", () => {
     if (voice.state === "connecting") finish();
     return;
   }
-  // The phone queues its desired end before stopping the connection that carries it.
-  if (callLink !== null) void callLink.send("call.hangUp", {});
   if (phone.reconnecting) {
     endPhoneRejoin("You ended the call.");
     return;
   }
+  // A continuation-capable phone retires its tab credential as soon as the user ends the call.
+  if (phone.entry?.windowMs) stopPhoneRejoin();
+  else if (callLink !== null) void callLink.send("call.hangUp", {});
   voice.end();
 });
 muteButton.addEventListener("click", () => {
