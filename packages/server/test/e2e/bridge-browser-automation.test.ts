@@ -20,7 +20,8 @@ function recordingRunner(): { runner: CommandRunner; ran: string[]; closed: () =
     runner: {
       run: (file, args) => {
         ran.push([file, ...args].join(" "));
-        return Promise.resolve("ok");
+        // What a browser's tab search prints when it raised the tab, so only the wrapper keeps it from raising one.
+        return Promise.resolve("focused");
       },
       close: () => {
         closed = true;
@@ -40,7 +41,7 @@ describe("the call loop bridge's command runner", () => {
   it("runs every other command through the bridge's own runner, and closes it", async () => {
     const inner = recordingRunner();
     const wrapped = withoutBrowserAutomation(inner.runner);
-    await expect(wrapped.run("claude", ["agents", "--json"])).resolves.toBe("ok");
+    await expect(wrapped.run("claude", ["agents", "--json"])).resolves.toBe("focused");
     await wrapped.close();
     expect(inner.ran).toEqual(["claude agents --json"]);
     expect(inner.closed()).toBe(true);

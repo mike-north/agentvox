@@ -22,6 +22,7 @@
  *
  * @see docs/superpowers/specs/2026-12-09-ready-call.md
  */
+import { setTimeout as sleep } from "node:timers/promises";
 import type { LoggedEvent } from "../../src/observability/events.js";
 import type { GuardRecord } from "../harness/port-guard.js";
 import type { Scenario, ScenarioContext } from "../harness/scenario.js";
@@ -106,13 +107,7 @@ async function readyFromThread(ctx: ScenarioContext, say: SayPath): Promise<void
     ctx.check("the page's Call button names the asking session, not the one it was bound to", false, `expected "${expected}", page shows ${JSON.stringify(shown)}: ${err instanceof Error ? err.message : String(err)}`);
   }
 
-  await new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(resolve, NO_CALL_WATCH_MS);
-    ctx.signal.addEventListener("abort", () => {
-      clearTimeout(timer);
-      reject(ctx.signal.reason instanceof Error ? ctx.signal.reason : new Error("the scenario's time ran out"));
-    }, { once: true });
-  });
+  await sleep(NO_CALL_WATCH_MS, undefined, { signal: ctx.signal });
   const early = callStarting(bridge.events, sinceSeq);
   const opened = standIn.record.sessions.length - voiceSessionsBefore;
   ctx.check(
