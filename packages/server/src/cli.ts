@@ -52,7 +52,7 @@ import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
 import { sessionReportSchema } from "@agtvox/contracts";
 import { readPackageVersion, staleBuildNote } from "./package-version.js";
-import { DEFAULT_CONFIG, missingVoiceSettings, standbyEnabledFromEnv } from "./config.js";
+import { DEFAULT_CONFIG, standbyEnabledFromEnv } from "./config.js";
 import {
   configuredUserName,
   readUserEnvFile,
@@ -82,7 +82,7 @@ import { companionPageUrl } from "./page-url.js";
 import { parseBridgePort } from "./bridge-port.js";
 import { DOCTOR_HELP, DoctorUsageError, inspectBridge, parseDoctorArgs } from "./doctor-command.js";
 import { READY_HELP, ReadyUsageError, parseReadyArgs, readyCall } from "./ready-command.js";
-import { READY_STARTUP_ENV, startBridgeForReady, type ReadyStartupResult } from "./ready-startup.js";
+import { READY_STARTUP_ENV, readyStartupRefusal, startBridgeForReady, withRestartLock, type ReadyStartupResult } from "./ready-startup.js";
 import { socketFetch } from "./socket-http.js";
 import { hangUpCall } from "./hang-up-command.js";
 import { LONG_REJOIN_WARNING, phoneRejoinMinutes } from "./mailbox/rejoin-policy.js";
@@ -367,10 +367,8 @@ async function runServer(cli: ParsedCli, readyStartup: boolean): Promise<void> {
   const settings = resolveSettings(shell, userEnv.values);
   const voiceSettings = voiceSettingsFrom(settings);
   if (readyStartup) {
-    const missing = missingVoiceSettings(voiceSettings);
-    if (missing.length > 0) {
-      throw new Error(`Set ${missing.join(" and ")} in ~/.agentvox/.env or your shell, then try again.`);
-    }
+    const refusal = readyStartupRefusal(shell);
+    if (refusal !== null) throw new Error(refusal);
   }
   const rejoinMinutes = phoneRejoinMinutes(settings.VOX_PHONE_REJOIN_MINUTES);
   if (rejoinMinutes > 1440) process.stderr.write(`vox: ${LONG_REJOIN_WARNING}\n`);
@@ -663,6 +661,8 @@ async function runReady(argv: readonly string[]): Promise<void> {
     fetch: socketFetch(port.port),
     start: (signal) => startBridgeForReady(fileURLToPath(import.meta.url), port.port, signal),
     stop: () => stopBridge(port.port, false),
+    startRefusal: () => readyStartupRefusal(),
+    exclusive: (work) => withRestartLock(port.port, work),
     open: (url) => { openBrowser(url); },
   });
   (outcome.ok ? process.stdout : process.stderr).write(`${outcome.ok ? "" : "vox: "}${outcome.text}\n`);
@@ -728,7 +728,8 @@ async function runHangUp(argv: readonly string[]): Promise<void> {
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   // A stale checkout build is said once per command, on stderr so no result is altered.
-  const stale = staleBuildNote();
+  // doctor reports it in its own text, on both surfaces, so it is not said twice there.
+  const stale = argv[0] === "doctor" ? null : staleBuildNote();
   if (stale !== null) process.stderr.write(`vox: note: ${stale}\n`);
   if (argv[0] === "ring") {
     const args = argv.slice(1);

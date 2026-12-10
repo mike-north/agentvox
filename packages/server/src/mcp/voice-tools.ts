@@ -29,7 +29,7 @@ import { inspectBridge } from "../doctor-command.js";
 import { openBrowser } from "../open-browser.js";
 import { readyCall } from "../ready-command.js";
 import { stopBridge } from "../stop-command.js";
-import { startBridgeForReady } from "../ready-startup.js";
+import { readyStartupRefusal, startBridgeForReady, withRestartLock } from "../ready-startup.js";
 import { socketFetch } from "../socket-http.js";
 import { checkDelivery, confirmOutput, isListenDelivery, listenDeadline, listenOutputResult, listenRequest, replyNotHeardText, writeListenOutput, type ListenDelivery, type ListenFailure, type ListenResult } from "../shell/listen-client.js";
 
@@ -259,6 +259,8 @@ export function createVoiceToolsServer(
         open: openPage,
         start: (startupSignal) => startBridgeForReady(fileURLToPath(new URL("../cli.js", import.meta.url)), target.port, startupSignal),
         stop: () => stopBridge(target.port, false, { fetchImpl }),
+        startRefusal: () => readyStartupRefusal(),
+        exclusive: (work) => withRestartLock(target.port, work),
       }, signal);
       return textResult(outcome.text, !outcome.ok);
     },

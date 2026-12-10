@@ -98,6 +98,16 @@ export interface ReadyDeps {
    * gone; the bridge refuses while a call is not idle.
    */
   readonly stop: () => Promise<StopOutcome>;
+  /**
+   * Why a bridge started from here would refuse to run (missing voice settings), or null. Checked
+   * before an older bridge is stopped, so a restart never leaves the user with no bridge.
+   */
+  readonly startRefusal: () => string | null;
+  /**
+   * Runs a restart's re-check, stop and start while no other `ready` on this port is doing the
+   * same, so one caller's fresh bridge is never stopped by another that saw the old one.
+   */
+  readonly exclusive: <T>(work: () => Promise<T>) => Promise<T>;
   /** This client's own version; the bridge is restarted only when it reports an older one. */
   readonly version?: string;
   /** Opens `url` in the user's browser, best effort. */
@@ -211,13 +221,14 @@ export async function readyCall(port: number, sessionId: string | null, deps: Re
   });
   const ownVersion = deps.version ?? readPackageVersion();
   /** The version of the older bridge this call restarted ("older" when it could not say), or null. */
-  let restartedFrom: string | null = null;
+  const restarted: { from: string | null } = { from: null };
   let result: ReadyResult;
   try {
     signal.throwIfAborted();
     let waitForReportUntil = 0;
-    const startAndAsk = async (): Promise<Response> => {
-      const refusal = await deps.start(lifetime);
+    /** Starts a bridge; once `started` it runs to the end even if the caller has gone. */
+    const startAndAsk = async (lifetimeOfStart: AbortSignal): Promise<Response> => {
+      const refusal = await deps.start(lifetimeOfStart);
       lifetime.throwIfAborted();
       signal = deadline();
       waitForReportUntil = performance.now() + FIRST_REPORT_WAIT_MS;
@@ -227,33 +238,58 @@ export async function readyCall(port: number, sessionId: string | null, deps: Re
         throw retryError;
       });
     };
-    /** Stops an older bridge; null once it is gone, else the bridge's reason for staying. */
-    const stopOlder = async (): Promise<string | null> => {
+    /**
+     * Replaces an older bridge: null with the new bridge's answer, or the reason it stayed. The
+     * start after a successful stop ignores cancellation: a stopped bridge must be replaced.
+     */
+    const restart = async (from: string): Promise<{ readonly refused: string } | { readonly res: Response }> => {
+      const cannotStart = deps.startRefusal();
+      if (cannotStart !== null) return { refused: `this vox could not start a replacement, so it was left running. ${cannotStart}` };
       const stopped = await deps.stop();
-      lifetime.throwIfAborted();
-      return stopped.code === 0 ? null : stopReason(stopped);
+      if (stopped.code !== 0) return { refused: stopReason(stopped) };
+      restarted.from = from;
+      try {
+        return { res: await startAndAsk(new AbortController().signal) };
+      } catch (err) {
+        if (caller?.aborted === true) throw err;
+        const was = from === "older" ? "an older version" : `version ${from}`;
+        throw new Error(`stopped the older Agent Vox (${was}) but could not start this one: ${unreachable(err, port)}`);
+      }
     };
     let res: Response;
+    let running: string | null;
     try {
-      const running = await bridgeVersion(port, deps, signal);
-      if (running !== null && isNewerVersion(ownVersion, running) && (await stopOlder()) === null) {
-        restartedFrom = running;
-        res = await startAndAsk();
+      running = await bridgeVersion(port, deps, signal);
+    } catch (err) {
+      if (!canStartBridge(err)) throw err;
+      running = null;
+    }
+    try {
+      if (running !== null && isNewerVersion(ownVersion, running)) {
+        res = await deps.exclusive(async () => {
+          // Another ready may have replaced it while this one waited.
+          const now = await bridgeVersion(port, deps, signal);
+          if (now === null || !isNewerVersion(ownVersion, now)) return ask();
+          const replaced = await restart(now);
+          return "res" in replaced ? replaced.res : ask();
+        });
       } else {
         res = await ask();
       }
     } catch (err) {
-      if (!canStartBridge(err)) throw err;
-      res = await startAndAsk();
+      if (!canStartBridge(err) || restarted.from !== null) throw err;
+      res = await startAndAsk(lifetime);
     }
-    if (res.status === 404 && restartedFrom === null) {
-      // Older than ready itself, so too old to say its version; a stop that works restarts it.
-      const refusal = await stopOlder();
-      if (refusal !== null) {
-        return { ok: false, text: `Not readied: the running Agent Vox is older than this vox and has no ready, and it could not be restarted: ${refusal}` };
+    if (res.status === 404 && restarted.from === null) {
+      // Older than ready itself, and too old to say its version; a stop that works restarts it.
+      const outcome = await deps.exclusive(async (): Promise<{ readonly refused: string } | { readonly res: Response }> => {
+        const again = await ask();
+        return again.status === 404 ? restart("older") : { res: again };
+      });
+      if ("refused" in outcome) {
+        return { ok: false, text: `Not readied: the running Agent Vox is older than this vox and has no ready, and it could not be restarted: ${outcome.refused}` };
       }
-      restartedFrom = "older";
-      res = await startAndAsk();
+      res = outcome.res;
     }
     for (;;) {
       if (res.status === 404) {
@@ -270,7 +306,10 @@ export async function readyCall(port: number, sessionId: string | null, deps: Re
       res = await ask();
     }
   } catch (err) {
-    if (caller?.aborted === true) return { ok: false, text: "Not readied: the request was cancelled." };
+    if (caller?.aborted === true) {
+      const stopped = restarted.from === null ? "" : " The older Agent Vox was already stopped and a new one is starting.";
+      return { ok: false, text: `Not readied: the request was cancelled.${stopped}` };
+    }
     return { ok: false, text: `Not readied: ${unreachable(err, port)}` };
   }
   let opened: string | null = null;
@@ -279,7 +318,7 @@ export async function readyCall(port: number, sessionId: string | null, deps: Re
     deps.open(opened);
   }
   const outcome = describe(result, opened);
-  if (restartedFrom === null) return outcome;
-  const was = restartedFrom === "older" ? "an older version" : `version ${restartedFrom}`;
+  if (restarted.from === null) return outcome;
+  const was = restarted.from === "older" ? "an older version" : `version ${restarted.from}`;
   return { ...outcome, text: `Restarted Agent Vox (it was ${was}; this vox is ${ownVersion}). ${outcome.text}` };
 }

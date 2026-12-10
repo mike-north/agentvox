@@ -571,6 +571,8 @@ describe("ready without a reachable private socket", () => {
     await server.close();
     const busyHome = mkdtempSync(join(tmpdir(), "vh-busy-"));
     mkdirSync(join(busyHome, ".agentvox", "run"), { recursive: true, mode: 0o700 });
+    // With settings a replacement could start, so the old bridge's own refusal is what stops it.
+    writeFileSync(join(busyHome, ".agentvox", ".env"), "OPENAI_API_KEY=fake-ready-key\nOPENAI_PROJECT_ID=fake-ready-project\n", { mode: 0o600 });
     const stops: string[] = [];
     const stub = createHttpServer((req, res) => {
       if (req.method === "POST" && req.url === "/api/bridge/stop") {

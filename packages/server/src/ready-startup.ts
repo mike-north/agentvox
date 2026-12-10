@@ -4,7 +4,55 @@
  * the outcome of opening the listeners. Session discovery and page opening belong to Ready.
  */
 import { fork } from "node:child_process";
+import { mkdirSync, rmSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { setTimeout as sleep } from "node:timers/promises";
+import { bridgeSocketPath } from "@agtvox/contracts";
+import { missingVoiceSettings } from "./config.js";
+import { readUserEnvFile, resolveSettings, voiceSettingsFrom } from "./env-file.js";
 import { isRecord } from "./util/record.js";
+
+/**
+ * Why a bridge started now, with this process's environment and the user's settings file, would
+ * refuse to run, or null when it has what it needs. The started bridge applies the same rule.
+ */
+export function readyStartupRefusal(shell: Readonly<Record<string, string | undefined>> = process.env): string | null {
+  const missing = missingVoiceSettings(voiceSettingsFrom(resolveSettings(shell, readUserEnvFile().values)));
+  return missing.length === 0 ? null : `Set ${missing.join(" and ")} in ~/.agentvox/.env or your shell, then try again.`;
+}
+
+/** A restart lock older than this belongs to a caller that died mid-restart and is broken. */
+const RESTART_LOCK_STALE_MS = 90_000;
+/** How often a waiting caller looks at the lock again. */
+const RESTART_LOCK_POLL_MS = 100;
+
+/**
+ * Runs `work` while holding the per-port restart lock beside the bridge's socket, so two `ready`
+ * callers never both decide to stop the bridge: the second re-checks after the first is done.
+ * The lock is a directory, created atomically; one left by a dead caller expires.
+ */
+export async function withRestartLock<T>(port: number, work: () => Promise<T>, home: string = homedir()): Promise<T> {
+  const lock = `${bridgeSocketPath(home, port)}.restart`;
+  for (;;) {
+    try {
+      mkdirSync(lock, { mode: 0o700 });
+      break;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+      try {
+        if (Date.now() - statSync(lock).mtimeMs > RESTART_LOCK_STALE_MS) rmSync(lock, { recursive: true, force: true });
+      } catch {
+        // Released between the two looks; try again.
+      }
+      await sleep(RESTART_LOCK_POLL_MS);
+    }
+  }
+  try {
+    return await work();
+  } finally {
+    rmSync(lock, { recursive: true, force: true });
+  }
+}
 
 /** The parent waits only for listeners, with no session discovery or browser in the startup path. */
 const STARTUP_TIMEOUT_MS = 10_000;

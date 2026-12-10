@@ -76,7 +76,12 @@ than its own build, or when the bridge answers 404 for `POST /api/tools/ready` (
 `vox stop` does, waits for the socket to go, and then starts a fresh bridge as above. The bridge
 decides: it refuses to stop while a call is connecting, live, ending or placed. Then an older
 bridge that has `ready` is asked as it is (it answers `busy` or `here`), and one without `ready`
-is reported as older with the bridge's reason. Nothing signals a process, and a bridge that
+is reported as older with the bridge's reason. Before stopping, the client checks that it could
+start a replacement (the voice settings are set), so a restart never leaves the user with no
+bridge, and once a stop has succeeded the replacement starts even if the caller has gone. The
+re-check, stop and start run under a per-port restart lock beside the socket
+(`<port>.sock.restart`), so a second `ready` that saw the same old bridge re-checks after the
+first and never stops the bridge the first one just started. Nothing signals a process, and a bridge that
 cannot report a version is never restarted on that basis alone. A restart retires what lived
 only in the old bridge: an unused phone link and an idle binding elsewhere. The result text
 begins by saying Agent Vox was restarted and from which version, so the agent relays it and

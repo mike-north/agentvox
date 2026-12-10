@@ -66,7 +66,7 @@ describe("staleBuildNote", () => {
   // Regression: a checkout updated without a rebuild ran old code with no sign of it.
   it("names both versions and the rebuild when the package moved on", () => {
     expect(staleBuildNote({ version: "0.6.2", sourceVersion: "0.7.0" })).toBe(
-      "this vox was built as 0.6.2, but its package is now 0.7.0; run pnpm build to use the current code",
+      "this vox was built as 0.6.2, but its package is now 0.7.0; run pnpm build to use the code in this checkout",
     );
   });
 });
