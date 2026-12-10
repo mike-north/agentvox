@@ -118,7 +118,8 @@ const servedAsRemotePage = document.querySelector(REMOTE_PAGE_META) !== null;
 function tabStorage(): Storage | null {
   try { return window.sessionStorage; } catch { return null; }
 }
-const pageAddress = new URL(`${location.protocol}//${location.host}${location.pathname}${location.search}${location.hash}`);
+/** Routing and history use the signed page address without the invitation credential. */
+const pageAddress = new URL(`${location.protocol}//${location.host}${location.pathname}${location.search}`);
 /** The last signed page address allows route heartbeats to leave history alone. */
 let signedPhoneAddress = pageAddress.href;
 const phone = new PhoneRejoin(new RejoinStore(servedAsRemotePage ? tabStorage() : null, pageAddress), onPhonePublication, (page) => {

@@ -71,7 +71,7 @@ import { InvalidMailboxEndpointError, storeFromEnv, type S3StoreOptions } from "
 import { grantsOthersAccess } from "./private-files.js";
 import { privateSocketSupported } from "./private-socket.js";
 import { getOverSocket, socketFetch, type SocketAnswer } from "./socket-http.js";
-import { SURFACE_SNAPSHOT_PATH } from "./http/surface-polling.js";
+import { REJOIN_HEADER, SURFACE_SNAPSHOT_PATH } from "./http/surface-polling.js";
 import { readPackageVersion } from "./package-version.js";
 
 /** How long a diagnostic waits for the bridge: a snapshot is a cheap read. */
@@ -458,7 +458,7 @@ export async function inspectBridge(
 async function phoneLinkSigningLine(fetchImpl: typeof fetch): Promise<string> {
   try {
     const response = await fetchImpl("http://127.0.0.1/api/phone-link-readiness", {
-      signal: AbortSignal.timeout(DOCTOR_TIMEOUT_MS), headers: { "x-vox-phone-rejoin": "1" },
+      signal: AbortSignal.timeout(DOCTOR_TIMEOUT_MS), headers: { [REJOIN_HEADER]: "1" },
     });
     if (!response.ok) throw new Error();
     const result = phoneLinkReadinessSchema.parse(await response.json());
@@ -489,6 +489,7 @@ async function pollSnapshot(port: number, fetchImpl: typeof fetch): Promise<Poll
   try {
     response = await fetchImpl(`http://127.0.0.1:${String(port)}${SURFACE_SNAPSHOT_PATH}?${query.toString()}`, {
       signal: AbortSignal.timeout(DOCTOR_TIMEOUT_MS),
+      headers: { [REJOIN_HEADER]: "1" },
     });
   } catch (err) {
     if (err instanceof DOMException && err.name === "TimeoutError") return failure("Agent Vox did not answer in time");

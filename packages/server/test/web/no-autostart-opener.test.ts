@@ -55,7 +55,7 @@ describe("page entry point", () => {
 
   it("reads only the transport address, the tab's mailbox identity and the user's name", () => {
     expect(urlReads()).toEqual([
-      'const pageAddress = new URL(`${location.protocol}//${location.host}${location.pathname}${location.search}${location.hash}`);',
+      'const pageAddress = new URL(`${location.protocol}//${location.host}${location.pathname}${location.search}`);',
       'const reloadedPhone = servedAsRemotePage && location.hash === "" && phone.entry !== null;',
       "location.hash,",
       "userNameFromSearch(location.search),",

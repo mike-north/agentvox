@@ -42,6 +42,7 @@ import { ackEnvelopeSchema, bridgeStateSchema, rejectedEnvelopeSchema } from "@a
 import { z } from "zod";
 import { open, seal } from "./crypto.js";
 import { controlAad, mediaAad, rejoinRoutesSchema, statusAad } from "./link.js";
+import { rejoinDispositionSchema } from "./rejoin-wire.js";
 
 /**
  * The commands a desired-state object can give rise to, in the order the bridge applies them: a
@@ -73,7 +74,7 @@ export const MAILBOX_STATE_SCHEMA = z.strictObject({
   acks: z.array(mailboxAckSchema),
   routes: rejoinRoutesSchema.optional(),
   rejoinAttempt: z.number().int().positive().optional(),
-  rejoinEnded: z.enum(["expired", "revoked", "continued", "ended"]).optional(),
+  rejoinEnded: rejoinDispositionSchema.optional(),
 });
 
 /** The bridge's object for the phone, as both ends handle it. */

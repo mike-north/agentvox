@@ -28,20 +28,24 @@ const offerSchema = z.strictObject({
 });
 export type RejoinOffer = z.infer<typeof offerSchema>;
 
+/** Call-wide outcomes can be read by the holder after the final status has been erased. */
+export const rejoinDispositionSchema = z.enum(["expired", "revoked", "continued", "ended", "voice-expired"]);
+export type RejoinDisposition = z.infer<typeof rejoinDispositionSchema>;
+
+/** The answer encodes continuation as a revoked claim with `continued: true`. */
+const terminalRefusalSchema = rejoinDispositionSchema.exclude(["continued"]);
+
 /** An attempt may fail transiently, lose its proof, or learn that the whole call ended. */
-const refusalSchema = z.enum(["expired", "revoked", "ended", "bad-claim", "busy", "failed-start"]);
+const refusalSchema = z.enum([...terminalRefusalSchema.options, "bad-claim", "busy", "failed-start"]);
 export type RejoinRefusal = z.infer<typeof refusalSchema>;
 
-/** Call-wide outcomes can be read by the holder after the final status has been erased. */
-export type RejoinDisposition = "expired" | "revoked" | "continued" | "ended";
 const responseSchema = z.strictObject({
   attempt: z.number().int().nonnegative(),
   outcome: z.union([
     z.strictObject({ accepted: z.string() }),
     z.strictObject({ refused: refusalSchema, continued: z.literal(true).optional() }),
   ]),
-}).refine(({ attempt, outcome }) => attempt !== 0 || ("refused" in outcome &&
-  (outcome.refused === "expired" || outcome.refused === "revoked" || outcome.refused === "ended")));
+}).refine(({ attempt, outcome }) => attempt !== 0 || ("refused" in outcome && terminalRefusalSchema.safeParse(outcome.refused).success));
 export type RejoinResponse = z.infer<typeof responseSchema>;
 
 const answerSchema = z.strictObject({ sdp: z.string().min(1), claim: keyTextSchema });

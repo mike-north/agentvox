@@ -33,6 +33,8 @@ interface Page {
   readonly voice: VoiceClient;
   readonly onBridgeState: (state: BridgeState, rev: number, run: string) => void;
   readonly transport: { readonly clientId: string };
+  readonly pageAddress: URL;
+  readonly signedPhoneAddress: string;
   readonly onBridgeLink: (link: "open" | "connecting" | "lost") => void;
   readonly onBridgeEvent: (event: ReceivedSurfaceEventBody) => void;
 }
@@ -76,7 +78,7 @@ beforeAll(async () => {
       name: "inert-page-edges",
       setup(builder) {
         builder.onLoad({ filter: /\/web\/main\.ts$/ }, (args) => ({
-          contents: readFileSync(args.path, "utf8") + "\nexport { facts, view, voice, onBridgeState, onBridgeEvent, onBridgeLink, transport };",
+          contents: readFileSync(args.path, "utf8") + "\nexport { facts, view, voice, onBridgeState, onBridgeEvent, onBridgeLink, transport, pageAddress, signedPhoneAddress };",
           loader: "ts",
         }));
         builder.onLoad({ filter: /\/web\/bridge-connection\.ts$/ }, () => ({
@@ -274,7 +276,10 @@ function bootPage(mailbox?: {
   };
 }
 
-it("keeps the phone microphone silent and reconnects after a provider close it did not request", async () => {
+it.each([
+  ["close_requested", "reconnects with the microphone silent"],
+  ["expired", "reports voice expiry and releases the microphone"],
+] as const)("on a provider %s close the phone %s", async (reason, _detail) => {
   const h = await handoverBridge();
   const address = new URL(await h.mint());
   const invite = await openOnPhone(h.fake, address.href);
@@ -289,12 +294,21 @@ it("keeps the phone microphone silent and reconnects after a provider close it d
     const peer = phone.latestChannel();
     peer.message({ type: "session.started" });
     await vi.waitFor(() => { expect(phone.page.voice.state).toBe("live"); }, { timeout: 2000 });
-    h.disconnectSideband();
-    peer.message({ type: "session.closed", reason: "close_requested" });
-    expect(phone.elements.get("status-text")?.textContent).toBe("Reconnecting…");
-    expect(phone.microphoneTracks).toHaveLength(1);
-    expect(phone.microphoneTracks[0]?.enabled).toBe(false);
-    expect(phone.stopTrack).not.toHaveBeenCalled();
+    if (reason === "expired") h.dropCall(reason);
+    else h.disconnectSideband();
+    peer.message({ type: "session.closed", reason });
+    if (reason === "expired") {
+      await vi.waitFor(() => {
+        expect(phone.page.view.screen).toMatchObject({ kind: "ended",
+          detail: "The voice session expired. Ask the laptop for a fresh remote link." });
+        expect(phone.stopTrack).toHaveBeenCalledOnce();
+      });
+    } else {
+      expect(phone.elements.get("status-text")?.textContent).toBe("Reconnecting…");
+      expect(phone.microphoneTracks).toHaveLength(1);
+      expect(phone.microphoneTracks[0]?.enabled).toBe(false);
+      expect(phone.stopTrack).not.toHaveBeenCalled();
+    }
   } finally {
     phone.elements.get("end")?.dispatchEvent(new Event("click"));
     phone.page.voice.release();
@@ -302,7 +316,17 @@ it("keeps the phone microphone silent and reconnects after a provider close it d
   }
 });
 
-it("learns an erased call's terminal disposition on reload before opening the microphone and states its end", async () => {
+it("retains the phone page address and signature without the invitation fragment", () => {
+  const address = new URL("https://fake.s3/calls/test-phone/index.html?signature=test#m=invitation-key");
+  const { page } = bootPage({ address, fragment: address.hash, routes: "", fetchFn: () => Promise.resolve(new Response(null, { status: 404 })) });
+  expect(page.pageAddress.href).toBe("https://fake.s3/calls/test-phone/index.html?signature=test");
+  expect(page.signedPhoneAddress).toBe(page.pageAddress.href);
+});
+
+it.each([
+  ["revoked", "The call was ended from the laptop."],
+  ["voice-expired", "The voice session expired. Ask the laptop for a fresh remote link."],
+] as const)("reads an erased call's %s disposition on reload before opening the microphone", async (refused, detail) => {
   const address = new URL("https://fake.s3/calls/reload-call/index.html");
   const id = "reload-call";
   const key = fromBase64Url("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
@@ -322,7 +346,7 @@ it("learns an erased call's terminal disposition on reload before opening the mi
     setItem: (name, value) => { stored.set(name, value); },
     removeItem: (name) => { stored.delete(name); },
   };
-  const ending = await sealRejoinResponse(key, id, { attempt: 0, outcome: { refused: "revoked" } });
+  const ending = await sealRejoinResponse(key, id, { attempt: 0, outcome: { refused } });
   const writes: string[] = [];
   const fetchFn: typeof fetch = async (input, init) => {
     const url = input instanceof Request ? input.url : String(input);
@@ -338,7 +362,7 @@ it("learns an erased call's terminal disposition on reload before opening the mi
   const phone = bootPage({ address, fragment: "", routes: "", storage, fetchFn });
   try {
     await vi.waitFor(() => {
-      expect(phone.page.view.screen).toMatchObject({ kind: "ended", detail: "The call was ended from the laptop." });
+      expect(phone.page.view.screen).toMatchObject({ kind: "ended", detail });
       expect(writes).toEqual([routes.control]);
     });
     expect(phone.microphoneTracks).toHaveLength(0);

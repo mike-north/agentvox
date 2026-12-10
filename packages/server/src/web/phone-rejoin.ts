@@ -22,12 +22,16 @@ function expired(windowMs: number): string {
   return `The call ended: you were disconnected for longer than the available rejoin window (up to ${String(windowMs / 60_000)} minutes).`;
 }
 
+/** Provider expiry ends the call even while the phone still holds a valid continuity proof. */
+const VOICE_EXPIRED = "The voice session expired. Ask the laptop for a fresh remote link.";
+
 function refused(reason: RejoinRefusal, windowMs: number, continued?: true): string {
   if (continued === true) return "The call continued elsewhere.";
   switch (reason) {
     case "expired": return expired(windowMs);
     case "revoked": return "The call was ended from the laptop.";
     case "ended": return "The call ended.";
+    case "voice-expired": return VOICE_EXPIRED;
     case "bad-claim": return "This phone can no longer rejoin the call.";
     case "busy": return "The laptop is already starting a call.";
     case "failed-start": return "The laptop couldn't restart the phone call.";
@@ -271,13 +275,10 @@ export class PhoneRejoin {
 
   /** Shows the terminal disposition without depending on the replacement peer's data channel. */
   ending(status: MailboxState): string | null {
-    switch (status.rejoinEnded) {
-      case "expired": return expired(this.entry?.windowMs ?? 0);
-      case "continued": return "The call continued elsewhere.";
-      case "revoked": return "The call was ended from the laptop.";
-      case "ended": return "The call ended.";
-      default: return status.state.call.phase === "idle" ? "The call ended." : null;
-    }
+    const ending = status.rejoinEnded;
+    if (ending === "continued") return refused("revoked", 0, true);
+    if (ending !== undefined) return refused(ending, this.entry?.windowMs ?? 0);
+    return status.state.call.phase === "idle" ? "The call ended." : null;
   }
 
   #updateFrom(status: MailboxState): void {

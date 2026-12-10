@@ -83,7 +83,7 @@ import { registerCommandRoutes } from "./http/commands-api.js";
 import { RING_PATH } from "./ring-command.js";
 import { companionPageUrl } from "./page-url.js";
 import { PendingCallAnswers } from "./http/pending-call-answers.js";
-import { SurfacePolling } from "./http/surface-polling.js";
+import { REJOIN_HEADER, SurfacePolling } from "./http/surface-polling.js";
 import { SayNoticeHandoff } from "./http/say-notice-handoff.js";
 import { SurfaceSocket } from "./http/surface-socket.js";
 import { registerRequestRoutes } from "./http/requests-api.js";
@@ -742,7 +742,7 @@ export class AgentVoxServer {
         expiry = await credentialExpiryWithDeadline(this.#mailboxStore);
         if (expiry !== null && expiry.getTime() <= Date.now()) credentials = "credentials";
       } catch (error) { credentials = describeLinkFailure(error).cause; }
-      const rejoin = req.headers["x-vox-phone-rejoin"] === "1"
+      const rejoin = req.headers[REJOIN_HEADER] === "1"
         ? this.#mailbox?.rejoinReadiness(expiry, credentials === null) : undefined;
       sendJson(res, 200, { credentials, lastMintFailure: this.#lastMintFailure, ...optional({ rejoin }) });
     });
@@ -1143,7 +1143,7 @@ export class AgentVoxServer {
   /**
    * Ends a shell session and answers what its caller was told, or null when `id` is not the bound
    * session. Replies the call is still owed are spoken before the notice, and both stay owed to
-   * that call while it cannot take them.
+   * that call while it can still take them. A disconnected phone cannot resume a closed session.
    */
   endShellSession(id: string, signal?: AbortSignal): Promise<ShellEndCallerNotice | null> {
     return this.#choosingSession(() => {
@@ -1173,6 +1173,7 @@ export class AgentVoxServer {
       this.#endedShellSessions.add(id);
       this.#bindingGeneration += 1;
       previous.close();
+      this.#finishPhoneRejoin("terminal", "ended");
       if (this.#live !== null && !this.#closeRequests.has(this.#live)) this.#tellShellSessionEnded(this.#live, this.#shellCall);
       this.#mailbox?.retireInvalidInvitation();
       this.#replyTokens.retire();
@@ -1335,11 +1336,11 @@ export class AgentVoxServer {
     return true;
   }
 
-  /** Ends `live`, logging why and notifying surfaces if its answer was written. */
-  async #hangUpLive(live: LiveVoiceSession, by: HangUpSource | BridgeHangUpCause): Promise<void> {
+  /** Ends `live`, notifying surfaces if answered. A replacement preserves its own mailbox disposition. */
+  async #hangUpLive(live: LiveVoiceSession, by: HangUpSource | BridgeHangUpCause, request: CloseRequest = by): Promise<void> {
     this.#broadcastCallEnding(live, by);
     this.#recordCallEnding(by);
-    await this.#closeLive(live, by);
+    await this.#closeLive(live, request);
   }
 
   #broadcastCallEnding(live: LiveVoiceSession, by: CallEndedBy): void {
@@ -1949,7 +1950,7 @@ export class AgentVoxServer {
       // A close the bridge asked for (a hang-up, a replacement, a handoff) is never shown as a
       // dropped call, even when its socket closed after the bridge stopped waiting for it.
       this.#endingCall = callIdentity;
-      const rejoining = (request === "phone-rejoining" ||
+      const rejoining = this.#shell?.closed !== true && (request === "phone-rejoining" ||
         (request === null && !this.#delegation.hangUpScheduled &&
          (why === "connection_lost" || why === "disconnected"))) &&
         (this.#mailbox?.notePhoneDrop(request !== null ? "phone-reported" : why === "disconnected" ? "sideband" : "connection-lost") ?? false);
@@ -1973,7 +1974,8 @@ export class AgentVoxServer {
       }
       if (!rejoining) {
         const disposition = request === "page" || request === "terminal" || request === "ended-from-laptop" ? "revoked"
-          : request === "replaced" ? "continued" : "ended";
+          : request === "replaced" ? "continued"
+          : request === null && why === "expired" ? "voice-expired" : "ended";
         this.#mailbox?.noteCallEnded(disposition);
       }
       this.#emit({
@@ -2698,7 +2700,7 @@ export class AgentVoxServer {
     const currentCallId = this.#upOrPlacedCallId();
     if (currentCallId !== null) {
       if (currentCallId !== callId) return this.#busyCallResult(currentCallId);
-      await this.#hangUp(surface);
+      await this.#hangUp(surface, true);
     }
     this.#requirePlacementAllowed();
     const newerCallId = this.#upOrPlacedCallId();
@@ -2824,18 +2826,18 @@ export class AgentVoxServer {
    * elsewhere: cancels any call set-up and placement and ends the live call. It ends the call
    * only: the session's own work goes on.
    */
-  async #hangUp(surface: SurfaceIdentity): Promise<void> {
+  async #hangUp(surface: SurfaceIdentity, replacing = false): Promise<void> {
     const idle = this.#callPhase() === "idle";
     // A leaving page can repeat its old hang-up after a new placement was made. While idle,
     // no media surface holds that placement; the terminal can still cancel it explicitly.
     if (idle && this.#placement !== null && (surface.role === "media" || surface.role === "remote-media")) return;
     const owner = this.#currentOwner();
     const ownsLiveCall = this.#live !== null && this.#callOwner === surface.id;
-    if (this.#mailbox?.awaitingRejoin != null) {
-      const phone = surface.role === "remote-media";
-      this.#finishPhoneRejoin(phone ? "phone" : "ended-from-laptop", phone ? "ended" : "revoked");
-      return;
-    }
+    // Media commit retires the drop deadline before the replacement is installed. The
+    // retained identity still belongs to the phone and must take the explicit ending.
+    const phone = surface.role === "remote-media";
+    if (this.#finishPhoneRejoin(phone ? "phone" : "ended-from-laptop",
+      phone ? "ended" : replacing ? "continued" : "revoked")) return;
     if (!idle && surface.role === "media" && owner !== null && owner !== surface.id && !ownsLiveCall) {
       throw new CommandRefusal("not-allowed-now", "Another page holds the call.");
     }
@@ -2848,7 +2850,10 @@ export class AgentVoxServer {
     }
     this.#cancelSetups();
     const live = this.#live;
-    if (live !== null) await this.#hangUpLive(live, hangUpSource(surface.role));
+    if (live !== null) {
+      const source = hangUpSource(surface.role);
+      await this.#hangUpLive(live, source, replacing && this.#liveCall() === "phone" ? "replaced" : source);
+    }
   }
 
   /** Releases a dropped phone's proof and pending replacement as one call ending. */
@@ -3155,11 +3160,15 @@ export class AgentVoxServer {
    * `call.place`'s question or Hang up. A stricter rule refuses here and nowhere else.
    */
   #authorizeSessionBind(_surface: SurfaceIdentity, sessionId: string): void {
+    const bound = this.boundSession;
+    if (this.#mailbox?.awaitingRejoin != null && bound !== null && bound.sessionId !== sessionId) {
+      throw new CommandRefusal("not-allowed-now",
+        `The phone is reconnecting in ${bound.label}; hang it up before binding another session.`);
+    }
     if (this.#shell !== null && this.#shellBindingReserved()) {
       throw new CommandRefusal("not-allowed-now", "A call is active in the shell session; hang it up before binding another session.");
     }
-    const bound = this.boundSession;
-    if ((!this.#callUpOrPlaced() && this.#mailbox?.awaitingRejoin == null) || bound === null || bound.sessionId === sessionId) return;
+    if (!this.#callUpOrPlaced() || bound === null || bound.sessionId === sessionId) return;
     throw new CommandRefusal(
       "not-allowed-now",
       `A call is ${this.#callPhase() === "live" ? "up" : "starting"} in ${bound.label}; hang it up before binding another session.`,
