@@ -532,6 +532,11 @@ export class SentenceSplitter {
     return TERMINATED.test(rest) ? rest : null;
   }
 
+  /** A terminated tail with its arrival times, still held for normal transcript processing. */
+  peekTerminatedStamped(): StampedSentence | null {
+    return this.peekTerminated() === null ? null : this.#stamp(this.#buffer, this.#arrivals);
+  }
+
   /** Whether part of a sentence is buffered, waiting for the words or whitespace that complete it. */
   buffering(): boolean {
     return this.#buffer.trim() !== "";
@@ -549,16 +554,22 @@ export class SentenceSplitter {
 
   /** Removes the buffer's first `end` characters, returning them as a sentence (null if blank). */
   #take(end: number): StampedSentence | null {
-    const raw = this.#buffer.slice(0, end);
-    const lead = raw.length - raw.trimStart().length;
-    const text = raw.trim();
-    const pieces = this.#arrivals.filter((a) => a.at < end).map((a) => ({ from: Math.max(0, a.at - lead), stamp: a.stamp }));
-    const carried = pieces.at(-1);
+    const arrivals = this.#arrivals.filter((a) => a.at < end);
+    const sentence = this.#stamp(this.#buffer.slice(0, end), arrivals);
+    const carried = arrivals.at(-1);
     this.#buffer = this.#buffer.slice(end);
     this.#arrivals = this.#arrivals.filter((a) => a.at >= end).map((a) => ({ at: a.at - end, stamp: a.stamp }));
     // The rest of the fragment that completed this sentence arrived with it.
     if (carried !== undefined && this.#buffer !== "" && this.#arrivals[0]?.at !== 0) this.#arrivals.unshift({ at: 0, stamp: carried.stamp });
+    return sentence;
+  }
+
+  /** Keeps arrival times relative to the trimmed sentence, independent of buffer consumption. */
+  #stamp(raw: string, arrivals: readonly Arrival[]): StampedSentence | null {
+    const lead = raw.length - raw.trimStart().length;
+    const text = raw.trim();
     if (text === "") return null;
+    const pieces = arrivals.map((a) => ({ from: Math.max(0, a.at - lead), stamp: a.stamp }));
     return {
       text,
       arrivedSince(stamp: number): string {

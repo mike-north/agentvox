@@ -37,12 +37,14 @@
  * the model asking "So you want the tests passing, is that right?" is checking the request, not
  * telling the user the result, even when it shares the result's words.
  * In statements, one added or dropped `not`, `n't`, `never` or `cannot` among otherwise
- * identical word tokens supplies no match evidence. Questions are exempt so a negative question
- * can still count as asking the same thing. Other differences are left to the stem matcher,
+ * identical word tokens vetoes a voiced verdict for that offer, even if another sentence
+ * matched first. Questions are exempt so a negative question can still count as asking the same
+ * thing. Other differences are left to the stem matcher,
  * so equivalent rewordings such as "didn't pass" and "failed" can still count. Word matching
  * cannot reliably detect negation expressed by "no", exclusivity changes involving "not only" or "not just",
  * swapped counts, changed numbers, opposite-outcome words, clause-scoped negation, or omitted
- * sentences.
+ * sentences. Abbreviations with periods can split a sentence, and dash-set parentheticals
+ * beginning with "just" can resemble affirmative emphasis after punctuation is dropped.
  *
  * Responsible for the pending replies, the match and the verdicts. Not responsible for what a
  * verdict leads to (the router re-offers or records it) or for wording anything the
@@ -51,12 +53,12 @@
  * Once the match has been met in some stretch, the reply is begun. A reply of several sentences
  * is followed further, to its end (its last words), so the bridge knows when the model has
  * finished telling it; the end may come in a later stretch, after a backchannel from the user or a
- * pause before a short last sentence. A begun reply is voiced when its end is heard, and also when
- * it settles without it (the window runs out, or a newer reply replaces it after the model
- * stopped): the model condenses a long reply in its own words and often drops its last ones, so a
- * missing end alone says nothing. When a multi-sentence reply's last sentence has no distinct
- * words to identify its end, the whole-reply match only begins it; a quiet settlement voices it.
- * A one-sentence reply is voiced on the whole-reply match.
+ * pause before a short last sentence. A full match stays provisional until the transcript's quiet
+ * flush or the offer settles for another reason, so a later sentence in the same output can veto
+ * it. A begun reply can also be voiced when it settles without its end: the model condenses long
+ * replies and often drops their last words. When a multi-sentence reply's last sentence has no
+ * distinct words to identify its end, a whole-reply match only begins it. For a one-sentence reply,
+ * that same match is sufficient once the transcript settles.
  *
  * The one exception is the bridge itself cutting into a reply: it sent the model something that
  * takes the floor at once (a permission question, {@link ReplyTracker.floorTaken}) while the
@@ -194,7 +196,7 @@ export type ReplyVerdict =
   /** The model began the reply, the user spoke over it, and then the bridge cut into it: heard as far as they wanted. */
   | { readonly kind: "cut-by-user"; readonly reply: TrackedReply }
   /**
-   * Not heard: never begun before the conversation went quiet (`quiet`), begun and cut into by the
+   * Not heard: not confirmed by the transcript (`quiet`), begun and cut into by the
    * bridge before its end with nobody speaking over it (`cut`), or the call ended first
    * (`call-ended`).
    */
@@ -237,14 +239,24 @@ interface SentenceNegation {
 
 /** Expand negation before tokenizing so punctuation cannot hide a change in wording. */
 function sentenceNegation(sentence: string): SentenceNegation {
-  const words = wordTokens(sentence.toLowerCase().replaceAll("’", "'")
+  const tokens = wordTokens(sentence.toLowerCase().replace(/[‘’ʼ´]/gu, "'").replace(/n'\s+t\b/gu, "n't")
     .replace(/\b(?:can't|cannot)\b/gu, "can not").replace(/\bwon't\b/gu, "will not").replace(/\bshan't\b/gu, "shall not")
     .replace(/\b([a-z]+)n't\b/gu, "$1 not"));
+  // The modal's three spellings share one marker, with both an affirmative form and an omission.
+  const words = tokens.flatMap((word, index) => {
+    if (word === "can" && tokens[index + 1] === "not" && tokens[index + 2] !== "only" && tokens[index + 2] !== "just") return ["cannot"];
+    if (word === "not" && tokens[index - 1] === "can" && tokens[index + 1] !== "only" && tokens[index + 1] !== "just") return [];
+    return [word];
+  });
   const withoutNegation = words.flatMap((word, index) => {
     // “Not only” and “not just” can affirm the words they introduce.
     const next = words[index + 1];
     const isNegation = word === "never" || (word === "not" && next !== "only" && next !== "just");
-    return isNegation ? [[...words.slice(0, index), ...words.slice(index + 1)]] : [];
+    if (!isNegation && word !== "cannot") return [];
+    const before = words.slice(0, index);
+    const after = words.slice(index + 1);
+    const omitted = [...before, ...after];
+    return word === "cannot" ? [omitted, [...before, "can", ...after]] : [omitted];
   });
   return { words, withoutNegation };
 }
@@ -325,6 +337,10 @@ interface Pending {
   readonly heard: Set<string>;
   /** Whether the match was met, in some stretch: the model began saying the reply. */
   begun: boolean;
+  /** When a full match was heard, even if the transcript has yet to settle. */
+  matchedAt: number | null;
+  /** A contradictory sentence disqualifies this offer across all stretches of speech. */
+  negationFlipped: boolean;
   /** Whether the user spoke (not a backchannel) while the model was saying the reply, before the floor was taken. */
   userSpokeOver: boolean;
   /**
@@ -381,6 +397,8 @@ export class ReplyTracker {
       words: replyWords(reply.text),
       heard: new Set(),
       begun: false,
+      matchedAt: null,
+      negationFlipped: false,
       userSpokeOver: false,
       said: null,
       movedOn: false,
@@ -396,30 +414,43 @@ export class ReplyTracker {
 
   /**
    * The voice model spoke `sentence`: for each pending reply, the words of it that arrived after
-   * the reply was offered are heard, and every reply whose words have now been heard within one
-   * stretch of speech is voiced.
+   * the reply was offered can contribute to a provisional match. A contradiction stays with
+   * that offer until it settles, regardless of which sentence arrived first.
    */
   voiceSaid(sentence: SpokenSentence): void {
     const now = this.#deps.now();
     if (this.#lastVoiceEndMs !== null && sentence.startMs - this.#lastVoiceEndMs > (this.#deps.speechGapMs ?? DEFAULT_TURN_GAP_MS)) this.#forgetHeard();
     this.#lastVoiceEndMs = Math.max(this.#lastVoiceEndMs ?? sentence.endMs, sentence.endMs);
-    const negation = asks(sentence.text) ? null : sentenceNegation(sentence.text);
-    for (const entry of [...this.#pending]) {
+    this.checkContradiction(sentence);
+    for (const entry of this.#pending) {
       const since = sentence.arrivedSince(entry.reply.offeredAt);
-      const counts = since !== "" && this.#counts(sentence.text, since, entry)
-        && (negation === null || !flipsNegation(negation, entry.words.statements));
+      const counts = !entry.negationFlipped && since !== "" && this.#counts(sentence.text, since, entry);
       if (counts) for (const word of wordStems(since)) entry.heard.add(word);
       if (counts && this.#carries(since, entry)) {
         entry.said = { untilMs: Math.max(entry.said?.untilMs ?? sentence.endMs, sentence.endMs), audioUntil: Math.max(entry.said?.audioUntil ?? now, now) };
       }
       const wasBegun = entry.begun;
-      if (this.#voiced(counts, entry)) {
-        this.#settle(entry, this.#voicedVerdict(entry), entry.words.all.size > 0);
-      } else {
-        this.#arm(entry);
-      }
+      if (!entry.negationFlipped && entry.matchedAt === null && this.#matches(counts, entry)) entry.matchedAt = now;
+      this.#arm(entry);
       // The model began a newer reply: it has moved on from every older one.
       if (!wasBegun && entry.begun) this.#movedOnBefore(entry);
+    }
+  }
+
+  /** Checks a sentence for a veto even when its other evidence is still buffered. */
+  checkContradiction(sentence: Pick<SpokenSentence, "text" | "arrivedSince">): void {
+    if (asks(sentence.text)) return;
+    const negation = sentenceNegation(sentence.text);
+    for (const entry of this.#pending) {
+      if (!entry.negationFlipped && sentence.arrivedSince(entry.reply.offeredAt) !== ""
+        && flipsNegation(negation, entry.words.statements)) entry.negationFlipped = true;
+    }
+  }
+
+  /** A quiet transcript can confirm a full match once its final sentence has been checked. */
+  voiceQuiet(): void {
+    for (const entry of [...this.#pending]) {
+      if (entry.matchedAt !== null) this.#settle(entry, this.#voicedVerdict(entry));
     }
   }
 
@@ -433,7 +464,8 @@ export class ReplyTracker {
     const now = this.#deps.now();
     for (const older of this.#pending.filter((p) => p.reply.requestId === requestId && !p.cutReoffer)) {
       const stopped = older.begun && !(older.said !== null && now <= older.said.audioUntil + this.#gapMs());
-      this.#settle(older, stopped ? this.#quietVerdict(older) : { kind: "superseded", reply: older.reply });
+      const delivered = !older.negationFlipped && (older.matchedAt !== null || stopped);
+      this.#settle(older, delivered ? this.#voicedVerdict(older) : { kind: "superseded", reply: older.reply });
     }
   }
 
@@ -498,8 +530,9 @@ export class ReplyTracker {
    */
   floorTaken(): void {
     const now = this.#deps.now();
-    for (const entry of this.#pending.filter((p) => p.begun)) {
-      if (entry.userSpokeOver) this.#settle(entry, { kind: "cut-by-user", reply: entry.reply });
+    for (const entry of this.#pending.filter((p) => p.begun || p.matchedAt !== null)) {
+      if (entry.matchedAt !== null) this.#settle(entry, this.#voicedVerdict(entry));
+      else if (entry.userSpokeOver) this.#settle(entry, { kind: "cut-by-user", reply: entry.reply });
       else if (entry.movedOn || !this.#beingTold(entry, now)) this.#settle(entry, this.#voicedVerdict(entry));
       else this.#settle(entry, { kind: "unheard", reply: entry.reply, why: "cut" });
     }
@@ -555,11 +588,15 @@ export class ReplyTracker {
     if (entry !== undefined) this.#settle(entry, { kind: "unheard", reply: entry.reply, why: "append-rejected", code });
   }
 
-  /** The call ended: nothing pending can be heard now. */
+  /** The call ended. Only a complete, uncontradicted match can still be confirmed. */
   callEnded(): void {
     this.#voicePaused = false;
     this.#lastVoiceEndMs = null;
-    for (const entry of [...this.#pending]) this.#settle(entry, { kind: "unheard", reply: entry.reply, why: "call-ended" });
+    for (const entry of [...this.#pending]) {
+      const verdict = entry.matchedAt !== null && !entry.negationFlipped
+        ? this.#voicedVerdict(entry) : { kind: "unheard", reply: entry.reply, why: "call-ended" } as const;
+      this.#settle(entry, verdict);
+    }
   }
 
   /** Forgets every pending reply without a verdict (a re-bind: they belong to another session). */
@@ -592,7 +629,7 @@ export class ReplyTracker {
   }
 
   /** Whether enough of the reply has been heard, `counted` saying whether the latest sentence may count. */
-  #voiced(counted: boolean, entry: Pending): boolean {
+  #matches(counted: boolean, entry: Pending): boolean {
     // A reply with no words at all is voiced by the first sentence that may count.
     if (entry.words.all.size === 0) return counted;
     const match = replyMatch(entry.words, entry.userWords);
@@ -609,11 +646,11 @@ export class ReplyTracker {
    * (unheard), or begun and told as far as the model chose to (voiced).
    */
   #quietVerdict(entry: Pending): ReplyVerdict {
-    return entry.begun ? this.#voicedVerdict(entry) : { kind: "unheard", reply: entry.reply, why: "quiet" };
+    return entry.begun || entry.matchedAt !== null ? this.#voicedVerdict(entry) : { kind: "unheard", reply: entry.reply, why: "quiet" };
   }
 
   #voicedVerdict(entry: Pending): ReplyVerdict {
-    return { kind: "voiced", reply: entry.reply, afterMs: this.#deps.now() - entry.reply.offeredAt };
+    return { kind: "voiced", reply: entry.reply, afterMs: (entry.matchedAt ?? this.#deps.now()) - entry.reply.offeredAt };
   }
 
   #arm(entry: Pending): void {
@@ -626,10 +663,16 @@ export class ReplyTracker {
     }, this.#deps.windowMs ?? DEFAULT_REPLY_HEARD_WINDOW_MS);
   }
 
-  #settle(entry: Pending, verdict: ReplyVerdict, transcriptMatched = false): void {
+  #settle(entry: Pending, verdict: ReplyVerdict): void {
     if (!this.#pending.includes(entry)) return;
     entry.cancel();
     this.#pending = this.#pending.filter((p) => p !== entry);
+    // Contradicted speech remains unheard even if the partial-delivery rules would credit it.
+    if (entry.negationFlipped && (verdict.kind === "voiced" || verdict.kind === "cut-by-user")) {
+      this.#deps.onVerdict({ kind: "unheard", reply: entry.reply, why: "quiet" }, entry.clientEventId, false);
+      return;
+    }
+    const transcriptMatched = verdict.kind === "voiced" && entry.matchedAt !== null && entry.words.all.size > 0;
     this.#deps.onVerdict(verdict, entry.clientEventId, transcriptMatched);
   }
 }
