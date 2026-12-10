@@ -68,6 +68,7 @@ function copyBridge(root: string): void {
     "packages/server/test/core/delegation-router.test.ts",
     "packages/server/test/http/helpers.ts",
     "packages/server/test/support/private-home.ts",
+    "packages/server/test/support/adapter-delivery.ts",
   ]) {
     mkdirSync(dirname(join(root, file)), { recursive: true });
     cpSync(join(REPO, file), join(root, file), { recursive: true });
