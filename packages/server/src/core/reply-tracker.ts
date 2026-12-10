@@ -35,10 +35,11 @@
  *
  * A backchannel ("Mm-hmm.") never counts, and neither does a question unless the reply asks one:
  * the model asking "So you want the tests passing, is that right?" is checking the request, not
- * telling the user the result, even when it shares the result's words. The match must preserve
- * explicit negation and the reply's quantities. An opposite outcome can invalidate a matched
- * opening when a short continuation supplies the result. This is a word-based check: it cannot
- * tell which clause a negation belongs to in speech such as "no longer X, but Y".
+ * telling the user the result, even when it shares the result's words.
+ * An otherwise identical sentence with one added or dropped negation supplies no match evidence.
+ * Other differences are left to the stem matcher, so equivalent rewordings such as "didn't pass"
+ * and "failed" can still count. Word matching cannot reliably detect swapped counts, changed
+ * numbers, opposite-outcome words, clause-scoped negation, or omitted sentences.
  *
  * Responsible for the pending replies, the match and the verdicts. Not responsible for what a
  * verdict leads to (the router re-offers or records it) or for wording anything the
@@ -78,7 +79,6 @@
  */
 import { contentStems, wordStems } from "./content-words.js";
 import { isFiller } from "./exchange.js";
-import { replyQuantities, type ReplyQuantity } from "./reply-quantities.js";
 import { SentenceSplitter, nameTriggerPhrases } from "./triggers.js";
 import { DEFAULT_TURN_GAP_MS } from "./turns.js";
 
@@ -221,10 +221,36 @@ export interface ReplyTrackerDeps {
 interface ReplyWords {
   readonly content: ReadonlySet<string>;
   readonly all: ReadonlySet<string>;
-  readonly outcomes: ReadonlySet<string>;
-  readonly negated: boolean;
-  readonly quantities: readonly ReplyQuantity[];
+  /** Sentence forms for checking a negation edit without borrowing words from other sentences. */
+  readonly sentences: readonly SentenceNegation[];
   readonly ending: { readonly last: string; readonly earlier: string } | null;
+}
+
+/** One sentence's wording and the wording if its single explicit negation is dropped. */
+interface SentenceNegation {
+  readonly text: string;
+  readonly withoutNegation: string | null;
+}
+
+/** Standalone English negation markers. The emphasis in “not just X” and “not only X” affirms X. */
+const NEGATION = /(?<![\p{L}\p{N}_'-])(?:no longer|not(?! (?:just|only) \p{L})|never|no)(?![\p{L}\p{N}_'-])/gu;
+
+/** Expand negative contractions while preserving word order and punctuation within the sentence. */
+function sentenceNegation(sentence: string): SentenceNegation {
+  const text = sentence.trim().toLowerCase().replaceAll("’", "'")
+    .replace(/\bcan't\b/gu, "can not").replace(/\bwon't\b/gu, "will not").replace(/\bshan't\b/gu, "shall not")
+    .replace(/\b([a-z]+)n't\b/gu, "$1 not")
+    .replace(/[.!?…]+(["'”’)\]]*)$/u, "$1").replace(/\s+/gu, " ");
+  const [negation, another] = text.matchAll(NEGATION);
+  const withoutNegation = negation === undefined || another !== undefined ? null
+    : `${text.slice(0, negation.index).trimEnd()} ${text.slice(negation.index + negation[0].length).trimStart()}`.trim();
+  return { text, withoutNegation };
+}
+
+/** A lone negation edit to the same wording is stronger evidence than overlap in its stems. */
+function flipsNegation(spoken: SentenceNegation, reply: readonly SentenceNegation[]): boolean {
+  return !reply.some(({ text }) => text === spoken.text)
+    && reply.some(({ text, withoutNegation }) => text === spoken.withoutNegation || withoutNegation === spoken.text);
 }
 
 /** `reply`'s words; see {@link ReplyWords}. */
@@ -233,45 +259,10 @@ function replyWords(reply: string): ReplyWords {
   const sentences = splitter.push(reply);
   const tail = splitter.flush();
   if (tail !== null) sentences.push(tail);
+  const negation = sentences.map(sentenceNegation);
   const last = sentences.pop();
   const ending = last === undefined || sentences.length === 0 ? null : { last, earlier: sentences.join(" ") };
-  const outcome = outcomeText(reply);
-  return {
-    content: contentStems(reply), all: wordStems(reply), outcomes: wordStems(outcome),
-    negated: isNegated(outcome), quantities: replyQuantities(reply), ending,
-  };
-}
-
-/** Outcome wording with common equivalents and affirmative emphasis made explicit. */
-function outcomeText(text: string): string {
-  return text
-    .replace(/\b(?:did\s+not|didn['’]t)\s+(?:pass|succeed)\b/giu, "failed")
-    .replace(/\b(?:(?:is|are|was|were)n['’]t|not)\s+(?:only|just)\b/giu, "");
-}
-
-/** Explicit English negation, including contractions, in normalized outcome wording. */
-function isNegated(text: string): boolean {
-  return /\b(?:not|no|never|neither|nor|nothing|none|without|cannot|\w+n['’]t)\b/iu.test(text);
-}
-
-/** Opposite outcomes where ordinary shared context can swamp the word giving the result. */
-const OPPOSITE_OUTCOMES = [
-  ["pass", "fail"],
-  ["succeed", "fail"],
-  ["success", "failur"],
-  ["green", "red"],
-  ["ready", "unready"],
-  ["valid", "invalid"],
-] as const;
-
-/** Distinctive words in a short outcome follow-up such as “They failed.” */
-const OUTCOME_STEMS: ReadonlySet<string> = new Set(OPPOSITE_OUTCOMES.flat());
-
-/** An explicit opposite outcome in related speech defeats a match based on its other words. */
-function reversesOutcome(reply: ReadonlySet<string>, speech: ReadonlySet<string>): boolean {
-  return OPPOSITE_OUTCOMES.some(([a, b]) =>
-    (reply.has(a) && !reply.has(b) && speech.has(b)) || (reply.has(b) && !reply.has(a) && speech.has(a)),
-  );
+  return { content: contentStems(reply), all: wordStems(reply), sentences: negation, ending };
 }
 
 /**
@@ -324,10 +315,6 @@ interface Pending {
    * arrived after the offer), compared with the reply's words when judging it.
    */
   readonly heard: Set<string>;
-  /** Whether related speech in this stretch preserved the reply's explicit negation. */
-  heardNegation: boolean;
-  /** Values heard for each quantity, indexed by the assertion in the offered reply. */
-  readonly heardQuantities: Set<ReplyQuantity>;
   /** Whether the match was met, in some stretch: the model began saying the reply. */
   begun: boolean;
   /** Whether the user spoke (not a backchannel) while the model was saying the reply, before the floor was taken. */
@@ -385,8 +372,6 @@ export class ReplyTracker {
       reply: { ...reply, offeredAt: this.#deps.now() },
       words: replyWords(reply.text),
       heard: new Set(),
-      heardNegation: false,
-      heardQuantities: new Set(),
       begun: false,
       userSpokeOver: false,
       said: null,
@@ -410,18 +395,12 @@ export class ReplyTracker {
     const now = this.#deps.now();
     if (this.#lastVoiceEndMs !== null && sentence.startMs - this.#lastVoiceEndMs > (this.#deps.speechGapMs ?? DEFAULT_TURN_GAP_MS)) this.#forgetHeard();
     this.#lastVoiceEndMs = Math.max(this.#lastVoiceEndMs ?? sentence.endMs, sentence.endMs);
+    const negation = sentenceNegation(sentence.text);
     for (const entry of [...this.#pending]) {
       const since = sentence.arrivedSince(entry.reply.offeredAt);
-      const counts = since !== "" && this.#counts(sentence.text, since, entry);
-      const carries = counts && this.#carries(since, entry);
-      if (counts && this.#contradicts(sentence.text, since, carries, entry, now)) {
-        this.#discardTelling(entry);
-        this.#arm(entry);
-        continue;
-      }
+      const counts = since !== "" && this.#counts(sentence.text, since, entry) && !flipsNegation(negation, entry.words.sentences);
       if (counts) for (const word of wordStems(since)) entry.heard.add(word);
-      if (carries) {
-        if (isNegated(outcomeText(since))) entry.heardNegation = true;
+      if (counts && this.#carries(since, entry)) {
         entry.said = { untilMs: Math.max(entry.said?.untilMs ?? sentence.endMs, sentence.endMs), audioUntil: Math.max(entry.said?.audioUntil ?? now, now) };
       }
       const wasBegun = entry.begun;
@@ -433,32 +412,6 @@ export class ReplyTracker {
       // The model began a newer reply: it has moved on from every older one.
       if (!wasBegun && entry.begun) this.#movedOnBefore(entry);
     }
-  }
-
-  /** A related sentence, or a bare outcome continuing a telling, can disprove it. */
-  #contradicts(sentence: string, since: string, carries: boolean, entry: Pending, now: number): boolean {
-    const outcome = outcomeText(sentence);
-    // A pronoun and a result can finish the current telling without repeating its subject.
-    const continues = entry.begun && !entry.movedOn && this.#beingTold(entry, now)
-      && [...contentStems(outcome)].every((word) => OUTCOME_STEMS.has(word));
-    if ((carries || continues) && reversesOutcome(entry.words.outcomes, wordStems(outcome))) return true;
-    if (!carries) return false;
-    if (!entry.words.negated && isNegated(outcome)) return true;
-    return this.#quantityChanged(since, entry);
-  }
-
-  /** Record unchanged values and reject an explicit replacement for a quantity's unit. */
-  #quantityChanged(since: string, entry: Pending): boolean {
-    const expected = entry.words.quantities;
-    if (expected.length === 0) return false;
-    for (const spoken of replyQuantities(since)) {
-      const sameUnit = expected.filter((quantity) => quantity.unit === spoken.unit);
-      const candidates = sameUnit.length > 0 ? sameUnit : expected.filter((quantity) => quantity.unit === "" || spoken.unit === "");
-      const sameValue = candidates.filter((quantity) => quantity.value === spoken.value);
-      if (sameValue.length === 0 && sameUnit.length > 0) return true;
-      for (const quantity of sameValue) entry.heardQuantities.add(quantity);
-    }
-    return false;
   }
 
   /**
@@ -607,23 +560,7 @@ export class ReplyTracker {
   }
 
   #forgetHeard(): void {
-    for (const entry of this.#pending) this.#forgetStretch(entry);
-  }
-
-  /** A later stretch starts with fresh evidence and may still finish an established telling. */
-  #forgetStretch(entry: Pending): void {
-    entry.heard.clear();
-    entry.heardNegation = false;
-    entry.heardQuantities.clear();
-  }
-
-  /** Contradictory speech cannot complete this telling, even if its opening matched. */
-  #discardTelling(entry: Pending): void {
-    this.#forgetStretch(entry);
-    entry.begun = false;
-    entry.said = null;
-    entry.userSpokeOver = false;
-    entry.movedOn = false;
+    for (const entry of this.#pending) entry.heard.clear();
   }
 
   #gapMs(): number {
@@ -651,8 +588,7 @@ export class ReplyTracker {
     if (entry.words.all.size === 0) return counted;
     const match = replyMatch(entry.words, entry.userWords);
     if (match === null) return false;
-    if ((!entry.words.negated || entry.heardNegation) && entry.words.quantities.every((quantity) => entry.heardQuantities.has(quantity))
-      && heardOf(match.words, entry.heard) >= match.needed) entry.begun = true;
+    if (heardOf(match.words, entry.heard) >= match.needed) entry.begun = true;
     if (!entry.begun) return false;
     // Begun in this stretch or an earlier one; its end must be heard in this one.
     const end = replyEnd(entry.words, entry.userWords);
