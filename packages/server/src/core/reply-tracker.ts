@@ -35,7 +35,9 @@
  *
  * A backchannel ("Mm-hmm.") never counts, and neither does a question unless the reply asks one:
  * the model asking "So you want the tests passing, is that right?" is checking the request, not
- * telling the user the result, even when it shares the result's words.
+ * telling the user the result, even when it shares the result's words. Explicit negation must
+ * survive in the evidence for a match. A related sentence that adds negation or reverses an
+ * explicit outcome invalidates the telling, including a matched opening.
  *
  * Responsible for the pending replies, the match and the verdicts. Not responsible for what a
  * verdict leads to (the router re-offers or records it) or for wording anything the
@@ -217,6 +219,7 @@ export interface ReplyTrackerDeps {
 interface ReplyWords {
   readonly content: ReadonlySet<string>;
   readonly all: ReadonlySet<string>;
+  readonly negated: boolean;
   readonly ending: { readonly last: string; readonly earlier: string } | null;
 }
 
@@ -228,7 +231,28 @@ function replyWords(reply: string): ReplyWords {
   if (tail !== null) sentences.push(tail);
   const last = sentences.pop();
   const ending = last === undefined || sentences.length === 0 ? null : { last, earlier: sentences.join(" ") };
-  return { content: contentStems(reply), all: wordStems(reply), ending };
+  return { content: contentStems(reply), all: wordStems(reply), negated: isNegated(reply), ending };
+}
+
+/** Explicit English negation, including contractions and excluding the emphasis in “not only”. */
+function isNegated(text: string): boolean {
+  return /\b(?:not(?!\s+only\b)|no|never|neither|nor|nothing|none|without|cannot|\w+n['’]t)\b/iu.test(text);
+}
+
+/** Opposite outcomes where ordinary shared context can swamp the word giving the result. */
+const OPPOSITE_OUTCOMES = [
+  ["pass", "fail"],
+  ["succeed", "fail"],
+  ["success", "failur"],
+  ["green", "red"],
+  ["ready", "unready"],
+] as const;
+
+/** An explicit opposite outcome in related speech defeats a match based on its other words. */
+function reversesOutcome(reply: ReadonlySet<string>, speech: ReadonlySet<string>): boolean {
+  return OPPOSITE_OUTCOMES.some(([a, b]) =>
+    (reply.has(a) && !reply.has(b) && speech.has(b)) || (reply.has(b) && !reply.has(a) && speech.has(a)),
+  );
 }
 
 /**
@@ -281,6 +305,8 @@ interface Pending {
    * arrived after the offer), compared with the reply's words when judging it.
    */
   readonly heard: Set<string>;
+  /** Whether related speech in this stretch preserved the reply's explicit negation. */
+  heardNegation: boolean;
   /** Whether the match was met, in some stretch: the model began saying the reply. */
   begun: boolean;
   /** Whether the user spoke (not a backchannel) while the model was saying the reply, before the floor was taken. */
@@ -338,6 +364,7 @@ export class ReplyTracker {
       reply: { ...reply, offeredAt: this.#deps.now() },
       words: replyWords(reply.text),
       heard: new Set(),
+      heardNegation: false,
       begun: false,
       userSpokeOver: false,
       said: null,
@@ -364,8 +391,16 @@ export class ReplyTracker {
     for (const entry of [...this.#pending]) {
       const since = sentence.arrivedSince(entry.reply.offeredAt);
       const counts = since !== "" && this.#counts(sentence.text, since, entry);
+      const carries = counts && this.#carries(since, entry);
+      const negated = carries && isNegated(sentence.text);
+      if (carries && ((negated && !entry.words.negated) || reversesOutcome(entry.words.all, wordStems(sentence.text)))) {
+        this.#discardTelling(entry);
+        this.#arm(entry);
+        continue;
+      }
       if (counts) for (const word of wordStems(since)) entry.heard.add(word);
-      if (counts && this.#carries(since, entry)) {
+      if (carries) {
+        if (negated && isNegated(since)) entry.heardNegation = true;
         entry.said = { untilMs: Math.max(entry.said?.untilMs ?? sentence.endMs, sentence.endMs), audioUntil: Math.max(entry.said?.audioUntil ?? now, now) };
       }
       const wasBegun = entry.begun;
@@ -525,7 +560,20 @@ export class ReplyTracker {
   }
 
   #forgetHeard(): void {
-    for (const entry of this.#pending) entry.heard.clear();
+    for (const entry of this.#pending) {
+      entry.heard.clear();
+      entry.heardNegation = false;
+    }
+  }
+
+  /** Contradictory speech cannot complete this telling, even if its opening matched. */
+  #discardTelling(entry: Pending): void {
+    entry.heard.clear();
+    entry.heardNegation = false;
+    entry.begun = false;
+    entry.said = null;
+    entry.userSpokeOver = false;
+    entry.movedOn = false;
   }
 
   #gapMs(): number {
@@ -553,7 +601,7 @@ export class ReplyTracker {
     if (entry.words.all.size === 0) return counted;
     const match = replyMatch(entry.words, entry.userWords);
     if (match === null) return false;
-    if (heardOf(match.words, entry.heard) >= match.needed) entry.begun = true;
+    if ((!entry.words.negated || entry.heardNegation) && heardOf(match.words, entry.heard) >= match.needed) entry.begun = true;
     if (!entry.begun) return false;
     // Begun in this stretch or an earlier one; its end must be heard in this one.
     const end = replyEnd(entry.words, entry.userWords);

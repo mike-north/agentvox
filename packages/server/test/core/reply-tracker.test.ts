@@ -125,6 +125,49 @@ describe("what counts as the model saying a reply", () => {
     expect(voices(REPLY, ["You're on call-handoff-bugs, a couple of commits ahead."])).toBe(true);
   });
 
+  it.each([
+    ["The latest build is ready.", "The latest build is not ready."],
+    ["The latest build is ready.", "The latest build isn’t ready."],
+    ["The latest build is not ready.", "The latest build is ready."],
+    ["The nightly deployment never reached production.", "The nightly deployment reached production."],
+    ["There were no timeouts in the staging deployment.", "There were timeouts in the staging deployment."],
+    ["The regression tests passed on the release branch.", "The regression tests failed on the release branch."],
+    ["The regression tests failed on the release branch.", "The regression tests passed on the release branch."],
+  ])("leaves %s unheard when the model says %s", (reply, transcript) => {
+    const { tracker, verdicts, say, advance } = rig();
+    tracker.offer({ ...offer, text: reply, askedWith: "" });
+    say(transcript);
+    expect(verdicts).toEqual([]);
+    advance(DEFAULT_REPLY_HEARD_WINDOW_MS);
+    expect(verdicts).toMatchObject([{ kind: "unheard", why: "quiet" }]);
+  });
+
+  it("voices a shortened reply that preserves negation", () => {
+    const reply = "The latest staging build is not ready for the handoff this afternoon.";
+    expect(voices(reply, ["The latest staging build isn't ready."])).toBe(true);
+  });
+
+  it("holds a split reply until the model speaks its negated result", () => {
+    const reply = "The staging build for the dashboard finished. It is not ready for the handoff.";
+    const { tracker, verdicts, say, advance } = rig();
+    tracker.offer({ ...offer, text: reply, askedWith: "" });
+    say("The staging dashboard build finished.");
+    say("It's ready for handoff.");
+    advance(DEFAULT_REPLY_HEARD_WINDOW_MS);
+    expect(verdicts).toMatchObject([{ kind: "unheard", why: "quiet" }]);
+
+    expect(voices(reply, ["The staging dashboard build finished.", "It isn't ready for handoff."])).toBe(true);
+  });
+
+  it("discards partial delivery if the model contradicts the result before the reply settles", () => {
+    const { tracker, verdicts, say, advance } = rig();
+    tracker.offer({ ...offer, text: "The staging dashboard build finished. The regression tests passed on the release branch.", askedWith: "" });
+    say("The staging dashboard build finished.");
+    say("The regression tests failed on the release branch.");
+    advance(DEFAULT_REPLY_HEARD_WINDOW_MS);
+    expect(verdicts).toMatchObject([{ kind: "unheard", why: "quiet" }]);
+  });
+
   it("does not match a lead-in or a backchannel", () => {
     expect(voices(REPLY, ["Right, I'll pass that along."])).toBe(false);
     expect(voices(REPLY, ["Mm-hmm."])).toBe(false);
