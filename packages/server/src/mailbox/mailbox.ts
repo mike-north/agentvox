@@ -154,7 +154,7 @@ export const COMMIT_RETRY_MS = 250;
  * How long one attempt at a committed call's first status may take before the bridge abandons it.
  * The phone gives each of its own requests about this long; a slower write is retried while the
  * call is still being committed. Once the call has ended, it bounds how long that call's last
- * attempt can hold back its final status and an agent's `ready`.
+ * attempt can hold back its final status.
  */
 export const COMMITTED_STATUS_PUT_DEADLINE_MS = 5000;
 
@@ -1481,8 +1481,9 @@ export class MailboxService {
         await this.#refuseStopping(p, offer);
         return;
       }
-      // Cancelled preparations may still await storage, but no longer own the starting call.
-      if ([...this.#preparing.keys()].some((preparation) => !preparation.cancellation.aborted) || this.#opts.liveCall() === "phone") {
+      // Cancelled preparations, and committed calls that have already ended, may still await
+      // storage, but no longer own the starting call.
+      if ([...this.#preparing.keys()].some((preparation) => !preparation.cancellation.aborted && !this.#endedRegistrations.has(preparation)) || this.#opts.liveCall() === "phone") {
         await this.#refuseBusy(p, offer);
         return;
       }

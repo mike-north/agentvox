@@ -856,6 +856,26 @@ it("bug: ready after a phone call ends neither waits for its stalled status uplo
   await expectOnlyOriginalSession(h, channel);
 });
 
+it("bug: after ready rebinds past an ended phone call, the new session's phone link is not refused as busy", async () => {
+  const committedStatusWrite = gate();
+  const h = await heldOffer({ committedStatusWrite });
+  h.signing.release();
+  expect(await h.exchange).toBe(FAKE_SDP_ANSWER);
+  await committedStatusWrite.entered;
+  expect(await h.send("call.hangUp")).toMatchObject({ type: "ack" });
+  expect((await postSocketJson(requireSocket(h.server.socketPath), "/api/tools/ready", { sessionId: "later-session" })).body)
+    .toMatchObject({ outcome: "ready" });
+
+  // The ended call's first status upload is still stalled while the new session's phone answers.
+  const minted = await h.send("remoteLink.mint");
+  if (minted.type !== "ack") throw new Error("the later session must be able to mint its own link");
+  const laterPhone = await openOnPhone(h.fake, commandResultSchemas["remoteLink.mint"].parse(minted.result).link, false, false);
+  expect(await laterPhone.exchange("v=0 later phone", "later-phone")).toBe(FAKE_SDP_ANSWER);
+  expect(h.events.some((event) => event.kind === "mailbox.answered-busy")).toBe(false);
+  expect(h.voiceCreates()).toBe(2);
+  committedStatusWrite.release();
+});
+
 it("bug: a stalled first status upload is abandoned at its deadline and the ended call's status still reaches the phone", async () => {
   const committedStatusWrite = gate();
   const h = await heldOffer({ committedStatusWrite, committedStatusAbandonable: true });
