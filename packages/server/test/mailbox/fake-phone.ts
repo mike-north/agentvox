@@ -142,7 +142,7 @@ function holderChannel(link: MailboxLink): CallRoutes {
 }
 
 /** Opens `mintedLink` (the page URL with its `#m=` fragment) on a fake phone over `fake`. */
-export async function openOnPhone(fake: FakeStore, mintedLink: string, legacyOffer = false, autoAcknowledge = true): Promise<FakePhone> {
+export async function openOnPhone(fake: FakeStore, mintedLink: string, legacyOffer = false, autoAcknowledge = true, rejoin = false): Promise<FakePhone> {
   const ticket = decodeLink(new URL(mintedLink).hash);
   if (ticket === null) throw new Error("not a remote link");
   const routes = sealedMeta(fake, ticket, ROUTES_META_NAME);
@@ -162,7 +162,7 @@ export async function openOnPhone(fake: FakeStore, mintedLink: string, legacyOff
   };
   // Links minted by a launcher name no user; the phone's offer then names none either.
   const clock = exchangeClock();
-  const sdpExchange = mailboxExchange(link, null, fetchFn, clock.timers);
+  const sdpExchange = mailboxExchange(link, null, fetchFn, clock.timers, rejoin);
   let call: CallRoutes | null = null;
   const acknowledgeMedia = async (): Promise<void> => {
     if (call === null) throw new Error("The phone has no answer.");

@@ -45,6 +45,8 @@ export interface BridgeExtras {
   readonly setupReconnectMs?: number;
   /** Override the phone continuation window for lifecycle tests. */
   readonly phoneRejoinMinutes?: number;
+  /** Supplies a known call token to a test of reply delivery. */
+  readonly mintReplyToken?: () => string;
 }
 
 /** A sideband that accepts everything and drops once the session asks to close. */
@@ -164,6 +166,7 @@ export async function startBridge(port: number, extras: BridgeExtras = {}): Prom
     ...(mailbox === undefined ? {} : { mailboxStore: mailbox.store }),
     ...(mailbox?.timings === undefined ? {} : { mailboxTimings: mailbox.timings }),
     ...(emit === undefined ? {} : { emit }),
+    ...(extras.mintReplyToken === undefined ? {} : { mintReplyToken: extras.mintReplyToken }),
     ...(exit === undefined ? {} : { exit }),
     ...(extras.resolveBoundSession === undefined ? {} : { resolveBoundSession: extras.resolveBoundSession }),
     ...(extras.socketValidationSupported === undefined ? {} : { socketValidationSupported: extras.socketValidationSupported }),

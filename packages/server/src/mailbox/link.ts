@@ -64,6 +64,9 @@ export const ATTEMPTS_PER_LINK = 1;
  */
 export const PHONE_SETUP_BUDGET_MS = 30_000;
 
+/** Reserve this much signed route life to complete media setup and deliver a final disposition. */
+export const ROUTE_REFRESH_MARGIN_MS = 2 * 60_000;
+
 /**
  * How long a phone that has acknowledged its media waits for the bridge's commit before it gives
  * up: the whole setup budget, which began before the acknowledgement could land, plus time for the

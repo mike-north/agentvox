@@ -3,7 +3,7 @@
  * @see ../../../../docs/superpowers/specs/2026-12-09-phone-rejoin-design.md
  */
 import { describe, expect, it } from "vitest";
-import { RejoinClaim, callRouteLifetime, phoneRejoinMinutes } from "../../src/mailbox/rejoin-policy.js";
+import { LONG_REJOIN_WARNING, RejoinClaim, callRouteLifetime, phoneRejoinMinutes } from "../../src/mailbox/rejoin-policy.js";
 import { newKey, toBase64Url } from "../../src/mailbox/crypto.js";
 import { openRejoinAnswer, sealRejoinAnswer, openRejoinOffer, sealRejoinOffer } from "../../src/mailbox/rejoin-wire.js";
 
@@ -50,5 +50,11 @@ describe("phone rejoin", () => {
     expect(() => phoneRejoinMinutes("-1")).toThrow("VOX_PHONE_REJOIN_MINUTES");
     expect(() => phoneRejoinMinutes("Infinity")).toThrow("VOX_PHONE_REJOIN_MINUTES");
     expect(() => phoneRejoinMinutes("")).toThrow("VOX_PHONE_REJOIN_MINUTES");
+  });
+
+  it("refuses windows above seven days and warns about physical possession", () => {
+    expect(phoneRejoinMinutes("10080")).toBe(10080);
+    expect(() => phoneRejoinMinutes("10081")).toThrow(/VOX_PHONE_REJOIN_MINUTES.*10080/);
+    expect(LONG_REJOIN_WARNING).toBe("If you lose physical possession of your phone for that long, whoever holds it may be able to rejoin and talk to your agents.");
   });
 });

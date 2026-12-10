@@ -107,7 +107,7 @@ with the call-time objects and returned in the claimant answer:
 ### Configuration
 
 - `VOX_PHONE_REJOIN_MINUTES` (env or `~/.agentvox/.env`, same resolution as other settings):
-  default 60, `0` turns rejoin off (a drop ends the call as today). Invalid values: refuse at
+  default 60, `0` turns rejoin off (a drop ends the call as today), maximum 10080 (seven days). Invalid values: refuse at
   start-up with a clear message, like other settings. Above 1440: start-up warning with the
   wording above, also in `vox doctor`. Document in README and the mailbox design doc.
 
@@ -152,7 +152,8 @@ minutes in. Therefore this change also:
    regularly therefore never loses its channel, whatever the credential's life.
 2. **States the effective window.** During a drop the phone cannot read new routes, so a rejoin
    works only until its last routes expire. The effective `rejoinUntil` is the earlier of the
-   configured window and the phone's last delivered routes' expiry; the bridge publishes that one,
+   configured window and two minutes before the phone's last confirmed routes expire, leaving
+   room for setup and delivery of the ending. The bridge publishes that cutoff,
    and the laptop page, the band and `vox doctor` say when the window is cut short by the signing
    credential, with the fix (long-lived credentials such as an IAM user key or Cloudflare R2).
 3. **Treats a lost sideband as a drop too.** A sideband close (1006 or any abnormal close) of a

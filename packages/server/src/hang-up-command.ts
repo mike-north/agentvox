@@ -1,4 +1,8 @@
-/** Sends a person's hang-up through the existing launcher command on the private socket. */
+/**
+ * Sends a person's hang-up through the launcher command on the private socket. The bridge
+ * owns media teardown and rejoin revocation. This client reports only the bridge's answer
+ * or the absence of confirmation.
+ */
 import { randomUUID } from "node:crypto";
 import { bridgeEnvelopeSchema } from "@agtvox/contracts";
 import type { CommandEnvelope, SurfaceIdentity } from "@agtvox/contracts";

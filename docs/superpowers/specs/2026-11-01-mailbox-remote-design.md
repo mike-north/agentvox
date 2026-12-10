@@ -278,8 +278,8 @@ browser, S3, OpenAI.
 
    After a connection drop or a lost sideband, the bridge closes the old media and keeps the same
    call, binding and conversation in `awaiting-rejoin` with an effective `rejoinUntil`. The
-   deadline is the earlier of the configured window and the expiry of the phone's last confirmed
-   routes. If the phone requests replacement media before the bridge detects a drop, the bridge
+   deadline is the earlier of the configured window and two minutes before the phone's last
+   confirmed routes expire. If the phone requests replacement media before the bridge detects a drop, the bridge
    closes the old session before opening another one.
 
    A reconnecting phone puts `{ attempt, sdp, claim, replyKey, reason?, transitions? }` to
@@ -289,9 +289,10 @@ browser, S3, OpenAI.
    the fresh SDP and rotated claim are sealed under that attempt's reply key with AAD
    `"<id>/rejoin-answer/<attempt>"`. The claim rotates at media commit. The `media` acknowledgement
    names this attempt, and the phone keeps its microphone silent until status confirms that exact
-   commit. An authenticated refusal ends the attempt with a reason the phone can display. A
-   terminal disposition at attempt zero carries expiry or revocation after the final status
-   has been erased, including whether a new call superseded it.
+   commit. A busy bridge or failed media start ends that attempt and the phone tries again with
+   backoff. Invalid proof can stop retries on that phone without ending the retained call.
+   Every ending writes a disposition at attempt zero before status erasure, so a reloaded page
+   can learn whether the call ended, expired, was revoked, or continued elsewhere.
 
    The phone tab mirrors its call key, proof, routes, and deadline in session storage scoped by
    mailbox id. A reload of the signed page can resume from that entry while it is valid.

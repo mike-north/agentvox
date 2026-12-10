@@ -245,7 +245,7 @@ most likely to change:
 | `VOX_MAILBOX_BUCKET`       | S3 bucket for the phone link. Optional.                                             |
 | `VOX_MAILBOX_ENDPOINT`     | HTTPS origin for an S3-compatible service such as R2. Optional.                     |
 | `VOX_MAILBOX_PROFILE`      | AWS shared-config profile for mailbox credentials. Optional.                        |
-| `VOX_PHONE_REJOIN_MINUTES` | How long a disconnected phone can rejoin. Defaults to 60. Set to 0 to disable.      |
+| `VOX_PHONE_REJOIN_MINUTES` | Rejoin window in minutes. Defaults to 60. Use 0 to disable. Maximum 10080.          |
 | `AWS_REGION`               | Region of that bucket.                                                              |
 | `VOX_PORT`                 | Port of the bridge (default `7331`). Read from the shell only.                      |
 | `VOX_BIN`                  | Path to `vox`, when Call can't find it on your `PATH`.                              |

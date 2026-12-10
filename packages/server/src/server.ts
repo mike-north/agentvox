@@ -94,6 +94,7 @@ import { listenPrivately, preparePrivateSocket, privateSocketSupported, PrivateS
 import { PEER_REPORTS_LOGGED_PER_CALL, PeerReportLimiter } from "./bridge/peer-report-limiter.js";
 import { LiveVoiceSession, boundCloseReason, type LiveSessionDeps, type SidebandClose } from "./openai/live-session.js";
 import { MailboxBusyError, MailboxNotPendingError, MailboxService, type InvitationCommit, type LiveCall, type MailboxTimings } from "./mailbox/mailbox.js";
+import type { RejoinDisposition } from "./mailbox/rejoin-wire.js";
 import { newRunId } from "./observability/event-log.js";
 import type { EmitInput, EventKind, EventSink } from "./observability/events.js";
 import { createS3Store, type MailboxStore } from "./mailbox/s3-store.js";
@@ -675,6 +676,7 @@ export class AgentVoxServer {
               };
             },
             rejoinExpired: () => { this.#finishPhoneRejoin("phone-rejoin-expired", "expired"); },
+            rejoinCommitFailed: () => { this.#finishPhoneRejoin("phone-link-failed", "ended"); },
             onMinted: () => { this.#finishPhoneRejoin("ended-from-laptop", "continued"); },
             ...optional({ rejoinMinutes: opts.config.phoneRejoinMinutes }),
             liveCall: () => this.#liveCall(),
@@ -1393,6 +1395,7 @@ export class AgentVoxServer {
    * phone sees the session close on its data channel.
    */
   async #endVoiceForAgent(): Promise<void> {
+    if (this.#finishPhoneRejoin("agent", "ended")) return;
     const live = this.#live;
     if (live === null) return;
     this.#cancelSetups();
@@ -1968,7 +1971,11 @@ export class AgentVoxServer {
       } finally {
         this.#endingCall = null;
       }
-      if (!rejoining) this.#mailbox?.noteCallEnded();
+      if (!rejoining) {
+        const disposition = request === "page" || request === "terminal" || request === "ended-from-laptop" ? "revoked"
+          : request === "replaced" ? "continued" : "ended";
+        this.#mailbox?.noteCallEnded(disposition);
+      }
       this.#emit({
         level: "info",
         src: "voice",
@@ -2225,7 +2232,7 @@ export class AgentVoxServer {
     const deliver = (): SayOutcome => {
       if (this.#live === null) {
         // Spoken nowhere and kept for no call, but newer than a reply a dropped call left.
-        if (this.#mailbox?.awaitingRejoin == null) this.#delegation.onSayWithoutCall();
+        this.#delegation.onSayWithoutCall();
         return "no-live-call";
       }
       if (!this.#replyTokens.accepts(call.replyToken)) return "reply-token-refused";
@@ -2826,7 +2833,7 @@ export class AgentVoxServer {
     const ownsLiveCall = this.#live !== null && this.#callOwner === surface.id;
     if (this.#mailbox?.awaitingRejoin != null) {
       const phone = surface.role === "remote-media";
-      this.#finishPhoneRejoin(phone ? "phone" : "ended-from-laptop", phone ? undefined : "revoked");
+      this.#finishPhoneRejoin(phone ? "phone" : "ended-from-laptop", phone ? "ended" : "revoked");
       return;
     }
     if (!idle && surface.role === "media" && owner !== null && owner !== surface.id && !ownsLiveCall) {
@@ -2845,9 +2852,9 @@ export class AgentVoxServer {
   }
 
   /** Releases a dropped phone's proof and pending replacement as one call ending. */
-  #finishPhoneRejoin(by: CallEndedBy, disposition: "expired" | "revoked" | "continued" | undefined): boolean {
-    if (this.#mailbox?.awaitingRejoin == null) return false;
-    this.#mailbox.noteCallEnded(disposition);
+  #finishPhoneRejoin(by: CallEndedBy, disposition: RejoinDisposition): boolean {
+    if (this.#mailbox?.awaitingRejoin == null && this.#retainedPhoneCall === null) return false;
+    this.#mailbox?.noteCallEnded(disposition);
     const call = this.#retainedPhoneCall;
     this.#retainedPhoneCall = null;
     if (disposition === "continued" && this.#shellDrop !== null) {
@@ -3055,8 +3062,7 @@ export class AgentVoxServer {
         const generation = await this.#choosingSession(async () => {
           signal.throwIfAborted();
           if (this.#stopping) throw new CommandRefusal("not-allowed-now", BRIDGE_STOPPING_REASON);
-          const fromDroppedCall = this.#mailbox?.awaitingRejoin != null;
-          if (!fromDroppedCall) this.#authorizeSessionBind(surface, sessionId);
+          this.#authorizeSessionBind(surface, sessionId);
           if (this.#callUpOrPlaced() && this.boundSession === null) {
             throw new CommandRefusal("not-allowed-now", "A call is already active without a bound session; hang it up before choosing this session.");
           }
@@ -3072,7 +3078,6 @@ export class AgentVoxServer {
             });
             signal.throwIfAborted();
             if (!selection.current()) throw new CommandRefusal("not-allowed-now", "This session changed. Type /agentvox:link in the session you want.");
-            if (fromDroppedCall && this.#finishPhoneRejoin("ended-from-laptop", "continued")) await Promise.resolve();
             this.#bindResolvedForSurface(surface, sessionId, selection.session,
               { listingBased: selection.listingBased, moduleReported: !selection.listingBased });
           }

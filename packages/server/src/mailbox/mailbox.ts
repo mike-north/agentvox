@@ -26,7 +26,7 @@
  * once the call ends it writes the object one last time, keeps it for
  * {@link ENDED_STATUS_KEPT_MS} so the phone can read how its call ended, then erases it, so the
  * call's last state (its session, directory and id) does not outlive the call for the hours its
- * URL stays valid. A service that stops erases at once and waits up to {@link STOP_ERASE_WAIT_MS}
+ * URL stays valid. A service that stops retires status without the normal retention period and waits up to {@link STOP_ERASE_WAIT_MS}
  * for the erasure to land. The offer is erased as soon as it is consumed: it carries the reply key
  * that protects the call's channel, and the link key opens it, so it must not wait in the bucket
  * for anyone who can read the bucket and holds the link. In the other direction it polls `calls/<id>/control` for the phone's sealed
@@ -37,6 +37,13 @@
  * (`{ host: "phone", role: "remote-media", id: <mailbox id> }`) over the `stored` transport, so
  * the laptop never takes instructions from the bucket. Each applied object is acked with the
  * revision it reached and the dispatcher's answer to every command it gave rise to.
+ *
+ * A capable phone keeps the mailbox in awaiting-rejoin without a provider session. This service
+ * authenticates the one-slot `rejoin` offer and publishes the attempt's result in
+ * `rejoin-answer`. The bridge owns media setup and retains the conversation. The claim rotates
+ * only at media commit. Status carries refreshed signed routes, with the last acknowledged
+ * route set bounding the drop window. Before erasing terminal status, the service writes an
+ * attempt-zero disposition, so a phone that missed status can still learn how the call ended.
  *
  * A link minted by a page that names its user carries that name sealed in its page copy; the
  * phone's offer names the user back, and the call it opens addresses them by it.
@@ -57,6 +64,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { openDesiredState, opensAsMediaReady, sealMailboxState, type DesiredState, type MailboxAck } from "./call-objects.js";
 import {
   LINK_VERSION,
+  ROUTE_REFRESH_MARGIN_MS,
   OFFER_SCHEMA,
   answerAad,
   callChannelOf,
@@ -74,10 +82,10 @@ import {
 } from "./link.js";
 import { ObjectTooLargeError, type MailboxStore } from "./s3-store.js";
 import {
-  callRouteLifetime, DEFAULT_REJOIN_MINUTES, RejoinClaim, ROUTE_REFRESH_MARGIN_MS, STATUS_URL_TTL_MS,
+  callRouteLifetime, DEFAULT_REJOIN_MINUTES, RejoinClaim, STATUS_URL_TTL_MS,
 } from "./rejoin-policy.js";
 import { openRejoinOffer, sealRejoinAnswer, sealRejoinResponse } from "./rejoin-wire.js";
-import type { RejoinOffer, RejoinRefusal, RejoinResponse } from "./rejoin-wire.js";
+import type { RejoinDisposition, RejoinOffer, RejoinRefusal, RejoinResponse } from "./rejoin-wire.js";
 import type { RejoinRoutes } from "./link.js";
 import type { SurfaceIdentity, VoiceCallRequest } from "@agtvox/contracts";
 
@@ -193,6 +201,8 @@ export interface MailboxServiceOptions {
   readonly reserveRejoin?: (call: PhoneCallRequest, mailboxId: string) => ReservedPhoneCall | null;
   /** Ends the retained call when its continuation window passes. */
   readonly rejoinExpired?: () => void;
+  /** Ends the retained call if media setup fails after taking ownership at commit. */
+  readonly rejoinCommitFailed?: () => void;
   readonly rejoinMinutes?: number;
   /** Retires any dropped call when a usable replacement invitation is installed. */
   readonly onMinted?: () => void;
@@ -416,21 +426,35 @@ interface RemoteCall {
 
 /** Continuation credential and route delivery belong to the call, across media sessions. */
 interface RemoteRejoin {
+  /** Proof belonging to the last committed media session. */
   readonly claim: RejoinClaim;
+  /** The original request's call context, reused with each replacement SDP. */
   readonly request: PhoneCallRequest;
+  /** Pins renewed page URLs to the same companion bundle. */
   readonly pageVersion: string | null;
+  /** Reads replacement offers even while old media still appears live. */
   readonly poll: ReturnType<typeof setInterval>;
+  /** Newest signed routes offered to the phone through status. */
   routes: RejoinRoutes;
+  /** Signature expiry of the last acknowledged routes. */
   deliveredUntil: number;
+  /** The signing credential behind the current URLs, so renewal can follow credential rotation. */
   credentialExpiresAt: number | null;
   credentialIdentity: string | null;
+  /** Effective acceptance cutoff during a drop. Live media has no drop deadline. */
   until: number | null;
+  /** Retires a dropped call even if the phone sends no offer. */
   expiry: ReturnType<typeof setTimeout> | null;
+  /** Highest authenticated attempt consumed with the current or a prior proof. */
   attempt: number;
+  /** Includes only committed media, so the phone can recover a rotated proof after reload. */
   committedAttempt: number | undefined;
+  /** Excludes overlapping poll work on the same request slot. */
   reading: boolean;
+  /** Excludes overlapping signing work for the same route revision. */
   refreshing: boolean;
-  ended: "expired" | "revoked" | "continued" | undefined;
+  /** The call-wide ending, kept with the final status until its erasure. */
+  ended: RejoinDisposition | undefined;
   /** Orders the final disposition after any SDP answer already going to the object store. */
   answers: Promise<void>;
 }
@@ -497,7 +521,7 @@ export class MailboxService {
    * A phone call the bridge already holds whose objects wait for its committed status to land
    * before they start; `ended` records that the call ended meanwhile, so they end as they start.
    */
-  #registering: { readonly id: string; ended: boolean; readonly retire: AbortController } | null = null;
+  #registering: { readonly id: string; ended: RejoinDisposition | null; readonly retire: AbortController } | null = null;
   /** The answered call whose status the phone reads; null when no phone holds the call. */
   #remote: RemoteCall | null = null;
   /** Incremented per mint so a mint overtaken by a newer one does not install itself. */
@@ -585,7 +609,6 @@ export class MailboxService {
       bind?.();
       if (commit !== undefined) this.#generation += 1;
       if (!current()) throw new Error("The binding changed while minting its invitation");
-      this.#opts.onMinted?.();
       this.#close(this.#pending, false);
       pending.poll = setInterval(() => void this.#tick(pending), this.#timings.offerPollMs);
       pending.poll.unref();
@@ -596,6 +619,7 @@ export class MailboxService {
         this.#close(pending);
       }, ttlMs + this.#timings.offerPollMs);
       this.#pending = pending;
+      this.#opts.onMinted?.();
       if (bind !== undefined) this.retireInvalidInvitation();
       this.#changed();
       return { id, link, expiresAt };
@@ -640,22 +664,18 @@ export class MailboxService {
    * written once more, after the bridge has published the ended call, and erased
    * {@link ENDED_STATUS_KEPT_MS} later.
    */
-  noteCallEnded(rejoinEnded?: "expired" | "revoked" | "continued"): void {
+  noteCallEnded(rejoinEnded: RejoinDisposition = "ended"): void {
     if (this.#registering !== null) {
-      this.#registering.ended = true;
+      this.#registering.ended ??= rejoinEnded;
       // Its ending is published once the call's objects start; stop retrying its committed status.
       this.#registering.retire.abort();
     }
     const remote = this.#remote;
-    if (remote?.rejoin !== null && remote?.rejoin !== undefined) {
-      remote.rejoin.ended = rejoinEnded;
-      if (rejoinEnded !== undefined) {
-        // A phone that missed the bounded final status can still learn why its proof retired.
-        const outcome = rejoinEnded === "expired" ? { refused: "expired" as const } : {
-          refused: "revoked" as const, ...(rejoinEnded === "continued" ? { continued: true as const } : {}),
-        };
-        this.#track(this.#writeRejoinAnswer(remote, remote.rejoin, { attempt: 0, outcome }).catch(() => undefined));
-      }
+    const retry = remote?.rejoin;
+    if (remote !== null && retry != null) {
+      retry.ended = rejoinEnded;
+      retry.answers = retry.answers.then(() => this.#writeDisposition(remote, rejoinEnded));
+      this.#track(retry.answers);
       if (rejoinEnded === "revoked" || rejoinEnded === "continued") {
         this.#emit({ level: "info", kind: "call.rejoin-revoked", msg: "phone rejoin revoked", ids: { mailbox: remote.id }, data: {} });
       }
@@ -684,7 +704,7 @@ export class MailboxService {
   get awaitingRejoin(): { readonly until: number; readonly limited: boolean } | null {
     const rejoin = this.#remote?.rejoin;
     if (rejoin?.until == null) return null;
-    return { until: rejoin.until, limited: rejoin.deliveredUntil <= rejoin.until };
+    return { until: rejoin.until, limited: rejoin.deliveredUntil - ROUTE_REFRESH_MARGIN_MS <= rejoin.until };
   }
 
   /** Signs no routes and exposes no secrets while describing the available rejoin window. */
@@ -696,8 +716,8 @@ export class MailboxService {
     const now = this.#now();
     const retry = this.#remote?.rejoin;
     const routeMs = retry !== null && retry !== undefined
-      ? retry.deliveredUntil - now
-      : credentialsKnown ? callRouteLifetime(configuredMinutes, credentialExpiry === null ? null : credentialExpiry.getTime() - now) : null;
+      ? retry.deliveredUntil - now - ROUTE_REFRESH_MARGIN_MS
+      : credentialsKnown ? callRouteLifetime(configuredMinutes, credentialExpiry === null ? null : credentialExpiry.getTime() - now) - ROUTE_REFRESH_MARGIN_MS : null;
     const availableMs = routeMs === null ? null : Math.max(0, Math.min(configuredMs, routeMs));
     return {
       configuredMinutes,
@@ -713,15 +733,18 @@ export class MailboxService {
     if (remote == null || retry == null || this.#rejoinMinutes === 0 || this.#opts.stopping()) return false;
     if (retry.until !== null) return true;
     const now = this.#now();
-    retry.until = Math.min(now + this.#rejoinMinutes * 60_000, retry.deliveredUntil);
-    retry.expiry = setTimeout(() => {
-      if (this.#remote !== remote || retry.until === null) return;
-      this.#emit({ level: "info", kind: "call.rejoin-expired", msg: "phone rejoin window expired", ids: { mailbox: remote.id }, data: {} });
-      this.#opts.rejoinExpired?.();
-    }, Math.max(0, retry.until - now));
+    retry.until = Math.min(now + this.#rejoinMinutes * 60_000, retry.deliveredUntil - ROUTE_REFRESH_MARGIN_MS);
+    retry.expiry = setTimeout(() => { this.#expireRejoin(remote, retry); }, Math.max(0, retry.until - now));
     retry.expiry.unref();
     this.#emit({ level: "info", kind: "call.phone-dropped", msg: "phone disconnected", ids: { mailbox: remote.id }, data: { reason } });
     return true;
+  }
+
+  /** Both the timer and a late request enforce the same published drop deadline. */
+  #expireRejoin(remote: RemoteCall, retry: RemoteRejoin): void {
+    if (this.#remote !== remote || retry.until === null) return;
+    this.#emit({ level: "info", kind: "call.rejoin-expired", msg: "phone rejoin window expired", ids: { mailbox: remote.id }, data: {} });
+    this.#opts.rejoinExpired?.();
   }
 
   get #rejoinMinutes(): number {
@@ -735,24 +758,22 @@ export class MailboxService {
 
   /**
    * Cancels any pending mailbox, the phone's objects and their timers; used at server shutdown.
-   * The status of a call still up, or of one whose last state is still kept, is erased at once:
-   * no bridge is left to keep or erase it later. Resolves once every erasure (those and any
-   * already in flight, such as a consumed offer's) has landed or failed, or after
+   * Any terminal disposition precedes erasure. Shutdown skips the normal retention period,
+   * since no bridge is left to keep or erase status later. Resolves once the outstanding writes
+   * and erasures have landed or failed, or after
    * {@link STOP_ERASE_WAIT_MS}, whichever is first; it never rejects.
    */
   stop(): Promise<void> {
     this.#stopped = true;
+    this.noteCallEnded();
     for (const reservation of this.#preparing.keys()) reservation.release();
     this.#preparing.clear();
     this.#answeredMailboxId = null;
     this.#generation++;
     this.#close(this.#pending);
-    const remote = this.#remote;
-    this.#endRemote();
     const retired = [...this.#erasures.keys()];
     for (const timer of this.#erasures.values()) clearTimeout(timer);
     this.#erasures.clear();
-    if (remote !== null) retired.push(remote);
     for (const call of retired) this.#eraseState(call);
     const pending = [...this.#erasing];
     if (pending.length === 0) return Promise.resolve();
@@ -885,9 +906,14 @@ export class MailboxService {
       this.#emit({ level: "info", kind: "call.rejoin-refused", msg: "phone rejoin refused", ids: { mailbox: remote.id }, data: { reason } });
       await this.#writeRejoinAnswer(remote, retry, { attempt, outcome: { refused: reason } });
     };
-    if (remote.ended || this.#opts.stopping()) return refuse(retry.ended === "expired" ? "expired" : "revoked");
-    if (this.#now() >= (retry.until ?? retry.deliveredUntil)) return refuse("expired");
+    if (remote.ended || this.#opts.stopping()) return;
     if (!retry.claim.matches(offer.claim)) return refuse("bad-claim");
+    const cutoff = (): number => retry.until ?? retry.deliveredUntil - ROUTE_REFRESH_MARGIN_MS;
+    if (this.#now() >= cutoff()) {
+      if (retry.until !== null) this.#expireRejoin(remote, retry);
+      else await refuse("busy");
+      return;
+    }
     if (attempt <= retry.attempt) return;
     retry.attempt = attempt;
     const reservation = this.#opts.reserveRejoin?.({ ...retry.request, sdpOffer: offer.sdp }, remote.id);
@@ -897,7 +923,10 @@ export class MailboxService {
     const next = newKey();
     try {
       await reservation.answerOffer(() => {
-        if (this.#now() >= (retry.until ?? retry.deliveredUntil) || remote.ended) throw new Error("Phone rejoin expired.");
+        if (this.#now() >= cutoff() || remote.ended) {
+          this.#expireRejoin(remote, retry);
+          throw new Error("Phone rejoin expired.");
+        }
         retry.claim.rotate(next);
         retry.until = null;
         if (retry.expiry !== null) clearTimeout(retry.expiry);
@@ -911,13 +940,20 @@ export class MailboxService {
       reservation.answerWritten();
       this.#emit({ level: "info", kind: "call.phone-rejoined", msg: "phone call rejoined", ids: { mailbox: remote.id }, data: {} });
     } catch {
-      if (!hasEnded(remote)) await refuse("failed-start");
+      if (!hasEnded(remote)) {
+        if (retry.committedAttempt === attempt) {
+          this.#opts.rejoinCommitFailed?.();
+          if (!hasEnded(remote)) this.noteCallEnded();
+        } else {
+          await refuse("failed-start");
+        }
+      }
     } finally {
       reservation.release();
     }
   }
 
-  /** Attempt zero is the call-wide disposition, readable after its short final status is erased. */
+  /** Writes attempts in order so none can overwrite the call-wide disposition. */
   #writeRejoinAnswer(remote: RemoteCall, retry: RemoteRejoin, response: RejoinResponse, signal?: AbortSignal): Promise<void> {
     const write = retry.answers.then(async () => {
       if (response.attempt !== 0 && remote.ended) return;
@@ -927,6 +963,19 @@ export class MailboxService {
     });
     retry.answers = write.catch(() => undefined);
     return write;
+  }
+
+  /** Attempt zero leaves the reason readable after the short final status is erased. */
+  async #writeDisposition({ id, callKey }: Pick<CallRoutes, "id" | "callKey">, ended: RejoinDisposition): Promise<void> {
+    const outcome = ended === "continued" ? { refused: "revoked" as const, continued: true as const } : { refused: ended };
+    try {
+      const body = await sealRejoinResponse(callKey, id, { attempt: 0, outcome });
+      await this.#opts.store.putObject(rejoinAnswerKey(id), body, "application/octet-stream", AbortSignal.timeout(STOP_ERASE_WAIT_MS));
+    } catch (err) {
+      const { message: error, cause } = describeMailboxFailure(err);
+      this.#emit({ level: "warn", kind: "mailbox.answer-failed", msg: "could not publish the phone call ending",
+        ids: { mailbox: id }, data: { error, cause } });
+    }
   }
 
   /** Erases `remote`'s ended status once its phone has had {@link ENDED_STATUS_KEPT_MS} to read it. */
@@ -962,7 +1011,8 @@ export class MailboxService {
     const erasure = remote.erasure;
     if (erasure === null || erasure.started) return;
     erasure.started = true;
-    void this.#erase(remote.id, "status").then(erasure.settle);
+    void (remote.rejoin?.answers ?? Promise.resolve())
+      .then(() => this.#erase(remote.id, "status")).then(erasure.settle);
   }
 
   /** Erases mailbox `id`'s consumed offer: it carries the reply key, and the link key opens it. */
@@ -1366,8 +1416,9 @@ export class MailboxService {
     let opening = false;
     // The committed status's publication, once the bridge commits the call to this phone.
     // `settle` resolves once a committed call's status is either the call's own or erased.
-    const commitment: { published: Promise<boolean> | null; readonly retire: AbortController; settle: (() => void) | null } = {
+    const commitment: { published: Promise<boolean> | null; channel: CallRoutes | null; readonly retire: AbortController; settle: (() => void) | null } = {
       published: null,
+      channel: null,
       retire: new AbortController(),
       settle: null,
     };
@@ -1415,10 +1466,11 @@ export class MailboxService {
         cancellation.throwIfAborted();
         const signed = await this.#signRejoinRoutes(p.id, p.pageVersion, now, now + ttlMs, 1);
         const claim = new RejoinClaim();
-        if (ttlMs < windowMs) {
+        const effectiveMs = Math.max(0, ttlMs - ROUTE_REFRESH_MARGIN_MS);
+        if (effectiveMs < windowMs) {
           this.#emit({ level: "warn", kind: "mailbox.rejoin-window-limited",
-            msg: `Phone rejoin is limited to ${String(Math.floor(ttlMs / 1000))} seconds by signed route expiry. Use long-lived credentials such as an IAM user key or Cloudflare R2.`,
-            ids: { mailbox: p.id }, data: { effectiveMs: ttlMs } });
+            msg: `Phone rejoin is limited to ${String(Math.floor(effectiveMs / 1000))} seconds by signed route expiry. Use long-lived credentials such as an IAM user key or Cloudflare R2.`,
+            ids: { mailbox: p.id }, data: { effectiveMs } });
         }
         const routes: CallRoutes = {
           id: p.id, callKey: newKey(), statusGetUrl: signed.status, controlPutUrl: signed.control,
@@ -1452,6 +1504,7 @@ export class MailboxService {
         cancellation.throwIfAborted();
         if (!p.current()) throw new Error("The binding changed while preparing the phone call.");
         this.#preparing.set(acceptedOffer, null);
+        commitment.channel = routes;
         const published = this.#publishCommitted(p, routes, offer.callDrop === true, commitment.retire.signal);
         commitment.published = published;
         // Stopping waits until this call's status is the call's own or erased (both paths below), so
@@ -1477,7 +1530,7 @@ export class MailboxService {
       // trying, and they must not be overtaken by the committed status's last attempt. A call
       // ending while that attempt lands is this one.
       commitment.retire.abort();
-      const registering = { id: p.id, ended: false, retire: commitment.retire };
+      const registering = { id: p.id, ended: null as RejoinDisposition | null, retire: commitment.retire };
       this.#registering = registering;
       let warnedWrite: boolean;
       try {
@@ -1488,6 +1541,7 @@ export class MailboxService {
       this.#preparing.delete(reservation);
       if (this.#stopped) {
         // Nothing will keep or erase this call's status now.
+        if (routes.rejoin !== undefined) await this.#writeDisposition(routes, registering.ended ?? "ended");
         await this.#erase(p.id, "status");
         commitment.settle?.();
         return;
@@ -1503,12 +1557,13 @@ export class MailboxService {
       });
       this.#startRemote(p, offer.callDrop === true, routes, warnedWrite, call, continuation);
       // An ending the bridge reported before the objects started is published to the phone now.
-      if (registering.ended) this.noteCallEnded();
+      if (registering.ended !== null) this.noteCallEnded(registering.ended);
     } catch (err) {
       if (commitment.published !== null) {
-        // The phone was told it held the call, then the call failed: leave it no status to read.
+        // A phone told it held the call needs the terminal disposition even after status is gone.
         commitment.retire.abort();
-        await commitment.published;
+        const ending = commitment.channel?.rejoin === undefined ? undefined : this.#writeDisposition(commitment.channel, "ended");
+        await Promise.all([commitment.published, ending]);
         await this.#erase(p.id, "status");
         commitment.settle?.();
       }

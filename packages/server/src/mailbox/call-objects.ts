@@ -73,7 +73,7 @@ export const MAILBOX_STATE_SCHEMA = z.strictObject({
   acks: z.array(mailboxAckSchema),
   routes: rejoinRoutesSchema.optional(),
   rejoinAttempt: z.number().int().positive().optional(),
-  rejoinEnded: z.enum(["expired", "revoked", "continued"]).optional(),
+  rejoinEnded: z.enum(["expired", "revoked", "continued", "ended"]).optional(),
 });
 
 /** The bridge's object for the phone, as both ends handle it. */

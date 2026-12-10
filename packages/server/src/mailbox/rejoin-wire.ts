@@ -1,4 +1,8 @@
-/** Isomorphic sealed wire formats for replacing a phone's media while retaining its call. */
+/**
+ * Defines and authenticates the rejoin slots shared by the bridge and phone. The call key
+ * protects the outer exchange, the attempt's reply key protects replacement SDP and proof,
+ * and attempt zero is reserved for a call-wide ending. Acceptance policy belongs to the bridge.
+ */
 import { z } from "zod";
 import { fromBase64Url, open, seal, toBase64Url } from "./crypto.js";
 import { keyTextSchema } from "./link.js";
@@ -24,16 +28,20 @@ const offerSchema = z.strictObject({
 });
 export type RejoinOffer = z.infer<typeof offerSchema>;
 
-/** Terminal refusals distinguish policy expiry, explicit termination and invalid proof. */
-const refusalSchema = z.enum(["expired", "revoked", "bad-claim", "busy", "failed-start"]);
+/** An attempt may fail transiently, lose its proof, or learn that the whole call ended. */
+const refusalSchema = z.enum(["expired", "revoked", "ended", "bad-claim", "busy", "failed-start"]);
 export type RejoinRefusal = z.infer<typeof refusalSchema>;
+
+/** Call-wide outcomes can be read by the holder after the final status has been erased. */
+export type RejoinDisposition = "expired" | "revoked" | "continued" | "ended";
 const responseSchema = z.strictObject({
   attempt: z.number().int().nonnegative(),
   outcome: z.union([
     z.strictObject({ accepted: z.string() }),
     z.strictObject({ refused: refusalSchema, continued: z.literal(true).optional() }),
   ]),
-}).refine(({ attempt, outcome }) => attempt !== 0 || ("refused" in outcome && (outcome.refused === "expired" || outcome.refused === "revoked")));
+}).refine(({ attempt, outcome }) => attempt !== 0 || ("refused" in outcome &&
+  (outcome.refused === "expired" || outcome.refused === "revoked" || outcome.refused === "ended")));
 export type RejoinResponse = z.infer<typeof responseSchema>;
 
 const answerSchema = z.strictObject({ sdp: z.string().min(1), claim: keyTextSchema });

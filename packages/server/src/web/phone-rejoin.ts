@@ -23,6 +23,7 @@ function refused(reason: RejoinRefusal, windowMs: number, continued?: true): str
   switch (reason) {
     case "expired": return expired(windowMs);
     case "revoked": return "The call was ended from the laptop.";
+    case "ended": return "The call ended.";
     case "bad-claim": return "This phone can no longer rejoin the call.";
     case "busy": return "The laptop is already starting a call.";
     case "failed-start": return "The laptop couldn't restart the phone call.";
@@ -228,6 +229,7 @@ export class PhoneRejoin {
       case "expired": return expired(this.entry?.windowMs ?? 0);
       case "continued": return "The call continued elsewhere.";
       case "revoked": return "The call was ended from the laptop.";
+      case "ended": return "The call ended.";
       default: return status.state.call.phase === "idle" ? "The call ended." : null;
     }
   }
