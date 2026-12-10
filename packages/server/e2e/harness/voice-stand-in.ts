@@ -34,6 +34,11 @@ export interface RecordedCommand {
   readonly delegationId: string | null;
   /** The append's text, when the command carried one. */
   readonly content: string | null;
+  /**
+   * The command's own `event_id`, when it carried one: speech the model says for an append names
+   * it as `client_event_id`, which is how the bridge attributes speech to a notice.
+   */
+  readonly eventId: string | null;
 }
 
 /** What the stand-in saw and did during one run; the scenario's evidence about the "model". */
@@ -70,12 +75,17 @@ export interface StandInRecord {
   readonly received: string[];
   /** Event types the stand-in sent, in order (on the sideband, the data channel, or both). */
   readonly sent: string[];
+  /**
+   * Command types the bridge sent while the sideband was refusing ({@link VoiceStandIn.refuseAppends}),
+   * in order: each is one the bridge handed a transport that could not take it, so it was lost.
+   */
+  readonly lostWhileRefusing: string[];
 }
 
 type Listener<Args extends readonly unknown[]> = (...args: Args) => void;
 
 /** The fake sideband: a {@link SidebandLike} whose server events the stand-in emits on cue. */
-class StandInSideband implements SidebandLike {
+export class StandInSideband implements SidebandLike {
   readonly #listeners: { [K in keyof SidebandEvents]: Listener<SidebandEvents[K]>[] } = {
     open: [],
     event: [],
@@ -83,10 +93,23 @@ class StandInSideband implements SidebandLike {
     close: [],
   };
   readonly #onSend: (event: ConnectClientEvent) => void;
-  isOpen = true;
+  readonly #onLost: (event: ConnectClientEvent) => void;
+  /** Set once the socket has closed for good. */
+  closed = false;
+  /**
+   * Set while the socket is briefly not writable without having closed: the bridge sees it as
+   * not open, so it refuses to append and retries, and a command sent anyway is lost.
+   */
+  refusing = false;
 
-  constructor(onSend: (event: ConnectClientEvent) => void) {
+  constructor(onSend: (event: ConnectClientEvent) => void, onLost: (event: ConnectClientEvent) => void) {
     this.#onSend = onSend;
+    this.#onLost = onLost;
+  }
+
+  /** What the bridge reads to decide whether an append would reach the model now. */
+  get isOpen(): boolean {
+    return !this.closed && !this.refusing;
   }
 
   on<K extends keyof SidebandEvents>(event: K, listener: (...args: SidebandEvents[K]) => void): void {
@@ -94,19 +117,20 @@ class StandInSideband implements SidebandLike {
   }
 
   send(event: ConnectClientEvent): void {
+    if (this.refusing && !this.closed) this.#onLost(event);
     if (!this.isOpen) return;
     this.#onSend(event);
   }
 
   close(): void {
-    if (!this.isOpen) return;
-    this.isOpen = false;
+    if (this.closed) return;
+    this.closed = true;
     for (const listener of this.#listeners.close) listener({ code: 1000, reason: "", unsent: 0 });
   }
 
   /** Delivers one server event to the bridge, as OpenAI's socket would. */
   emit(event: ConnectServerEvent): void {
-    if (!this.isOpen) return;
+    if (this.closed) return;
     for (const listener of this.#listeners.event) listener(event);
   }
 }
@@ -180,6 +204,7 @@ export class VoiceStandIn {
     audio: { packets: 0, bytes: 0, voiced: 0, firstPacketMs: null, firstVoicedMs: null, leadingSizes: [], voicedAt: [] },
     sent: [],
     received: [],
+    lostWhileRefusing: [],
   };
   readonly #createdAt = Date.now();
   readonly #calls = new Map<string, StandInCall>();
@@ -218,6 +243,8 @@ export class VoiceStandIn {
     const sideband = new StandInSideband((event) => {
       this.#recordCommand(event);
       if (event.type === "session.close") this.#closeCall(call, "close_requested");
+    }, (event) => {
+      this.record.lostWhileRefusing.push(event.type);
     });
     const call: StandInCall = { id, peer, sideband, channel: null, channelOpen, startedAt: Date.now() };
     peer.onDataChannel.subscribe((channel) => {
@@ -262,18 +289,19 @@ export class VoiceStandIn {
 
   #recordCommand(event: ConnectClientEvent): void {
     this.record.received.push(JSON.stringify(event));
-    const fields = event as { delegation_id?: unknown; content?: unknown };
+    const fields = event as { delegation_id?: unknown; content?: unknown; event_id?: unknown };
     this.record.commands.push({
       atMs: Date.now() - this.#createdAt,
       type: event.type,
       delegationId: typeof fields.delegation_id === "string" ? fields.delegation_id : null,
       content: typeof fields.content === "string" ? fields.content : null,
+      eventId: typeof fields.event_id === "string" ? fields.event_id : null,
     });
     this.#wake();
   }
 
   #closeCall(call: StandInCall, reason: "close_requested" | "remote_hangup"): void {
-    if (!call.sideband.isOpen) return;
+    if (call.sideband.closed) return;
     this.#both(call, {
       type: "session.closed",
       event_id: this.#eventId(),
@@ -372,10 +400,30 @@ export class VoiceStandIn {
     this.#both(call, { type: "session.input_transcript.delta", event_id: this.#eventId(), delta: text, start_ms: startMs, end_ms: endMs });
   }
 
-  /** One fragment of the voice model's own speech at an explicit place on the session timeline. */
-  voiceFragment(text: string, startMs: number, endMs: number): void {
+  /**
+   * One fragment of the voice model's own speech at an explicit place on the session timeline.
+   * `answering` names the append (its `event_id`, {@link RecordedCommand.eventId}) the model is
+   * speaking, as GPT-Live attributes output transcript to the client event that caused it.
+   */
+  voiceFragment(text: string, startMs: number, endMs: number, answering?: string): void {
     const call = this.#live();
-    this.#both(call, { type: "session.output_transcript.delta", event_id: this.#eventId(), delta: text, start_ms: startMs, end_ms: endMs });
+    this.#both(call, {
+      type: "session.output_transcript.delta",
+      event_id: this.#eventId(),
+      delta: text,
+      start_ms: startMs,
+      end_ms: endMs,
+      ...(answering === undefined ? {} : { client_event_id: answering }),
+    });
+  }
+
+  /**
+   * Makes the current call's sideband refuse (or take again) what the bridge sends, without
+   * closing it: the bridge sees a transport that is briefly not writable, as when GPT-Live's
+   * socket is not open for sending, and must hold what it owes the call until it is.
+   */
+  refuseAppends(refusing: boolean): void {
+    this.#live().sideband.refusing = refusing;
   }
 
   /**
