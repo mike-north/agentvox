@@ -5270,15 +5270,32 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
       expect(kinds(h, "request.reply-reoffered")).toHaveLength(1);
     });
 
-    it("checks a buffered contradiction before the call can settle a complete reply", async () => {
+    it.each([".", ""])("checks a buffered contradiction at call end with terminator %j", async (terminator) => {
       const h = harness();
       await aTakenUp(h);
       h.router.acceptSay("The staging dashboard build is ready.");
-      h.router.onOutputTranscript(outputDelta("The staging dashboard build is ready. The staging dashboard build is not ready.", 6_000, 8_000));
+      h.router.onOutputTranscript(outputDelta(`The staging dashboard build is ready. The staging dashboard build is not ready${terminator}`, 6_000, 8_000));
       h.router.onVoiceEnded({ dropped: true });
       expect(kinds(h, "request.reply-voiced")).toEqual([]);
       expect(kinds(h, "request.reply-unheard").map((event) => event.data)).toMatchObject([{ why: "call-ended" }]);
       expect(kinds(h, "request.reply-kept")).toHaveLength(1);
+    });
+
+    it.each([
+      ["The staging dashboard build is not ready for production", "."],
+      ["The staging dashboard build is not ready", " for production."],
+    ])("ignores a contradiction that started before the offer and ended with %j + %j", async (oldSentence, completion) => {
+      const h = harness();
+      await aTakenUp(h);
+      const reply = "The staging dashboard build is ready for production.";
+      h.router.onOutputTranscript(outputDelta(oldSentence, 4_000, 6_000));
+      h.nowMs += 1_000;
+      h.router.acceptSay(reply);
+      h.nowMs += 200;
+      h.router.onOutputTranscript(outputDelta(`${completion} ${reply}`, 6_000, 8_000));
+      finishOutput(h);
+      expect(kinds(h, "request.reply-voiced")).toHaveLength(1);
+      expect(kinds(h, "request.reply-reoffered")).toEqual([]);
     });
 
     it("reoffers the reply to a request preserved across a session clear when the model only restates the question", async () => {

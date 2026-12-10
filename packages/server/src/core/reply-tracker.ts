@@ -37,13 +37,14 @@
  * the model asking "So you want the tests passing, is that right?" is checking the request, not
  * telling the user the result, even when it shares the result's words.
  * In statements, one added or dropped `not`, `n't`, `never` or `cannot` among otherwise
- * identical word tokens vetoes a voiced verdict for that offer, even if another sentence
- * matched first. Questions are exempt so a negative question can still count as asking the same
- * thing. Other differences are left to the stem matcher,
+ * identical word tokens vetoes a voiced verdict when the contradictory sentence began after the
+ * offer, even if another sentence matched first. Questions are exempt so a negative question can
+ * still count as asking the same thing. Other differences are left to the stem matcher,
  * so equivalent rewordings such as "didn't pass" and "failed" can still count. Word matching
  * cannot reliably detect negation expressed by "no", exclusivity changes involving "not only" or "not just",
  * swapped counts, changed numbers, opposite-outcome words, clause-scoped negation, or omitted
- * sentences. Abbreviations with periods can split a sentence, and dash-set parentheticals
+ * sentences. Contractions split into separate words, as in "do n't", can also escape the check.
+ * Abbreviations with periods can split a sentence, and dash-set parentheticals
  * beginning with "just" can resemble affirmative emphasis after punctuation is dropped.
  *
  * Responsible for the pending replies, the match and the verdicts. Not responsible for what a
@@ -84,7 +85,7 @@
  */
 import { contentStems, wordStems, wordTokens } from "./content-words.js";
 import { isFiller } from "./exchange.js";
-import { SentenceSplitter, nameTriggerPhrases } from "./triggers.js";
+import { SentenceSplitter, nameTriggerPhrases, type StampedSentence } from "./triggers.js";
 import { DEFAULT_TURN_GAP_MS } from "./turns.js";
 
 /**
@@ -134,8 +135,7 @@ export interface SpokenFragment {
 }
 
 /** One complete sentence the voice model spoke. */
-export interface SpokenSentence {
-  readonly text: string;
+export interface SpokenSentence extends StampedSentence {
   /**
    * Where it lies on the call's timeline, from the start of its first transcript fragment to the
    * end of the fragment that held its last word: compared only with other sentences' spans, to
@@ -143,8 +143,6 @@ export interface SpokenSentence {
    */
   readonly startMs: number;
   readonly endMs: number;
-  /** The part of its text that reached the bridge at or after `atMs` on the tracker's clock. */
-  arrivedSince(atMs: number): string;
 }
 
 /** A reply being followed. */
@@ -239,7 +237,7 @@ interface SentenceNegation {
 
 /** Expand negation before tokenizing so punctuation cannot hide a change in wording. */
 function sentenceNegation(sentence: string): SentenceNegation {
-  const tokens = wordTokens(sentence.toLowerCase().replace(/[‘’ʼ´]/gu, "'").replace(/n'\s+t\b/gu, "n't")
+  const tokens = wordTokens(sentence.toLowerCase().replace(/[‘’ʼ´＇]/gu, "'").replace(/n'\s+t\b/gu, "n't")
     .replace(/\b(?:can't|cannot)\b/gu, "can not").replace(/\bwon't\b/gu, "will not").replace(/\bshan't\b/gu, "shall not")
     .replace(/\b([a-z]+)n't\b/gu, "$1 not"));
   // The modal's three spellings share one marker, with both an affirmative form and an omission.
@@ -437,13 +435,14 @@ export class ReplyTracker {
     }
   }
 
-  /** Checks a sentence for a veto even when its other evidence is still buffered. */
-  checkContradiction(sentence: Pick<SpokenSentence, "text" | "arrivedSince">): void {
+  /** A sentence already under way at the offer cannot be a contradiction of that offer. */
+  checkContradiction(sentence: StampedSentence): void {
     if (asks(sentence.text)) return;
+    const candidates = this.#pending.filter((entry) => !entry.negationFlipped && sentence.beganAtOrAfter(entry.reply.offeredAt));
+    if (candidates.length === 0) return;
     const negation = sentenceNegation(sentence.text);
-    for (const entry of this.#pending) {
-      if (!entry.negationFlipped && sentence.arrivedSince(entry.reply.offeredAt) !== ""
-        && flipsNegation(negation, entry.words.statements)) entry.negationFlipped = true;
+    for (const entry of candidates) {
+      if (flipsNegation(negation, entry.words.statements)) entry.negationFlipped = true;
     }
   }
 

@@ -472,6 +472,8 @@ const TERMINATED = /[.!?…]+["'”’)\]]*$/u;
  */
 export interface StampedSentence {
   readonly text: string;
+  /** Whether the first non-whitespace character arrived at or after `stamp`. */
+  beganAtOrAfter(stamp: number): boolean;
   /**
    * The part of the sentence that arrived at or after `stamp`, from the start of the first word
    * that finished arriving then: "" when all of it arrived earlier, the whole text when all of it
@@ -569,9 +571,13 @@ export class SentenceSplitter {
     const lead = raw.length - raw.trimStart().length;
     const text = raw.trim();
     if (text === "") return null;
+    const first = arrivals.findLast(({ at }) => at <= lead);
     const pieces = arrivals.map((a) => ({ from: Math.max(0, a.at - lead), stamp: a.stamp }));
     return {
       text,
+      beganAtOrAfter(stamp: number): boolean {
+        return first !== undefined && first.stamp >= stamp;
+      },
       arrivedSince(stamp: number): string {
         const first = pieces.find((p) => p.stamp >= stamp);
         if (first === undefined) return "";

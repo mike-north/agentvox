@@ -1603,7 +1603,10 @@ export class DelegationRouter {
    */
   onVoiceEnded(end: { readonly dropped: boolean } = { dropped: false }): void {
     if (this.#isClosed()) return;
-    this.#checkBufferedReplyContradiction();
+    // No later fragment can extend the tail after the call ends. It can veto earlier evidence
+    // even if its last words arrived without a sentence terminator.
+    const tail = this.#splitter.flushStamped();
+    if (tail !== null) this.#replies.checkContradiction(tail);
     if (this.#recapActive) this.#gap ??= { turnsEnded: 0, requestsEnded: 0, notTakenUp: 0, trackingLost: 0 };
     this.#earlyOutcomeWords.reset();
     this.#cancelQuietTimer?.();
@@ -3122,7 +3125,7 @@ export class DelegationRouter {
       const late = detectTrigger(sentence, { codeword: retired });
       if (late?.kind === "approve" || late?.kind === "deny") said = maskWords(said, retired, "[codeword]");
     }
-    this.#replies.voiceSaid({ text: sentence, startMs: span.startMs, endMs: span.endMs, arrivedSince: (atMs) => stamped.arrivedSince(atMs) });
+    this.#replies.voiceSaid({ ...stamped, startMs: span.startMs, endMs: span.endMs });
     this.#emit({
       level: "info",
       kind: "voice.said",

@@ -61,7 +61,7 @@ function rig(): Rig {
     const startMs = now;
     advance(forMs);
     // The whole sentence reached the bridge as it began.
-    tracker.voiceSaid({ text: sentence, startMs, endMs: now, arrivedSince: (atMs) => (startMs >= atMs ? sentence : "") });
+    tracker.voiceSaid({ text: sentence, startMs, endMs: now, beganAtOrAfter: (stamp) => startMs >= stamp, arrivedSince: (atMs) => (startMs >= atMs ? sentence : "") });
   };
   const speaking = (fragment: string, forMs = 0): void => {
     tracker.voiceSpeaking({ text: fragment, startMs: now - forMs, endMs: now });
@@ -195,6 +195,8 @@ describe("what counts as the model saying a reply", () => {
     ["The staging build is ready for production.", "The staging build isnʼt ready for production."],
     ["The staging build isn´ t ready for production.", "The staging build is ready for production."],
     ["The staging build is ready for production.", "The staging build isn’ t ready for production."],
+    ["The staging build does pass smoke tests.", "The staging build doesn＇t pass smoke tests."],
+    ["The staging build doesn＇t pass smoke tests.", "The staging build does pass smoke tests."],
     ["The staging build isn't ready for production.", "The staging build is ready for production."],
     ["The latest build is not ready.", "The latest build is ready."],
     ["The latest build isn't ready.", "The latest build is ready."],
@@ -331,7 +333,7 @@ describe("what counts as the model saying a reply", () => {
     tracker.offer({ ...offer, text: "The parser bug is fixed and the parser tests pass now.", askedWith: "" });
     advance(900);
     // Every fragment of the lead-in arrived before the offer; only its closing whitespace after.
-    tracker.voiceSaid({ text: "Let me see about the parser bug and its tests.", startMs: 4_400, endMs: 4_900, arrivedSince: (atMs) => (atMs <= 4_400 ? "Let me see about the parser bug and its tests." : "") });
+    tracker.voiceSaid({ text: "Let me see about the parser bug and its tests.", startMs: 4_400, endMs: 4_900, beganAtOrAfter: (stamp) => stamp <= 4_400, arrivedSince: (atMs) => (atMs <= 4_400 ? "Let me see about the parser bug and its tests." : "") });
     advance(DEFAULT_REPLY_HEARD_WINDOW_MS);
     expect(verdicts.map((v) => v.kind)).toEqual(["unheard"]);
   });
@@ -344,7 +346,7 @@ describe("what counts as the model saying a reply", () => {
     tracker.offer({ ...offer, text: "The parser is fixed, and its tests pass.", askedWith: "fix the parser" });
     advance(2_500);
     const text = "Okay so Claude says the parser is fixed and the tests pass.";
-    tracker.voiceSaid({ text, startMs: 4_400, endMs: 7_500, arrivedSince: (atMs) => (atMs <= 4_400 ? text : atMs <= 5_100 ? "Claude says the parser is fixed and the tests pass." : "") });
+    tracker.voiceSaid({ text, startMs: 4_400, endMs: 7_500, beganAtOrAfter: (stamp) => stamp <= 4_400, arrivedSince: (atMs) => (atMs <= 4_400 ? text : atMs <= 5_100 ? "Claude says the parser is fixed and the tests pass." : "") });
     tracker.voiceQuiet();
     expect(verdicts.map((v) => v.kind)).toEqual(["voiced"]);
   });
@@ -359,7 +361,7 @@ describe("what counts as the model saying a reply", () => {
     advance(1_000);
     const text = "You're on main, two commits ahead.";
     // Timeline 300 ms before the offer, as a late-anchored session would place it; arrived after.
-    tracker.voiceSaid({ text, startMs: 4_700, endMs: 5_600, arrivedSince: (atMs) => (atMs <= 5_200 ? text : "") });
+    tracker.voiceSaid({ text, startMs: 4_700, endMs: 5_600, beganAtOrAfter: (stamp) => stamp <= 5_200, arrivedSince: (atMs) => (atMs <= 5_200 ? text : "") });
     tracker.voiceQuiet();
     expect(verdicts.map((v) => v.kind)).toEqual(["voiced"]);
   });
