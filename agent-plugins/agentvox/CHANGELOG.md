@@ -1,5 +1,35 @@
 # @agtvox/plugin
 
+## 0.8.0
+
+### Minor Changes
+
+- [#300](https://github.com/mike-north/agentvox/pull/300) [`2eb63c3`](https://github.com/mike-north/agentvox/commit/2eb63c36e60a51949f3c2236b23a7ee79051e20a) Thanks [@mike-north](https://github.com/mike-north)! - `vox ring` and the `ring` tool ask you to pick up on the companion page. An unanswered ring expires after five minutes and preserves any session you already had bound. You can ring again or press **Start call** to start a new call. Pressing Call on the band or typing `/agentvox:vox` in a host that can verify the command starts the call directly.
+
+- [#320](https://github.com/mike-north/agentvox/pull/320) [`0d4ecce`](https://github.com/mike-north/agentvox/commit/0d4eccee759994d6dfc8d5c6c44f4bcae76b7a62) Thanks [@mike-north](https://github.com/mike-north)! - Phone calls can reconnect after a drop or a reload of the call tab. The laptop shows when the phone can rejoin, and you can end that window from the companion page or with `vox hang-up`.
+
+### Patch Changes
+
+- [#308](https://github.com/mike-north/agentvox/pull/308) [`640bcb7`](https://github.com/mike-north/agentvox/commit/640bcb7fd03409814d3bda86a9cd9c77159d2f1a) Thanks [@mike-north](https://github.com/mike-north)! - `vox session start` now says why its bridge did not start instead of only that it did not. When a sandbox, such as a coding agent's, refuses the bridge its `~/.agentvox` folder or its loopback port, the bridge (and `vox session start`) names what was refused and what to allow. The `voice-shell-session` skill and the shell-agent guide show the Codex sandbox settings that let a voice session start.
+
+- [#242](https://github.com/mike-north/agentvox/pull/242) [`8a6b730`](https://github.com/mike-north/agentvox/commit/8a6b73066a596e1a40538483a9a48bad5701bf2f) Thanks [@mike-north](https://github.com/mike-north)! - Set `VOX_STANDBY=on` to lower call cost after 60 seconds of quiet. A short ding signals a
+  waiting note during standby, including a reply that finishes while the call is paused. Speak
+  to resume. The page keeps the reply waiting until the bridge finds matching words in the call
+  transcript or reports that speech couldn't be confirmed. The updated Claude Code plugin also shows
+  that notice in the terminal. Shell agents receive the notice through `listen` or on a
+  retry of `say` for the completed request. The page and call summary show what you saved or could have saved with
+  standby on.
+
+  The current page shows a visible alert and plays a short disconnect tone when the microphone
+  disconnects. Compatible older pages use the spoken warning.
+
+  A permission still pending when standby begins goes back to the terminal.
+  Speech that wakes a call cannot decide a permission from before the pause.
+
+- [#316](https://github.com/mike-north/agentvox/pull/316) [`a59b3c5`](https://github.com/mike-north/agentvox/commit/a59b3c5fcb0780e70f4a235b7b114d6be9fa1af0) Thanks [@mike-north](https://github.com/mike-north)! - `vox ready` and the MCP `ready` tool restart a running bridge that is older than `vox` when no call is up, instead of asking the user to run `vox stop` and `vox start`. A bridge with a call up is left alone. `vox` and `vox doctor` now say when `vox`'s build is older than its package. The plugin's `ready-call` skill names Agent Vox and plain requests such as "call me" and "talk to me", so it is chosen over other voice skills.
+
+- [#316](https://github.com/mike-north/agentvox/pull/316) [`a59b3c5`](https://github.com/mike-north/agentvox/commit/a59b3c5fcb0780e70f4a235b7b114d6be9fa1af0) Thanks [@mike-north](https://github.com/mike-north)! - `vox ready` and the MCP `ready` tool can start the bridge and bring up the companion page for the current Claude Code session. The call begins when the user presses Call.
+
 ## 0.7.0
 
 ### Minor Changes
