@@ -119,11 +119,14 @@ function tabStorage(): Storage | null {
   try { return window.sessionStorage; } catch { return null; }
 }
 const pageAddress = new URL(`${location.protocol}//${location.host}${location.pathname}${location.search}${location.hash}`);
+/** The last signed page address allows route heartbeats to leave history alone. */
+let signedPhoneAddress = pageAddress.href;
 const phone = new PhoneRejoin(new RejoinStore(servedAsRemotePage ? tabStorage() : null, pageAddress), onPhonePublication, (page) => {
   if (page.origin !== pageAddress.origin || page.pathname !== pageAddress.pathname || page.hash !== "") return false;
-  if (page.href !== location.href) {
+  if (page.href !== signedPhoneAddress) {
     try {
       history.replaceState(null, "", page.href);
+      signedPhoneAddress = page.href;
     } catch {
       // A restricted history context can still use the active phone channel.
     }
