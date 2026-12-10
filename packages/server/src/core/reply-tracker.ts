@@ -226,31 +226,37 @@ interface ReplyWords {
   readonly ending: { readonly last: string; readonly earlier: string } | null;
 }
 
-/** One sentence's wording and the wording if its single explicit negation is dropped. */
+/** One sentence's wording and its alternatives after removing exactly one explicit negation. */
 interface SentenceNegation {
   readonly text: string;
-  readonly withoutNegation: string | null;
+  readonly withoutNegation: readonly string[];
 }
 
 /** Standalone English negation markers. The emphasis in “not just X” and “not only X” affirms X. */
 const NEGATION = /(?<![\p{L}\p{N}_'-])(?:no longer|not(?! (?:just|only) \p{L})|never|no)(?![\p{L}\p{N}_'-])/gu;
 
-/** Expand negative contractions while preserving word order and punctuation within the sentence. */
+/** A leading response cue, including unpunctuated “No the build…”, distinct from “No builds…”. */
+const LEADING_NO = /^no(?: *, *| (?=(?:the|a|an|this|that|these|those|i|you|he|she|it|we|they)\b))/u;
+
+/** “No.” in a numbered reference gives the identifier, as in “PR no 322”. */
+const REFERENCE_NO = /\b(pr|pull request|issue|ticket) no\.?(?= #?\d+\b)/gu;
+
+/** Normalize forms that can vary without changing the sentence's polarity. */
 function sentenceNegation(sentence: string): SentenceNegation {
   const text = sentence.trim().toLowerCase().replaceAll("’", "'")
-    .replace(/\bcan't\b/gu, "can not").replace(/\bwon't\b/gu, "will not").replace(/\bshan't\b/gu, "shall not")
+    .replace(/\s+/gu, " ").replace(LEADING_NO, "").replace(REFERENCE_NO, "$1")
+    .replace(/\b(?:can't|cannot)\b/gu, "can not").replace(/\bwon't\b/gu, "will not").replace(/\bshan't\b/gu, "shall not")
     .replace(/\b([a-z]+)n't\b/gu, "$1 not")
-    .replace(/[.!?…]+(["'”’)\]]*)$/u, "$1").replace(/\s+/gu, " ");
-  const [negation, another] = text.matchAll(NEGATION);
-  const withoutNegation = negation === undefined || another !== undefined ? null
-    : `${text.slice(0, negation.index).trimEnd()} ${text.slice(negation.index + negation[0].length).trimStart()}`.trim();
+    .replace(/[.!?…]+(["'”’)\]]*)$/u, "$1");
+  const withoutNegation = Array.from(text.matchAll(NEGATION), ({ 0: marker, index }) =>
+    `${text.slice(0, index).trimEnd()} ${text.slice(index + marker.length).trimStart()}`.trim());
   return { text, withoutNegation };
 }
 
 /** A lone negation edit to the same wording is stronger evidence than overlap in its stems. */
 function flipsNegation(spoken: SentenceNegation, reply: readonly SentenceNegation[]): boolean {
   return !reply.some(({ text }) => text === spoken.text)
-    && reply.some(({ text, withoutNegation }) => text === spoken.withoutNegation || withoutNegation === spoken.text);
+    && reply.some(({ text, withoutNegation }) => spoken.withoutNegation.includes(text) || withoutNegation.includes(spoken.text));
 }
 
 /** `reply`'s words; see {@link ReplyWords}. */
