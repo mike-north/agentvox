@@ -1,11 +1,20 @@
 /**
  * Runtime configuration for the Agent Vox bridge server. Values come from CLI flags and the
- * environment; this module only defines the shape and defaults so every component agrees.
+ * environment. It defines defaults and the voice settings required before a call can go ahead.
  */
-import type { S3StoreOptions } from "./mailbox/s3-store.js";
+import type { VoiceSetting } from "@agtvox/contracts";
+import type { S3StoreOptions } from "./mailbox/settings.js";
 
 /** Default TCP port for the local HTTP server (companion page, hooks, MCP tool proxy). */
 export const DEFAULT_PORT = 7331;
+
+/** Quiet time before an opted-in call pauses, at the provider's maximum of 60 seconds. */
+export const STANDBY_IDLE_TIMEOUT_S = 60;
+
+/** Standby is an explicit opt-in because notes wait for speech once a call pauses. */
+export function standbyEnabledFromEnv(settings: Readonly<Record<string, string | undefined>>): boolean {
+  return settings["VOX_STANDBY"] === "on";
+}
 
 /** Directory where Claude Code binds per-session inbox sockets on this machine. */
 export const CLAUDE_SOCKET_DIR = "/tmp/cc-socks";
@@ -23,6 +32,8 @@ export interface ServerConfig {
   readonly liveModel: string;
   /** Built-in voice name. */
   readonly voice: string;
+  /** Whether an idle call may enter speech-wake standby. */
+  readonly standbyEnabled: boolean;
   /** Open the companion page in the default browser on start. */
   readonly openBrowser: boolean;
   /**
@@ -30,6 +41,10 @@ export interface ServerConfig {
    * local page can mint a disposable link that lets a phone join the call from anywhere.
    */
   readonly mailbox: S3StoreOptions | null;
+  /** Phone links are disabled because the supplied endpoint failed validation at startup. */
+  readonly mailboxEndpointInvalid?: boolean;
+  /** Requested continuation window for a dropped phone call, in minutes. */
+  readonly phoneRejoinMinutes?: number;
   /**
    * Whether the event log records spoken text in full: what the user asked for, what Claude had
    * spoken and what the voice model said. False (`VOX_LOG_TRANSCRIPT=off`) keeps only lengths.
@@ -44,10 +59,19 @@ export interface ServerConfig {
  */
 export type VoiceSettings = Pick<ServerConfig, "openaiApiKey" | "openaiProjectId">;
 
+/** The required voice settings that are absent or empty, identified by name only. */
+export function missingVoiceSettings({ openaiApiKey, openaiProjectId }: VoiceSettings): VoiceSetting[] {
+  const missing: VoiceSetting[] = [];
+  if (openaiApiKey === null || openaiApiKey === "") missing.push("OPENAI_API_KEY");
+  if (openaiProjectId === null || openaiProjectId === "") missing.push("OPENAI_PROJECT_ID");
+  return missing;
+}
+
 export const DEFAULT_CONFIG: Omit<ServerConfig, "openaiApiKey" | "openaiProjectId"> = {
   port: DEFAULT_PORT,
   liveModel: "gpt-live-1.1",
   voice: "marin",
+  standbyEnabled: false,
   openBrowser: true,
   mailbox: null,
   logTranscript: true,

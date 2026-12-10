@@ -1,7 +1,7 @@
 {
   "name": "@agtvox/contracts",
   "private": true,
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Agent Vox's shared contracts: the types and zod schemas every boundary agrees on",
   "license": "MIT",
   "author": "Mike North <michael.l.north@gmail.com>",

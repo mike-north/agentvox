@@ -23,16 +23,38 @@
 
 /**
  * The page function that plays a clip into the newest silent microphone. It takes the clip's bytes
- * as base64 (any format the page can decode) and resolves to the clip's length in seconds once it
- * has started, or to 0 when the page has opened no microphone yet.
+ * as base64 (any format the page can decode) and resolves to its duration and wall-clock start,
+ * or null when the page has opened no microphone yet.
  */
 export const PLAY_INTO_MICROPHONE = "__voxE2ePlayIntoMicrophone";
+
+export const OUTBOUND_MICROPHONE_STATS = "__voxE2eOutboundMicrophoneStats";
 
 export const SILENT_MICROPHONE_SCRIPT = `(() => {
   const devices = globalThis.navigator && globalThis.navigator.mediaDevices;
   if (!devices || typeof devices.getUserMedia !== "function") return;
   const real = devices.getUserMedia.bind(devices);
   const microphones = [];
+  const peers = [];
+  if (globalThis.RTCPeerConnection) {
+    globalThis.RTCPeerConnection = class extends globalThis.RTCPeerConnection {
+      constructor(...args) {
+        super(...args);
+        peers.push(this);
+      }
+    };
+  }
+  globalThis[${JSON.stringify(OUTBOUND_MICROPHONE_STATS)}] = async () => {
+    const microphone = microphones[microphones.length - 1];
+    const track = microphone?.destination.stream.getAudioTracks()[0];
+    const peer = peers.findLast((peer) => peer.connectionState === "connected" &&
+      peer.getSenders().some((sender) => sender.track === track));
+    if (!peer || !track) return null;
+    const stats = await peer.getStats(track);
+    const outbound = Array.from(stats.values()).find((entry) => entry.type === "outbound-rtp" && entry.kind === "audio");
+    const source = outbound && stats.get(outbound.mediaSourceId);
+    return { trackId: track.id, packets: outbound?.packetsSent, energy: source?.totalAudioEnergy };
+  };
   devices.getUserMedia = async (constraints) => {
     if (!constraints || !constraints.audio) return real(constraints);
     const context = new globalThis.AudioContext();
@@ -53,7 +75,7 @@ export const SILENT_MICROPHONE_SCRIPT = `(() => {
   };
   globalThis[${JSON.stringify(PLAY_INTO_MICROPHONE)}] = async (base64) => {
     const microphone = microphones[microphones.length - 1];
-    if (!microphone) return 0;
+    if (!microphone) return null;
     const text = globalThis.atob(base64);
     const bytes = new Uint8Array(text.length);
     for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i);
@@ -62,7 +84,8 @@ export const SILENT_MICROPHONE_SCRIPT = `(() => {
     const player = microphone.context.createBufferSource();
     player.buffer = clip;
     player.connect(microphone.destination);
+    const startedAt = Date.now();
     player.start();
-    return clip.duration;
+    return { seconds: clip.duration, startedAt };
   };
 })();`;

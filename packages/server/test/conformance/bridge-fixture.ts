@@ -20,6 +20,10 @@ import { privateHome } from "../support/private-home.js";
 
 /** What a bridge needs beyond its port: remote links over a fake store, and where events go. */
 export interface BridgeExtras {
+  readonly home?: string;
+  readonly standbyEnabled?: boolean;
+  /** Allows tests to exercise unanswered pickup without waiting for the production deadline. */
+  readonly placementWaitMs?: () => number;
   readonly mailbox?: { readonly store: MailboxStore; readonly timings?: Partial<MailboxTimings> };
   readonly emit?: EventSink;
   /** Gives the bridge a stop route; the hook is what the process would do to exit. */
@@ -41,6 +45,10 @@ export interface BridgeExtras {
   /** Leaves the specified sideband connecting until the test opens or disconnects it. */
   readonly connectingSideband?: number;
   readonly setupReconnectMs?: number;
+  /** Override the phone continuation window for lifecycle tests. */
+  readonly phoneRejoinMinutes?: number;
+  /** Supplies a known call token to a test of reply delivery. */
+  readonly mintReplyToken?: () => string;
 }
 
 /** A sideband that accepts everything and drops once the session asks to close. */
@@ -150,21 +158,25 @@ export async function startBridge(port: number, extras: BridgeExtras = {}): Prom
       openBrowser: false,
       openaiApiKey: "test-key-not-real",
       openaiProjectId: "test-project",
+      ...(extras.phoneRejoinMinutes === undefined ? {} : { phoneRejoinMinutes: extras.phoneRejoinMinutes }),
+      standbyEnabled: extras.standbyEnabled ?? DEFAULT_CONFIG.standbyEnabled,
       ...(mailbox === undefined ? {} : { mailbox: { bucket: "fake-bucket-not-real", region: "us-test-1" } }),
     },
     publicDir,
-    home: privateHome(),
+    home: extras.home ?? privateHome(),
     liveSessionDeps: { ...fakeOpenAi(sidebands, extras.connectingSideband), ...(extras.createSession === undefined ? {} : { createSession: extras.createSession }) },
     presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
     ...(mailbox === undefined ? {} : { mailboxStore: mailbox.store }),
     ...(mailbox?.timings === undefined ? {} : { mailboxTimings: mailbox.timings }),
     ...(emit === undefined ? {} : { emit }),
+    ...(extras.mintReplyToken === undefined ? {} : { mintReplyToken: extras.mintReplyToken }),
     ...(exit === undefined ? {} : { exit }),
     ...(extras.resolveBoundSession === undefined ? {} : { resolveBoundSession: extras.resolveBoundSession }),
     ...(extras.socketValidationSupported === undefined ? {} : { socketValidationSupported: extras.socketValidationSupported }),
     ...(extras.validateSessionSocket === undefined ? {} : { validateSessionSocket: extras.validateSessionSocket }),
     ...(extras.commands === undefined ? {} : { commands: extras.commands }),
     ...(extras.setupReconnectMs === undefined ? {} : { setupReconnectMs: extras.setupReconnectMs }),
+    ...(extras.placementWaitMs === undefined ? {} : { placementWaitMs: extras.placementWaitMs }),
     ...(extras.listingSocketDir === undefined ? {} : { listingSocketDir: extras.listingSocketDir }),
     ...(extras.resolveListedSession === undefined ? {} : { resolveListedSession: extras.resolveListedSession }),
   });

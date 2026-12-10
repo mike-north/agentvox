@@ -37,11 +37,12 @@ import {
 import { bridgeNotRunningMessage, isConnectionFailure } from "./bridge-port.js";
 import { userNameSetting } from "./core/user-name.js";
 import { SURFACE_COMMANDS_PATH } from "./http/commands-api.js";
+import { INVALID_MAILBOX_ENDPOINT } from "./mailbox/settings.js";
 import { socketFetch } from "./socket-http.js";
 
 /**
  * How long `vox link` waits for the bridge's answer. Longer than `vox say`'s five seconds: a mint
- * presigns several URLs and uploads the phone's page copy to S3 before it answers.
+ * presigns several URLs and uploads the phone's page copy to storage before it answers.
  */
 const LINK_TIMEOUT_MS = 20_000;
 
@@ -59,8 +60,9 @@ export const LINK_HELP = `Usage:
 Mints a link for one phone call through the running bridge and prints it: the link on a line
 of its own, then when it expires. Open it on your phone (or send it to yourself) and the call
 starts there. It does what "New remote link" does on the companion page, and needs the bridge
-to have remote links turned on (VOX_MAILBOX_BUCKET and AWS_REGION when it starts; see the
-phone link guide).
+to have remote links turned on when it starts. Set VOX_MAILBOX_BUCKET and AWS_REGION there,
+with VOX_MAILBOX_ENDPOINT and VOX_MAILBOX_PROFILE for custom storage as needed. See the phone
+link guide.
 
 The link's #m= fragment is its key. Anyone with an unused copy can join and take over the call
 before it expires. If it enters a conversation, it stays in conversation history, syncs to remote viewers,
@@ -215,6 +217,7 @@ export async function mintLink(port: number, user: string | null, fetchImpl: typ
 function refusal(reason: string, message: string): LinkOutcome {
   switch (reason) {
     case "unavailable":
+      if (message === INVALID_MAILBOX_ENDPOINT) return failure(`remote links are off. ${message}`);
       return failure(
         "remote links are not configured in Agent Vox: start it with VOX_MAILBOX_BUCKET and AWS_REGION set (see the phone link guide)",
       );

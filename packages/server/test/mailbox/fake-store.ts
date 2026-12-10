@@ -8,7 +8,7 @@ import { ObjectTooLargeError, type MailboxStore } from "../../src/mailbox/s3-sto
 /** Options that tailor the fake's behaviour. */
 export interface FakeStoreOptions {
   /** Expiry the fake reports from `credentialExpiry()`; omitted means credentials do not expire. */
-  readonly credentialExpiry?: Date;
+  readonly credentialExpiry?: Date | (() => Date | null);
   /** When true the fake behaves like a versioned bucket: every write gets a version id and old versions stay readable. */
   readonly versioned?: boolean;
 }
@@ -56,7 +56,8 @@ export function fakeStore(options: FakeStoreOptions = {}): FakeStore {
       return Promise.resolve(url);
     },
     credentialExpiry() {
-      return Promise.resolve(options.credentialExpiry ?? null);
+      const expiry = options.credentialExpiry;
+      return Promise.resolve(typeof expiry === "function" ? expiry() : expiry ?? null);
     },
   };
   return { store, objects, presigned, writes, versions };

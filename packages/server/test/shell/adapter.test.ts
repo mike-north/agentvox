@@ -200,6 +200,67 @@ describe("ShellAgentAdapter", () => {
     validate(adapter, await adapter.listen("session-a", 10), "second");
     adapter.close();
   });
+  it("ignores a notice receipt that arrives after expiry before any retry clears the lease", async () => {
+    vi.useFakeTimers();
+    const adapter = new ShellAgentAdapter("session-a");
+    const listenForNotice = () => adapter.listen("session-a", 0, undefined, undefined, true);
+    try {
+      await adapter.post(request("completed"));
+      validate(adapter, await adapter.listen("session-a", 0), "completed");
+      expect(adapter.reply("completed", () => "sent")).toBe("sent");
+      adapter.replyNotHeard("completed");
+      await adapter.post(request("next"));
+
+      const first = await listenForNotice();
+      if (first.outcome !== "reply-not-heard") throw new Error("missing notice");
+      expect(adapter.validateDelivery(first.deliveryId)).toBe(true);
+      expect(adapter.beginOutput(first.deliveryId)).toBe(true);
+      expect(await adapter.listen("session-a", 0)).toEqual({ outcome: "already-listening" });
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      // This receipt is the first operation to observe expiry.
+      adapter.confirmOutput(first.deliveryId);
+      const replay = await listenForNotice();
+      if (replay.outcome !== "reply-not-heard") throw new Error("missing replay");
+      expect(replay.requestId).toBe("completed");
+      expect(replay.deliveryId).not.toBe(first.deliveryId);
+      adapter.confirmOutput(first.deliveryId);
+      expect(adapter.validateDelivery(replay.deliveryId)).toBe(true);
+      expect(adapter.beginOutput(replay.deliveryId)).toBe(true);
+      adapter.confirmOutput(replay.deliveryId);
+      validate(adapter, await adapter.listen("session-a", 0), "next");
+    } finally {
+      adapter.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["uncertain", "handed-off"] as const)("can publish a fresh lease for an already %s request without validating again", async (state) => {
+    const adapter = new ShellAgentAdapter("session-a");
+    const claim = "same-listener";
+    const connection = new AbortController();
+    try {
+      await adapter.post(request("first"));
+      const first = await adapter.listen("session-a", 0, connection.signal, claim);
+      if (first.outcome !== "request") throw new Error("missing first offer");
+      expect(adapter.beginOutput(first.deliveryId)).toBe(false);
+      expect(adapter.validateDelivery(first.deliveryId)).toBe(true);
+      if (state === "handed-off") {
+        expect(adapter.beginOutput(first.deliveryId)).toBe(true);
+        adapter.confirmOutput(first.deliveryId);
+      }
+      connection.abort();
+      expect(adapter.deliveryStatus("first")).toBe(state);
+      const retry = await adapter.listen("session-a", 0);
+      if (retry.outcome !== "request") throw new Error("missing retry offer");
+      expect(adapter.beginOutput(retry.deliveryId)).toBe(true);
+      adapter.confirmOutput(retry.deliveryId);
+      expect(adapter.deliveryStatus("first")).toBe("handed-off");
+    } finally {
+      adapter.close();
+    }
+  });
+
   it.each(["uncertain", "handed-off"] as const)("settles %s receipt, queued work and unfinished capture for their issuing calls", async (kind) => {
     const adapter = new ShellAgentAdapter("session-a");
     const oldCall = Symbol("old call");

@@ -173,8 +173,10 @@ describe("the band's surface mirror", () => {
     expect(MOVED_REQUEST_STATUSES).toEqual(CANONICAL_MOVED_REQUEST_STATUSES);
   });
 
-  it("describes every bridge state field and enum value the canonical schema has", () => {
-    expect(BRIDGE_STATE_SHAPE).toEqual(shapeOf(bridgeStateSchema));
+  it("describes every canonical bridge field available to the terminal band", () => {
+    // Standby status is an explicit capability of the audio page.
+    const terminalState = bridgeStateSchema.extend({ call: bridgeStateSchema.shape.call.omit({ standby: true }) });
+    expect(BRIDGE_STATE_SHAPE).toEqual(shapeOf(terminalState));
   });
 
   it("describes the canonical ack and rejected envelopes", () => {

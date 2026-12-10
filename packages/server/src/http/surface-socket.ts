@@ -53,7 +53,8 @@ import type { EventSink } from "../observability/events.js";
 import { redact } from "../observability/redact.js";
 import type { Router } from "./router.js";
 import { PendingCallAnswers, type CallAnswerConnection } from "./pending-call-answers.js";
-import { visibleState } from "./surface-visibility.js";
+import { isPickupOrigin, pickupRequired } from "./page-pickup.js";
+import { visibleState, type StateExtensions } from "./surface-visibility.js";
 
 /** Where surfaces open their WebSocket. The other surface routes live under this prefix. */
 export const SURFACE_SOCKET_PATH = "/api/surface";
@@ -98,8 +99,10 @@ interface Connection {
   readonly ws: WebSocket;
   readonly closed: AbortController;
   readonly callAnswer: CallAnswerConnection;
-  /** Whether this client can validate the call-drop state extension. */
-  readonly dropSignal: boolean;
+  /** The extra call state this client can validate. */
+  readonly extensions: StateExtensions;
+  /** Whether the connection originated on the companion page. */
+  readonly pickupOrigin: boolean;
   /** Who it is, once it said `hello`; null until then. */
   surface: SurfaceIdentity | null;
   helloTimer: ReturnType<typeof setTimeout> | null;
@@ -138,7 +141,8 @@ export class SurfaceSocket {
   register(router: Router): void {
     router.onUpgrade(SURFACE_SOCKET_PATH, (req, socket, head) => {
       this.#wss.handleUpgrade(req, socket, head, (ws) => {
-        this.#accept(ws, new URL(req.url ?? "/", "http://localhost").searchParams.get("callDrop") === "1");
+        const query = new URL(req.url ?? "/", "http://localhost").searchParams;
+        this.#accept(ws, { callDrop: query.get("callDrop") === "1", rejoin: query.get("rejoin") === "1", standby: query.get("standby") === "1" }, isPickupOrigin(req));
       });
     });
   }
@@ -170,10 +174,11 @@ export class SurfaceSocket {
     this.#wss.close();
   }
 
-  #accept(ws: WebSocket, dropSignal: boolean): void {
+  #accept(ws: WebSocket, extensions: StateExtensions, pickupOrigin: boolean): void {
     const closed = new AbortController();
     const callAnswer: CallAnswerConnection = {
       closed: closed.signal,
+      standbyCues: extensions.standby === true,
       write: (answer, complete) => {
         if (ws.readyState !== ws.OPEN) {
           complete(false);
@@ -182,7 +187,7 @@ export class SurfaceSocket {
         ws.send(JSON.stringify(answer), { binary: false }, (error) => { complete(!error); });
       },
     };
-    const conn: Connection = { ws, closed, callAnswer, dropSignal, surface: null, helloTimer: null, missedPongs: 0 };
+    const conn: Connection = { ws, closed, callAnswer, extensions, pickupOrigin, surface: null, helloTimer: null, missedPongs: 0 };
     this.#connections.add(conn);
     conn.helloTimer = setTimeout(() => {
       this.#closeConnection(conn, SOCKET_CLOSE.noHello, "no hello in time");
@@ -235,10 +240,18 @@ export class SurfaceSocket {
       return;
     }
     const { id, name, args, resume } = envelope.data;
+    if (name === "call.place") {
+      this.#send(conn, { type: "rejected", commandId: id, reason: "not-allowed", message: "Use Call in the session to place a call." });
+      return;
+    }
     if (name !== "call.start") {
       void this.#deps.dispatch(surface, { id, name, args }, "connection").then((answer) => {
         this.#send(conn, answer);
       });
+      return;
+    }
+    if (!conn.pickupOrigin) {
+      this.#send(conn, pickupRequired(id));
       return;
     }
     this.#callAnswers.hold(surface, { id, name, args }, conn.callAnswer, resume);
@@ -292,7 +305,7 @@ export class SurfaceSocket {
   }
 
   #sendState(conn: Connection, role: SurfaceRole, change: { run: string; rev: number; state: BridgeState }): void {
-    const envelope: StateEnvelope = { type: "state", run: change.run, rev: change.rev, state: visibleState(change.state, role, { callDrop: conn.dropSignal }) };
+    const envelope: StateEnvelope = { type: "state", run: change.run, rev: change.rev, state: visibleState(change.state, role, conn.extensions) };
     this.#send(conn, envelope);
   }
 

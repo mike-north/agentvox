@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { standbyEnabledFromEnv } from "../src/config.js";
 import {
   ENV_FILE_SETTINGS,
   ignoredProjectEnvFiles,
@@ -60,7 +61,8 @@ describe("readUserEnvFile", () => {
     const before = { ...process.env };
     const file = settingsFile(
       "OPENAI_API_KEY=sk-file\nOPENAI_PROJECT_ID=proj-file\nVOX_MAILBOX_BUCKET=my-bucket\nAWS_REGION=us-west-2\n" +
-        "VOX_USER_NAME=Ada\nVOX_LOG_TRANSCRIPT=off\nVOX_EVENTS_DIR=/somewhere/events\n",
+        "VOX_MAILBOX_ENDPOINT=https://fake-storage.example\nVOX_MAILBOX_PROFILE=fake-profile\n" +
+        "VOX_USER_NAME=Ada\nVOX_STANDBY=on\nVOX_LOG_TRANSCRIPT=off\nVOX_EVENTS_DIR=/somewhere/events\n",
     );
     const read = readUserEnvFile(file);
     expect(read.file).toBe(file);
@@ -68,8 +70,11 @@ describe("readUserEnvFile", () => {
       OPENAI_API_KEY: "sk-file",
       OPENAI_PROJECT_ID: "proj-file",
       VOX_MAILBOX_BUCKET: "my-bucket",
+      VOX_MAILBOX_ENDPOINT: "https://fake-storage.example",
+      VOX_MAILBOX_PROFILE: "fake-profile",
       AWS_REGION: "us-west-2",
       VOX_USER_NAME: "Ada",
+      VOX_STANDBY: "on",
       VOX_LOG_TRANSCRIPT: "off",
       VOX_EVENTS_DIR: "/somewhere/events",
     });
@@ -95,9 +100,21 @@ describe("readUserEnvFile", () => {
         "VOX_EVENTS_DIR",
         "VOX_LOG_TRANSCRIPT",
         "VOX_MAILBOX_BUCKET",
+        "VOX_MAILBOX_ENDPOINT",
+        "VOX_MAILBOX_PROFILE",
+        "VOX_PHONE_REJOIN_MINUTES",
+        "VOX_STANDBY",
         "VOX_USER_NAME",
       ].sort(),
     );
+  });
+
+  it("enables standby only for an explicit on and lets the shell override it", () => {
+    const file = readUserEnvFile(settingsFile("VOX_STANDBY=on\n")).values;
+    expect(standbyEnabledFromEnv(resolveSettings({}, file))).toBe(true);
+    expect(standbyEnabledFromEnv(resolveSettings({ VOX_STANDBY: "off" }, file))).toBe(false);
+    expect(standbyEnabledFromEnv(resolveSettings({ VOX_STANDBY: "unknown" }, file))).toBe(false);
+    expect(standbyEnabledFromEnv({})).toBe(false);
   });
 
   it("reports no file, and no values, when there is none", () => {
@@ -133,6 +150,20 @@ describe("readUserEnvFile", () => {
 
     expect(readUserEnvFile(link)).toEqual({ file: link, values: { OPENAI_API_KEY: "sk-file" }, permissions });
     expect(statSync(target).mode & 0o777).toBe(mode);
+  });
+
+  it("loads the same mailbox settings before and after narrowing a writable file", () => {
+    const values = {
+      VOX_MAILBOX_BUCKET: "file-bucket",
+      VOX_MAILBOX_ENDPOINT: "https://file.example",
+      VOX_MAILBOX_PROFILE: "file-profile",
+    };
+    const file = settingsFile(Object.entries(values).map(([name, value]) => `${name}=${value}`).join("\n"), 0o664);
+
+    expect(readUserEnvFile(file, "diagnose")).toEqual({ file, values, permissions: null });
+    expect(statSync(file).mode & 0o777).toBe(0o664);
+    expect(readUserEnvFile(file)).toEqual({ file, values, permissions: "tightened" });
+    expect(readUserEnvFile(file)).toEqual({ file, values, permissions: "private" });
   });
 
   it("reports settings as still exposed when the permission change fails", () => {

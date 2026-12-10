@@ -99,7 +99,7 @@ describe("BridgeConnection against a real bridge", () => {
     const connection = new BridgeConnection({
       url: `ws://127.0.0.1:${String(first.port)}${SURFACE_SOCKET_PATH}`,
       surface: SURFACE,
-      createSocket: (url) => new WebSocket(url),
+      createSocket: (url) => new WebSocket(url, { headers: { origin: new URL(url.replace(/^ws:/, "http:")).origin } }),
       onState: (state, rev, run) => states.push({ state, rev, run }),
       onEvent: () => undefined,
       onLink: (link) => links.push(link),

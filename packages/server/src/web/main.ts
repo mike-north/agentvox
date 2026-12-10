@@ -5,8 +5,8 @@
  *  - the {@link VoiceClient} for the microphone/WebRTC call and the live transcript,
  *  - an {@link AudioMeter} that drives the visualiser and judges who is speaking,
  *  - the page's one WebSocket to the bridge ({@link BridgeConnection}, local page only), which
- *    brings the bridge's state for the pipeline's bridge and session nodes and the remote-link
- *    card, its events (captions, log lines, hang-ups from elsewhere), and carries the page's
+ *    brings the bridge's state for the Call destination, pipeline and remote-link card, delivers
+ *    events (captions, log lines, hang-ups from elsewhere), and carries the page's
  *    commands (start the call, mute, hang up, end the conversation, mint a link, raise a tab),
  *  - a {@link Transport} chosen at load time from the URL fragment.
  *
@@ -14,7 +14,7 @@
  * can mint remote links: opening the remote-link card mints one at once when none of this page's
  * own is pending, so its QR code shows without a second click ({@link RemoteLinkControl}). Opened
  * on a phone from a remote link (`body.mailbox`) it has no bridge to reach: it strips the link
- * from the address bar, starts the call at once through the mailbox, and during the call follows
+ * from the address bar, starts on open when the minting action permits it, and during the call follows
  * the bridge's state and sends its call's commands through the transport's call connection over
  * the same mailbox (state unknown outside a call). The link is one-shot: once an attempt has gone
  * through the mailbox, the page says to ask for a fresh link.
@@ -37,7 +37,11 @@
  */
 import { optional } from "../util/optional.js";
 import type { CallDropReason } from "@agtvox/contracts";
-import { CALLER_META_NAME, ROUTES_META_NAME } from "../mailbox/link.js";
+import { CALLER_META_NAME, ROUTES_META_NAME, START_ON_OPEN_META_NAME } from "../mailbox/link.js";
+import type { MailboxState } from "../mailbox/call-objects.js";
+import type { RejoinReason } from "../mailbox/rejoin-wire.js";
+import { PhoneRejoin, PhoneRejoinEnded } from "./phone-rejoin.js";
+import { RejoinStore } from "./rejoin-store.js";
 import { userNameFromSearch } from "../core/user-name.js";
 import { CallAudioDevices } from "./call-audio-devices.js";
 import { AudioMeter, BAR_COUNT } from "./audio-meter.js";
@@ -46,7 +50,7 @@ import { nextSeek } from "./seek.js";
 import { WAVE_VERTICES, waveRingPath } from "./wave-ring.js";
 import { deriveCallView, whoIsSpeaking, type CallFacts, type CallView, type NodeId } from "./call-view.js";
 import { createElement, requireElement } from "./dom.js";
-import { LaptopBusyError, LaptopStoppingError, LinkSpentError, LinkTakenError, PhoneStartFailedError, spentLinkTransport } from "./mailbox-transport.js";
+import { LaptopBusyError, LaptopStoppingError, LinkSpentError, LinkTakenError, PhoneStartFailedError, callConnection, spentLinkTransport } from "./mailbox-transport.js";
 import { qrModules, qrPath } from "./qr.js";
 import { TranscriptLog, type TranscriptChange, type TranscriptRole } from "./transcript.js";
 import { peerTransitionReporter } from "./peer-report.js";
@@ -68,10 +72,15 @@ const wheelEl = requireElement("wheel", SVGSVGElement);
 const reelEl = wheelEl.querySelector<SVGGElement>(".reel");
 const startButton = requireElement("start", HTMLButtonElement);
 const startLabel = requireElement("start-label", HTMLElement);
+const callDestination = requireElement("call-destination", HTMLElement);
 const startHint = requireElement("start-hint", HTMLElement);
 const statusEl = requireElement("status", HTMLElement);
 const statusText = requireElement("status-text", HTMLElement);
 const requestStatus = requireElement("request-status", HTMLElement);
+const microphoneAlert = requireElement("microphone-alert", HTMLElement);
+const standbyStatus = requireElement("standby-status", HTMLElement);
+const standbyNotDelivered = requireElement("standby-not-delivered", HTMLElement);
+const standbySavings = requireElement("standby-savings", HTMLElement);
 const sheet = requireElement("sheet", HTMLElement);
 const transcriptList = requireElement("transcript", HTMLElement);
 const forgetButton = requireElement("forget", HTMLButtonElement);
@@ -110,6 +119,35 @@ barsEl.append(...barEls);
 /** Marks the copy of the page uploaded for remote links; mirrors `scripts/build-remote.mjs`. */
 const REMOTE_PAGE_META = 'meta[name="agentvox-page"][content="remote"]';
 const servedAsRemotePage = document.querySelector(REMOTE_PAGE_META) !== null;
+/** The page still reconnects in memory if browsers deny tab storage. */
+function tabStorage(): Storage | null {
+  try { return window.sessionStorage; } catch { return null; }
+}
+/** Routing and history use the signed page address without the invitation credential. */
+const pageAddress = new URL(`${location.protocol}//${location.host}${location.pathname}${location.search}`);
+/** The last signed page address allows route heartbeats to leave history alone. */
+let signedPhoneAddress = pageAddress.href;
+const phone = new PhoneRejoin(new RejoinStore(servedAsRemotePage ? tabStorage() : null, pageAddress), onPhonePublication, (page) => {
+  if (page.origin !== pageAddress.origin || page.pathname !== pageAddress.pathname || page.hash !== "") return false;
+  if (page.href !== signedPhoneAddress) {
+    try {
+      history.replaceState(null, "", page.href);
+      signedPhoneAddress = page.href;
+    } catch {
+      // A restricted history context can still use the active phone channel.
+    }
+  }
+  return true;
+});
+const reloadedPhone = servedAsRemotePage && location.hash === "" && phone.entry !== null;
+let retryTimer: ReturnType<typeof setTimeout> | null = null;
+/** Releases capture at the deadline even if a replacement peer is still negotiating. */
+let rejoinDeadlineTimer: ReturnType<typeof setTimeout> | null = null;
+/** A bounded ending read belongs to the retry that scheduled it. */
+let retryCheck: AbortController | null = null;
+let retryIndex = 0;
+let rejoinReason: RejoinReason = "reload";
+const REJOIN_BACKOFF_MS = [1000, 2000, 4000, 8000, 15_000] as const;
 
 /** Content of a sealed `<meta>` tag in a remote link's page copy, or null on any other page. */
 function sealedMeta(name: string): string | null {
@@ -127,7 +165,7 @@ const resolvedTransport = resolveTransport(
   userNameFromSearch(location.search),
   (surface) =>
     new BridgeConnection({
-      url: `${surfaceSocketUrl(location)}?callDrop=1`,
+      url: `${surfaceSocketUrl(location)}?callDrop=1&rejoin=1&standby=1`,
       surface,
       createSocket: (url) => new WebSocket(url),
       onState: (state, rev, run) => {
@@ -140,14 +178,19 @@ const resolvedTransport = resolveTransport(
         onBridgeLink(link);
       },
     }),
+  phone,
 );
 /**
  * The remote page loaded without a usable link: a reload after the fragment was stripped, or a
  * mangled link. It is not on the bridge's origin, so falling back to local mode would only send
  * requests to the storage host; the page instead shows that the link is spent and does nothing.
  */
-const linkSpentOnLoad = servedAsRemotePage && resolvedTransport.mode === "local";
-const transport: Transport = linkSpentOnLoad ? spentLinkTransport(resolvedTransport.clientId) : resolvedTransport;
+const linkSpentOnLoad = servedAsRemotePage && resolvedTransport.mode === "local" && !reloadedPhone;
+const reloadChannel = reloadedPhone ? phone.channel() : null;
+const transport: Transport = reloadChannel !== null ? {
+  ...spentLinkTransport(resolvedTransport.clientId),
+  callBridge: (follower) => callConnection(Promise.resolve(reloadChannel), follower, undefined, phone),
+} : linkSpentOnLoad ? spentLinkTransport(resolvedTransport.clientId) : resolvedTransport;
 if (transport.mode === "mailbox") {
   history.replaceState(null, "", location.pathname + location.search);
   document.body.classList.add("mailbox");
@@ -229,13 +272,18 @@ function render(): void {
   } else {
     const callable = screen.kind === "start" && screen.label === "Start call" &&
       facts.bridge?.stream === "open" && bridgeState?.call.phase === "idle";
-    document.title = callable ? CALLABLE_TITLE : PAGE_TITLE;
+    document.title = bridgeState?.call.placement?.status === "waiting" && facts.bridge?.stream === "open"
+      ? PLACEMENT_TITLE : callable ? CALLABLE_TITLE : PAGE_TITLE;
   }
 
-  const starting = screen.kind === "start";
+  const starting = screen.kind === "start" && !phone.reconnecting;
+  const waitingForPhone = isLocal && bridgeState?.call.phase === "awaiting-rejoin";
   startButton.hidden = !starting;
   // Only a snapshot can establish the destination of a local Call press.
   startButton.disabled = starting && screen.label === "Start call" && isLocal && bridgeState === null;
+  callDestination.hidden = view.callDestination === null;
+  callDestination.textContent = view.callDestination === null ? "" : `To ${view.callDestination}`;
+  startHint.classList.remove("ring-expired");
   viz.hidden = starting;
   if (starting) {
     startButton.dataset["kind"] = screen.label === "Start call" ? "call" : "audio";
@@ -246,11 +294,39 @@ function render(): void {
     startHint.hidden = true;
   }
   // While the start button stands in for the visualiser its hint says what the status would.
-  statusEl.hidden = starting && screen.hint !== null;
+  statusEl.hidden = !waitingForPhone && starting && screen.hint !== null;
+  renderRing();
 
   viz.dataset["mode"] = view.visual;
   statusEl.dataset["tone"] = view.status.tone;
-  statusText.textContent = view.status.text;
+  const until = bridgeState?.call.rejoinUntil;
+  statusText.textContent = phone.reconnecting ? "Reconnecting…" :
+    waitingForPhone && until !== undefined
+      ? `Phone disconnected, can rejoin until ${new Date(until).toLocaleTimeString()}.${bridgeState.call.rejoinLimited === true
+        ? " Signing credentials shorten this window. Use long-lived credentials such as an IAM user key or Cloudflare R2." : ""}`
+      : view.status.text;
+  microphoneAlert.hidden = facts.microphoneProblem !== "lost";
+  // The phone can lose its media before the bridge replaces the last live status.
+  const standby = phone.reconnecting ? undefined : bridgeState?.call.standby;
+  standbyStatus.hidden = standby === undefined;
+  standbyStatus.textContent = standby === undefined ? "" : standby.paused
+    ? (standby.waitingNotes > 0 ? "Note waiting. Speak to resume." : "Standby. Speak to resume.")
+    : standby.waitingNotes > 0 ? "Waiting for a note to be spoken."
+      : standby.enabled ? "Standby on · pauses after 60 seconds of quiet" : "Standby off";
+  const undelivered = standby?.undeliveredNotes ?? 0;
+  standbyNotDelivered.hidden = undelivered === 0;
+  standbyNotDelivered.textContent = undelivered === 0 ? "" : undelivered === 1
+    ? "Couldn’t confirm a note was spoken."
+    : `Couldn’t confirm ${String(undelivered)} notes were spoken.`;
+  const savings = standby?.savings ?? null;
+  standbySavings.hidden = savings === null;
+  if (savings !== null) {
+    const amount = savings.usd > 0 && savings.usd < 0.01 ? "less than $0.01" : `$${savings.usd.toFixed(2)}`;
+    const minutes = (savings.milliseconds / 60_000).toFixed(1);
+    standbySavings.textContent = savings.mode === "measured"
+      ? `Saved ${amount} · ${minutes} min in standby`
+      : `Standby could have saved ${amount} · ${minutes} min eligible`;
+  }
   requestStatus.hidden = view.requestDelivery === null;
   if (view.requestDelivery !== null) {
     requestStatus.dataset["tone"] = view.requestDelivery.tone;
@@ -280,7 +356,7 @@ function render(): void {
   muteButton.setAttribute("aria-pressed", String(facts.muted));
   muteLabel.textContent = facts.muted ? "Muted" : "Mute";
   muteButton.dataset["syncing"] = String(view.muteSyncing);
-  endButton.disabled = !view.canEnd;
+  endButton.disabled = !view.canEnd && !phone.reconnecting && !waitingForPhone;
   remoteNewButton.disabled = remoteLinkControl.minting || !view.remoteLink.canMint;
   remoteBusy.hidden = view.remoteLink.hint === null;
   remoteBusy.textContent = view.remoteLink.hint ?? "";
@@ -371,6 +447,25 @@ reelReducedMotion.addEventListener("change", () => {
 // ---------- Visualiser loop ----------
 
 const meter = new AudioMeter();
+/** The largest waiting-note count already signaled in the current pause. */
+let notifiedNotes = 0;
+
+/** Only live media can play a waiting-note cue, including after a suspended audio context resumes. */
+function waitingNotesInStandby(): number {
+  const state = facts.bridge?.state;
+  const ownsAudio = !phone.reconnecting && facts.voice === "live" &&
+    state?.call.phase === "live" && state.call.media === (isLocal ? "laptop" : "phone");
+  return ownsAudio && state.call.standby?.paused === true ? state.call.standby.waitingNotes : 0;
+}
+
+/** A repeated state update does not replay the cue for the same waiting notes. */
+function followWaitingNotes(): void {
+  const count = waitingNotesInStandby();
+  if (count > notifiedNotes) {
+    meter.cue("waiting-note", () => waitingNotesInStandby() >= count);
+  }
+  notifiedNotes = count;
+}
 /** How long a speaker stays "speaking" after their level drops, so the view does not flicker. */
 const SPEAKING_HOLD_MS = 350;
 let lastHeard: { who: "user" | "assistant"; at: number } | null = null;
@@ -616,9 +711,19 @@ function onConfirmedMute(muted: boolean, rev: number): void {
 let localBridgeRun: string | null = null;
 
 function onBridgeState(state: BridgeState, rev: number, run: string): void {
-  if (facts.endedHow === "moved" || !pageSession.acceptsState(run, rev)) return;
+  if (!pageSession.acceptsState(run, rev)) return;
+  if (state.call.phase === "awaiting-rejoin" && (facts.endedHow === "moved" || facts.page === "duplicate")) {
+    update({ page: "active", endedHow: null, endedDetail: null });
+  } else if (facts.endedHow === "moved") return;
   localBridgeRun = run;
-  update({ bridge: { stream: facts.bridge?.stream ?? "open", state } });
+  // A browser may leave a manually opened tab in place after window.close(). A new placement
+  // makes that tab useful again, while a repeated snapshot of the old call leaves its notice up.
+  const placement = state.call.placement;
+  const newCall = facts.page === "ended" && placement?.status === "waiting" &&
+    placement.id !== facts.bridge?.state?.call.placement?.id;
+  update({ bridge: { stream: facts.bridge?.stream ?? "open", state },
+    ...(newCall ? { page: "active", endedHow: null, endedDetail: null } : {}) });
+  followWaitingNotes();
   renderRemoteLink(state);
   onConfirmedMute(state.muted, rev);
   decide({ type: "state", run, rev, state });
@@ -682,7 +787,7 @@ function renderRemoteLink(state: BridgeState): void {
   remoteLinkControl.observePending(pending?.id ?? null);
   const shown = pending !== null ? remoteLinkControl.link : null;
   if (shown !== null) {
-    remoteNote.textContent = `Remote link ready until ${new Date(shown.expiresAt).toLocaleTimeString()}. Open it on the phone; it works once.`;
+    remoteNote.textContent = `Remote link ready until ${new Date(shown.expiresAt).toLocaleTimeString()}. Open it on the phone to connect.`;
   } else if (pending !== null) {
     remoteNote.textContent = "A remote link made before this page loaded is waiting, but only the page that made it can show it. New link replaces it.";
   } else {
@@ -747,6 +852,7 @@ function showDrop(reason: CallDropReason): void {
  * their own notice and do not take this close path.
  */
 function closeTab(detail: string, how: "ended" | "moved" = "ended"): void {
+  stopPhoneRejoin();
   decide({ type: "confirmed-ending" });
   delete facts.dropped;
   update({ page: "ended", endedHow: how, endedDetail: detail, awaitingEnding: false });
@@ -777,6 +883,8 @@ function endedBy(by: ReceivedCallEndedBy): void {
       break;
     case "page-lost":
     case "phone-link-failed":
+    case "phone-rejoin-expired":
+    case "ended-from-laptop":
     case "unrecognised":
       endedByDetail("You can close this tab.");
       break;
@@ -799,7 +907,6 @@ function endedByAgent(): void {
 function movedToPhone(): void {
   closeTab("You can close this tab.", "moved");
   voice.release();
-  bridge?.stop();
 }
 
 /** The bridge ended this page's call by restarting under it: drop the call and close. */
@@ -816,6 +923,8 @@ const DUPLICATE_TITLE = "Agent Vox · see other tab";
 const ENDED_TITLE = "Agent Vox · call ended";
 /** Title that confirms the connected tab offers Call and can be raised by idle Ready. */
 const CALLABLE_TITLE = "Agent Vox · ready to call";
+/** A connected tab has read the placement and can render its pickup state. */
+const PLACEMENT_TITLE = "Agent Vox · incoming call";
 
 /**
  * Shows that another tab already holds the call (see {@link PageSession}). This tab must not
@@ -853,16 +962,22 @@ function sendHangUp(): void {
 const pageSession = new PageSession({ now: () => Date.now() });
 
 /** Captures the displayed binding before microphone permission and SDP preparation can yield. */
-function startCall(): void {
+function startCall(expectedPlacement?: string): void {
   if (transport.mode !== "local") {
     void voice.start();
     return;
   }
   const state = facts.bridge?.state ?? null;
   if (state === null) return;
+  const placement = state.call.placement;
+  const waiting = placement?.status === "waiting" ? placement : undefined;
+  if (expectedPlacement !== undefined && waiting?.id !== expectedPlacement) return;
+  if (waiting !== undefined && ringSeconds(waiting) === 0) return;
+  expiredRing = null;
   void voice.start({
     run: localBridgeRun,
     bindingGeneration: state.session?.bindingGeneration ?? null,
+    ...(waiting === undefined ? {} : { ring: waiting.id }),
   });
 }
 
@@ -873,8 +988,11 @@ function decide(input: PageSessionInput): void {
 
 function carryOut(effect: PageSessionEffect): void {
   switch (effect.kind) {
-    case "start-call":
-      startCall();
+    case "start-phone-call":
+      void voice.start();
+      break;
+    case "start-placed-call":
+      startCall(effect.id);
       break;
     case "show-duplicate":
       enterDuplicate();
@@ -938,6 +1056,88 @@ goToTabButton.addEventListener("click", () => {
  */
 let mailboxAttempted = false;
 
+/** Cancels replacement attempts and releases tab credentials on a terminal disposition. */
+function stopPhoneRejoin(): void {
+  void phone.noteEnded(facts.muted);
+  if (retryTimer !== null) clearTimeout(retryTimer);
+  retryTimer = null;
+  if (rejoinDeadlineTimer !== null) clearTimeout(rejoinDeadlineTimer);
+  rejoinDeadlineTimer = null;
+  retryCheck?.abort();
+  retryCheck = null;
+  phone.reconnecting = false;
+  phone.clear();
+}
+
+function endPhoneRejoin(detail: string): void {
+  stopPhoneRejoin();
+  update({ page: "ended", endedHow: "ended", endedDetail: detail, awaitingEnding: false });
+  voice.release();
+  callLink?.stop();
+  callLink = null;
+}
+
+/** The media teardown is local and silent; the sealed mailbox keeps following the call. */
+function beginPhoneRejoin(reason: RejoinReason): boolean {
+  const entry = phone.entry;
+  if (entry === null || entry.windowMs === 0 || facts.page === "ended") return false;
+  if (phone.reconnecting) return true;
+  phone.reconnecting = true;
+  rejoinReason = reason;
+  retryIndex = 0;
+  followRejoinDeadline();
+  update({ error: null });
+  voice.suspend();
+  followCallBridge("connecting");
+  return true;
+}
+
+/** Status can shorten the local deadline after the phone first notices the outage. */
+function followRejoinDeadline(): void {
+  if (rejoinDeadlineTimer !== null) clearTimeout(rejoinDeadlineTimer);
+  const entry = phone.entry;
+  if (entry === null) return;
+  rejoinDeadlineTimer = setTimeout(() => {
+    endPhoneRejoin(`The call ended: you were disconnected for longer than the available rejoin window (up to ${String(entry.windowMs / 60_000)} minutes).`);
+  }, Math.max(0, entry.rejoinUntil - Date.now()));
+}
+
+function queuePhoneRejoin(waitMs: number): void {
+  if (retryTimer !== null) clearTimeout(retryTimer);
+  retryCheck?.abort();
+  const entry = phone.entry;
+  if (!phone.reconnecting || entry === null) return;
+  const delay = Math.max(0, Math.min(waitMs, entry.rejoinUntil - Date.now()));
+  retryTimer = setTimeout(() => {
+    retryTimer = null;
+    const check = new AbortController();
+    retryCheck = check;
+    void phone.finalDisposition(check.signal).then((ending) => {
+      if (check.signal.aborted || !phone.reconnecting) return;
+      retryCheck = null;
+      if (ending !== null) {
+        endPhoneRejoin(ending);
+      } else if (Date.now() < (phone.entry?.rejoinUntil ?? 0)) {
+        void voice.start(undefined, true);
+      }
+    });
+  }, delay);
+}
+
+function onPhonePublication(status: MailboxState): void {
+  if (!phone.entry?.windowMs) return;
+  const ending = phone.ending(status);
+  if (ending !== null) {
+    endPhoneRejoin(ending);
+    return;
+  }
+  if (phone.reconnecting) followRejoinDeadline();
+  if (phone.reconnecting && status.state.call.phase === "live" && status.rejoinAttempt === phone.entry.attempt) {
+    voice.setMuted(status.state.muted);
+  }
+  if (status.state.call.phase === "awaiting-rejoin") beginPhoneRejoin("status-awaiting-rejoin");
+}
+
 /** Error for a used-up link; keeps the attempt's own error when it already says what to do. */
 function spentError(): string {
   const spent = new LinkSpentError().message;
@@ -997,6 +1197,7 @@ function followCallBridge(state: VoiceState): void {
     onState: (bridgeState, rev, run) => {
       if (callLink !== link || !pageSession.acceptsState(run, rev)) return;
       update({ bridge: { stream: facts.bridge?.stream ?? "open", state: bridgeState } });
+      followWaitingNotes();
       onConfirmedMute(bridgeState.muted, rev);
       decide({ type: "state", run, rev, state: bridgeState });
     },
@@ -1010,6 +1211,27 @@ function followCallBridge(state: VoiceState): void {
 }
 
 function onVoiceState(state: VoiceState): void {
+  if (phone.reconnecting) {
+    if (state === "live") {
+      if (rejoinDeadlineTimer !== null) clearTimeout(rejoinDeadlineTimer);
+      rejoinDeadlineTimer = null;
+      phone.reconnecting = false;
+    } else {
+      audioDevices.setActive(false);
+      muteControl?.reset();
+      muteControl = null;
+      microphoneReport?.stop();
+      microphoneReport = null;
+      if (state === "idle") {
+        const index = retryIndex++;
+        queuePhoneRejoin(index === 0 ? 0 : REJOIN_BACKOFF_MS[Math.min(index - 1, REJOIN_BACKOFF_MS.length - 1)] ?? 15_000);
+      }
+      update({ voice: state, speaking: null, muteSyncing: false });
+      return;
+    }
+  } else if (state === "idle" && mailboxAttempted) {
+    stopPhoneRejoin();
+  }
   audioDevices.setActive(state === "live" || state === "closing");
   if (state === "connecting") latestAttemptMute = null;
   decide({ type: "local-call", phase: localCallPhase(state) });
@@ -1050,6 +1272,7 @@ function onVoiceState(state: VoiceState): void {
     patch.error = spentError();
   }
   update(patch);
+  followWaitingNotes();
   if (state === "live") startLoop();
   // The call this tab carried is over (hung up here, by the far end, or dropped): close it. A
   // failure while connecting is not a finished call, so the page stays for its error.
@@ -1058,10 +1281,12 @@ function onVoiceState(state: VoiceState): void {
   }
 }
 
+const reportPeer = peerTransitionReporter(bridge);
 const voice = new VoiceClient(
   remoteAudio,
   {
     onState: onVoiceState,
+    onReconnect: (reason) => beginPhoneRejoin(document.hidden ? "hidden" : reason),
     onDropped: (reason) => {
       decide({ type: "media-dropped", reason });
       if (isLocal) showDrop(reason);
@@ -1074,7 +1299,12 @@ const voice = new VoiceClient(
     },
     // Mailbox failures (expired link, no answer, busy laptop) arrive here already in the spec's
     // wording, as the error's message.
-    onError: (message) => {
+    onError: (message, cause) => {
+      if (phone.reconnecting) {
+        if (cause instanceof PhoneRejoinEnded) queueMicrotask(() => { endPhoneRejoin(message); });
+        return;
+      }
+      if (cause instanceof PhoneStartFailedError && callLink !== null) void callLink.send("call.hangUp", {});
       console.warn(message);
       update({ error: message });
     },
@@ -1082,14 +1312,20 @@ const voice = new VoiceClient(
       update({ microphone });
     },
     onMicrophoneProblem: (microphoneProblem) => {
+      const newlyLost = microphoneProblem === "lost" && facts.microphoneProblem !== "lost";
       update({ microphoneProblem });
+      if (newlyLost) meter.cue("microphone-lost", () => facts.microphoneProblem === "lost");
       microphoneReport?.observe(microphoneProblem);
     },
     onPeer: (peer) => {
       update({ peer });
     },
     // Diagnostic only: it changes no page or bridge state, and a failed report is not worth a retry.
-    onPeerTransition: peerTransitionReporter(bridge),
+    onPeerTransition: (states) => {
+      reportPeer(states);
+      phone.record("peer", states.connection);
+      phone.record("ice", states.ice);
+    },
     onStreams: (microphone, output) => {
       meter.attach(microphone, output);
       audioDevices.attach(microphone);
@@ -1099,6 +1335,7 @@ const voice = new VoiceClient(
     },
   },
   async (sdp, clientId, signal, selection) => {
+    if (phone.reconnecting) return phone.exchange(sdp, rejoinReason, signal);
     if (transport.mode === "mailbox") mailboxAttempted = true;
     if (selection !== undefined && selection.run !== localBridgeRun) {
       throw new Error("The bridge restarted. Press Call again.");
@@ -1120,7 +1357,42 @@ const voice = new VoiceClient(
   transport.clientId,
 );
 
-startButton.addEventListener("click", () => {
+/** A ring's expired screen survives the removal of its bridge notice. */
+let expiredRing: BridgeState["call"]["placement"] = null;
+
+/** The current ring a Call press can answer, or the expired invitation this page still shows. */
+function visibleRing(): BridgeState["call"]["placement"] {
+  return isLocal ? facts.bridge?.state?.call.placement ?? expiredRing : null;
+}
+
+/** A local deadline keeps the button safe even while a bridge update is in transit. */
+function ringSeconds(ring: NonNullable<ReturnType<typeof visibleRing>>): number {
+  return ring.status === "lapsed" ? 0 : Math.max(0, Math.ceil(((ring.expiresAt ?? 0) - Date.now()) / 1000));
+}
+
+/** Draw the pickup deadline using the existing start control and call notice. */
+function renderRing(): void {
+  const ring = visibleRing();
+  const seconds = ring === null ? null : ringSeconds(ring);
+  if (view.screen.kind !== "start" || seconds === null) return;
+  startButton.disabled ||= seconds === 0 && ring?.status === "waiting";
+  startHint.classList.toggle("ring-expired", seconds === 0);
+  startHint.hidden = false;
+  statusEl.hidden = true;
+  if (seconds === 0) {
+    if (ring !== null) expiredRing = { id: ring.id, status: "lapsed" };
+    startHint.textContent = "Ring expired. You can start a new call.";
+  } else {
+    expiredRing = null;
+    const session = ring?.sessionLabel ?? facts.bridge?.state?.session?.label;
+    const destination = session === undefined ? "Ringing" : `Ringing from ${session}`;
+    startHint.textContent = ring?.startOnArrival === true ? "Starting call…"
+      : `${destination} · pick up within ${String(Math.floor(seconds / 60))}:${String(seconds % 60).padStart(2, "0")}`;
+  }
+}
+
+startButton.addEventListener("click", (event) => {
+  if (!event.isTrusted) return;
   meter.resume();
   if (facts.needsAudioTap) {
     voice.resumeAudio();
@@ -1145,8 +1417,13 @@ endButton.addEventListener("click", () => {
     if (voice.state === "connecting") finish();
     return;
   }
-  // The phone queues its desired end before stopping the connection that carries it.
-  if (callLink !== null) void callLink.send("call.hangUp", {});
+  if (phone.reconnecting) {
+    endPhoneRejoin("You ended the call.");
+    return;
+  }
+  // A continuation-capable phone retires its tab credential as soon as the user ends the call.
+  if (phone.entry?.windowMs) stopPhoneRejoin();
+  else if (callLink !== null) void callLink.send("call.hangUp", {});
   voice.end();
 });
 muteButton.addEventListener("click", () => {
@@ -1182,6 +1459,11 @@ forgetButton.addEventListener("click", () => {
 
 render();
 bridge?.start();
+if (isLocal) {
+  setInterval(() => {
+    if (visibleRing() !== null) render();
+  }, 250);
+}
 
 // Leaving the page ends the call: the tab closing, navigating away, or a reload. The hang-up
 // uses `keepalive` to outlive the page. The bridge also notices a vanished socket on its own, so
@@ -1194,10 +1476,32 @@ window.addEventListener("pagehide", () => {
 /** How long a local page waits for the bridge's first state before the page treats the bridge as unreachable. */
 const FIRST_STATE_WAIT_MS = 3000;
 
-// A remote link is opened to take the call, so its call starts on load (a browser that wants a
-// gesture first leaves the start button showing: one tap then starts it); a spent link starts
-// nothing. A local page holds off until it knows whether another tab already holds the call.
-decide({ type: "loaded", remote: !isLocal, linkSpent: linkSpentOnLoad });
+// A remote link is opened to take the call, so its call starts on load; the link copy records
+// whether opening is sufficient to start it, and a spent link (or a reloaded phone, which
+// rejoins instead) starts nothing. A local page follows the bridge to offer pickup for a ring
+// or defer to the tab carrying a call.
+decide({
+  type: "loaded", remote: !isLocal, linkSpent: linkSpentOnLoad || reloadedPhone,
+  startOnOpen: transport.mode === "mailbox" && sealedMeta(START_ON_OPEN_META_NAME) === "yes",
+});
+if (reloadedPhone) beginPhoneRejoin("reload");
+if (!isLocal) {
+  let offline = !navigator.onLine;
+  window.addEventListener("offline", () => {
+    offline = true;
+    phone.record("network", "offline");
+    beginPhoneRejoin("offline");
+  });
+  window.addEventListener("online", () => {
+    phone.record("network", "online");
+    if (!offline) return;
+    offline = false;
+    if (beginPhoneRejoin("offline") && voice.state === "idle") queuePhoneRejoin(0);
+  });
+  document.addEventListener("visibilitychange", () => {
+    phone.record("visibility", document.hidden ? "hidden" : "visible");
+  });
+}
 if (isLocal) {
   setTimeout(() => {
     decide({ type: "no-state-yet" });

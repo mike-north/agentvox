@@ -46,6 +46,10 @@ interface OfferOptions {
   readonly credentials?: ReturnType<typeof gate>;
   readonly refusalWrite?: ReturnType<typeof gate>;
   readonly answerWrite?: ReturnType<typeof gate>;
+  /** Holds the call's first committed status write until the test releases storage. */
+  readonly committedStatusWrite?: ReturnType<typeof gate>;
+  /** The held committed status write gives up when the bridge abandons it, as a real upload does. */
+  readonly committedStatusAbandonable?: boolean;
   readonly rejectAnswerWrite?: boolean;
   readonly manualPhoneMedia?: boolean;
   /** Holds voice creation after signing, when the accepted call is still starting. */
@@ -73,6 +77,7 @@ async function heldOffer(options: OfferOptions = {}) {
   let heldStatus: string | null = null;
 
   let heldAnswer = false;
+  let heldCommittedStatus = false;
   /** Both platform resolution paths refer to the same synthetic session and gate. */
   const resolveSession = async (sessionId: string) => {
     if (options.resolving !== undefined) {
@@ -119,7 +124,17 @@ async function heldOffer(options: OfferOptions = {}) {
     mailbox: { store: { ...fake.store, async credentialExpiry() {
       await waitForCredentials();
       return fake.store.credentialExpiry();
-    }, async putObject(key, body, contentType) {
+    }, async putObject(key, body, contentType, signal) {
+      if (!heldCommittedStatus && options.committedStatusWrite !== undefined && key.endsWith("/status") && key === `calls/${firstMailboxId}/status`) {
+        heldCommittedStatus = true;
+        options.committedStatusWrite.enter();
+        const abandoned = options.committedStatusAbandonable === true && signal !== undefined
+          ? new Promise<never>((_resolve, reject) => {
+            signal.addEventListener("abort", () => { reject(new Error("synthetic upload abandoned")); }, { once: true });
+          })
+          : new Promise<never>(() => undefined);
+        await Promise.race([options.committedStatusWrite.waiting, abandoned]);
+      }
       if (key.endsWith("/answer") && key === `calls/${firstMailboxId}/answer`) {
         if (options.refusalWrite !== undefined) {
           options.refusalWrite.enter();
@@ -132,7 +147,8 @@ async function heldOffer(options: OfferOptions = {}) {
           if (options.rejectAnswerWrite === true) throw new Error("synthetic answer write failure");
         }
       }
-      return fake.store.putObject(key, body, contentType);
+      signal?.throwIfAborted();
+      return fake.store.putObject(key, body, contentType, signal);
     }, async presign(method, key, ttlMs, contentType, versionId) {
       if (method === "GET" && key.endsWith("/status")) {
         heldStatus ??= key;
@@ -158,6 +174,7 @@ async function heldOffer(options: OfferOptions = {}) {
     options.credentials?.release();
     options.refusalWrite?.release();
     options.answerWrite?.release();
+    options.committedStatusWrite?.release();
     releaseLaptopClose?.();
     await server.close();
     await laptop?.catch(() => undefined);
@@ -170,10 +187,15 @@ async function heldOffer(options: OfferOptions = {}) {
   let sequence = 0;
   /** Every action passes through the production command router; secrets are never logged. */
   async function send(name: string, args: unknown = {}) {
+    const body = { surface: { host: name === "call.place" ? "claude-code" : "cli", role: name === "remoteLink.mint" ? "launcher" : "control", id: "race-caller" },
+      command: { type: "command", id: `race-${String(++sequence)}`, name, args } };
+    if (name === "call.place") {
+      const placed = await postSocketJson(requireSocket(server.socketPath), "/api/surface/commands", body);
+      return bridgeEnvelopeSchema.parse(placed.body);
+    }
     const response = await fetch(`http://127.0.0.1:${String(port)}/api/surface/commands`, {
       method: "POST", headers: { "content-type": "application/json", connection: "close" },
-      body: JSON.stringify({ surface: { host: "cli", role: name === "remoteLink.mint" ? "launcher" : "control", id: "race-caller" },
-        command: { type: "command", id: `race-${String(++sequence)}`, name, args } }),
+      body: JSON.stringify(body),
     });
     return bridgeEnvelopeSchema.parse(await response.json());
   }
@@ -790,6 +812,83 @@ it("bug: ready cannot retire an accepted phone offer while it is being prepared"
   h.signing.release();
   expect(await h.exchange).toBe(FAKE_SDP_ANSWER);
   expect(h.server.boundSession?.sessionId).toBe("original-session");
+});
+
+/** Every non-empty status the phone's channel received names only the call's own session. */
+type HeldOffer = Awaited<ReturnType<typeof heldOffer>>;
+
+async function expectOnlyOriginalSession(h: HeldOffer, channel: NonNullable<ReturnType<HeldOffer["phone"]["call"]>>): Promise<void> {
+  const key = `calls/${channel.id}/status`;
+  await vi.waitFor(async () => {
+    const body = h.fake.objects.get(key);
+    if (body === undefined) throw new Error("Waiting for the phone's final status");
+    expect(await openMailboxState(channel.callKey, channel.id, body)).toMatchObject({
+      state: { call: { phase: "idle" }, session: { id: "original-session", label: "original-project" } },
+    });
+  });
+  for (const { body } of h.fake.writes.filter((write) => write.key === key && write.body.byteLength > 0)) {
+    expect((await openMailboxState(channel.callKey, channel.id, body)).state.session).toMatchObject({
+      id: "original-session", label: "original-project",
+    });
+  }
+}
+
+// Regression (issue 306): ready stayed refused while an ended phone call's first status upload was
+// stalled, and lifting that refusal alone published the new binding to the old phone.
+it("bug: ready after a phone call ends neither waits for its stalled status upload nor exposes the new binding", async () => {
+  const committedStatusWrite = gate();
+  const h = await heldOffer({ committedStatusWrite });
+  h.signing.release();
+  expect(await h.exchange).toBe(FAKE_SDP_ANSWER);
+  await committedStatusWrite.entered;
+  const channel = h.phone.call();
+  if (channel === null) throw new Error("The accepted phone must have its own channel");
+  const ready = () => postSocketJson(requireSocket(h.server.socketPath), "/api/tools/ready", { sessionId: "later-session" });
+  expect((await ready()).body).toMatchObject({ outcome: "busy", session: { label: "original-project" } });
+
+  expect(await h.send("call.hangUp")).toMatchObject({ type: "ack" });
+  expect(h.server.stateStore.state.call.phase).toBe("idle");
+  expect((await ready()).body).toMatchObject({ outcome: "ready", session: { label: "later-session" } });
+  expect(h.server.stateStore.state.session).toMatchObject({ id: "later-session" });
+  expect(h.voiceCreates()).toBe(1);
+
+  committedStatusWrite.release();
+  await expectOnlyOriginalSession(h, channel);
+});
+
+it("bug: after ready rebinds past an ended phone call, the new session's phone link is not refused as busy", async () => {
+  const committedStatusWrite = gate();
+  const h = await heldOffer({ committedStatusWrite });
+  h.signing.release();
+  expect(await h.exchange).toBe(FAKE_SDP_ANSWER);
+  await committedStatusWrite.entered;
+  expect(await h.send("call.hangUp")).toMatchObject({ type: "ack" });
+  expect((await postSocketJson(requireSocket(h.server.socketPath), "/api/tools/ready", { sessionId: "later-session" })).body)
+    .toMatchObject({ outcome: "ready" });
+
+  // The ended call's first status upload is still stalled while the new session's phone answers.
+  const minted = await h.send("remoteLink.mint");
+  if (minted.type !== "ack") throw new Error("the later session must be able to mint its own link");
+  const laterPhone = await openOnPhone(h.fake, commandResultSchemas["remoteLink.mint"].parse(minted.result).link, false, false);
+  expect(await laterPhone.exchange("v=0 later phone", "later-phone")).toBe(FAKE_SDP_ANSWER);
+  expect(h.events.some((event) => event.kind === "mailbox.answered-busy")).toBe(false);
+  expect(h.voiceCreates()).toBe(2);
+  committedStatusWrite.release();
+});
+
+it("bug: a stalled first status upload is abandoned at its deadline and the ended call's status still reaches the phone", async () => {
+  const committedStatusWrite = gate();
+  const h = await heldOffer({ committedStatusWrite, committedStatusAbandonable: true });
+  h.signing.release();
+  expect(await h.exchange).toBe(FAKE_SDP_ANSWER);
+  await committedStatusWrite.entered;
+  const channel = h.phone.call();
+  if (channel === null) throw new Error("The accepted phone must have its own channel");
+  expect(await h.send("call.hangUp")).toMatchObject({ type: "ack" });
+  expect((await postSocketJson(requireSocket(h.server.socketPath), "/api/tools/ready", { sessionId: "later-session" })).body)
+    .toMatchObject({ outcome: "ready" });
+  // Never released: only the bridge's own deadline lets the final status through.
+  await expectOnlyOriginalSession(h, channel);
 });
 
 it("bug: ready cannot retire a phone link nobody has used yet", async () => {

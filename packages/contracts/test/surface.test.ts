@@ -147,7 +147,7 @@ describe("commandArgsSchemas and commandResultSchemas", () => {
   });
 
   it("type each command's arguments and result as the design's table gives them", () => {
-    expectTypeOf<CommandArgs<"call.start">>().toEqualTypeOf<{ sdpOffer: string; user?: string; bindingGeneration: number | null }>();
+    expectTypeOf<CommandArgs<"call.start">>().toEqualTypeOf<{ sdpOffer: string; user?: string; bindingGeneration: number | null; ring?: string }>();
     expectTypeOf<CommandArgs<"call.setMuted">>().toEqualTypeOf<{ muted: boolean }>();
     expectTypeOf<CommandResult<"call.start">>().toEqualTypeOf<{ sdpAnswer: string }>();
     expectTypeOf<CommandResult<"call.setMuted">>().toEqualTypeOf<undefined>();
@@ -338,8 +338,10 @@ describe("bridgeStateSchema", () => {
     const at = (placement: unknown) => ({ ...LIVE_STATE, call: { phase: "idle", media: null, placement } });
     expect(bridgeStateSchema.parse(at({ id: "call-1", status: "waiting" })).call.placement).toEqual({ id: "call-1", status: "waiting" });
     expect(bridgeStateSchema.parse(at({ id: "call-1", status: "lapsed" })).call.placement).toEqual({ id: "call-1", status: "lapsed" });
+    expect(bridgeStateSchema.parse(at({ id: "call-1", status: "lapsed", sessionId: "s-2" })).call.placement?.sessionId).toBe("s-2");
     expect(bridgeStateSchema.safeParse(at({ id: "call-1", status: "started" })).success).toBe(false);
-    expect(bridgeStateSchema.safeParse(at({ id: "call-1", status: "waiting", sessionId: "s-2" })).success).toBe(false);
+    expect(bridgeStateSchema.parse(at({ id: "call-1", status: "waiting", sessionId: "s-2" })).call.placement?.sessionId).toBe("s-2");
+    expect(bridgeStateSchema.parse(at({ id: "call-1", status: "waiting", startOnArrival: true })).call.placement?.startOnArrival).toBe(true);
     const { placement: _placement, ...withoutPlacement } = LIVE_STATE.call;
     expect(bridgeStateSchema.safeParse({ ...LIVE_STATE, call: withoutPlacement }).success).toBe(false);
   });

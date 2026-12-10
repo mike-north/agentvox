@@ -49,9 +49,10 @@ import { ShellAgentAdapter } from "../../src/shell/adapter.js";
 import { socketFetch } from "../../src/socket-http.js";
 import { registerBridgeRoutes } from "../../src/http/bridge-api.js";
 import { registerCommandRoutes } from "../../src/http/commands-api.js";
-import { pageBindingGeneration, startCall } from "../http/helpers.js";
+import { pageBindingGeneration, postSocketJson, startCall } from "../http/helpers.js";
 import { Router, sendJson } from "../../src/http/router.js";
 import {
+  BRIDGE_STOP_PATH,
   listenResultSchema,
   SAY_EMPTY_MESSAGE,
   SAY_HOLDS_REPLY_TOKEN_MESSAGE,
@@ -98,6 +99,11 @@ import { own, ownPidFile } from "../support/owned-children.js";
 import { privateHome } from "../support/private-home.js";
 import { CLI_BUNDLE, MCP_BUNDLE } from "../support/server-build.js";
 import { FORMER_BUILT_IN_USER_NAME } from "../support/former-user-name.js";
+import { startBridge } from "../conformance/bridge-fixture.js";
+import { fakeStore } from "../mailbox/fake-store.js";
+import { FAST_MAILBOX_TIMINGS, openOnPhone } from "../mailbox/fake-phone.js";
+import { openRejoinResponse } from "../../src/mailbox/rejoin-wire.js";
+import { DEFAULT_REPLY_HEARD_WINDOW_MS } from "../../src/core/reply-tracker.js";
 
 const SCRIPT = fileURLToPath(new URL("../../bin/vox", import.meta.url));
 let shellAdapter: ShellAgentAdapter | null = null;
@@ -235,9 +241,9 @@ describe("shell session CLI", () => {
       .toMatchObject({ code: 2, stdout: "", stderr: expect.stringContaining("--reply-token exceeds 64 characters") as unknown });
   });
 
-  it("bug: top-level help omits the MCP listen and doctor tools", async () => {
+  it("lists the full MCP tool set in top-level help", async () => {
     const help = (await run(["--help"])).stdout;
-    expect(help).toContain("run the stdio MCP server for `say`, `listen`, `doctor` and `ready`");
+    expect(help).toContain('run the stdio MCP server for `say`, `listen`, `doctor`, `ring` and `ready`');
     expect(help).toContain("voice-shell-session skill");
     expect(help).toContain("npx skills add mike-north/agentvox");
   });
@@ -465,6 +471,7 @@ process.stdout.write = (text, callback) => {
         VOX_MAILBOX_BUCKET: "synthetic-start-bucket",
         AWS_REGION: "us-east-1",
         AWS_ENDPOINT_URL: s3.endpoint,
+        NODE_EXTRA_CA_CERTS: s3.certificatePath,
         AWS_ACCESS_KEY_ID: "not-real",
         AWS_SECRET_ACCESS_KEY: "not-real",
       });
@@ -491,6 +498,131 @@ process.stdout.write = (text, callback) => {
     expect((await run(["listen", "--session", id], { env: { VOX_PORT: String(unused) } })).code).toBe(4);
   }, 20_000);
 });
+it.each(["CLI", "MCP"] as const)("tells a waiting shell agent when its standby reply goes unheard (%s)", async (surface) => {
+  const shellId = "10000000-0000-4000-8000-000000000001";
+  const requestId = "d_standby";
+  const reply = "The build is ready for review.";
+  const notHeard = "Speech not confirmed for this reply. Put your reply in the terminal. The request is complete. Do not send it again.";
+  const h = await startBridge(0, { home: TEST_HOME, standbyEnabled: true });
+  const env = { ...NODE_SUBCOMMAND_ENV, HOME: TEST_HOME, VOX_PORT: String(h.port), VOX_SESSION: shellId };
+  const client = new Client({ name: "standby-parity-test", version: "1" });
+  const cli = installFixture({ built: true });
+  try {
+    if (surface === "MCP") {
+      await client.connect(new StdioClientTransport({ command: process.execPath, args: [MCP_BUNDLE], env, stderr: "pipe" }));
+    }
+    expect(await h.server.startShellSession(shellId)).toBe(true);
+    await h.server.createVoiceSession({ sdpOffer: "v=0 offer", clientId: "tab-1", userName: null, standbyCues: true });
+    h.voiceEvent({ event_id: "ready", type: "session.started", session: { id: "live_1" } });
+    h.voiceEvent({ event_id: "input", type: "session.input_transcript.delta", delta: "Check the build", start_ms: 1000, end_ms: 1500 });
+    h.voiceEvent({ event_id: "delegate", type: "session.delegation.created", offset_ms: 1600, delegation: { id: requestId, target: "client", type: "delegation" } });
+    await expect.poll(() => h.server.shellStatus()?.queued).toBe(1);
+
+    const waitForReply = (timeout: number, expected: object) => surface === "CLI"
+      ? run(["listen", "--json", "--timeout", String(timeout)], { command: cli, env }).then(({ code, stdout }) => {
+        expect(code).toBe(0);
+        expect(JSON.parse(stdout)).toMatchObject(expected);
+      })
+      : client.callTool({ name: "listen", arguments: { timeout } }).then((result) => {
+        expect(result).toMatchObject({ isError: false, structuredContent: expected });
+      });
+    const sayReply = (expected: string) => surface === "CLI"
+      ? run(["say", "--request", requestId, reply], { command: cli, env }).then((result) => {
+        expect(result).toEqual({ code: 0, stdout: expected + "\n", stderr: "" });
+      })
+      : client.callTool({ name: "say", arguments: { requestId, text: reply } }).then((result) => {
+        expect(result).toMatchObject({ isError: false, content: [{ type: "text", text: expected }] });
+      });
+
+    await waitForReply(0, { outcome: "request", request: { id: requestId } });
+    h.voiceEvent({ event_id: "paused", type: "session.paused" });
+    await sayReply("Sent to the voice agent.");
+    const notice = waitForReply(6, { outcome: "reply-not-heard", requestId });
+    // Cleanup owns the call even if the listener disconnects or the assertions fail.
+    void notice.catch(() => undefined);
+    await expect.poll(() => h.server.shellStatus()?.waiting, { timeout: 5_000 }).toBe(true);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      h.voiceEvent({ event_id: "resumed", type: "session.resumed" });
+      await vi.advanceTimersByTimeAsync(DEFAULT_REPLY_HEARD_WINDOW_MS);
+      expect(h.server.shellStatus()?.waiting).toBe(true);
+      await vi.advanceTimersByTimeAsync(DEFAULT_REPLY_HEARD_WINDOW_MS);
+    } finally {
+      vi.useRealTimers();
+    }
+    await notice;
+    await sayReply(notHeard);
+    expect(h.voiceSends().filter((event) => event.type === "session.commentary.append" && event.content.includes(reply))).toHaveLength(2);
+  } finally {
+    await client.close();
+    await h.server.endVoice(null);
+    await h.server.close();
+  }
+}, 15_000);
+
+it.each(["CLI", "MCP"] as const)("bug: a reply notice is lost when %s disconnects after reservation", async (surface) => {
+  const id = "10000000-0000-4000-8000-000000000001";
+  const requestId = "unheard-reply";
+  const command = installFixture({ built: true });
+  const env = { ...NODE_SUBCOMMAND_ENV, HOME: TEST_HOME, VOX_PORT: String(port), VOX_SESSION: id };
+  const adapter = shellAdapter = new ShellAgentAdapter(id);
+  await adapter.post({ id: requestId, exchange: [] });
+  const request = await adapter.listen(id, 0);
+  if (request.outcome !== "request") throw new Error("Expected the original request");
+  expect(adapter.validateDelivery(request.deliveryId)).toBe(true);
+  expect(adapter.reply(requestId, () => "sent")).toBe("sent");
+  adapter.replyNotHeard(requestId);
+
+  // Hold the first HTTP response after the adapter selects the notice. Neither client can have
+  // flushed the notice when its process dies. Observe the bridge's disconnect before retrying.
+  let select = (_outcome: string): void => undefined;
+  let disconnect = (): void => undefined;
+  const selected = new Promise<string>((resolve) => { select = resolve; });
+  const disconnected = new Promise<void>((resolve) => { disconnect = resolve; });
+  const listen = adapter.listen.bind(adapter);
+  vi.spyOn(adapter, "listen").mockImplementationOnce(async (...args) => {
+    const result = await listen(...args);
+    const signal = args[2];
+    signal?.addEventListener("abort", disconnect, { once: true });
+    select(result.outcome);
+    await disconnected;
+    return result;
+  });
+  const receipts = vi.spyOn(adapter, "confirmOutput");
+  const child = own(spawn(surface === "CLI" ? command : process.execPath,
+    surface === "CLI" ? ["listen", "--json"] : [MCP_BUNDLE],
+    { cwd: SCRATCH_CWD, env, stdio: ["pipe", "pipe", "pipe"] }));
+  const exited = new Promise<void>((resolve) => { child.once("close", () => { resolve(); }); });
+  let output = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk: string) => { output += chunk; });
+  if (surface === "MCP") {
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "tools/call", id: 1, params: { name: "listen" } }) + "\n");
+  }
+  expect(await selected).toBe("reply-not-heard");
+  expect(child.kill("SIGKILL")).toBe(true);
+  await exited;
+  await disconnected;
+  expect(output).toBe("");
+  expect(receipts).not.toHaveBeenCalled();
+
+  const client = new Client({ name: "listen-retry-test", version: "1" });
+  try {
+    if (surface === "MCP") {
+      await client.connect(new StdioClientTransport({ command: process.execPath, args: [MCP_BUNDLE], env, stderr: "pipe" }));
+    }
+    const read = async (): Promise<unknown> => {
+      if (surface === "MCP") return (await client.callTool({ name: "listen", arguments: { timeout: 0 } })).structuredContent;
+      const result = await run(["listen", "--json", "--timeout", "0"], { command, env });
+      return JSON.parse(result.stdout) as unknown;
+    };
+    expect(await read()).toEqual({ outcome: "reply-not-heard", requestId });
+    await expect.poll(() => receipts.mock.calls.length).toBe(1);
+    expect(await read()).toEqual({ outcome: "timeout" });
+  } finally {
+    await client.close();
+  }
+}, 15_000);
+
 describe("vox listen --follow", () => {
   const id = "10000000-0000-4000-8000-000000000001";
   const otherId = "10000000-0000-4000-8000-000000000002";
@@ -569,6 +701,23 @@ describe("vox listen --follow", () => {
     await expect.poll(stream.output, poll).toBe(line);
     expect(stream.child.kill("SIGINT")).toBe(true);
     expect(await stream.exited).toEqual({ code: 6, stdout: line, stderr: "" });
+  }, 20_000);
+
+  it("prints a reply notice and keeps following the request queue", async () => {
+    const adapter = shellAdapter = new ShellAgentAdapter(id);
+    const stream = startFollowing(["--json"]);
+    const earlier = { id: "earlier", exchange: request.exchange };
+    await adapter.post(earlier);
+    const lines = (): unknown[] => stream.output().split("\n").slice(0, -1).map((line) => JSON.parse(line) as unknown);
+    const offered = (entry: typeof request) => ({ outcome: "request", request: entry });
+    await expect.poll(lines, poll).toMatchObject([offered(earlier)]);
+    expect(adapter.reply(earlier.id, () => "sent")).toBe("sent");
+    adapter.replyNotHeard(earlier.id);
+    adapter.replyNotHeard(earlier.id);
+    await adapter.post(request);
+    await expect.poll(lines, poll).toMatchObject([offered(earlier), { outcome: "reply-not-heard", requestId: earlier.id }, offered(request)]);
+    expect(stream.child.kill("SIGINT")).toBe(true);
+    expect(await stream.exited).toMatchObject({ code: 6, stderr: "" });
   }, 20_000);
 
   it("exits 5 for the wrong session", async () => {
@@ -692,7 +841,7 @@ describe("vox listen --follow", () => {
     registerShellRoutes(router, {
       start: () => Promise.resolve(null), end: () => null, status: () => null, mint: () => Promise.resolve(null),
       startResult: () => null,
-      listen: (session, timeout, signal, claimId) => adapter.listen(session, timeout, signal, claimId),
+      listen: (...args) => adapter.listen(...args),
       validateDelivery: (_session, deliveryId) => {
         const validated = adapter.validateDelivery(deliveryId);
         if (supersede) {
@@ -1049,6 +1198,14 @@ beforeEach(async () => {
   snapshotAnswer = snapshotOf(bridgeState());
   snapshotQueries = [];
   const router = new Router();
+  router.on("POST", "/api/tools/ring", async (_req, res, ctx) => {
+    const body = await ctx.json();
+    if (ctx.listener === "socket" && JSON.stringify(body) === '{"sessionId":"ring-session"}') {
+      sendJson(res, 200, { ok: true, message: "Ringing. Press Start call." });
+    } else {
+      sendJson(res, 409, { ok: false, message: "Wrong session or transport." });
+    }
+  });
   router.on("GET", "/api/surface/snapshot", (_req, res, ctx) => {
     snapshotQueries.push(ctx.url.searchParams);
     if (snapshotAnswer === null) sendJson(res, 404, { error: "not found" });
@@ -1075,7 +1232,7 @@ beforeEach(async () => {
     },
     startResult: (id) => shellAdapter?.matches(id) === true ? { link: null } : null,
     end: (id) => { if (shellAdapter?.matches(id) !== true) return null; shellAdapter.close(); return endNotice; },
-    listen: (id, timeoutMs, signal, claimId) => shellAdapter?.listen(id, timeoutMs, signal, claimId) ?? Promise.resolve({ outcome: "wrong-session" }),
+    listen: (...args) => shellAdapter?.listen(...args) ?? Promise.resolve({ outcome: "wrong-session" }),
     validateDelivery: (id, deliveryId) => shellAdapter?.matches(id) !== true ? "wrong-session" : shellAdapter.validateDelivery(deliveryId) ? "current" : "delivery-expired",
     beginOutput: (id, deliveryId) => shellAdapter?.matches(id) !== true ? "wrong-session" : shellAdapter.beginOutput(deliveryId) ? "current" : "delivery-expired",
     confirmOutput: (deliveryId) => { shellAdapter?.confirmOutput(deliveryId); },
@@ -1593,10 +1750,10 @@ describe("vox say", () => {
     expect(res.code).toBe(0);
     expect(res.stderr).toBe("");
     expect(res.stdout).toMatch(/sandbox/i);
-    expect(res.stdout).toContain('"excludedCommands": ["vox say *", "vox doctor"]');
+    expect(res.stdout).toContain('"excludedCommands": ["vox say *", "vox doctor", "vox ready"]');
     expect(res.stdout).not.toContain('"vox *"');
     // The allow rule travels with the exclusion (it ends the sandbox's auto-approval), in user settings.
-    expect(res.stdout).toContain('"allow": ["Bash(vox say:*)"]');
+    expect(res.stdout).toContain('"allow": ["Bash(vox say:*)", "Bash(vox ready:*)"]');
     expect(res.stdout).toContain("~/.claude/settings.json");
     expect(res.stdout).not.toMatch(/project settings/);
     // The exclusion matches only a bare command, and managed settings may refuse it.
@@ -1980,7 +2137,21 @@ describe("vox ready", () => {
 
     expect(res.code).toBe(0);
     expect(res.stdout).toContain("usage: vox ready");
+    expect(res.stdout).toContain("starts the bridge if needed");
     expect(res.stdout).toContain("It never starts a call");
+  });
+
+  it("refuses to start the bridge when voice settings are missing", async () => {
+    const home = mkdtempSync(join(tmpdir(), "vh-cli-"));
+    const port = await freePort();
+    const res = await run(["ready"], {
+      command: installFixture({ built: true }),
+      env: { ...NODE_SUBCOMMAND_ENV, HOME: home, VOX_PORT: String(port), CLAUDE_CODE_SESSION_ID: "s-thread" },
+    });
+    expect(res.code).toBe(1);
+    expect(res.stdout).toBe("");
+    expect(res.stderr).toBe("vox: Not readied: Set OPENAI_API_KEY and OPENAI_PROJECT_ID in ~/.agentvox/.env or your shell, then try again.\n");
+    expect(existsSync(join(home, ".agentvox", "run"))).toBe(false);
   });
 });
 
@@ -1993,6 +2164,30 @@ describe("vox ready", () => {
  * The invitation and expiry are printed together. Refusals belong on stderr with exit status 1;
  * usage errors exit 2, as `vox say`'s do. Agent-tool calls must refuse before contacting a bridge.
  */
+describe("vox hang-up", () => {
+  const hangUp = (args: readonly string[], env: Record<string, string> = {}) => run(["hang-up", ...args], {
+    command: installFixture({ built: true }), env: { ...NODE_SUBCOMMAND_ENV, ...env },
+  });
+
+  it("reports an acknowledged hang-up and exits successfully", async () => {
+    expect(await hangUp([])).toEqual({ code: 0, stdout: "Call ended.\n", stderr: "" });
+  });
+
+  it("refuses inherited tool invocations and invalid arguments", async () => {
+    expect(await hangUp([], { CLAUDECODE: "1" })).toEqual({
+      code: 1, stdout: "", stderr: "vox: run vox hang-up from your own terminal.\n",
+    });
+    expect((await hangUp(["unexpected"])).code).toBe(2);
+  });
+
+  it("fails if the private socket is absent", async () => {
+    const unused = await freePort();
+    const result = await hangUp([], { VOX_PORT: String(unused) });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("Agent Vox");
+  });
+});
+
 describe("vox link", () => {
   const link = (args: readonly string[], env: Record<string, string> = {}): Promise<RunResult> =>
     run(["link", ...args], {
@@ -2146,10 +2341,20 @@ describe("vox link", () => {
   });
 
   it("prints the bridge's credential diagnosis for a failed link", async () => {
-    mintHandler = () => Promise.reject(new CommandRefusal("failed", "Phone links need AWS credentials, and the bridge's have expired or are missing. Sign in to AWS again, then try the link."));
+    mintHandler = () => Promise.reject(new CommandRefusal("failed", "The bridge's storage credentials are missing, invalid or expired. Check the credentials configured for phone links, then try again."));
     const res = await link([]);
     expect(res.code).toBe(1);
-    expect(res.stderr).toContain("Phone links need AWS credentials, and the bridge's have expired or are missing. Sign in to AWS again, then try the link.");
+    expect(res.stderr).toContain("The bridge's storage credentials are missing, invalid or expired. Check the credentials configured for phone links, then try again.");
+  });
+
+  it("reports that the bridge refused its endpoint, using the bridge's settings", async () => {
+    mintHandler = () => Promise.reject(new CommandRefusal(
+      "unavailable", "VOX_MAILBOX_ENDPOINT must be an HTTPS origin with no path, query, fragment or user information.",
+    ));
+    const res = await link([], { VOX_MAILBOX_ENDPOINT: "https://fake-caller-endpoint.example" });
+    expect(res.code).toBe(1);
+    expect(res.stdout).toBe("");
+    expect(res.stderr).toBe("vox: remote links are off. VOX_MAILBOX_ENDPOINT must be an HTTPS origin with no path, query, fragment or user information.\n");
   });
 
   it("reports a mint refused for now, such as while a phone holds the call", async () => {
@@ -2330,12 +2535,15 @@ describe("vox doctor", () => {
   it("warns when user sandbox settings can block the CLI and names the required settings", async () => {
     const settingsDir = join(TEST_HOME, ".claude");
     mkdirSync(settingsDir, { recursive: true });
-    writeFileSync(join(settingsDir, "settings.json"), JSON.stringify({ sandbox: { enabled: true } }));
+    writeFileSync(join(settingsDir, "settings.json"), JSON.stringify({
+      sandbox: { enabled: true, excludedCommands: ["vox say *", "vox doctor"] },
+    }));
     try {
       const res = await doctor();
       expect(res.stdout).toContain("sandbox may be blocking vox");
-      expect(res.stdout).toContain('"excludedCommands": ["vox say *", "vox doctor"]');
+      expect(res.stdout).toContain('"excludedCommands": ["vox say *", "vox doctor", "vox ready"]');
       expect(res.stdout).toContain("Bash(vox say:*)");
+      expect(res.stdout).toContain("Bash(vox ready:*)");
       expect(res.stdout).toContain("~/.claude/settings.json");
     } finally {
       rmSync(settingsDir, { recursive: true, force: true });
@@ -2399,6 +2607,7 @@ describe("vox doctor", () => {
         VOX_MAILBOX_BUCKET: "pin-test-bucket",
         AWS_REGION: "us-east-1",
         AWS_ENDPOINT_URL: s3.endpoint,
+        NODE_EXTRA_CA_CERTS: s3.certificatePath,
         AWS_ACCESS_KEY_ID: "not-real",
         AWS_SECRET_ACCESS_KEY: "not-real",
         ...extra,
@@ -2411,6 +2620,7 @@ describe("vox doctor", () => {
       const res = await bucketDoctor();
 
       expect(res.code).toBe(0);
+      expect(res.stdout).toContain("Note: phone link bucket checks use this process's storage settings and credentials.");
       expect(bucketLines(res)).toEqual([
         "Phone link bucket versioning: enabled",
         "Phone link bucket lifecycle rules: applied",
@@ -2419,12 +2629,109 @@ describe("vox doctor", () => {
       expect([...s3.requests].sort()).toEqual(["GET /pin-test-bucket/?lifecycle=", "GET /pin-test-bucket/?versioning="]);
     });
 
+    it("reads a gateway with the endpoint and profile from the settings file and flags unverified version cleanup", async () => {
+      const file = join(TEST_HOME, ".agentvox", ".env");
+      const credentials = join(TEST_HOME, "fake-credentials");
+      const config = join(TEST_HOME, "fake-config");
+      writeFileSync(file, `VOX_MAILBOX_ENDPOINT=${s3.endpoint}\nVOX_MAILBOX_PROFILE=fake-mailbox\n`, { mode: 0o600 });
+      writeFileSync(credentials, "[fake-mailbox]\naws_access_key_id=fake-mailbox-id\naws_secret_access_key=fake-mailbox-secret\n", { mode: 0o600 });
+      writeFileSync(config, "[profile fake-mailbox]\nendpoint_url = https://fake-profile-host.example\n");
+      s3.answers = {
+        versioning: { error: "NotImplemented", status: 501 },
+        lifecycle: lifecycleAnswer([{ id: "expire-calls", prefix: "calls/", expirationDays: 1 }]),
+      };
+      const res = await bucketDoctor({
+        AWS_REGION: "auto",
+        AWS_ENDPOINT_URL_S3: "http://ignored-endpoint.example",
+        AWS_SHARED_CREDENTIALS_FILE: credentials,
+        AWS_CONFIG_FILE: config,
+        AWS_ACCESS_KEY_ID: "",
+        AWS_SECRET_ACCESS_KEY: "",
+        AWS_EC2_METADATA_DISABLED: "true",
+      });
+      expect(res.code).toBe(0);
+      expect(res.stdout).toContain("Note: phone link bucket checks use this process's storage settings and credentials.");
+      expect(bucketLines(res)).toEqual([
+        "Phone link bucket versioning: could not be read (the bucket setting could not be read)",
+        "Phone link bucket lifecycle rules: current-object expiry applied; version cleanup could not be checked",
+      ]);
+      expect(s3.signingKeyIds).toEqual(["fake-mailbox-id", "fake-mailbox-id"]);
+      for (const value of ["pin-test-bucket", "fake-mailbox", s3.endpoint]) expect(res.stdout).not.toContain(value);
+    });
+
+    it("diagnoses an invalid local endpoint without reaching storage, even when remote links are off", async () => {
+      snapshotAnswer = snapshotOf(bridgeState());
+      const res = await doctor([], {
+        VOX_MAILBOX_BUCKET: "pin-test-bucket",
+        AWS_REGION: "auto",
+        VOX_MAILBOX_ENDPOINT: "https://fake-user:fake-secret@fake-account.r2.cloudflarestorage.com",
+        AWS_ENDPOINT_URL: s3.endpoint,
+      });
+      expect(res.code).toBe(0);
+      expect(res.stdout).toContain("Remote links: not configured");
+      expect(res.stdout).toContain("Note: this process's mailbox settings are invalid. VOX_MAILBOX_ENDPOINT must be an HTTPS origin with no path, query, fragment or user information.");
+      for (const value of ["pin-test-bucket", "fake-secret", "fake-account"]) expect(res.stdout).not.toContain(value);
+      expect(s3.requests).toEqual([]);
+    });
+
+    it("uses the endpoint and profile in a writable settings target without changing its mode", async () => {
+      const target = join(TEST_HOME, "linked-settings");
+      writeFileSync(target, `VOX_MAILBOX_ENDPOINT=${s3.endpoint}\nVOX_MAILBOX_PROFILE=file-mailbox\n`);
+      chmodSync(target, 0o664);
+      symlinkSync(target, join(TEST_HOME, ".agentvox", ".env"));
+      const credentials = join(TEST_HOME, "test-credentials");
+      writeFileSync(credentials, "[file-mailbox]\naws_access_key_id=fake-file-id\naws_secret_access_key=fake-file-secret\n");
+      const res = await bucketDoctor({
+        AWS_ENDPOINT_URL: s3.endpoint,
+        AWS_SHARED_CREDENTIALS_FILE: credentials,
+        AWS_CONFIG_FILE: "/dev/null",
+      });
+      expect(res.code).toBe(0);
+      expect(s3.signingKeyIds).toEqual(["fake-file-id", "fake-file-id"]);
+      expect(statSync(target).mode & 0o777).toBe(0o664);
+      for (const value of ["file-mailbox", s3.endpoint]) {
+        expect(res.stdout + res.stderr).not.toContain(value);
+      }
+    });
+
+    it("cannot confirm version cleanup when the gateway sends a bare 501", async () => {
+      s3.answers = {
+        versioning: { status: 501 },
+        lifecycle: lifecycleAnswer([{ id: "expire-calls", prefix: "calls/", expirationDays: 1 }]),
+      };
+      expect(bucketLines(await bucketDoctor())).toEqual([
+        "Phone link bucket versioning: could not be read (the bucket setting could not be read)",
+        "Phone link bucket lifecycle rules: current-object expiry applied; version cleanup could not be checked",
+      ]);
+    });
+
+    it("says R2 rejected the credentials without exposing the provider's message", async () => {
+      const revoked = { error: "Unauthorized", status: 401, message: "fake-provider-internal-value" };
+      s3.answers = { versioning: revoked, lifecycle: revoked };
+      const result = await bucketDoctor();
+      expect(bucketLines(result)).toEqual([
+        "Phone link bucket versioning: could not be read (storage credentials are missing, invalid or expired)",
+        "Phone link bucket lifecycle rules: could not be read (storage credentials are missing, invalid or expired)",
+      ]);
+      expect(result.stdout + result.stderr).not.toContain(revoked.message);
+    });
+
+    it("reports a rejected request signature without exposing the provider's message", async () => {
+      const rejected = { error: "SignatureDoesNotMatch", status: 403, message: "fake-provider-internal-value" };
+      s3.answers.lifecycle = rejected;
+      const result = await bucketDoctor();
+      expect(bucketLines(result)).toContain(
+        "Phone link bucket lifecycle rules: could not be read (storage rejected the request signature. Check the secret key)",
+      );
+      expect(result.stdout + result.stderr).not.toContain(rejected.message);
+    });
+
     it("says a never-versioned bucket leaves the page unpinned, and that no rules are applied", async () => {
       const res = await bucketDoctor();
 
       expect(bucketLines(res)).toEqual([
         'Phone link bucket versioning: never enabled, so its phone page is not pinned: anyone who can write to the bucket could swap the page under a link; turn versioning on once (docs/phone-link.md, "Pin the phone page")',
-        'Phone link bucket lifecycle rules: none are applied; apply lifecycle.json so call objects and older versions expire (docs/phone-link.md, "Bucket setup")',
+        "Phone link bucket lifecycle rules: none are applied; configure call objects under calls/ to expire after one day (docs/phone-link.md)",
       ]);
     });
 
@@ -2467,8 +2774,8 @@ describe("vox doctor", () => {
       const res = await bucketDoctor();
 
       expect(bucketLines(res)).toEqual([
-        "Phone link bucket versioning: could not be read (AccessDenied; the bridge's policy needs s3:GetBucketVersioning on the bucket)",
-        "Phone link bucket lifecycle rules: could not be read (AccessDenied; the bridge's policy needs s3:GetLifecycleConfiguration on the bucket)",
+        "Phone link bucket versioning: could not be read (AccessDenied; storage refused s3:GetBucketVersioning on the bucket)",
+        "Phone link bucket lifecycle rules: could not be read (AccessDenied; storage refused s3:GetLifecycleConfiguration on the bucket)",
       ]);
       expect(res.stdout).not.toContain("not-real");
       expect(res.stdout).not.toContain("pin-test-bucket");
@@ -2485,7 +2792,7 @@ describe("vox doctor", () => {
       ]);
     });
 
-    it("says there are no AWS credentials, without blaming the policy", async () => {
+    it("says storage credentials are missing, invalid or expired, without blaming the policy", async () => {
       const res = await bucketDoctor({
         AWS_ACCESS_KEY_ID: "",
         AWS_SECRET_ACCESS_KEY: "",
@@ -2495,8 +2802,8 @@ describe("vox doctor", () => {
       });
 
       expect(bucketLines(res)).toEqual([
-        "Phone link bucket versioning: could not be read (no AWS credentials in this environment)",
-        "Phone link bucket lifecycle rules: could not be read (no AWS credentials in this environment)",
+        "Phone link bucket versioning: could not be read (storage credentials are missing, invalid or expired)",
+        "Phone link bucket lifecycle rules: could not be read (storage credentials are missing, invalid or expired)",
       ]);
     });
 
@@ -2511,7 +2818,7 @@ describe("vox doctor", () => {
       expect(Date.now() - started).toBeLessThan(8_000);
       expect(bucketLines(res)).toHaveLength(2);
       for (const line of bucketLines(res)) {
-        expect(line).toMatch(/\(could not reach S3\)/);
+        expect(line).toMatch(/\(could not reach the storage service\)/);
         expect(line).not.toContain("policy");
       }
     });
@@ -2526,8 +2833,8 @@ describe("vox doctor", () => {
       expect(s3.peakHanging).toBe(2);
       expect(s3.requests).toHaveLength(2);
       expect(bucketLines(res)).toEqual([
-        "Phone link bucket versioning: could not be read (could not reach S3)",
-        "Phone link bucket lifecycle rules: could not be read (could not reach S3)",
+        "Phone link bucket versioning: could not be read (could not reach the storage service)",
+        "Phone link bucket lifecycle rules: could not be read (could not reach the storage service)",
       ]);
     }, 12_000);
 
@@ -2771,7 +3078,7 @@ describe("vox node subcommands, reached through a PATH symlink", () => {
     try {
       expect(client.getServerVersion()).toEqual({ name: "vox", version: readPackageVersion() });
       const { tools } = await client.listTools();
-      expect(tools.map((t) => t.name)).toEqual(["say", "listen", "doctor", "ready"]);
+      expect(tools.map((t) => t.name)).toEqual(["say", "listen", "doctor", "ring", "ready"]);
     } finally {
       await client.close();
     }
@@ -2869,14 +3176,14 @@ describe("vox start, naming the user in the page address", () => {
   }
 
   /**
-   * Runs `vox start` with `args` until it prints the companion page line, then stops it; resolves
-   * to that address and what it wrote to stderr by then. `VOX_USER_NAME` defaults to empty so a
+   * Runs `vox start` with `args` through the remote-link status line, then stops it; resolves
+   * to the page address and the startup output. `VOX_USER_NAME` defaults to empty so a
    * developer's own `.env` cannot leak in.
    */
   async function startUntilPage(
     args: readonly string[],
     env: Record<string, string | undefined> = {},
-  ): Promise<{ address: string; stderr: string }> {
+  ): Promise<{ address: string; stdout: string; stderr: string }> {
     const bridgePort = await freePort();
     // VOX_USER_NAME is set empty unless the case sets it; a case gives undefined to leave it unset.
     const childEnv: Record<string, string> = { ...NODE_SUBCOMMAND_ENV, VOX_USER_NAME: "" };
@@ -2900,15 +3207,23 @@ describe("vox start, naming the user in the page address", () => {
       { cwd: SCRATCH_CWD, env: childEnv },
     ));
     try {
-      return await new Promise<{ address: string; stderr: string }>((resolve, reject) => {
+      return await new Promise<{ address: string; stdout: string; stderr: string }>((resolve, reject) => {
         let stdout = "";
         let stderr = "";
+        const ready = (): void => {
+          const line = /companion page: (\S+)/.exec(stdout);
+          if (line?.[1] !== undefined && /remote links: .*\n/.test(stdout + stderr)) {
+            resolve({ address: line[1], stdout, stderr });
+          }
+        };
         child.stdout.on("data", (c: Buffer) => {
           stdout += c.toString("utf8");
-          const line = /companion page: (\S+)/.exec(stdout);
-          if (line?.[1] !== undefined) resolve({ address: line[1], stderr });
+          ready();
         });
-        child.stderr.on("data", (c: Buffer) => (stderr += c.toString("utf8")));
+        child.stderr.on("data", (c: Buffer) => {
+          stderr += c.toString("utf8");
+          ready();
+        });
         child.on("close", (code) => {
           reject(
             new Error(`vox start exited (${String(code)}) before printing the page: ${stderr}`),
@@ -2919,6 +3234,46 @@ describe("vox start, naming the user in the page address", () => {
       child.kill("SIGTERM");
     }
   }
+
+  it.each(["", "https://fake-account.r2.cloudflarestorage.com"])("reports enabled storage without printing the endpoint or profile (%s)", async (endpoint) => {
+    const { stdout, stderr } = await startUntilPage([], {
+      VOX_MAILBOX_BUCKET: "fake-bucket",
+      AWS_REGION: endpoint === "" ? "us-east-1" : "auto",
+      VOX_MAILBOX_ENDPOINT: endpoint,
+      VOX_MAILBOX_PROFILE: "fake-private-profile",
+    });
+    expect(stdout).toContain("remote links: enabled");
+    expect(stdout + stderr).not.toContain("fake-account");
+    expect(stdout + stderr).not.toContain("fake-private-profile");
+  });
+
+  it("keeps the local page available while refusing an invalid mailbox endpoint", async () => {
+    const { address, stdout, stderr } = await startUntilPage([], {
+      VOX_MAILBOX_BUCKET: "fake-bucket",
+      AWS_REGION: "auto",
+      VOX_MAILBOX_ENDPOINT: "http://fake-user:fake-secret@fake-storage.example",
+    });
+    expect(new URL(address).hostname).toBe("127.0.0.1");
+    expect(stdout + stderr).toContain(
+      "remote links: off. VOX_MAILBOX_ENDPOINT must be an HTTPS origin with no path, query, fragment or user information.",
+    );
+    expect(stdout + stderr).not.toContain("fake-secret");
+    expect(stdout + stderr).not.toContain("remote links: enabled");
+  });
+
+  it("reports a writable settings target and validates the mailbox endpoint it supplies", async () => {
+    const home = privateHome();
+    mkdirSync(join(home, ".agentvox"), { mode: 0o700 });
+    const target = join(home, "linked-settings");
+    writeFileSync(target, "VOX_MAILBOX_ENDPOINT=http://file-endpoint.example\nVOX_MAILBOX_PROFILE=file-profile\n");
+    chmodSync(target, 0o666);
+    symlinkSync(target, join(home, ".agentvox", ".env"));
+    const { stdout, stderr } = await startUntilPage([], { HOME: home, VOX_MAILBOX_BUCKET: "fake-bucket", AWS_REGION: "us-east-1" });
+    expect(stdout + stderr).toContain("other users may still be able to read it because permissions could not be narrowed");
+    expect(stdout + stderr).toContain("remote links: off. VOX_MAILBOX_ENDPOINT must be an HTTPS origin");
+    expect(stdout + stderr).not.toContain("file-endpoint.example");
+    expect(stdout + stderr).not.toContain("file-profile");
+  });
 
   it("prints the page with ?user=Ada for --user Ada", async () => {
     const address = new URL(await pageAddress(["--user", "Ada"]));
@@ -2985,7 +3340,7 @@ describe("vox start, naming the user in the page address", () => {
     expect(stderr).toContain(`vox: VOX_USER_NAME in ~/.agentvox/.env not used: contains a square bracket ([); ${NAME_RULE}\n`);
   });
 
-  it("starts the bridge through Call's own path with a VOX_USER_NAME the page cannot use", async () => {
+  it.each([false, true])("starts through the session script with an unusable page name (ring only: %s)", async (ringOnly) => {
     // Regression: Call and /agentvox:vox run start-bridge.sh, which runs `vox start --no-open` with
     // the session's environment; a refused VOX_USER_NAME made the bridge exit, so Call failed with
     // only "did not start; see the log". The bridge runs on a free test port with a throwaway HOME.
@@ -3024,21 +3379,28 @@ describe("vox start, naming the user in the page address", () => {
     writeFileSync(join(fakeBin, "claude"), "#!/bin/sh\necho '[]'\n", { mode: 0o755 });
     const script = fileURLToPath(new URL("../../../../agent-plugins/agentvox/scripts/start-bridge.sh", import.meta.url));
     try {
-      const res = await run([script, "session-1", work], {
+      const env = {
+        ...NODE_SUBCOMMAND_ENV, HOME: home, PATH: `${fakeBin}:${NODE_PATH}`,
+        VOX_PORT: String(bridgePort), VOX_BIN: voxBin, VOX_USER_NAME: 'Robert "Bob" Smith',
+        OPENAI_API_KEY: "test-key-not-real", OPENAI_PROJECT_ID: "test-project", CLAUDE_CODE_SESSION_ID: "session-1",
+      };
+      const res = await run([script, "session-1", work, ...(ringOnly ? ["--for-ring"] : [])], {
         command: "bash",
-        env: {
-          ...NODE_SUBCOMMAND_ENV,
-          HOME: home,
-          PATH: `${fakeBin}:${NODE_PATH}`,
-          VOX_PORT: String(bridgePort),
-          VOX_BIN: voxBin,
-          VOX_USER_NAME: 'Robert "Bob" Smith',
-        },
+        env,
       });
 
       expect(res.stderr).toBe("");
       expect(res.stdout).toContain("vox: Agent Vox started");
       expect(res.code).toBe(0);
+      if (ringOnly) {
+        const local = socketFetch(bridgePort, home);
+        const base = `http://127.0.0.1:${String(bridgePort)}`;
+        const snapshot = () => local(`${base}/api/surface/snapshot?host=cli&role=launcher&surfaceId=test`);
+        expect(await (await snapshot()).json()).toMatchObject({ state: { session: null } });
+        const ring = await run(["ring"], { command: installFixture({ built: true }), env });
+        expect(ring).toMatchObject({ code: 0 });
+        expect(await (await snapshot()).json()).toMatchObject({ state: { session: { id: "session-1" }, call: { placement: { status: "waiting" } } } });
+      }
       expect(readFileSync(join(home, ".agentvox", "server.log"), "utf8")).toContain(
         `vox: VOX_USER_NAME not used: contains a double quote ("); ${NAME_RULE}\n`,
       );
@@ -3106,6 +3468,26 @@ describe("vox start refusing an unsafe private socket", () => {
     });
   }
 
+  /**
+   * Starts a bridge expected to come up, on a port nothing else holds. `freePort` only finds a
+   * port that was free a moment ago, and another test's process can bind it before this bridge
+   * does; that start then fails with the bridge's own refusal for a taken port, which says nothing
+   * about the behavior under test, so it is retried on a fresh port. Another test's bridge on that
+   * port answers as an older Agent Vox would, so that refusal counts as a taken port too. Any other
+   * failure is returned.
+   */
+  async function startOnFreePort(home: string, eventsDir = EVENTS_DIR): Promise<Awaited<ReturnType<typeof start>> & { port: number }> {
+    for (let attempt = 1; ; attempt += 1) {
+      const port = await freePort();
+      const result = await start(home, port, eventsDir);
+      const taken = !result.started && result.code === 1 && [
+        `Port ${String(port)} is already in use.`,
+        `Port ${String(port)} is held by what appears to be an older Agent Vox;`,
+      ].some((refusal) => result.stderr.includes(refusal));
+      if (!taken || attempt === 3) return { ...result, port };
+    }
+  }
+
   /** Creates `dir` with exactly `mode`, by clearing the umask for the one call. */
   function mkdirWithMode(dir: string, mode: number): void {
     const previous = process.umask(0);
@@ -3170,9 +3552,9 @@ describe("vox start refusing an unsafe private socket", () => {
     const state = join(home, ".agentvox");
     mkdirWithMode(state, 0o755);
     symlinkSync(state, join(state, "events"));
-    const result = await start(home, await freePort(), "");
+    const result = await startOnFreePort(home, "");
     try {
-      expect(result.started).toBe(true);
+      expect(result.started, result.stderr).toBe(true);
       expect(statSync(state).mode & 0o777).toBe(0o755);
     } finally {
       await result.stop();
@@ -3183,9 +3565,9 @@ describe("vox start refusing an unsafe private socket", () => {
     const home = privateHome();
     const state = join(home, ".agentvox");
     mkdirWithMode(state, 0o755);
-    const result = await start(home, await freePort());
+    const result = await startOnFreePort(home);
     try {
-      expect(result.started).toBe(true);
+      expect(result.started, result.stderr).toBe(true);
       expect(statSync(state).mode & 0o777).toBe(0o755);
     } finally {
       await result.stop();
@@ -3224,10 +3606,10 @@ describe("vox start refusing an unsafe private socket", () => {
 
   it("exits 1 saying Agent Vox is already running when a bridge holds the port's socket, and leaves it serving", async () => {
     const home = privateHome();
-    const bridgePort = await freePort();
-    const first = await start(home, bridgePort);
+    const first = await startOnFreePort(home);
+    const bridgePort = first.port;
     try {
-      expect(first.started).toBe(true);
+      expect(first.started, first.stderr).toBe(true);
       const second = await start(home, bridgePort);
       expect(second.started).toBe(false);
       expect(second.code).toBe(1);
@@ -3306,10 +3688,10 @@ describe("vox start refusing an unsafe private socket", () => {
 
   it("starts with no refusal on a fresh home, binding its socket under that home", async () => {
     const home = privateHome();
-    const bridgePort = await freePort();
-    const res = await start(home, bridgePort);
+    const res = await startOnFreePort(home);
+    const bridgePort = res.port;
     try {
-      expect(res.started).toBe(true);
+      expect(res.started, res.stderr).toBe(true);
       expect(res.stderr).not.toContain("won't start");
       expect(lstatSync(join(home, ".agentvox", "run", `${String(bridgePort)}.sock`)).isSocket()).toBe(true);
     } finally {
@@ -3450,6 +3832,48 @@ describe("vox stop", () => {
       command: installFixture({ built: true }),
       env: { ...NODE_SUBCOMMAND_ENV, VOX_PORT: String(stopPort), ...extraEnv },
     });
+
+  it("refuses to stop while the phone can rejoin and records revocation with --hang-up", async () => {
+    const fake = fakeStore();
+    let shutdown: Promise<void> | undefined;
+    const h = await startBridge(0, {
+      mailbox: { store: fake.store, timings: FAST_MAILBOX_TIMINGS },
+      exit: () => { shutdown ??= h.server.close(); },
+    });
+    try {
+      const socket = h.server.socketPath;
+      if (socket === null) throw new Error("fixture bridge has no socket");
+      const home = dirname(dirname(dirname(socket)));
+      const res = await socketFetch(h.port, home)(`http://127.0.0.1:${String(h.port)}/api/surface/commands`, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ surface: { host: "cli", role: "launcher", id: "invitation" },
+          command: { type: "command", id: "mint", name: "remoteLink.mint", args: {} } }),
+      });
+      const { result: { link } } = await res.json() as { result: { link: string } };
+      const phone = await openOnPhone(fake, link, false, true, true);
+      await phone.exchange("v=0 phone", "stop-phone");
+      await vi.waitFor(() => { expect(h.server.stateStore.state.call.phase).toBe("live"); });
+      h.dropCall("connection_lost");
+
+      expect(await stop([], h.port, { HOME: home })).toEqual({
+        code: 1, stdout: "",
+        stderr: "vox: a call is waiting for the phone to reconnect, so Agent Vox was not stopped. If the person on the call agrees to end it, run vox stop --hang-up.\n",
+      });
+      expect(h.server.stateStore.state.call.phase).toBe("awaiting-rejoin");
+      // The fixture shares the test process. Exercise the stop request behind --hang-up without
+      // asking the CLI to wait for this test process to exit.
+      expect((await postSocketJson(socket, BRIDGE_STOP_PATH, { hangUp: true })).body).toMatchObject({ ok: true });
+      await shutdown;
+      const call = phone.call();
+      const disposition = fake.objects.get(`calls/${phone.link.id}/rejoin-answer`);
+      if (call === null || disposition === undefined) throw new Error("no ending for the retained call");
+      expect(await openRejoinResponse(call.callKey, phone.link.id, disposition)).toEqual({
+        attempt: 0, outcome: { refused: "revoked" },
+      });
+    } finally {
+      await (shutdown ?? h.server.close());
+    }
+  }, 15_000);
 
   /** A stand-in bridge whose stop route answers `answer` and records the requests' bodies. */
   async function standIn(answer: StopBridgeResponse, delayMs = 0): Promise<{ server: RunningServer; hangUps: boolean[] }> {
@@ -3835,6 +4259,30 @@ describe("vox stop", () => {
     const help = await stop(["--help"], port);
     expect(help.code).toBe(0);
     expect(help.stdout).toContain("vox stop [--hang-up]");
+  });
+});
+
+describe("vox ring", () => {
+  it("explains sandbox restrictions when the private bridge is unreachable", async () => {
+    const result = await run(["ring"], {
+      command: installFixture({ built: true }),
+      env: { ...NODE_SUBCOMMAND_ENV, HOME: privateHome(), VOX_PORT: String(await freePort()), CLAUDE_CODE_SESSION_ID: "ring-session", SANDBOX_RUNTIME: "1" },
+    });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("sandbox");
+    expect(result.stderr).toContain("vox ring");
+  });
+  it("requests a pickup window through the private socket for the invoking session", async () => {
+    const result = await run(["ring"], {
+      command: installFixture({ built: true }),
+      env: { ...NODE_SUBCOMMAND_ENV, HOME: TEST_HOME, VOX_PORT: String(port), CLAUDE_CODE_SESSION_ID: "ring-session" },
+    });
+    expect(result).toMatchObject({ code: 0, stdout: "Ringing. Press Start call.\n", stderr: "" });
+  });
+
+  it("refuses a session override", async () => {
+    const result = await run(["ring", "--session", "elsewhere"], { command: installFixture({ built: true }), env: NODE_SUBCOMMAND_ENV });
+    expect(result).toMatchObject({ code: 2, stdout: "", stderr: "vox: ring takes no arguments. See vox ring --help.\n" });
   });
 });
 

@@ -2770,7 +2770,9 @@ nothing; the mailbox conformance suite has a case for it; `agentvox` `minor` cha
 
 ## Follow-up 5b: a dropped phone connection can reconnect (the claimed link)
 
-**Status: design awaiting approval. Nothing below is built until he approves it.**
+**Superseded by [Phone rejoin after a drop](../superpowers/specs/2026-12-09-phone-rejoin-design.md).**
+The proposal below records the earlier design. The adopted design covers reloads,
+rotates the claim at media commit, and uses its own continuation slots.
 
 **Scope.** 2026-11-02: required, as a fast follow after step 5. The need is "lose a
 connection and re-establish it", not "survive a page reload". the answer to Q4 sets the model:

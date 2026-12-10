@@ -4,19 +4,34 @@
 
 This feature is optional: without a bucket the bridge stays local-only and everything else works
 unchanged. The bridge only listens on `127.0.0.1`. To join a call from a phone, it can mint a disposable
-link: it uploads a self-contained copy of the companion page to a private S3 bucket and passes one
-sealed WebRTC offer and answer through the same bucket, then audio flows phone ⇄ OpenAI directly.
+link. The bridge uploads a self-contained copy of the companion page to a private bucket on
+Amazon S3 or compatible storage such as Cloudflare R2. The phone and bridge exchange a sealed
+WebRTC offer and answer through the bucket, then audio flows phone ⇄ OpenAI directly.
 No server of yours runs anywhere, and the bucket never holds a secret or any audio.
 
-## Bucket setup
+## Choose storage
+
+Both setups use a dedicated, long-lived credential scoped to one bucket, so making links needs
+no daily sign-in. Choose the trade-off that suits you:
+
+|                 | [Amazon S3](#amazon-s3)                              | [Cloudflare R2](#cloudflare-r2)                                   |
+| --------------- | ---------------------------------------------------- | ----------------------------------------------------------------- |
+| Page protection | Versioning pins each link to the page minted for it. | No object versioning: bucket write access amounts to call access. |
+| Setup           | Bucket, policy, versioning and lifecycle setup.      | Fewer setup steps.                                                |
+
+## Amazon S3
+
+### Bucket setup
 
 Create a private bucket once (Block Public Access stays on, which is the default). Pick a bucket
 name without dots: the link uses the bucket's virtual-hosted HTTPS address
 (`<bucket>.s3.<region>.amazonaws.com`), and a dotted name breaks that address's certificate
 match, so the phone cannot load the page.
 
-Then give the AWS identity the bridge uses this policy; there is no delete permission. The
-`GetObjectVersion` action covers only each call's `index.html`, so the phone can load the exact
+Create a dedicated IAM user for the bridge. Attach the following identity policy to that user,
+replacing `<bucket>` with the bucket name, and grant it no other permissions. Use a separate
+administrative identity for the bucket setup commands below. The bridge's policy has no delete
+permission. The `GetObjectVersion` action covers only each call's `index.html`, so the phone can load the exact
 page version its link was minted for (see "Pin the phone page"). `GetBucketVersioning` and
 `GetLifecycleConfiguration` let `vox doctor` check that the bucket keeps versions and has the
 lifecycle rules below. The `ListBucket` statement may let S3 answer 404 rather than 403 for an
@@ -111,7 +126,7 @@ S3 applies lifecycle rules in a daily pass, so "a day" can run a little longer.
 aws s3api put-bucket-lifecycle-configuration --bucket <bucket> --lifecycle-configuration file://lifecycle.json
 ```
 
-## Pin the phone page
+### Pin the phone page
 
 The phone runs the page stored in the bucket, so a link is only as trustworthy as that page. On a
 **versioned** bucket the bridge pins it: it uploads the page, reads the version id S3 returns, and
@@ -146,7 +161,90 @@ Then check these three things:
 Pinning covers the page only. The offer, answer and status objects are sealed under keys a bucket
 writer does not hold, so a swapped one fails to open and is ignored. It does not cover the
 bucket's other objects: every object in the bucket shares one web origin, so keep the bucket to a
-single writer, as the next section says.
+single writer, as explained in [The link is a credential](#the-link-is-a-credential).
+
+### Bridge credentials and configuration
+
+Create an access key for the dedicated IAM user. Store its access key ID and secret access key in
+a named profile in `~/.aws/credentials`:
+
+```ini
+[agentvox-s3]
+aws_access_key_id = <access-key-id>
+aws_secret_access_key = <secret-access-key>
+```
+
+Set the bucket, its region and the profile in your shell or `~/.agentvox/.env`:
+
+```dotenv
+VOX_MAILBOX_BUCKET=my-agentvox-mailbox
+AWS_REGION=us-west-2
+VOX_MAILBOX_PROFILE=agentvox-s3
+```
+
+This dedicated key avoids daily sign-in. A long-lived key is acceptable here because its policy
+is limited to one bucket. Rotate it and never reuse it for anything else. Presigned links signed
+with it are not cut short by a session expiry.
+
+With an [IAM Identity Center profile that uses `sso-session`](https://docs.aws.amazon.com/sdkref/latest/guide/feature-sso-credentials.html),
+the AWS SDK can refresh temporary credentials automatically. Run `aws sso login --profile <profile>`
+again when the SSO session itself can no longer refresh, typically at the end of its configured
+session length. Each phone link can last only as long as the credentials that signed it.
+
+## Cloudflare R2
+
+1. Create a dedicated private R2 bucket. Keep public access disabled and use a bucket name
+   without dots so the virtual-hosted HTTPS address matches its certificate.
+2. Create an R2 API token with **Object Read & Write** and scope it to that bucket only. Put the
+   S3 access key ID and secret access key from the token in a dedicated profile in
+   `~/.aws/credentials`. Replace the placeholders with the values Cloudflare gives you:
+
+   ```ini
+   [agentvox-r2]
+   aws_access_key_id = <access-key-id>
+   aws_secret_access_key = <secret-access-key>
+   ```
+
+   This long-lived, bucket-scoped credential avoids daily sign-in. Rotate it and do not reuse it
+   for anything else.
+
+3. With bucket administration access, add an expiration rule for the `calls/` prefix:
+
+   ```bash
+   npx wrangler r2 bucket lifecycle add my-agentvox-mailbox expire-calls calls/ --expire-days 1
+   ```
+
+   You can also set the rule using the [R2 lifecycle configuration API](https://developers.cloudflare.com/r2/buckets/object-lifecycles/).
+
+4. Set the bucket, profile and S3 API endpoint in your shell or `~/.agentvox/.env`. Replace the
+   bucket name and account ID with yours:
+
+   ```dotenv
+   VOX_MAILBOX_BUCKET=my-agentvox-mailbox
+   VOX_MAILBOX_PROFILE=agentvox-r2
+   VOX_MAILBOX_ENDPOINT=https://<account-id>.r2.cloudflarestorage.com
+   AWS_REGION=auto
+   ```
+
+   For a bucket created in a jurisdiction, use its jurisdiction-specific S3 endpoint. For the EU,
+   set `VOX_MAILBOX_ENDPOINT=https://<ACCOUNT_ID>.eu.r2.cloudflarestorage.com`. Pass the matching
+   `--jurisdiction eu` to `wrangler r2 bucket create` and the `wrangler r2 bucket lifecycle add`
+   and `list` commands. See [Cloudflare's R2 data location guide](https://developers.cloudflare.com/r2/reference/data-location/#jurisdictional-restrictions).
+
+   The phone page and its signed offer and answer URLs use the bucket's HTTPS origin
+   (for example, `<bucket>.<account-id>.r2.cloudflarestorage.com`). A bucket-scoped
+   **Object Read & Write** token cannot read lifecycle rules. If `vox doctor` reports a refusal
+   and phone links also fail, check that the bridge token is scoped to the configured bucket.
+   To see the rules, run `npx wrangler r2 bucket lifecycle list <bucket>` with bucket administration
+   access. For a jurisdiction-specific endpoint, `vox doctor` includes the matching
+   `--jurisdiction` flag.
+
+R2 cannot serve an object by version. The bridge treats R2 writes as unversioned even when an upload
+returns a version ID, so the phone link reads the page by key. Any writer can replace the page behind
+a link and gain access to the call. Keep the bucket dedicated to phone links and give write access
+only to the bridge's bucket-scoped token. See Cloudflare's
+[S3 credential setup](https://developers.cloudflare.com/r2/get-started/s3/) and
+[S3 API compatibility](https://developers.cloudflare.com/r2/api/s3/api/).
 
 ## The link is a credential
 
@@ -183,9 +281,9 @@ Treat a phone link like a password for your agent session:
 So keep the bucket to yourself:
 
 - Use a **dedicated bucket** for Agent Vox, not one that already holds other things, and let
-  **only one identity write to it**: the AWS identity the bridge runs as. Do not attach the
+  **only one identity write to it**, the one the bridge uses. Do not attach the
   bridge's policy to roles or users that other people or automation use.
-- Turn on **object versioning** (see "Pin the phone page"). It records every object written under
+- Turn on **object versioning** where supported (see "Pin the phone page"). It records every object written under
   `calls/`, so a replaced page can be spotted and restored, and it lets each link name the exact
   page version it was minted for, so the page under a link cannot be swapped.
 - **With versioning on, an overwrite does not erase.** The bridge erases the phone's offer and
@@ -203,11 +301,22 @@ So keep the bucket to yourself:
 Set `VOX_MAILBOX_BUCKET` (the bucket name) and `AWS_REGION` in the bridge's environment
 (for example in `~/.agentvox/.env`, the same file as the OpenAI key). The file is read even when
 the shell already exports some of these; a variable set in the shell wins over the file. Without them the
-bridge stays local-only and the remote-link controls are hidden. AWS credentials come from the
-SDK's default chain (environment, shared config or profile, SSO); the bridge never prints or logs
-them. Access keys that were kept in a project `.env` are no longer read: put them in
-`~/.aws/credentials` or export them in the shell. On start it logs which settings file it read and
-whether remote links are enabled.
+bridge stays local-only and the remote-link controls are hidden. Set `VOX_MAILBOX_PROFILE` to use a
+named AWS shared-config profile for the mailbox. With an empty or unset profile, the SDK uses its
+default credential chain, which can use exported credentials, a shared profile or SSO. Put access
+keys in `~/.aws/credentials` or export them in the shell. The bridge keeps the storage secret
+access key local.
+
+Set `VOX_MAILBOX_ENDPOINT` for a custom S3-compatible service. Use its HTTPS origin with an optional
+trailing slash and no other path, query, fragment or user information. An invalid value leaves
+remote links off and the local page available. A valid value takes precedence over
+`AWS_ENDPOINT_URL_S3`, `AWS_ENDPOINT_URL` and endpoint settings in the AWS shared config. With a
+mailbox profile and no explicit endpoint, the bridge uses the regional S3 endpoint. All mailbox
+requests and presigned links require HTTPS. See [settings](configuration.md#settings) for how
+the bridge selects mailbox settings and credentials.
+
+For an R2 endpoint, `vox doctor` reports that phone pages are unpinned without reading bucket
+versioning. When it can read the lifecycle rules, it checks current-object expiry only.
 
 ## Using it
 
@@ -245,14 +354,16 @@ marker or reconstructs a request at execution time, can still mint. That is a li
 same-user processes, not a supported way to get a link. Text from a file or page remains
 untrusted; these checks do not promise that every possible executable disguise can be detected.
 
-Open the link, or scan the local page's QR code, on the phone and the call starts there. Each
+Opening the link on your phone starts a call or takes over your current call. Scanning the local
+page's QR code and opening the link does the same. A shell-session invitation waits for
+**Start call**. Each
 link works once and normally expires 15 minutes after it is minted; signing credentials can
 shorten that window, so the command prints its actual expiry. Mint another for the next call.
 The phone page tries a link once: after that attempt, whether it connected, failed or was hung
-up while connecting, **Start** stays disabled and the page asks for a fresh link.
+up while connecting, **Start call** stays disabled and the page asks for a fresh link.
 
-An unused phone link has its own line in both desktop and terminal bands: **Phone link open:
-whoever opens it takes this call**. It remains visible while you have a laptop call, while idle,
+The desktop and terminal bands show **Phone link ready · opening it takes the call** for an
+unused link. It remains visible while you have a laptop call, while idle,
 and after you close the QR window. Closing that window only hides the QR code. Use **Cancel link**
 on desktop, or **❌** in the terminal (explained in Help), to disable the displayed link. Cancellation
 does not end a call. Once a phone consumes the link, the pending line disappears and the existing
@@ -277,17 +388,21 @@ bind or tool routes.
 
 ## Security model
 
-- **Provider credentials stay on the laptop.** The OpenAI key, project id and AWS credentials
-  never go to the page or bucket. The mailbox key is in the link's `#` fragment, which is not
-  part of an S3 page request. Printing the full link with `/agentvox:link` deliberately sends that
-  fragment through conversation history, remote synchronization and model context too.
+- **The invitation carries temporary access.** Anyone with the URL can see the bucket host
+  (including the bucket name and, for R2, the R2 account ID), the signing access key ID in
+  `X-Amz-Credential` and, for temporary storage credentials, the session token in
+  `X-Amz-Security-Token`. The storage secret access key and the OpenAI key and project ID stay
+  with the bridge. The mailbox encryption key is in the link's `#` fragment, which the browser
+  keeps out of the storage request. Printing the full link with `/agentvox:link` puts that fragment
+  in conversation history, remote synchronization and model context too.
 - **No server-side code.** The bucket holds static objects; nothing of yours executes in the
   cloud, so there is nothing to patch or to compromise there.
 - **Audio is never relayed.** The media path is phone ⇄ OpenAI over WebRTC; the bucket carries
   only one sealed offer and one sealed answer per call.
 - **The laptop acts on exactly one sealed offer.** It answers the first offer that decrypts
   and ignores any later one, so a replayed or forged upload cannot start a second call. It reads
-  at most 64 KiB of the offer object, so a leaked upload URL cannot make it download a large one.
+  up to 64 KiB plus one byte of the offer object. The extra byte lets it reject an oversized
+  upload and close the response.
 - **The call belongs to the phone that joined, not to the link.** The bridge gives that phone,
   and only that phone, a fresh key for the call and the addresses of the call's status and
   controls, sealed under a key only its offer carried. The page copy every holder of the link

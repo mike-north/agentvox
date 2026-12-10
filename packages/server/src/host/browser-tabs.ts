@@ -18,6 +18,8 @@ const DUPLICATE_TITLE = "see other tab";
 const ENDED_TITLE = "call ended";
 /** Only a page confirming that it offers Call is eligible for idle Ready. Mirrors `web/main.ts`. */
 const CALLABLE_TITLE = "Agent Vox · ready to call";
+/** A tab has read a current placement and understands the pickup contract. */
+const PLACEMENT_TITLE = "Agent Vox · incoming call";
 
 /** Browsers that share Chrome's scripting dictionary; the first running one holding the page wins. */
 const CHROMIUM_APPS = ["Google Chrome", "Arc", "Brave Browser", "Microsoft Edge", "Chromium"] as const;
@@ -93,18 +95,19 @@ end run`;
  * cannot be asked. A browser refusing automation also yields `false` if no other browser succeeds.
  * With `callableOnly`, the tab must announce that it can start a call. Pre-upgrade pages cannot
  * make that promise, even if they show the ordinary title.
- * Abandoning the search cancels the active command and prevents any later browser from being raised.
+ * The caller owns the search's lifetime. Cancellation stops the active command and prevents
+ * further browser commands.
  */
 export async function focusPage(
   bridgeOrigin: string,
   run: RunCommand,
   platform: NodeJS.Platform = process.platform,
-  callableOnly = false,
+  callableOnly: boolean | "placement" = false,
   signal?: AbortSignal,
 ): Promise<boolean> {
   if (platform !== "darwin") return false;
   const pageUrl = `${bridgeOrigin}/`;
-  const tabTitles = [DUPLICATE_TITLE, ENDED_TITLE, callableOnly ? CALLABLE_TITLE : ""];
+  const tabTitles = [DUPLICATE_TITLE, ENDED_TITLE, callableOnly === "placement" ? PLACEMENT_TITLE : callableOnly ? CALLABLE_TITLE : ""];
   for (const app of CHROMIUM_APPS) {
     if (signal?.aborted === true) return false;
     if (!(await isRunning(app, run, signal))) continue;
@@ -120,7 +123,7 @@ async function isRunning(app: string, run: RunCommand, signal?: AbortSignal): Pr
   try {
     signal?.throwIfAborted();
     await run("pgrep", ["-x", app], signal);
-    return true;
+    return !signal?.aborted;
   } catch {
     return false;
   }

@@ -43,6 +43,7 @@ sign up for and no server run by anyone else in the middle (see [Security model]
 - **A companion page** shows your voice, the agent's work and the model's speech, with an optional
   live transcript.
 - **Join from your phone** (optional) with a one-call link, so you can step away from the desk.
+- **Spend less on quiet calls** with [optional standby](docs/configuration.md#standby-for-quiet-calls).
 
 ## Where you can use it
 
@@ -53,7 +54,7 @@ sign up for and no server run by anyone else in the middle (see [Security model]
 | **Codex**                             | The plugin installs, but Agent Vox has no Codex session adapter yet, so calls still need Claude Code or the Bash path above.                                                                            |
 
 You talk through a browser tab on the machine running Agent Vox, or on your phone with the optional
-[phone link](#optional-aws-for-the-phone-link). macOS is the tested platform, and Windows is
+[phone link](#optional-storage-for-the-phone-link). macOS is the tested platform, and Windows is
 unsupported. A few features depend on macOS or your terminal: raising the already-open page uses AppleScript, and stopping Claude mid-turn needs the
 session to run in **tmux** or **agterm** (elsewhere a stop takes effect at Claude's next tool
 boundary).
@@ -170,10 +171,15 @@ claude mcp list        # MCP path only: "vox: vox mcp - Connected"
 
 ## Quick start
 
-In the Claude Code session you want to talk to, press **Call** on the bar above the prompt, or run
-`/vox` (`/agentvox:vox` if another command owns `/vox`). Agent Vox starts in the background if it
-isn't running, and the companion page opens at <http://127.0.0.1:7331>. Allow microphone access,
-wait for the greeting, and talk. Use **End** on the page or **Hang up** on the bar to finish.
+In the Claude Code session you want to talk to, press **Call** on the bar above the prompt. You
+can also type `/agentvox:vox` in a host that can verify you typed it. The companion page at
+<http://127.0.0.1:7331> starts the call. Allow microphone access if the browser asks. Use **End**
+on the page or **Hang up** on the bar to finish.
+
+Without the command hook, `/agentvox:vox` rings from the current session. `vox ring` and the
+`ring` tool also request pickup through the running bridge. Press **Start call** on the page
+before the five-minute countdown ends. If the ring expires, you can ring again. A call or
+another session's pending ring must finish before you can ring.
 
 Without the plugin, start Claude Code, then run `vox start` in another terminal in the same
 directory (or `vox start --session <name|id|pid>`). It binds to that session and opens the page.
@@ -187,56 +193,63 @@ your machine (your words reach the session as plain text), ask Claude for a call
 ready` (or the MCP `ready` tool), which binds Agent Vox to that session when no call is up anywhere
 and opens the page. No call starts until you press **Call** there, so nothing is spent until you do.
 
-The optional CLI sandbox setup uses the exact `vox ready` exclusion and the `Bash(vox ready)`
+The optional CLI sandbox setup uses the exact `vox ready` exclusion and the `Bash(vox ready:*)`
 permission rule. [Ready with the sandbox on](docs/configuration.md#ready-with-the-sandbox-on)
 
 If something isn't working, `vox doctor` reports what the bridge is doing and what's missing,
 without printing any secret.
 
-## Optional: AWS for the phone link
+## Optional: storage for the phone link
 
-**You don't need AWS credentials unless you want to join calls from your phone.** Everything else
-runs locally. Agent Vox doesn't use Cloudflare or any other relay or tunnel service.
+Joining calls from your phone is the only feature that needs storage credentials. Choose
+[Amazon S3](docs/phone-link.md#amazon-s3) or [Cloudflare R2](docs/phone-link.md#cloudflare-r2)
+for the mailbox; both setups avoid daily sign-in. S3 versioning pins the phone page to the link,
+while R2 takes fewer steps and requires trust in everyone who can write to the bucket.
 
 The phone link needs a way for your phone to reach a bridge that listens only on your laptop's
-loopback address. Instead of a server, Agent Vox uses a private S3 bucket that you own as a
-mailbox: the bridge uploads the phone page and a sealed connection offer to it, your phone answers
-through it, and the audio then flows directly between the phone and OpenAI. To turn it on:
-
-1. Create a dedicated private bucket, with the IAM policy, lifecycle rules and versioning described
-   in [Phone link through an S3 mailbox](docs/phone-link.md).
-2. Tell Agent Vox where it is, in `~/.agentvox/.env` or your shell:
-
-   ```bash
-   VOX_MAILBOX_BUCKET=my-agentvox-mailbox
-   AWS_REGION=us-west-2
-   ```
-
-3. Give the bridge AWS credentials the usual way, through the AWS SDK's default chain:
-   `~/.aws/credentials`, an exported `AWS_PROFILE`, SSO, or exported access keys. Agent Vox never
-   reads AWS keys from its `.env` file, and never puts them in the bucket, the page or a log.
+loopback address. The bridge uploads the phone page to your private bucket. The phone sends a
+sealed connection offer through the bucket, the bridge writes a sealed answer, and audio then
+flows directly between the phone and OpenAI. The storage secret access key stays with the bridge.
 
 Then type `/agentvox:link` in Claude Code, press **New link** on the companion page, or run
 `vox link` in your terminal. You get a link and QR code good for one call, which normally expires
-in about 15 minutes. Treat the link like a password until you've used it: whoever opens it first
-joins your call.
+in about 15 minutes. Opening it starts the call or takes over your current call. For a shell-session
+invitation, press **Start call** on the phone. Treat the link like a password until you've used it.
+
+If the phone disconnects, it can rejoin the same conversation for up to 60 minutes by
+default. Keep the call tab open. Reloading that tab can also reconnect while its signed
+page address is valid. The bridge keeps the conversation during the drop and opens a new
+voice session when the phone returns. Use **End call** on the laptop page or `vox hang-up`
+in your terminal to revoke rejoin. Starting a laptop call or making a new phone link also
+revokes it.
+
+The phone tab holds a rejoin credential in session storage for the remaining window.
+Short-lived storage credentials can shorten that window if the phone disconnects before it
+receives fresh signed routes. `vox doctor` shows the effective time. Long-lived credentials
+such as an IAM user key or Cloudflare R2 avoid this limit. If you configure rejoin for longer
+than 24 hours, someone who gets physical possession of your phone during that time may be
+able to rejoin the call. Keep the bucket's page retention at least as long as the time you
+expect its signed reload address to work.
 
 ## Configure it
 
 Settings come from your shell or `~/.agentvox/.env` (the shell wins). These are the ones you are
 most likely to change:
 
-| Setting              | What it does                                                                        |
-| -------------------- | ----------------------------------------------------------------------------------- |
-| `OPENAI_API_KEY`     | Your OpenAI API key. Required for voice.                                            |
-| `OPENAI_PROJECT_ID`  | Your OpenAI project id. Required for voice.                                         |
-| `VOX_USER_NAME`      | Your name, so the voice model calls you by it instead of "the user".                |
-| `VOX_LOG_TRANSCRIPT` | Set to `off` to keep only the lengths of what was said in the local event log.      |
-| `VOX_EVENTS_DIR`     | Where the local event log is kept (default `~/.agentvox/events`, kept for 14 days). |
-| `VOX_MAILBOX_BUCKET` | S3 bucket for the phone link. Optional.                                             |
-| `AWS_REGION`         | Region of that bucket.                                                              |
-| `VOX_PORT`           | Port of the bridge (default `7331`). Read from the shell only.                      |
-| `VOX_BIN`            | Path to `vox`, when Call can't find it on your `PATH`.                              |
+| Setting                    | What it does                                                                        |
+| -------------------------- | ----------------------------------------------------------------------------------- |
+| `OPENAI_API_KEY`           | Your OpenAI API key. Required for voice.                                            |
+| `OPENAI_PROJECT_ID`        | Your OpenAI project id. Required for voice.                                         |
+| `VOX_USER_NAME`            | Your name, so the voice model calls you by it instead of "the user".                |
+| `VOX_LOG_TRANSCRIPT`       | Set to `off` to keep only the lengths of what was said in the local event log.      |
+| `VOX_EVENTS_DIR`           | Where the local event log is kept (default `~/.agentvox/events`, kept for 14 days). |
+| `VOX_MAILBOX_BUCKET`       | S3 bucket for the phone link. Optional.                                             |
+| `VOX_MAILBOX_ENDPOINT`     | HTTPS origin for an S3-compatible service such as R2. Optional.                     |
+| `VOX_MAILBOX_PROFILE`      | AWS shared-config profile for mailbox credentials. Optional.                        |
+| `VOX_PHONE_REJOIN_MINUTES` | Rejoin window in minutes. Defaults to 60. Use 0 to disable. Maximum 10078.          |
+| `AWS_REGION`               | Region of that bucket.                                                              |
+| `VOX_PORT`                 | Port of the bridge (default `7331`). Read from the shell only.                      |
+| `VOX_BIN`                  | Path to `vox`, when Call can't find it on your `PATH`.                              |
 
 `vox start` also takes `--voice <name>` (the GPT-Live voice, default `marin`), `--user <name>`,
 `--port <n>`, `--session <name|id|pid>` and `--no-open`; run `vox start --help` for the list.
@@ -252,14 +265,14 @@ the rules for names, Claude Code's sandbox, permission rules for `doctor`, and t
 Agent Vox is built so that your keys, your code and your session stay on your machine, and so that
 no server run by a third party (including the Agent Vox project) sits between you and your agent.
 The only outside services involved are OpenAI, which runs the voice model, and, if you turn on the
-phone link, an S3 bucket in your own AWS account.
+phone link, a private bucket you control.
 
 - **Local only.** The bridge listens on `127.0.0.1` and on a private Unix socket in
   `~/.agentvox/run/`. It rejects requests whose `Host` isn't a loopback name, which blocks web pages
   you visit from reaching it through DNS rebinding. Nothing on your network can connect to it.
 - **Your keys stay with the bridge.** The bridge creates each voice session itself, so the OpenAI
-  key never reaches the browser page. AWS credentials stay with the bridge too. Neither is written
-  to a log or to the bucket.
+  key stays off the browser page. The storage secret access key stays with the bridge too.
+  See [what the phone link carries](docs/phone-link.md#security-model).
 - **Audio goes straight to OpenAI.** The browser (or phone) and OpenAI exchange audio directly over
   WebRTC. The bridge doesn't relay audio, and Agent Vox sends no telemetry anywhere.
 - **What OpenAI sees.** Your microphone audio, the model's speech, short descriptions of what the
@@ -274,8 +287,8 @@ phone link, an S3 bucket in your own AWS account.
   from being spoken (its limits are in [How Agent Vox works](docs/how-it-works.md)).
 - **The phone link has no server.** The bucket is yours and private. Its offer, answer and call
   state are sealed with AES-256-GCM under keys that only the bridge and the phone hold, and on a
-  versioned bucket each link pins the exact page version it was minted for. The bucket never holds
-  audio or credentials, and with the recommended lifecycle rules its objects expire after about a day. Anyone who can write to the bucket is
+  versioned bucket each link pins the exact page version it was minted for. Audio goes directly to
+  OpenAI. With the recommended lifecycle rules, the bucket's objects expire after about a day. Anyone who can write to the bucket is
   trusted, so keep it to yourself.
 - **Logs stay local.** The event log is private to you and stays on your machine. It keeps what was
   said unless you set `VOX_LOG_TRANSCRIPT=off`.

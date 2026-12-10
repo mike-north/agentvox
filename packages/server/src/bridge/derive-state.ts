@@ -19,6 +19,7 @@ import type {
   CallDropReason,
   CallMedia,
   CallPhase,
+  CallStandby,
   CallPlacement,
   DeliveryState,
   EndedDelivery,
@@ -38,10 +39,14 @@ export interface BridgeStateInput {
   readonly activitySeen: boolean;
   readonly callPhase: CallPhase;
   readonly callMedia: CallMedia | null;
+  /** Effective deadline of the dropped phone call and whether its routes shorten the window. */
+  readonly rejoin?: { readonly until: number; readonly limited: boolean };
   /** A call placed from the bound session that no page has started; null when none. */
   readonly placement: CallPlacement | null;
   /** Last unexpected call end, retained until an explicit call action. */
   readonly dropped?: CallDropReason;
+  /** Standby preference and any current or completed standby accounting. */
+  readonly standby?: CallStandby;
   /** How many reply tokens this run has minted: the live call's token's public number. */
   readonly tokenGeneration: number;
   /** The bridge's record of the call's mute, which may outlive the call. */
@@ -61,15 +66,20 @@ export interface BridgeStateInput {
 /** The bridge state every surface renders from, derived from `input`. */
 export function deriveBridgeState(input: BridgeStateInput): BridgeState {
   const { bound, pendingPermission, pendingLink } = input;
-  const callUp = input.callPhase === "connecting" || input.callPhase === "live";
+  const callUp = input.callPhase === "connecting" || input.callPhase === "live" || input.callPhase === "awaiting-rejoin";
   return {
     tcp: input.tcp,
     call: {
       ...(input.dropped === undefined ? {} : { dropped: input.dropped }),
+      ...(input.standby === undefined ? {} : { standby: input.standby }),
       tokenGeneration: input.tokenGeneration,
       phase: input.callPhase,
       media: input.callMedia,
-      placement: input.placement === null ? null : { id: input.placement.id, status: input.placement.status },
+      ...(input.rejoin === undefined ? {} : {
+        rejoinUntil: input.rejoin.until,
+        ...(input.rejoin.limited ? { rejoinLimited: true as const } : {}),
+      }),
+      placement: input.placement,
     },
     muted: callUp && input.muted,
     session:
