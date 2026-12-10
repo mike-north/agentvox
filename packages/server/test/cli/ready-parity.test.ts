@@ -10,12 +10,13 @@
  * @see ../../../../docs/superpowers/specs/2026-12-09-ready-call.md
  * @see https://modelcontextprotocol.io/docs/concepts/tools
  */
-import { execFile } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, delimiter, join } from "node:path";
+import type { Readable } from "node:stream";
 import { promisify } from "node:util";
 import { bridgeSocketPath } from "@agtvox/contracts";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -30,7 +31,7 @@ import { readPackageVersion } from "../../src/package-version.js";
 import { AgentVoxServer, READY_SERVER_DEADLINE_MS } from "../../src/server.js";
 import { socketFetch } from "../../src/socket-http.js";
 import { postSocketJson } from "../http/helpers.js";
-import { ownPidFile } from "../support/owned-children.js";
+import { own, ownPidFile } from "../support/owned-children.js";
 import { CLI_BUNDLE, MCP_BUNDLE } from "../support/server-build.js";
 
 const run = promisify(execFile);
@@ -146,6 +147,47 @@ async function cliReady(extra: Record<string, string> = {}, args: string[] = [])
     const failed = err as { code: number; stdout: string; stderr: string };
     return { code: failed.code, stdout: failed.stdout, stderr: failed.stderr };
   }
+}
+
+/**
+ * Runs `vox ready` inside a process group of its own whose leader, a shell, stays alive after
+ * ready returns, as an agent's background shell task does. Stopping the agent's task signals the
+ * whole group, so a bridge left in it would stop with the task. The leader waits on its stdin,
+ * so the group cannot empty and have its id reused before `stop` signals it; `stop` resolves once
+ * the leader has gone and does nothing if it already has.
+ */
+function cliReadyInLiveGroup(extra: Record<string, string>): {
+  result: Promise<{ code: number; stdout: string; stderr: string }>;
+  /** The process group the leader heads; null if the shell never started. */
+  group: number | null;
+  stop: () => Promise<void>;
+} {
+  // Ready's output goes to files read only after its exit status arrives on fd 3, so no output
+  // chunk can arrive after the status on a separate pipe.
+  const outDir = mkdtempSync(join(tmpdir(), "vh-ready-out-"));
+  const outFile = join(outDir, "stdout");
+  const errFile = join(outDir, "stderr");
+  const leader = own(spawn("/bin/sh", ["-c", '"$0" "$1" ready >"$2" 2>"$3"; echo "$?" >&3; exec cat', process.execPath, CLI_BUNDLE, outFile, errFile], {
+    cwd: workdir, env: env(extra), detached: true, stdio: ["pipe", "ignore", "ignore", "pipe"],
+  }));
+  const alive = (): boolean => leader.exitCode === null && leader.signalCode === null;
+  const gone = new Promise<void>((resolve) => { leader.once("close", () => { resolve(); }); });
+  const status = leader.stdio[3] as Readable;
+  const result = new Promise<{ code: number; stdout: string; stderr: string }>((resolve, reject) => {
+    leader.once("error", reject);
+    status.setEncoding("utf8").once("data", (code: string) => {
+      resolve({ code: Number(code.trim()), stdout: readFileSync(outFile, "utf8"), stderr: readFileSync(errFile, "utf8") });
+    });
+    void gone.then(() => { reject(new Error("vox ready's shell ended before ready returned")); });
+  });
+  // Awaited later; a failure before then must not surface as an unhandled rejection.
+  result.catch(() => undefined);
+  const stop = async (): Promise<void> => {
+    if (leader.pid === undefined || !alive()) return;
+    process.kill(-leader.pid, "SIGTERM");
+    await gone;
+  };
+  return { result, group: leader.pid ?? null, stop };
 }
 
 async function mcpReady(extra: Record<string, string> = {}, signal?: AbortSignal): Promise<{ isError: boolean; text: string }> {
@@ -543,7 +585,8 @@ describe("ready without a reachable private socket", () => {
     };
     // On hosts without the inbox verifier, the bridge uses its existing Claude listing path.
     writeFileSync(join(openerBin, "claude"), `#!/bin/sh\necho '${JSON.stringify([{ kind: "interactive", sessionId, cwd: post.cwd, pid: process.pid }])}'\n`, { mode: 0o755 });
-    const pending = surface === "MCP" ? mcpReady(extra) : cliReady(extra);
+    const caller = surface === "CLI" ? cliReadyInLiveGroup(extra) : null;
+    const pending = caller?.result ?? mcpReady(extra);
     try {
       await olderStopped;
       // The report that was lost while the bridge was down is sent again when its socket appears.
@@ -561,7 +604,22 @@ describe("ready without a reachable private socket", () => {
       expect(existsSync(pidFile)).toBe(true);
       expect(existsSync(outboundLog)).toBe(false);
       await vi.waitFor(() => { expect(opened()).toEqual([url]); });
+      if (caller !== null) {
+        // Regression: a bridge an agent started from a background task stopped when that task was
+        // stopped, and a phone link minted from it was refused with "Agent Vox on the laptop is
+        // stopping". Stopping the caller's process group must leave the bridge serving.
+        const bridgePid = Number(readFileSync(pidFile, "utf8"));
+        const bridgeGroup = Number(execFileSync("ps", ["-o", "pgid=", "-p", String(bridgePid)], { encoding: "utf8" }).trim());
+        expect(caller.group).not.toBeNull();
+        expect(bridgeGroup).not.toBe(caller.group);
+        await caller.stop();
+        await new Promise((resolve) => { setTimeout(resolve, 1000); });
+        expect(() => process.kill(bridgePid, 0)).not.toThrow();
+        const after = await socketFetch(port, coldHome)(`${url}api/surface/snapshot?host=cli&role=launcher&surfaceId=ready-uat`);
+        expect(after.status).toBe(200);
+      }
     } finally {
+      await caller?.stop();
       await new Promise<void>((resolve) => { inbox.close(() => { resolve(); }); });
       await pending;
     }
