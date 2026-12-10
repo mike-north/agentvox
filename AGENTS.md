@@ -87,8 +87,9 @@ to a shared config (`tsconfig.base.json`, `eslint.config.js`, the lockfile), sti
 `pnpm build && pnpm check && pnpm test` before it is done. The cache lives in `.nx/cache` in this
 checkout; nothing is shared with other checkouts or machines unless `NX_CACHE_DIRECTORY` is set.
 
-Work is done when `pnpm build && pnpm check && pnpm test` pass. CI runs the same, after
-`pnpm install --frozen-lockfile`.
+Work is done when `pnpm build && pnpm check && pnpm test` pass. CI runs those same commands.
+Its check and test jobs each run `pnpm install --frozen-lockfile` and `pnpm build` before
+running in parallel, and the required `verify` check waits for both to pass.
 
 `pnpm check:plugins` makes stale generated plugin artifacts and marketplace registries fail both
 locally and in CI. The installed aipm CLI has no strict-validation flag, so the script scopes
