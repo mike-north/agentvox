@@ -115,7 +115,8 @@ export class ShellAgentAdapter implements AgentAdapter {
     };
   }
 
-  async listen(id: string, timeoutMs: number, signal?: AbortSignal, claimId: string = randomUUID()): Promise<ListenResult> {
+  /** Selects only items this listener can publish and acknowledge. */
+  async listen(id: string, timeoutMs: number, signal?: AbortSignal, claimId: string = randomUUID(), acceptsReplyNotices = false): Promise<ListenResult> {
     const cancelled = (): boolean => signal?.aborted === true;
     if (!this.matches(id)) return { outcome: "wrong-session" };
     if (cancelled()) return { outcome: "cancelled" };
@@ -131,16 +132,18 @@ export class ShellAgentAdapter implements AgentAdapter {
     }
     if (!this.matches(id)) return { outcome: "wrong-session" };
     if (cancelled()) return { outcome: "cancelled" };
-    const available = this.#available(claimId, signal);
+    const available = this.#available(acceptsReplyNotices, claimId, signal);
     if (available !== undefined) return available;
     if (timeoutMs === 0) return { outcome: "timeout" };
     return new Promise((resolve) => {
       const finish = (outcome: "timeout" | "cancelled" | "wrong-session" | "available"): void => {
         if (this.#waiting !== finish) return;
+        const result = outcome === "available" ? this.#available(acceptsReplyNotices, claimId, signal) : { outcome };
+        if (result === undefined) return;
         this.#waiting = null;
         clearTimeout(timer);
         signal?.removeEventListener("abort", abort);
-        resolve(outcome === "available" ? this.#available(claimId, signal) ?? { outcome: "timeout" } : { outcome });
+        resolve(result);
       };
       const abort = (): void => { finish("cancelled"); };
       const timer = setTimeout(() => { finish("timeout"); }, timeoutMs);
@@ -149,9 +152,9 @@ export class ShellAgentAdapter implements AgentAdapter {
     });
   }
 
-  /** Notices take priority without moving or reopening any request in the FIFO. */
-  #available(claimId: string, signal?: AbortSignal): ListenResult | undefined {
-    const requestId = this.#replyNotices[0];
+  /** Notice-capable listeners take notices first. Older listeners advance the same request FIFO. */
+  #available(acceptsReplyNotices: boolean, claimId: string, signal?: AbortSignal): ListenResult | undefined {
+    const requestId = acceptsReplyNotices ? this.#replyNotices[0] : undefined;
     if (requestId !== undefined) return this.#reserve({ outcome: "reply-not-heard", requestId }, claimId, signal);
     const next = this.#queue.values().next();
     return next.done ? undefined : this.#reserve({ outcome: "request", request: next.value.request }, claimId, signal);
@@ -258,13 +261,14 @@ export class ShellAgentAdapter implements AgentAdapter {
   validateDelivery(deliveryId: string): boolean {
     const lease = this.#activeLease();
     if (lease?.deliveryId !== deliveryId) return false;
-    if (lease.phase === "reserved") lease.phase = "validated";
     if (lease.item.outcome === "request") {
       const entry = this.#queue.get(lease.item.request.id);
       if (entry?.delivery === "queued") {
         entry.delivery = "uncertain";
         this.#emit({ kind: "request.offered", requestId: entry.request.id });
       }
+    } else if (lease.phase === "reserved") {
+      lease.phase = "validated";
     }
     return this.#activeLease()?.deliveryId === deliveryId;
   }
@@ -272,7 +276,14 @@ export class ShellAgentAdapter implements AgentAdapter {
   /** The last fence before output. Once granted, a retry must wait for lease expiry. */
   beginOutput(deliveryId: string): boolean {
     const lease = this.#activeLease();
-    if (lease?.deliveryId !== deliveryId || lease.phase !== "validated") return false;
+    if (lease?.deliveryId !== deliveryId || lease.phase === "publishing") return false;
+    if (lease.item.outcome === "request") {
+      // Request offer evidence belongs to the queued request and survives a client's retry.
+      const entry = this.#queue.get(lease.item.request.id);
+      if (entry === undefined || entry.delivery === "queued") return false;
+    } else if (lease.phase !== "validated") {
+      return false;
+    }
     lease.phase = "publishing";
     return true;
   }
@@ -283,7 +294,7 @@ export class ShellAgentAdapter implements AgentAdapter {
     if (lease?.deliveryId !== deliveryId || lease.phase !== "publishing") return;
     if (lease.item.outcome === "request") {
       this.#recordHandoff();
-    } else {
+    } else if (this.#activeLease() === lease) {
       this.#replyNotices.shift();
       lease.release();
     }

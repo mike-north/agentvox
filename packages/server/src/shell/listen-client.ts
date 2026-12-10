@@ -2,7 +2,7 @@
  * Shared listen transport and outcomes for the CLI and MCP. Check the lease before exposing
  * a request or notice to an agent and bound the stdout flush by that same lease.
  */
-import { listenOfferResultSchema, SAY_RESULT_TEXT, type listenResultSchema } from "@agtvox/contracts";
+import { listenOfferResultSchema, LISTEN_RECEIPTS_HEADER, LISTEN_REPLY_NOTICE_RECEIPT, SAY_RESULT_TEXT, type listenResultSchema } from "@agtvox/contracts";
 import type { z } from "zod";
 import { socketFetch } from "../socket-http.js";
 
@@ -27,10 +27,12 @@ export function replyNotHeardText(requestId: string): string {
   return `Reply for request ${JSON.stringify(requestId)}. ${SAY_RESULT_TEXT["not-heard"]}`;
 }
 
-export function shellPost(port: number, path: string, body: object, signal: AbortSignal, fetchImpl = socketFetch(port)): Promise<Response> {
+export function shellPost(
+  port: number, path: string, body: object, signal: AbortSignal, fetchImpl = socketFetch(port), headers?: Readonly<Record<string, string>>,
+): Promise<Response> {
   return fetchImpl(`http://127.0.0.1:${String(port)}${path}`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", ...headers },
     body: JSON.stringify(body),
     signal,
   });
@@ -61,7 +63,9 @@ export async function listenRequest(
   port: number, sessionId: string, timeout: number, claimId: string, signal: AbortSignal, fetchImpl = socketFetch(port),
 ): Promise<ListenOfferResult> {
   try {
-    const response = await shellPost(port, "/api/tools/listen", { sessionId, timeout, claimId }, signal, fetchImpl);
+    const response = await shellPost(port, "/api/tools/listen", { sessionId, timeout, claimId }, signal, fetchImpl, {
+      [LISTEN_RECEIPTS_HEADER]: LISTEN_REPLY_NOTICE_RECEIPT,
+    });
     if (!response.ok && response.status !== 409) throw new Error("listen failed (HTTP " + String(response.status) + ")");
     const result = listenOfferResultSchema.parse(await response.json());
     if (signal.aborted) return transportFailure(signal);

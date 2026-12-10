@@ -803,7 +803,7 @@ export class AgentVoxServer {
       start: (id, user, signal) => this.startShellWithInvitation(id, user, signal),
       startResult: (id) => this.#shellStartResult(id),
       end: (id, signal) => this.endShellSession(id, signal),
-      listen: (id, timeoutMs, signal, claimId) => this.listenShell(id, timeoutMs, signal, claimId),
+      listen: (...args) => this.listenShell(...args),
       validateDelivery: (id, deliveryId) => this.#stopping || this.#shell?.matches(id) !== true ? "wrong-session"
         : this.#shell.validateDelivery(deliveryId) ? "current" : "delivery-expired",
       beginOutput: (id, deliveryId) => this.#stopping || this.#shell?.matches(id) !== true ? "wrong-session"
@@ -1250,8 +1250,9 @@ export class AgentVoxServer {
     return true;
   }
 
-  listenShell(id: string, timeoutMs: number, signal: AbortSignal, claimId?: string): Promise<ListenResult> {
-    return (!this.#stopping ? this.#shell?.listen(id, timeoutMs, signal, claimId) : undefined) ?? Promise.resolve({ outcome: "wrong-session" });
+  /** Reserves a deliverable item from the currently bound shell session. */
+  listenShell(...args: Parameters<ShellAgentAdapter["listen"]>): Promise<ListenResult> {
+    return (!this.#stopping ? this.#shell?.listen(...args) : undefined) ?? Promise.resolve({ outcome: "wrong-session" });
   }
 
   shellStatus(): { id: string; waiting: boolean; queued: number } | null {

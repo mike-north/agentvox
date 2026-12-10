@@ -119,7 +119,11 @@ const listenOtherResults = [
 /** Response published to the CLI or MCP caller. */
 export const listenResultSchema = z.discriminatedUnion("outcome", [listenRequestResult, listenNoticeResult, ...listenOtherResults]);
 
-/** Private bridge response, with a delivery lease on every item before publication. */
+/** Private socket header advertising that this listener can receipt leased reply notices. */
+export const LISTEN_RECEIPTS_HEADER = "agentvox-listen-receipts";
+export const LISTEN_REPLY_NOTICE_RECEIPT = "reply-not-heard";
+
+/** Private bridge response, with leased notices offered only to listeners that can receipt them. */
 export const listenOfferResultSchema = z.discriminatedUnion("outcome", [
   listenRequestResult, listenNoticeResult.extend(listenLeaseFields), ...listenOtherResults,
 ]);

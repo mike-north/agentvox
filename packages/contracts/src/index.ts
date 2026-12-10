@@ -30,6 +30,8 @@ export {
   listenInputSchema,
   listenResultSchema,
   listenOfferResultSchema,
+  LISTEN_RECEIPTS_HEADER,
+  LISTEN_REPLY_NOTICE_RECEIPT,
   SHELL_END_CALLER_NOTICES,
   shellEndResultSchema,
   type ShellEndCallerNotice,

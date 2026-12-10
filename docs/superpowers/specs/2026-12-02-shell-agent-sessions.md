@@ -111,7 +111,9 @@ be confirmed updates that outcome to `not-heard`. The session's listener receive
 `reply-not-heard` with the completed request's ID and can give the saved reply in the terminal.
 The notice shares the listener's delivery lease and leaves the request FIFO unchanged. If the
 listener drops before the bridge receives its output receipt, the same notice can be delivered
-again within the session.
+again within the session. A receipt after lease expiry leaves the notice pending. CLI and MCP
+advertise receipt support in the private listen request. Older clients continue to receive
+ordinary requests while notices wait for a listener that supports their receipts.
 
 Both commands and `session end` accept `VOX_SESSION` as the default session ID. MCP `listen` and
 `say` share validation and outcomes with the CLI. MCP listen returns structured outcomes as well

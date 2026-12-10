@@ -553,8 +553,9 @@ it.each(["CLI", "MCP"] as const)("bug: a reply notice is lost when %s disconnect
   const selected = new Promise<string>((resolve) => { select = resolve; });
   const disconnected = new Promise<void>((resolve) => { disconnect = resolve; });
   const listen = adapter.listen.bind(adapter);
-  vi.spyOn(adapter, "listen").mockImplementationOnce(async (session, timeout, signal, claim) => {
-    const result = await listen(session, timeout, signal, claim);
+  vi.spyOn(adapter, "listen").mockImplementationOnce(async (...args) => {
+    const result = await listen(...args);
+    const signal = args[2];
     signal?.addEventListener("abort", disconnect, { once: true });
     select(result.outcome);
     await disconnected;
@@ -813,7 +814,7 @@ describe("vox listen --follow", () => {
     registerShellRoutes(router, {
       start: () => Promise.resolve(null), end: () => null, status: () => null, mint: () => Promise.resolve(null),
       startResult: () => null,
-      listen: (session, timeout, signal, claimId) => adapter.listen(session, timeout, signal, claimId),
+      listen: (...args) => adapter.listen(...args),
       validateDelivery: (_session, deliveryId) => {
         const validated = adapter.validateDelivery(deliveryId);
         if (supersede) {
@@ -1204,7 +1205,7 @@ beforeEach(async () => {
     },
     startResult: (id) => shellAdapter?.matches(id) === true ? { link: null } : null,
     end: (id) => { if (shellAdapter?.matches(id) !== true) return null; shellAdapter.close(); return endNotice; },
-    listen: (id, timeoutMs, signal, claimId) => shellAdapter?.listen(id, timeoutMs, signal, claimId) ?? Promise.resolve({ outcome: "wrong-session" }),
+    listen: (...args) => shellAdapter?.listen(...args) ?? Promise.resolve({ outcome: "wrong-session" }),
     validateDelivery: (id, deliveryId) => shellAdapter?.matches(id) !== true ? "wrong-session" : shellAdapter.validateDelivery(deliveryId) ? "current" : "delivery-expired",
     beginOutput: (id, deliveryId) => shellAdapter?.matches(id) !== true ? "wrong-session" : shellAdapter.beginOutput(deliveryId) ? "current" : "delivery-expired",
     confirmOutput: (deliveryId) => { shellAdapter?.confirmOutput(deliveryId); },
