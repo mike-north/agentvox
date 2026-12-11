@@ -35,9 +35,14 @@
 #
 # Exit status: always 0.
 
-ORIGIN="http://127.0.0.1:7331"
+# BEGIN GENERATED VOX CONTRACTS
+# Run pnpm generate:contracts to update this block.
+DEFAULT_PORT='7331'
+# END GENERATED VOX CONTRACTS
+
+ORIGIN="http://127.0.0.1:${DEFAULT_PORT}"
 SOCKET_DIR="${HOME}/.agentvox/run"
-SOCKET="${SOCKET_DIR}/7331.sock"
+SOCKET="${SOCKET_DIR}/${DEFAULT_PORT}.sock"
 
 hook="${1:-}"
 seconds="${2:-5}"

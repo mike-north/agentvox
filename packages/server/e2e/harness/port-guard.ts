@@ -75,6 +75,12 @@ import { connect } from "node:net";
 import { isAbsolute, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 
+// BEGIN GENERATED VOX CONTRACTS
+// Run pnpm generate:contracts to update this block.
+const MASKED_REPLY_TOKEN = "vrt_…";
+const REPLY_TOKEN_FRAGMENT_IN_TEXT = new RegExp("vrt_[A-Za-z0-9_-]+", "gu");
+// END GENERATED VOX CONTRACTS
+
 /** What the guard is told about its run, written by the runner beside the settings. */
 export interface GuardConfig {
   /** The run's own bridge port: the one port a tool call may name on a loopback host. */
@@ -141,7 +147,7 @@ export function describeToolInput(toolName: string, toolInput: unknown): string 
   const command = toolName === "Bash" && typeof toolInput === "object" && toolInput !== null ? (toolInput as { command?: unknown }).command : undefined;
   const text = typeof command === "string" ? command : toolInput === undefined ? null : JSON.stringify(toolInput);
   if (text === null) return null;
-  return text.replace(/vrt_[A-Za-z0-9_-]+/g, "vrt_…").slice(0, INPUT_CHARS);
+  return text.replace(REPLY_TOKEN_FRAGMENT_IN_TEXT, () => MASKED_REPLY_TOKEN).slice(0, INPUT_CHARS);
 }
 
 /** A loopback host, optionally followed by `:` and whatever stands for its port. */

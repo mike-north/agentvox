@@ -11,7 +11,7 @@ import { optional } from "../util/optional.js";
 import { errorMessage } from "../util/error-message.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
-import { DEFAULT_LISTEN_TIMEOUT, listenInputSchema, shellEndResultSchema, shellSessionIdSchema, userNameSchema } from "@agtvox/contracts";
+import { LISTEN_REPLY_NOTICE_RECEIPT, LISTEN_TIMEOUT_RANGE_MESSAGE, SAY_HELD_FOR_CALL_OUTCOME, SHELL_INVITATION_PATH, SHELL_LIFECYCLE_PATHS, DEFAULT_LISTEN_TIMEOUT, listenInputSchema, shellEndResultSchema, shellSessionIdSchema, userNameSchema } from "@agtvox/contracts";
 import { parseBridgePort } from "../bridge-port.js";
 import { companionPageUrl } from "../page-url.js";
 import { agentToolEnvironment, PHONE_LINK_REFUSAL } from "../link-command.js";
@@ -88,7 +88,7 @@ Ctrl-C or SIGTERM lets the current bounded poll and any resulting output finish.
 /** Formats an offered item before the last check that its lease still grants publication. */
 function formatListenItem(result: ListenDelivery, json: boolean, follow: boolean): string {
   if (json) return JSON.stringify(listenOutputResult(result));
-  if (result.outcome === "reply-not-heard") return replyNotHeardText(result.requestId);
+  if (result.outcome === LISTEN_REPLY_NOTICE_RECEIPT) return replyNotHeardText(result.requestId);
   const lines = [
     `Request: ${result.request.id}`,
     ...result.request.exchange.map(({ speaker, text }) => `${speaker === "user" ? "User" : "Voice model"}: ${text}`),
@@ -98,7 +98,7 @@ function formatListenItem(result: ListenDelivery, json: boolean, follow: boolean
 
 function listenExit(result: ListenResult): ExitCode {
   switch (result.outcome) {
-    case "reply-not-heard":
+    case LISTEN_REPLY_NOTICE_RECEIPT:
     case "request": return EXIT.success;
     case "timeout": return EXIT.timeout;
     case "bridge-unavailable": return problem("bridge is not running or did not respond", EXIT.noBridge);
@@ -150,7 +150,7 @@ async function runListen(port: number, sessionId: string, timeout: number, json:
 }
 
 async function lifecyclePost(port: number, action: "start" | "start-result" | "end", sessionId: string, signal: AbortSignal, user?: string | null): Promise<Response> {
-  const send = (): Promise<Response> => shellPost(port, `/api/shell/${action}`, { sessionId, ...optional({ user }) }, signal);
+  const send = (): Promise<Response> => shellPost(port, SHELL_LIFECYCLE_PATHS[action], { sessionId, ...optional({ user }) }, signal);
   try {
     return await send();
   } catch (err) {
@@ -246,7 +246,7 @@ async function startShell(port: number, user: string | null, voice: string | und
         return problem(bridgeReason === undefined ? "owned bridge did not start with the requested shell session"
           : `owned bridge did not start: ${bridgeReason}`, EXIT.noBridge);
       }
-      response = await shellPost(port, "/api/shell/invitation", { sessionId: id, user }, AbortSignal.any([stopping.signal, AbortSignal.timeout(20_000)]));
+      response = await shellPost(port, SHELL_INVITATION_PATH, { sessionId: id, user }, AbortSignal.any([stopping.signal, AbortSignal.timeout(20_000)]));
     }
     if (!response.ok) return problem(`cannot make shell join link: ${await response.text()}`, EXIT.failed);
     const link = invitation.parse(await response.json()).link ?? companionPageUrl(port, user);
@@ -324,11 +324,11 @@ export async function runShellCommand(argv: readonly string[]): Promise<ExitCode
       const response = await lifecyclePost(port.port, "end", sessionId, AbortSignal.timeout(5000));
       if (!response.ok) return problem("wrong or ended shell session", EXIT.wrongSession);
       const ended = shellEndResultSchema.safeParse(await response.json().catch(() => null));
-      process.stdout.write(ended.success && ended.data.callerNotice === "held-for-call" ? `${SHELL_END_HELD}\n` : "Shell session ended.\n");
+      process.stdout.write(ended.success && ended.data.callerNotice === SAY_HELD_FOR_CALL_OUTCOME ? `${SHELL_END_HELD}\n` : "Shell session ended.\n");
       return EXIT.success;
     }
     const timeout = options.timeout === undefined ? DEFAULT_LISTEN_TIMEOUT : Number(options.timeout);
-    if (options.timeout === "" || !listenInputSchema.shape.timeout.safeParse(timeout).success) return problem("timeout must be a whole number from 0 to 600 seconds");
+    if (options.timeout === "" || !listenInputSchema.shape.timeout.safeParse(timeout).success) return problem(LISTEN_TIMEOUT_RANGE_MESSAGE);
     const claim = listenInputSchema.shape.claimId.safeParse(options.claim);
     if (!claim.success || (claim.data !== undefined && options.follow === true)) return problem("--claim needs a UUID v4 and a one-shot listen");
     return await runListen(port.port, sessionId, timeout, options.json === true, options.follow === true, claim.data);

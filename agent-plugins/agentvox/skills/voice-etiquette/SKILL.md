@@ -33,9 +33,9 @@ started, not a repeat of what the user said.
 
 1. **Finish with `say`, carrying the call's reply token.** End the turn by calling the `say` tool
    (it may appear as `mcp__vox__say`) with a reply as short as you can make it while giving the user what they need to understand and
-   decide, at most six spoken sentences: what you did or found, or the question you need answered.
+   decide, at most six sentences: what you did or found, or the question you need answered. <!-- vox-contract: say-sentences -->
    Most replies are one or two sentences, about ten to thirty words; go longer only when the user
-   needs more to decide, as when you explain a choice. The bridge refuses text over 900 characters. Where the `say` tool is not
+   needs more to decide, as when you explain a choice. The bridge refuses text over 900 characters. Where the `say` tool is not <!-- vox-contract: say-max-chars -->
    available (the `vox` MCP server is not installed), run the same thing in the shell
    instead: `vox say --reply-token <token> "Done. The tests pass."`. It prints the same outcome
    the tool would and exits 0 even when the bridge is down. Run `vox say …` on its own, as the only command in its Bash call:
@@ -47,7 +47,7 @@ started, not a repeat of what the user said.
    reach the bridge. If the reply needs a value, get it in its own Bash call first, then run
    `vox say "<text>"` alone with the value written into the text. Everything below applies to
    either form.
-   - **The reply token.** Each call has one, `vrt_` and 32 more characters, in the last line of
+   - **The reply token.** Each call has one, `vrt_` and 32 more characters, in the last line of <!-- vox-contract: reply-token-format -->
      every `[agentvox · request]` message and in a hidden `[agentvox · call]` row at the start of
      the call. Pass the latest one with every `say`: as `replyToken` on the tool, as
      `--reply-token` on `vox say`. Without it the bridge does not speak the reply. Never put the
@@ -105,4 +105,4 @@ Good `say` texts:
 - "Got it. I've noted that we're keeping the retry logic in the client."
 
 Bad `say` texts: a pasted error message, a bulleted list of changed files, a code snippet, or
-anything longer than six sentences, or a choice you only point at ("see the terminal for the options") when a few spoken sentences could explain it.
+anything longer than six sentences, or a choice you only point at ("see the terminal for the options") when a few spoken sentences could explain it. <!-- vox-contract: say-examples -->

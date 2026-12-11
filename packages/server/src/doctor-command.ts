@@ -49,15 +49,17 @@
  * @see ../../../docs/plans/2026-11-02-architecture-plan.md (Task 22)
  */
 import { errorMessage } from "./util/error-message.js";
+import { SANDBOX_EXCLUDED_COMMANDS, SANDBOX_SETTINGS } from "./claude/sandbox-settings.js";
 import { randomUUID } from "node:crypto";
 import { accessSync, constants as fsConstants, existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { parseArgs } from "node:util";
-import { BRIDGE_RUN_DIR, DELIVERY_STATES, bridgeSocketPath, bridgeStateSchema, phoneLinkReadinessSchema } from "@agtvox/contracts";
+import { BRIDGE_RUN_DIR, DELIVERY_STATES, HEALTH_PATH, SHELL_STATUS_PATH, bridgeSocketPath, bridgeStateSchema, phoneLinkReadinessSchema, shellStatusSchema } from "@agtvox/contracts";
 import { z } from "zod";
 import { LONG_REJOIN_WARNING, REJOIN_SIGNING_ADVICE } from "./mailbox/rejoin-policy.js";
 import { bridgeNotRunningMessage, isConnectionFailure } from "./bridge-port.js";
+import { DEFAULT_PORT } from "./config.js";
 import {
   configuredUserName,
   ignoredProjectEnvFiles,
@@ -81,9 +83,6 @@ const DOCTOR_TIMEOUT_MS = 5_000;
 /** How many unknown field names a note lists before it says how many more there are. */
 const MAX_NAMED_UNKNOWN_FIELDS = 10;
 
-/** Where the bridge reports its version. */
-const HEALTH_PATH = "/api/health";
-
 /** `vox doctor --help`. */
 export const DOCTOR_HELP = `Usage:
   vox doctor
@@ -102,7 +101,7 @@ each time, allow the permission rule Bash(vox doctor:*) (or mcp__vox__doctor for
 Exit status: 0 when the bridge answered; 1 when no bridge is running on the port or its answer
 was not a state snapshot, with the reason on stderr; 2 for a usage error.
 
-Environment: VOX_PORT (default 7331)
+Environment: VOX_PORT (default ${String(DEFAULT_PORT)})
 `;
 
 /** A mistake in how `vox doctor` was called; exits 2 with the usage. */
@@ -234,17 +233,6 @@ function onPath(name: string, env: Readonly<Record<string, string | undefined>>)
   return false;
 }
 
-/**
- * The Claude Code settings that take `vox say` and `vox doctor` out of the sandbox, with the allow
- * rule that keeps `vox say` from prompting once it is no longer auto-approved. This is this
- * surface's one constant; `bin/vox` carries its own for the shell path, and the READMEs and the
- * voice-etiquette skill repeat the patterns (a test pins them together). The pattern is narrow on
- * purpose, so a future agent subcommand stays sandboxed until its pattern is added here, in
- * `bin/vox`, in both READMEs and in the skill.
- */
-const SANDBOX_SETTINGS =
-  '{"sandbox": {"excludedCommands": ["vox say *", "vox doctor", "vox ready"]}, "permissions": {"allow": ["Bash(vox say:*)", "Bash(vox ready:*)"]}}';
-
 /** Wording for a bridge poll that failed to connect while the sandbox is on: it may well be running. */
 export function sandboxUnreachableMessage(port: number): string {
   return `Agent Vox could not be reached on port ${String(port)}. Claude Code's sandbox is on and is the likely cause: Agent Vox may well be running.`;
@@ -281,7 +269,7 @@ function sandboxSettingsLines(home: string): string[] {
     const sandbox = parsed.success ? parsed.data.sandbox : undefined;
     if (sandbox?.enabled !== true) return [];
     const exclusions = sandbox.excludedCommands ?? [];
-    if (exclusions.includes("vox *") || ["vox say *", "vox doctor", "vox ready"].every((command) => exclusions.includes(command))) return [];
+    if (exclusions.includes("vox *") || SANDBOX_EXCLUDED_COMMANDS.every((command) => exclusions.includes(command))) return [];
     return [`Claude Code's sandbox may be blocking vox. Merge ${SANDBOX_SETTINGS} into ~/.claude/settings.json and run each vox command on its own. If a managed policy forbids exclusions, use the MCP tools.`];
   } catch {
     return [];
@@ -427,9 +415,9 @@ export async function inspectBridge(
   let shellLine: string | null = null;
   if (snapshot.state.session?.agent === "shell") {
     try {
-      const response = await fetchImpl(`http://127.0.0.1:${String(port)}/api/shell/status`, { signal: AbortSignal.timeout(DOCTOR_TIMEOUT_MS) });
+      const response = await fetchImpl(`http://127.0.0.1:${String(port)}${SHELL_STATUS_PATH}`, { signal: AbortSignal.timeout(DOCTOR_TIMEOUT_MS) });
       const rawStatus: unknown = await response.json();
-      const status = z.object({ shell: z.object({ id: z.string(), waiting: z.boolean(), queued: z.number().int() }).nullable() }).safeParse(rawStatus);
+      const status = shellStatusSchema.safeParse(rawStatus);
       if (response.ok && status.success && status.data.shell !== null) {
         const shell = status.data.shell;
         shellLine = `Shell: id ${shell.id}, listen ${shell.waiting ? "waiting" : "not waiting"}, ${String(shell.queued)} queued`;

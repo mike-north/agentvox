@@ -26,78 +26,100 @@
 # rest as text, so text that looks like an option can still be spoken. The Node subcommands exit with their program's status, or 1 when the
 # package has not been built.
 #
-# Environment: VOX_PORT (a whole number from 1 to 65535, default 7331; a set value that is not one is
+# Environment: VOX_PORT (a whole number from 1 to 65535, defaulting to DEFAULT_PORT below; a set value that is not one is
 # refused with exit 2 and nothing is sent); CLAUDE_CODE_SESSION_ID, set by Claude Code for commands
 # its Bash tool runs, identifies the speaking session.
 set -uo pipefail
 
 # The bridge's port from VOX_PORT, by the one rule every `vox` client applies: only an unset variable is
-# the default 7331; a value made only of digits, from 1 to 65535 (leading zeros read as decimal),
-# names that port; anything else is refused, because falling back to 7331 could put a reply into a
+# the default port (DEFAULT_PORT); a value made only of digits, from 1 to 65535 (leading zeros read as decimal),
+# names that port; anything else is refused, because falling back to the default could put a reply into a
 # live call meant for another bridge. VOX_PORT becomes part of the URL this script posts the
 # spoken text to, so a host, userinfo or path must never reach it. Prints the port; on a refusal
-# prints why to stderr and returns 1. The messages are the ones in src/bridge-port.ts (the UAT
-# pins them together).
+# prints why to stderr and returns 1. The refusal messages are generated from src/bridge-port.ts.
 bridge_port() {
   local LC_ALL=C
   if [ -z "$1" ]; then
-    echo "vox: VOX_PORT is empty. Use a whole number from 1 to 65535, or unset it to use 7331." >&2
+    printf 'vox: %s\n' "${PORT_EMPTY}" >&2
     return 1
   fi
-  case $1 in
-    *[!0-9]*)
-      echo "vox: VOX_PORT has characters other than digits. Use a whole number from 1 to 65535, or unset it to use 7331." >&2
-      return 1
-      ;;
-  esac
+  if ! [[ $1 =~ $PORT_DIGITS ]]; then
+    printf 'vox: %s\n' "$PORT_NOT_DIGITS" >&2
+    return 1
+  fi
   # Leading zeros do not change the number; drop them so the length check below bounds the value
   # before the shell does arithmetic on it.
   local digits=${1#"${1%%[!0]*}"}
-  if [ -n "${digits}" ] && [ "${#digits}" -le 5 ] && [ "${digits}" -le 65535 ]; then
+  if [ -n "${digits}" ] && [ "${#digits}" -le "${#MAX_BRIDGE_PORT}" ] && [ "${digits}" -le "$MAX_BRIDGE_PORT" ]; then
     echo "${digits}"
   else
-    echo "vox: VOX_PORT is outside 1 to 65535. Use a whole number from 1 to 65535, or unset it to use 7331." >&2
+    printf 'vox: %s\n' "${PORT_OUT_OF_RANGE}" >&2
     return 1
   fi
 }
 SESSION_ID="${CLAUDE_CODE_SESSION_ID:-}"
 SHELL_SESSION_ID="${VOX_SESSION:-}"
-# What a refused connection means inside Claude Code's sandbox, which sets SANDBOX_RUNTIME=1 for the
-# commands it runs and refuses their loopback connections while a bridge is up: curl cannot tell that
-# from a closed port (same exit status 7, same error text), so the bridge may well be running and the
-# message must not say it is not. Led by the fix that keeps the CLI path; the MCP tool is not sandboxed.
-# The settings snippet the message recommends: this script's one constant for it (src/doctor-command.ts
-# has the other, and the READMEs and the voice-etiquette skill repeat the patterns; a test pins them
-# together). The exclusion also removes the sandbox's auto-approval of the command, so the allow rule
-# goes with it. The pattern is narrow on purpose: a future agent subcommand stays sandboxed, and
-# fails as `vox say` did, until its pattern is added here and in those places.
-SANDBOX_SETTINGS='{"sandbox": {"excludedCommands": ["vox say *", "vox doctor", "vox ready"]}, "permissions": {"allow": ["Bash(vox say:*)", "Bash(vox ready:*)"]}}'
-# The one-line results of an accepted `say`, one per outcome the bridge reports; the same text as
-# SAY_RESULT_TEXT in @agtvox/contracts `tools.ts` (the UAT pins them together).
-SENT="Sent to the voice agent."
-NO_LIVE_CALL="Not spoken: no live call could accept this reply; nobody heard it. Put your reply in the terminal."
-NOT_BOUND="Not spoken: Agent Vox is bound to another session; carry on in the terminal."
-HELD="Held: a permission question is waiting for the user's spoken answer. This reply plays once it is answered or passes to the terminal, within about a minute. If the call drops first, it may be offered on the user's next call; if the call ends any other way, nobody hears it. Do not send it again."
-HELD_FOR_CALL="Held: the call kept refusing this reply, so Agent Vox will speak it to that same call once it can, and never to another caller. The request is complete: do not send it again; listen for the next request."
-HOLD_FULL="Not spoken: four replies are already waiting behind a permission question; nobody heard this one. Put your reply in the terminal."
-HAS_TRIGGER="Not spoken: the text contains a phrase the voice agent acts on (stopping Claude, hanging up, or a permission answer); nobody heard it. Say the same thing in other words."
-TOKEN_REFUSED="Not spoken: this reply did not carry the reply token for the current call. Use the token from the latest Agent Vox message in this conversation; subagents never speak, so report to the main agent. Put your reply in the terminal. If every reply is refused, this session's Agent Vox plugin or MCP server is older than the bridge: update Agent Vox, then restart the Claude Code session."
-TIMEOUT_SECONDS=5
 SAY_OK=0
 SAY_FAILED=1
 SAY_USAGE_ERROR=2
-# The `say` schema's limit and refusal wording: SAY_MAX_CHARS, SAY_EMPTY_MESSAGE and
-# sayTooLongMessage in @agtvox/contracts `tools.ts` (the UAT pins them together).
-SAY_MAX_CHARS=900
-SAY_EMPTY="say needs the text to speak"
-# Say text must never carry a reply token (vrt_ and 32 base64url characters), so the token is
-# never read aloud: SAY_HOLDS_REPLY_TOKEN_MESSAGE and REPLY_TOKEN_IN_TEXT in @agtvox/contracts
-# `reply-token.ts` (the UAT pins them together).
-SAY_HOLDS_TOKEN="say text must not contain the reply token"
+
+# BEGIN GENERATED VOX CONTRACTS
+# Run pnpm generate:contracts to update this block.
+DEFAULT_PORT='7331'
+MAX_BRIDGE_PORT='65535'
+PORT_DIGITS='^[0-9]+$'
+PORT_EMPTY='VOX_PORT is empty. Use a whole number from 1 to 65535, or unset it to use 7331.'
+PORT_NOT_DIGITS='VOX_PORT has characters other than digits. Use a whole number from 1 to 65535, or unset it to use 7331.'
+PORT_OUT_OF_RANGE='VOX_PORT is outside 1 to 65535. Use a whole number from 1 to 65535, or unset it to use 7331.'
+SAY_PATH='/api/tools/say'
+SAY_REQUEST_TIMEOUT_MESSAGE='Agent Vox did not respond in time'
+SAY_REQUEST_TIMEOUT_SECONDS='5'
+NOT_RUNNING_BEFORE_PORT='Agent Vox is not running on port '
+NOT_RUNNING_AFTER_PORT='; start it with /agentvox:vox'
+SHELL_NOT_RUNNING_BEFORE_PORT='Agent Vox is not running on port '
+SHELL_NOT_RUNNING_AFTER_PORT='. Give the reply in the terminal and keep it pending. If the session returns, retry the same request ID and saved reply. See steps 5 and 6 of the voice-shell-session skill.'
+SHELL_SESSION_ID_RE='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$'
+REPLY_TOKEN_FIELD_MAX_CHARS='64'
+REPLY_TOKEN_PREFIX='vrt_'
+SAY_TOKEN_LIMIT='500'
+SAY_TRIM_SPACE_BYTES='\x09|\x0a|\x0b|\x0c|\x0d|\x20|\xc2\xa0|\xe1\x9a\x80|\xe2\x80\x80|\xe2\x80\x81|\xe2\x80\x82|\xe2\x80\x83|\xe2\x80\x84|\xe2\x80\x85|\xe2\x80\x86|\xe2\x80\x87|\xe2\x80\x88|\xe2\x80\x89|\xe2\x80\x8a|\xe2\x80\xa8|\xe2\x80\xa9|\xe2\x80\xaf|\xe2\x81\x9f|\xe3\x80\x80|\xef\xbb\xbf'
+SANDBOX_SETTINGS='{"sandbox": {"excludedCommands": ["vox say *", "vox doctor", "vox ready"]}, "permissions": {"allow": ["Bash(vox say:*)", "Bash(vox ready:*)"]}}'
+SANDBOX_SAY_ALLOW_RULE='Bash(vox say:*)'
+SAY_MAX_CHARS='900'
+SAY_SENTENCE_GUIDANCE='six sentences'
+SAY_NEEDS_REQUEST_MESSAGE='say needs the request ID from listen'
+SAY_EMPTY='say needs the text to speak'
+SAY_TOO_LONG_BEFORE_LENGTH='say text is '
+SAY_TOO_LONG_AFTER_LENGTH=' characters; the limit is 900'
+SAY_HOLDS_TOKEN='say text must not contain the reply token'
 REPLY_TOKEN_RE='vrt_[A-Za-z0-9_-]{32}'
-# How the bridge's 400 answer begins when the text would exceed the voice model's append limit:
-# the start of sayTooManyTokensMessage in @agtvox/contracts `say-tokens.ts` (the UAT pins it).
 TOKEN_REFUSAL_HEAD='{"error":"text: say text is too long for the voice agent to take in one reply'
+
+# Succeeds when $1, the answer's <status>:<body>, is an unspoken outcome the bridge sends as a rejection.
+is_say_refusal() {
+  case $1 in
+    403:*'"outcome":"reply-token-refused"'*) return 0 ;;
+    503:*'"outcome":"reply-unavailable"'*) return 0 ;;
+  esac
+  return 1
+}
+
+print_say_result() {
+  case $1 in
+    *'"outcome":"not-heard"'*) printf '%s\n' 'Speech not confirmed for this reply. Put your reply in the terminal. The request is complete. Do not send it again.' ;;
+    *'"outcome":"no-live-call"'*) printf '%s\n' 'Not spoken: no live call could accept this reply; nobody heard it. Put your reply in the terminal.' ;;
+    *'"outcome":"reply-unavailable"'*) printf '%s\n' 'Not spoken yet: the call could not accept this reply. Keep it pending and retry the same request ID and saved reply.' ;;
+    *'"outcome":"held-for-call"'*) printf '%s\n' 'Held: the call kept refusing this reply, so Agent Vox will speak it to that same call once it can, and never to another caller. The request is complete: do not send it again; listen for the next request.' ;;
+    *'"outcome":"not-bound-session"'*) printf '%s\n' 'Not spoken: Agent Vox is bound to another session; carry on in the terminal.' ;;
+    *'"outcome":"wrong-request"'*) printf '%s\n' 'Not spoken: give the request ID from listen for the current shell turn.' ;;
+    *'"outcome":"held-for-permission"'*) printf '%s\n' 'Held: a permission question is waiting for the user'\''s spoken answer. This reply plays once it is answered or passes to the terminal, within about a minute. If the call drops first, it may be offered on the user'\''s next call; if the call ends any other way, nobody hears it. Do not send it again.' ;;
+    *'"outcome":"hold-full"'*) printf '%s\n' 'Not spoken: four replies are already waiting behind a permission question; nobody heard this one. Put your reply in the terminal.' ;;
+    *'"outcome":"contains-trigger-phrase"'*) printf '%s\n' 'Not spoken: the text contains a phrase the voice agent acts on (stopping Claude, hanging up, or a permission answer); nobody heard it. Say the same thing in other words.' ;;
+    *'"outcome":"reply-token-refused"'*) printf '%s\n' 'Not spoken: this reply did not carry the reply token for the current call. Use the token from the latest Agent Vox message in this conversation; subagents never speak, so report to the main agent. Put your reply in the terminal. If every reply is refused, this session'\''s Agent Vox plugin or MCP server is older than the bridge: update Agent Vox, then restart the Claude Code session.' ;;
+    *) printf '%s\n' 'Sent to the voice agent.' ;;
+  esac
+}
+# END GENERATED VOX CONTRACTS
 
 # Help is literal local output, independent of stdin, temporary files and external programs.
 # Use builtin printf: Bash may preload a heredoc into a pipe before its reader exists, which can
@@ -105,7 +127,7 @@ TOKEN_REFUSAL_HEAD='{"error":"text: say text is too long for the voice agent to 
 # See https://ftp.gnu.org/gnu/bash/bash-5.3-patches/bash53-016.
 usage() {
   printf '%s\n' 'Usage:
-  vox say <text...>          speak up to six sentences (text from stdin when omitted)
+  vox say <text...>          speak up to '"$SAY_SENTENCE_GUIDANCE"' (text from stdin when omitted)
   vox session start [options] start a headless shell-agent voice session
   vox session end --session <id> unbind the shell session
   vox listen [--follow]     wait for a spoken request (vox listen --help)
@@ -126,13 +148,13 @@ Run `vox say --help`, `vox start --help`, `vox probe --help`, `vox link --help`,
 For Bash-only voice, install the voice-shell-session skill with
 `npx skills add mike-north/agentvox`.
 
-Environment: VOX_PORT (default 7331), CLAUDE_CODE_SESSION_ID (set by Claude Code)'
+Environment: VOX_PORT (default '"$DEFAULT_PORT"'), CLAUDE_CODE_SESSION_ID (set by Claude Code)'
 }
 
 # The say-only contract explains stdin, validation and delivery outcomes without contacting the bridge.
 say_usage() {
   printf '%s\n' 'Usage:
-  vox say <text...>          speak up to six sentences through the voice call
+  vox say <text...>          speak up to '"$SAY_SENTENCE_GUIDANCE"' through the voice call
   vox say --session <id> --request <id> <text...> reply for a shell session
   vox say -- <text...>       the same, for text that starts with "--"
   ... | vox say              read the text from stdin
@@ -146,18 +168,18 @@ Options:
 With no text arguments, vox say reads the text from stdin until end of file, so the pipe or file
 must close before anything is sent; from a terminal it reads nothing and reports the missing text.
 
-Keep it as short as you can while giving the user what they need to understand and decide, at most six sentences.
+Keep it as short as you can while giving the user what they need to understand and decide, at most '"$SAY_SENTENCE_GUIDANCE"'.
 Most replies are one or two.
-The text is at most 900 characters once trimmed, counted in Unicode code points (an emoji or an
+The text is at most '"$SAY_MAX_CHARS"' characters once trimmed, counted in Unicode code points (an emoji or an
 accented letter is one); code, paths and lists belong in the terminal. To let Claude run this
-without an approval prompt each time, allow the permission rule Bash(vox say:*). With the Claude Code
+without an approval prompt each time, allow the permission rule '"$SANDBOX_SAY_ALLOW_RULE"'. With the Claude Code
 sandbox on, run vox say "<text>" on its own: a pipe, heredoc, prefix or full path stays sandboxed.
 
-The voice model also takes only about 500 tokens of text at once, and digits, punctuation and
+The voice model also takes only about '"$SAY_TOKEN_LIMIT"' tokens of text at once, and digits, punctuation and
 non-Latin scripts or emoji count for more than ordinary words; the bridge refuses text that would
 not fit, so shorten it, or keep the detail in the terminal.
 
-The text must not contain a reply token: the token is never read aloud.
+The text must not contain a reply token (starts with '"$REPLY_TOKEN_PREFIX"'): the token is never read aloud.
 
 Exit codes:'
   printf '  %s %s\n' \
@@ -165,7 +187,7 @@ Exit codes:'
     "${SAY_FAILED}" "Bridge request failed or was rejected." \
     "${SAY_USAGE_ERROR}" "Invalid arguments or reply text."
   printf '%s\n' '
-Environment: VOX_PORT (default 7331), CLAUDE_CODE_SESSION_ID (set by Claude Code)'
+Environment: VOX_PORT (default '"$DEFAULT_PORT"'), CLAUDE_CODE_SESSION_ID (set by Claude Code)'
 }
 
 # Registration help is available without starting Node or the stdio MCP server.
@@ -179,9 +201,9 @@ For a bridge on another port, pass the port to the server:
   claude mcp add -s user vox -e VOX_PORT=<port> -- vox mcp
 
 The tool is then mcp__vox__say. Allow that permission rule so each spoken reply does not ask
-for approval. The tool takes the same text, with the same 900-character limit, as `vox say`.
+for approval. The tool takes the same text, with the same '"$SAY_MAX_CHARS"'-character limit, as `vox say`.
 
-Environment: VOX_PORT (default 7331), CLAUDE_CODE_SESSION_ID (set by Claude Code)'
+Environment: VOX_PORT (default '"$DEFAULT_PORT"'), CLAUDE_CODE_SESSION_ID (set by Claude Code)'
 }
 
 usage_error() {
@@ -197,53 +219,129 @@ say_usage_error() {
   exit "${SAY_USAGE_ERROR}"
 }
 
-# Sets TEXT_POINTS to the length of $1 in Unicode code points, the unit the schema's `.max()` and
-# JSON Schema's maxLength count. In UTF-8 every byte outside 80-BF starts a code point, so the
-# count is the bytes left once continuation bytes are deleted. Counts with tr and wc in the C
-# locale, so the user's locale cannot change it and a large stdin stays fast.
-code_point_length() {
-  TEXT_POINTS=$(($(printf '%s' "$1" | LC_ALL=C tr -d '\200-\277' | wc -c)))
-}
-
-# Sets TEXT_BYTES to the length of $1 in bytes (the C locale makes ${#} count bytes).
-byte_length() {
-  local LC_ALL=C
-  TEXT_BYTES=${#1}
-}
-
-# Checks $1 as the `say` schema does: trimmed, then non-empty and at most SAY_MAX_CHARS code points.
-# Sets SAY_PROBLEM to the schema's reason and returns 1 when the text is refused. Text of at most SAY_MAX_CHARS
-# bytes cannot be too long (every code point takes at least one byte), so the common case runs no
-# subprocess; only longer text is counted exactly.
-SAY_PROBLEM=""
-check_say_text() {
-  local LC_ALL=C
-  local text=$1
-  # ECMAScript WhiteSpace and LineTerminator, matched as UTF-8 bytes so every locale trims
-  # exactly what String.prototype.trim does.
-  # @see https://tc39.es/ecma262/#sec-trimstring
-  local whitespace=$'([\t\n\v\f\r ]|\xc2\xa0|\xe1\x9a\x80|\xe2\x80[\x80-\x8a\xa8\xa9\xaf]|\xe2\x81\x9f|\xe3\x80\x80|\xef\xbb\xbf)+'
-  if [[ ${text} =~ ^${whitespace} ]]; then text=${text#"${BASH_REMATCH[0]}"}; fi
-  if [[ ${text} =~ ${whitespace}$ ]]; then text=${text%"${BASH_REMATCH[0]}"}; fi
-  if [ -z "${text}" ]; then
-    SAY_PROBLEM=${SAY_EMPTY}
-    return 1
+# Match the form decoder, which replaces each malformed UTF-8 subsequence with
+# U+FFFD. An incomplete sequence at a chunk boundary can borrow the next bytes.
+normalize_chunk() {
+  local valid_prefix
+  local remaining=$1 continued=$2
+  local two=$'[\xc2-\xdf]'
+  local three=$'(\xe0[\xa0-\xbf]|\xed[\x80-\x9f]|[\xe1-\xec\xee-\xef][\x80-\xbf])'
+  local four=$'(\xf0[\x90-\xbf]|[\xf1-\xf3][\x80-\xbf]|\xf4[\x80-\x8f])'
+  local cont=$'[\x80-\xbf]'
+  local valid="^("$'[\x01-\x7f]'"|$two$cont|$three$cont|$four$cont$cont)+"
+  local partial="^($two|"$'[\xe0-\xef\xf0-\xf4]'"|$three|$four$cont?)"
+  NORMALIZED=''
+  carry=''
+  if [[ $remaining != *[$'\x80'-$'\xff']* ]]; then
+    NORMALIZED=$remaining
+    return
   fi
-  byte_length "${text}"
-  [ "${TEXT_BYTES}" -le "${SAY_MAX_CHARS}" ] && return 0
-  code_point_length "${text}"
-  if [ "${TEXT_POINTS}" -gt "${SAY_MAX_CHARS}" ]; then
-    SAY_PROBLEM="say text is ${TEXT_POINTS} characters; the limit is ${SAY_MAX_CHARS}"
-    return 1
-  fi
+  while [ -n "$remaining" ]; do
+    if [[ $remaining =~ $valid ]]; then
+      valid_prefix=${BASH_REMATCH[0]}
+      NORMALIZED=$NORMALIZED$valid_prefix
+      remaining=${remaining#"$valid_prefix"}
+    elif [[ $remaining =~ $partial ]]; then
+      valid_prefix=${BASH_REMATCH[0]}
+      remaining=${remaining#"$valid_prefix"}
+      if [ -z "$remaining" ] && [ "$continued" -eq 1 ]; then
+        carry=$valid_prefix
+      else
+        NORMALIZED=$NORMALIZED$'\xef\xbf\xbd'
+      fi
+    else
+      NORMALIZED=$NORMALIZED$'\xef\xbf\xbd'
+      remaining=${remaining:1}
+    fi
+  done
 }
 
-# The shared field limit counts Unicode code points. Count UTF-8 lead bytes
-# independently of the caller's locale.
-check_reply_token_length() {
+# Normalized UTF-8 has one lead byte per Unicode code point.
+count_chunk() {
   local LC_ALL=C
   local leading=${1//[$'\x80'-$'\xbf']/}
-  [ "${#leading}" -le 64 ]
+  TEXT_POINTS=${#leading}
+}
+
+# Count through EOF for the exact diagnostic. Retain only enough text to send a
+# valid reply, and count trailing whitespace only if more non-space text follows.
+scan_say_text() {
+  local LC_ALL=C
+  local chunk suffix carry='' NORMALIZED tail trimmed pending='' encoded rc more total=0 points=0
+  # Keep Bash's ERE submatch work bounded for very large UTF-8 pipes.
+  local chunk_size=256 SAY_TRIM_SPACE
+  printf -v SAY_TRIM_SPACE '%b' "$SAY_TRIM_SPACE_BYTES"
+  local start_space="^($SAY_TRIM_SPACE)+" end_space="($SAY_TRIM_SPACE)+$"
+  local last_space="($SAY_TRIM_SPACE)$"
+  SAY_TEXT=''
+  SAY_TEXT_BYTES=''
+  SAY_TEXT_HAS_NUL=0
+  while :; do
+    rc=0
+    IFS= read -r -d '' -n "$chunk_size" chunk || rc=$?
+    more=0
+    if [ "${#chunk}" -eq "$chunk_size" ]; then more=1; fi
+    normalize_chunk "$carry$chunk" "$more"
+    chunk=$NORMALIZED
+    if [ "$points" -eq 0 ] && [[ $chunk =~ $start_space ]]; then
+      chunk=${chunk#"${BASH_REMATCH[0]}"}
+    fi
+    if [ -n "$chunk" ]; then
+      tail=''
+      suffix=$chunk
+      if [ "${#chunk}" -gt 3 ]; then suffix=${chunk: -3}; fi
+      if [[ $suffix =~ $last_space ]] && [[ $chunk =~ $end_space ]]; then
+        tail=${BASH_REMATCH[0]}
+      fi
+      trimmed=${chunk%"$tail"}
+      if [ -n "$trimmed" ]; then
+        count_chunk "$trimmed"
+        points=$((total + TEXT_POINTS))
+        total=$points
+        if [ "$points" -le "$SAY_MAX_CHARS" ]; then
+          encoded=$pending$trimmed
+          SAY_TEXT=$SAY_TEXT$encoded
+          SAY_TEXT_BYTES=$SAY_TEXT_BYTES${encoded//\\/\\\\}
+        fi
+        pending=''
+      fi
+      count_chunk "$tail"
+      total=$((total + TEXT_POINTS))
+      if [ "$total" -le "$SAY_MAX_CHARS" ]; then
+        pending=$pending$tail
+      fi
+    fi
+    if [ "$more" -eq 1 ]; then continue; fi
+    if [ "$rc" -ne 0 ]; then break; fi
+    # A successful short read ended at NUL. Preserve it in printf's byte
+    # format and pass the reconstructed bytes to curl on stdin.
+    SAY_TEXT_HAS_NUL=1
+    total=$((total + 1))
+    points=$total
+    if [ "$points" -le "$SAY_MAX_CHARS" ]; then
+      SAY_TEXT=$SAY_TEXT$pending$'\001'
+      SAY_TEXT_BYTES=$SAY_TEXT_BYTES${pending//\\/\\\\}'\0000'
+    fi
+    pending=''
+  done
+  if [ "$points" -eq 0 ]; then
+    SAY_PROBLEM=$SAY_EMPTY
+    return 1
+  fi
+  if [ "$points" -gt "$SAY_MAX_CHARS" ]; then
+    SAY_PROBLEM="$SAY_TOO_LONG_BEFORE_LENGTH$points$SAY_TOO_LONG_AFTER_LENGTH"
+    return 1
+  fi
+}
+
+check_reply_token_length() {
+  local LC_ALL=C
+  local carry='' NORMALIZED
+  [ "${#1}" -le "$REPLY_TOKEN_FIELD_MAX_CHARS" ] && return 0
+  [ "${#1}" -le "$((REPLY_TOKEN_FIELD_MAX_CHARS * 4))" ] || return 1
+  normalize_chunk "$1" 0
+  count_chunk "$NORMALIZED"
+  [ "$TEXT_POINTS" -le "$REPLY_TOKEN_FIELD_MAX_CHARS" ]
 }
 
 # Refuses text that holds a reply token, as the schema's refinement does; text already refused
@@ -256,11 +354,11 @@ check_say_token() {
   fi
 }
 
-# post <tool> <curl --data-urlencode args...>: on a 200 answer, leaves its body in RESPONSE_BODY;
+# post <path> <curl --data-urlencode args...>: on a 200 answer, leaves its body in RESPONSE_BODY;
 # otherwise reports the failure and exits.
 RESPONSE_BODY=""
 post() {
-  local tool=$1
+  local path=$1
   shift
   local session_args=()
   if [ -n "${SHELL_SESSION_ID}" ]; then
@@ -273,24 +371,24 @@ post() {
     say_bridge_unavailable
   fi
   local out rc
-  out=$(curl -q -s --noproxy '*' --unix-socket "${HOME}/.agentvox/run/${PORT}.sock" --max-time "${TIMEOUT_SECONDS}" -w $'\n%{http_code}' -X POST \
-    "${session_args[@]+"${session_args[@]}"}" "$@" "${BASE}/${tool}")
+  out=$(curl -q -s --noproxy '*' --unix-socket "${HOME}/.agentvox/run/${PORT}.sock" --max-time "${SAY_REQUEST_TIMEOUT_SECONDS}" -w $'\n%{http_code}' -X POST \
+    "${session_args[@]+"${session_args[@]}"}" "$@" "${BASE}${path}")
   rc=$?
   case ${rc} in
     0) ;;
     7) say_bridge_unavailable ;;
-    28) echo "Agent Vox did not respond in time" >&2; exit "${SAY_FAILED}" ;;
+    28) echo "$SAY_REQUEST_TIMEOUT_MESSAGE" >&2; exit "${SAY_FAILED}" ;;
     *) echo "Agent Vox request failed (curl exit ${rc})" >&2; exit "${SAY_FAILED}" ;;
   esac
   local status=${out##*$'\n'} body=${out%$'\n'*}
   if [ "${status}" != "200" ]; then
+    # Some unspoken outcomes are outcomes, not failures: the bridge sends them as rejections only so
+    # that clients too old to know them show their text.
+    if is_say_refusal "${status}:${body}"; then
+      RESPONSE_BODY=${body}
+      return
+    fi
     # The voice model's append limit: pass the bridge's reason on as a usage error, as for length.
-    case ${status}:${body} in
-      # A say refused for its reply token is an outcome, not a failure: the bridge answers it
-      # with 403 only so that clients too old to know it show its text.
-      403:*'"outcome":"reply-token-refused"'*) RESPONSE_BODY=${body}; return ;;
-      503:*'"outcome":"reply-unavailable"'*) RESPONSE_BODY=${body}; return ;;
-    esac
     case ${body} in
       "${TOKEN_REFUSAL_HEAD}"*'"}')
         local reason=${body#'{"error":"text: '}
@@ -306,7 +404,7 @@ post() {
 
 say_bridge_unavailable() {
   if [ -n "${SHELL_SESSION_ID}" ]; then
-    echo "Agent Vox is not running on port ${PORT}. Give the reply in the terminal and keep it pending. If the session returns, retry the same request ID and saved reply. See steps 5 and 6 of the voice-shell-session skill."
+    printf '%s%s%s\n' "${SHELL_NOT_RUNNING_BEFORE_PORT}" "${PORT}" "${SHELL_NOT_RUNNING_AFTER_PORT}"
   elif [ "${SANDBOX_RUNTIME:-}" = "1" ]; then
     echo "${SANDBOX_REFUSED}"
   else
@@ -317,8 +415,7 @@ say_bridge_unavailable() {
 
 valid_shell_session() {
   local LC_ALL=C
-  local uuid_re='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$'
-  [[ $1 =~ ${uuid_re} ]]
+  [[ $1 =~ ${SHELL_SESSION_ID_RE} ]]
 }
 
 cmd_say() {
@@ -361,48 +458,45 @@ cmd_say() {
   done
   if [ -n "${SHELL_SESSION_ID}" ]; then
     valid_shell_session "${SHELL_SESSION_ID}" || say_usage_error "say: --session must be a UUID"
-    [ -n "${request_id}" ] || say_usage_error "say needs the request ID from listen"
+    [ -n "${request_id}" ] || say_usage_error "$SAY_NEEDS_REQUEST_MESSAGE"
   fi
   # A set VOX_PORT that is not a port refuses here, before anything is read or sent.
-  PORT=$(bridge_port "${VOX_PORT-7331}") || exit "${SAY_USAGE_ERROR}"
-  BASE="http://127.0.0.1:${PORT}/api/tools"
-  # Same text as bridgeNotRunningMessage (src/bridge-port.ts), which the MCP tool returns: MCP and CLI parity.
-  NOT_RUNNING="Agent Vox is not running on port ${PORT}; start it with /agentvox:vox"
-  # What a refused connection means inside Claude Code's sandbox (see SANDBOX_SETTINGS above).
+  PORT=$(bridge_port "${VOX_PORT-$DEFAULT_PORT}") || exit "${SAY_USAGE_ERROR}"
+  BASE="http://127.0.0.1:${PORT}"
+  printf -v NOT_RUNNING '%s%s%s' "${NOT_RUNNING_BEFORE_PORT}" "${PORT}" "${NOT_RUNNING_AFTER_PORT}"
+  # A refused connection in Claude Code's sandbox is indistinguishable from a stopped bridge.
   SANDBOX_REFUSED="Agent Vox could not be reached on port ${PORT}. Claude Code's sandbox is on and is the likely cause: Agent Vox may well be running. Add this to your Claude Code user settings (~/.claude/settings.json): ${SANDBOX_SETTINGS} It exempts only a single command that begins with vox, such as vox say \"<text>\" on its own, with no VOX_PORT= prefix, full path, pipe, heredoc, && or ;. Or speak with the vox MCP tool instead (see the README); an organization's managed settings may not allow the exclusion. If Agent Vox really is not running, start it with /agentvox:vox."
-  local text="$*"
-  # No arguments: take the text from stdin unless it is a terminal (read is a builtin: no fork).
-  if [ $# -eq 0 ] && [ ! -t 0 ]; then IFS= read -r -d '' text || true; fi
-  if ! check_say_text "${text}"; then
+  # With no arguments a terminal supplies no text, while a pipe supplies a complete reply.
+  local SAY_PROBLEM='' SAY_TEXT SAY_TEXT_BYTES SAY_TEXT_HAS_NUL
+  if [ $# -eq 0 ] && [ ! -t 0 ]; then
+    scan_say_text
+  else
+    scan_say_text < <(printf '%s' "$*")
+  fi
+  if [ -n "$SAY_PROBLEM" ]; then
     # Missing text is a usage mistake, so it shows the usage; too-long text needs only the reason.
     [ "${SAY_PROBLEM}" = "${SAY_EMPTY}" ] && say_usage_error "${SAY_PROBLEM}"
     echo "vox: ${SAY_PROBLEM}" >&2
     exit "${SAY_USAGE_ERROR}"
   fi
+  local text=$SAY_TEXT
   if ! check_say_token "${text}"; then
     echo "vox: ${SAY_PROBLEM}" >&2
     exit "${SAY_USAGE_ERROR}"
   fi
-  check_reply_token_length "${reply_token}" || say_usage_error "say: --reply-token exceeds 64 characters"
+  check_reply_token_length "${reply_token}" || say_usage_error "say: --reply-token exceeds ${REPLY_TOKEN_FIELD_MAX_CHARS} characters"
   local token_args=()
   [ -n "${reply_token}" ] && token_args=(--data-urlencode "replyToken=${reply_token}")
   [ -z "${request_id}" ] || token_args+=(--data-urlencode "requestId=${request_id}")
-  post say "${token_args[@]+"${token_args[@]}"}" --data-urlencode "text=${text}"
+  if [ "$SAY_TEXT_HAS_NUL" -eq 1 ]; then
+    post "${SAY_PATH}" "${token_args[@]+"${token_args[@]}"}" --data-urlencode 'text@-' \
+      < <(printf '%b' "$SAY_TEXT_BYTES")
+  else
+    post "${SAY_PATH}" "${token_args[@]+"${token_args[@]}"}" --data-urlencode "text=${text}"
+  fi
   # The bridge answers compact JSON (JSON.stringify). Explicit unspoken outcomes take precedence;
   # any other body keeps the legacy sent result, including an older bridge with no outcome.
-  case ${RESPONSE_BODY} in
-    *'"outcome":"no-live-call"'*) echo "${NO_LIVE_CALL}" ;;
-    *'"outcome":"not-heard"'*) echo "Speech not confirmed for this reply. Put your reply in the terminal. The request is complete. Do not send it again." ;;
-    *'"outcome":"reply-unavailable"'*) echo "Not spoken yet: the call could not accept this reply. Keep it pending and retry the same request ID and saved reply." ;;
-    *'"outcome":"not-bound-session"'*) echo "${NOT_BOUND}" ;;
-    *'"outcome":"wrong-request"'*) echo "Not spoken: give the request ID from listen for the current shell turn." ;;
-    *'"outcome":"held-for-call"'*) echo "${HELD_FOR_CALL}" ;;
-    *'"outcome":"held-for-permission"'*) echo "${HELD}" ;;
-    *'"outcome":"hold-full"'*) echo "${HOLD_FULL}" ;;
-    *'"outcome":"contains-trigger-phrase"'*) echo "${HAS_TRIGGER}" ;;
-    *'"outcome":"reply-token-refused"'*) echo "${TOKEN_REFUSED}" ;;
-    *) echo "${SENT}" ;;
-  esac
+  print_say_result "${RESPONSE_BODY}"
 }
 
 # Prints the package root: the parent of the directory this script really lives in. Follows a

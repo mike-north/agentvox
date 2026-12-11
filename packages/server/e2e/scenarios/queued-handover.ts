@@ -16,6 +16,7 @@
  *
  * Tier A only: the question for the real model is its wording, and this scenario does not ask it.
  */
+import { SANDBOX_SAY_ALLOW_RULE } from "../../src/claude/sandbox-settings.js";
 import { loadHandoverPhrases, type HandoverNotePhrases } from "../harness/handover-phrases.js";
 import { noteHas as has, noWorkingNoteCheck, queuedNoteCheck, startedNoteChecks } from "../harness/queued-handover.js";
 import { requestAudioCheck } from "../harness/run-checks.js";
@@ -55,7 +56,7 @@ const queuedHandover: Scenario = {
   utterance: FIRST_UTTERANCE,
   say: "cli",
   caller: "companion-page",
-  allowedTools: ["Bash(git branch:*)", "Bash(git rev-parse:*)", "Bash(git status:*)", "Bash(sleep:*)", "Bash(vox say:*)"],
+  allowedTools: ["Bash(git branch:*)", "Bash(git rev-parse:*)", "Bash(git status:*)", "Bash(sleep:*)", SANDBOX_SAY_ALLOW_RULE],
   timeoutMs: 300_000,
   async run(ctx) {
     const standIn = ctx.standIn;

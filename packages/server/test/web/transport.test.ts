@@ -1,21 +1,23 @@
 /**
  * Page-side transport selection: a page opened from a remote link (fragment `#m=…`) talks only to
- * the mailbox, every other load talks same-origin to the local bridge. The route constants the
- * web side mirrors (it cannot import the Node-typed `http/api.ts`) are pinned to the bridge's.
+ * the mailbox, every other load talks same-origin to the local bridge. The HTTP commands route
+ * comes from the shared contracts and the mirrored WebSocket path agrees with the bridge.
  * The local page's offer names the call's user from its `?user=` (see `core/user-name.ts`).
  *
  * @see ../../../../docs/superpowers/specs/2026-11-01-mailbox-remote-design.md
  */
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { CommandName } from "@agtvox/contracts";
-import * as commandsApi from "../../src/http/commands-api.js";
+import { registerCommandRoutes, type CommandRoutesDeps } from "../../src/http/commands-api.js";
+import { Router } from "../../src/http/router.js";
+import { listen } from "../http/helpers.js";
 import * as surfaceSocket from "../../src/http/surface-socket.js";
 import { encodeLink } from "../../src/mailbox/link.js";
 import {
-  SURFACE_COMMANDS_PATH,
   SURFACE_SOCKET_PATH,
   localTransport,
   pageSurface,
+  postPageHangUp,
   resolveTransport,
   surfaceSocketUrl,
   type BridgeLink,
@@ -33,14 +35,33 @@ const VALID_HASH = `#${
 /** A page without any sealed `<meta>` tags: every page the local bridge serves. */
 const NO_SEALS = { routes: null, caller: null } as const;
 
-afterEach(() => {
-  vi.unstubAllGlobals();
-});
-
 describe("mirrored route constants", () => {
-  it("match the bridge's surface routes", () => {
+  it("posts the page-exit hang-up to POST /api/surface/commands through the router", async () => {
+    const router = new Router();
+    const dispatch = vi.fn<CommandRoutesDeps["dispatch"]>((_surface, command) =>
+      Promise.resolve({ type: "ack", commandId: command.id, rev: 1 }),
+    );
+    registerCommandRoutes(router, { dispatch });
+    const server = await listen(router);
+    const request = vi.fn((path: string, init: RequestInit) => fetch(new URL(path, server.baseUrl), init));
+    try {
+      const response = await postPageHangUp("tab-1", request);
+      expect(request).toHaveBeenCalledWith("/api/surface/commands", expect.objectContaining({ method: "POST", keepalive: true }));
+      expect(response.status).toBe(200);
+      const commandId = dispatch.mock.calls[0]?.[1].id;
+      expect(commandId).toMatch(/^[0-9a-f-]{36}$/);
+      expect(dispatch).toHaveBeenCalledExactlyOnceWith(
+        { host: "page", role: "media", id: "tab-1" },
+        { type: "command", id: commandId, name: "call.hangUp", args: {} },
+        "connection",
+      );
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("matches the bridge's surface socket route", () => {
     expect(SURFACE_SOCKET_PATH).toBe(surfaceSocket.SURFACE_SOCKET_PATH);
-    expect(SURFACE_COMMANDS_PATH).toBe(commandsApi.SURFACE_COMMANDS_PATH);
   });
 });
 

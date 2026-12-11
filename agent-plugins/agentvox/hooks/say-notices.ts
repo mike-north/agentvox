@@ -1,23 +1,9 @@
 /**
- * The display-only part of bridge say notices: a strict dependency-free wire reader and one-line
- * formatter for the mod. It never calls tools, submits prompts, writes files or records history.
- * The canonical schema lives in @agtvox/contracts; contract tests pin this sandbox-safe mirror.
+ * One-line rendering of bridge say notices. A notice describes a bridge outcome and carries no
+ * receipt of audio playout.
  * @see ../../../docs/superpowers/specs/2026-11-09-spoken-reply-notices.md
  */
-
-/** The outcomes a notice can report; pinned to the shared contract by say-notices.spec.ts. */
-export const SAY_NOTICE_OUTCOMES = ["sent", "no-live-call", "kept-for-next-call", "reply-token-refused", "append-rejected", "not-heard"] as const;
-/** The record's keys, exactly; pinned to the shared contract by say-notices.spec.ts. */
-export const SAY_NOTICE_KEYS = ["sessionId", "text", "outcome"] as const;
-/** The header naming this plugin's own session, which asks the bridge for that session's notices. */
-export const SESSION_ID_HEADER = "x-agentvox-session-id";
-
-/** One bridge-origin outcome addressed to the calling session, not a receipt of audio playout. */
-export interface SayNotice {
-  readonly sessionId: string;
-  readonly text: string;
-  readonly outcome: (typeof SAY_NOTICE_OUTCOMES)[number];
-}
+import type { SayNotice } from "@agtvox/contracts";
 
 /** Maximum entire display line, in Unicode code points, including the icon, reason and ellipsis. */
 export const SAY_NOTICE_MAX_POINTS = 240;

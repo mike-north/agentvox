@@ -24,7 +24,7 @@
  *
  * @see ../../../../docs/superpowers/specs/2026-11-02-architecture-design.md ("Transports")
  */
-import { commandEnvelopeSchema, surfaceIdentitySchema } from "@agtvox/contracts";
+import { SURFACE_COMMANDS_PATH, commandEnvelopeSchema, surfaceIdentitySchema } from "@agtvox/contracts";
 import { z } from "zod";
 import { lostSetupAnswer, type CommandDispatcher } from "../bridge/commands.js";
 import { errorMessage } from "../util/error-message.js";
@@ -35,7 +35,7 @@ import { sendJson, type Router } from "./router.js";
 import type { SurfacePolling } from "./surface-polling.js";
 
 /** Where a surface posts one command. */
-export const SURFACE_COMMANDS_PATH = "/api/surface/commands";
+export { SURFACE_COMMANDS_PATH } from "@agtvox/contracts";
 
 /** A posted command: who sends it, the `command` envelope itself, and where its answer goes. */
 const postedCommandSchema = z.strictObject({

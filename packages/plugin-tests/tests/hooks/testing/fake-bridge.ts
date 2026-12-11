@@ -94,6 +94,8 @@ export interface FakeBridge {
   refuseCommands: boolean;
   /** Session report status, including unsupported validation. */
   reportStatus: number;
+  /** The private ring route response. */
+  ringAnswer: unknown;
   /** When set, a poll answers 200 with this body instead of a snapshot. */
   pollBody: string | null;
   /** Say notices the next poll that names a session in its header carries once; never a model row. */
@@ -215,6 +217,7 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
     down: false,
     refuseCommands: false,
     reportStatus: 200,
+    ringAnswer: { ok: true, message: "Ringing. Press Start call." },
     pollBody: null,
     nextNotices: null,
     pollSessionHeaders: [],
@@ -409,7 +412,7 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
       const status = bridge.reportStatus === 200 && (!value.socketPath || !value.token) ? 400 : bridge.reportStatus;
       return json(status, { ok: status === 200 });
     }
-    if (url.pathname === "/api/tools/ring") return json(200, { ok: true, message: "Ringing. Press Start call." });
+    if (url.pathname === "/api/tools/ring") return json(200, bridge.ringAnswer);
     if (url.pathname === "/api/surface/commands") {
       if (bridge.refuseCommands) throw new Error("connect ECONNREFUSED 127.0.0.1:7331");
       const posted = body as Posted;

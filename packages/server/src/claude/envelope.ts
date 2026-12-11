@@ -12,15 +12,12 @@
  * never carries a line break.
  */
 import { oneLine } from "../util/text.js";
-import { CALL_START_TAG, type ExchangeLine } from "@agtvox/contracts";
+import { SAY_SENTENCE_GUIDANCE, CALL_START_TAG, DELEGATION_TAG_RE, envelopeTag, quotedLine, requestHeader, userLineLabel, VOICE_LINE_LABEL, type ExchangeLine } from "@agtvox/contracts";
 import { addressee } from "../core/user-name.js";
-
-/** How the envelope labels the voice model's lines, telling them apart from the user's. */
-export const VOICE_LINE_LABEL = "Voice agent";
 
 /**
  * The instruction that closes every envelope. It states the guidance for `say`: as short as can
- * be while giving the user what they need to understand and decide, at most six sentences; a
+ * be while giving the user what they need to understand and decide, at the shared sentence limit; a
  * choice put to the user is explained aloud (several are counted and named in one sentence with
  * the first in the same reply, then put one per reply; all at once if asked); detail stays in the
  * terminal. On the shell form it says `vox say` runs alone in its Bash call, because a composed
@@ -30,7 +27,7 @@ export const VOICE_LINE_LABEL = "Voice agent";
  * change without a plugin release.
  */
 const REPLY_LINE =
-  "Reply for voice with the `say` tool, or the `vox say` shell command, alone in its Bash call (fetch any value in an earlier call and write it into the text), if the tool is missing: as short as you can while giving the user what they need to understand and decide, at most six sentences. If you put a choice or question to the user, explain it aloud with the options. Several questions or decisions: say how many and name them in one sentence, then put the first one in that same reply, then one per reply, waiting for each answer; if the user asks for them all at once, give them all. Code, paths, lists and long output stay in the terminal. Act on the request as transcribed; ask one short question first only if the words look garbled or cut off, or make no sense for this project.";
+  `Reply for voice with the \`say\` tool, or the \`vox say\` shell command, alone in its Bash call (fetch any value in an earlier call and write it into the text), if the tool is missing: as short as you can while giving the user what they need to understand and decide, at most ${SAY_SENTENCE_GUIDANCE}. If you put a choice or question to the user, explain it aloud with the options. Several questions or decisions: say how many and name them in one sentence, then put the first one in that same reply, then one per reply, waiting for each answer; if the user asks for them all at once, give them all. Code, paths, lists and long output stay in the terminal. Act on the request as transcribed; ask one short question first only if the words look garbled or cut off, or make no sense for this project.`;
 
 /**
  * How Claude is told to use the call's reply token: on every `say`, on both surfaces, never aloud
@@ -55,30 +52,22 @@ export function renderCallStartRow(token: string): string {
 }
 
 /**
- * The label on the user's lines: their name, or "The user" when the call carries none, or when
- * the name would read as the voice model's own label.
- */
-function userLineLabel(userName: string | null): string {
-  const name = addressee(userName).nameAtStart;
-  return name.toLowerCase() === VOICE_LINE_LABEL.toLowerCase() ? addressee(null).nameAtStart : name;
-}
-
-/**
  * The quotation form keeps the two speakers' words distinct. Flattening transcript lines prevents
  * spoken words from starting a line that looks like an envelope tag or a speaker label.
  */
 function quotedExchange(exchange: readonly ExchangeLine[], userName: string | null): string[] {
   const hasVoice = exchange.some((line) => line.speaker === "voice");
-  const userLabel = userLineLabel(userName);
+  const speaker = addressee(userName);
+  const userLabel = userLineLabel(speaker.name, speaker.nameAtStart);
   return hasVoice
-    ? exchange.map((line) => `${line.speaker === "voice" ? VOICE_LINE_LABEL : userLabel}: "${oneLine(line.text)}"`)
-    : [`"${oneLine(exchange.filter((line) => line.speaker === "user").map((line) => line.text).join(" "))}"`];
+    ? exchange.map((line) => quotedLine(oneLine(line.text), line.speaker === "voice" ? VOICE_LINE_LABEL : userLabel))
+    : [quotedLine(oneLine(exchange.filter((line) => line.speaker === "user").map((line) => line.text).join(" ")))];
 }
 
 /** A settled exchange is information, not authorization to act on the conversation. */
 export function renderContextRow(sequence: number, exchange: readonly ExchangeLine[], userName: string | null): string {
   return [
-    `[agentvox · context ${String(sequence)}] Conversation for context only; do not act until a spoken request arrives.`,
+    `${envelopeTag("context", String(sequence))} Conversation for context only; do not act until a spoken request arrives.`,
     ...quotedExchange(exchange, userName),
   ].join("\n");
 }
@@ -92,7 +81,7 @@ export function renderActSignal(
   replyToken: string | null = null,
 ): string {
   return [
-    `[agentvox · request ${delegationId}] Spoken request from ${addressee(userName).name}:`,
+    requestHeader(delegationId, addressee(userName).name),
     `Act on the user's request in context ${String(firstSequence)} through ${String(lastSequence)}.`,
     REPLY_LINE,
     ...(replyToken === null ? [] : [replyTokenLine(replyToken)]),
@@ -122,16 +111,10 @@ export function renderDelegationEnvelope(
   userName: string | null,
   replyToken: string | null = null,
 ): string {
-  const header = `[agentvox · request ${delegationId}] Spoken request from ${addressee(userName).name}:`;
+  const header = requestHeader(delegationId, addressee(userName).name);
   const body = quotedExchange(exchange, userName);
   return [header, ...body, REPLY_LINE, ...(replyToken === null ? [] : [replyTokenLine(replyToken)])].join("\n");
 }
-
-/**
- * The envelope's tag as it opens a line: a prompt that carries it anywhere (at its start, or
- * wrapped in another session's relay preamble) is a spoken request entering the session.
- */
-const DELEGATION_TAG_RE = /^\[agentvox · request (?<id>[^\]\s]+)\]/m;
 
 /**
  * The delegation id a prompt's envelope tag names, or null when the prompt is not (or does not

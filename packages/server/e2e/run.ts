@@ -29,6 +29,7 @@
  *
  * @see ../../../docs/superpowers/specs/2026-11-10-call-test-loop.md
  */
+import { REPLY_TOKEN_PREFIX } from "@agtvox/contracts";
 import { errorMessage } from "../src/util/error-message.js";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
@@ -728,7 +729,7 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, opt
     checks.push({
       name: "no reply token reached the voice model",
       ok: found.length === 0,
-      evidence: found.length === 0 ? `${String(owned.standIn.record.received.length)} messages to the stand-in hold no vrt_ token` : found.join("; "),
+      evidence: found.length === 0 ? `${String(owned.standIn.record.received.length)} messages to the stand-in hold no ${REPLY_TOKEN_PREFIX} token` : found.join("; "),
     });
   }
 

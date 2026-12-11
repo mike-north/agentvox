@@ -44,7 +44,19 @@ import type { PhoneLinkFailureCause } from "@agtvox/contracts";
 import { describeLinkFailure } from "./mailbox/link-failure.js";
 import { PHONE_SETUP_BUDGET_MS } from "./mailbox/link.js";
 import { sendJson } from "./http/router.js";
-import { bridgeSocketPath, callDropReason, ringRequestSchema, type CallDropReason, type CallEndedBy } from "@agtvox/contracts";
+import {
+  HEALTH_PATH, RING_PATH, SAY_HELD_FOR_CALL_OUTCOME, SHELL_END_HANDED_TO_CALL, SHELL_END_NO_NOTICE,
+  SAY_NOT_BOUND_SESSION_OUTCOME,
+  SAY_NO_LIVE_CALL_OUTCOME,
+  SAY_REPLY_UNAVAILABLE_OUTCOME,
+  SAY_SENT_OUTCOME,
+  SAY_TOKEN_REFUSED_OUTCOME,
+  bridgeSocketPath,
+  ringRequestSchema,
+  callDropReason,
+  type CallDropReason,
+  type CallEndedBy,
+} from "@agtvox/contracts";
 import { readFile } from "node:fs/promises";
 import { deriveBridgeState } from "./bridge/derive-state.js";
 import { CommandDispatcher, CommandRefusal, PAGE_LOST_SETUP_MESSAGE, type CommandHandlers, type CommandResponse } from "./bridge/commands.js";
@@ -82,7 +94,6 @@ import type { SayCall } from "./http/api.js";
 import { VoiceUnavailableError, parseBody, registerApiRoutes, registerLocalPost } from "./http/api.js";
 import { registerBridgeRoutes } from "./http/bridge-api.js";
 import { registerCommandRoutes } from "./http/commands-api.js";
-import { RING_PATH } from "./ring-command.js";
 import { companionPageUrl } from "./page-url.js";
 import { PendingCallAnswers } from "./http/pending-call-answers.js";
 import { REJOIN_HEADER, SurfacePolling } from "./http/surface-polling.js";
@@ -1223,8 +1234,8 @@ export class AgentVoxServer {
   /** What the ended session's caller has been told so far. */
   #shellEndCallerNotice(): ShellEndCallerNotice {
     const pending = this.#shellEndNotice;
-    if (pending === undefined) return "none";
-    return pending.attemptedOn === undefined || this.#owedSpeech.owes(pending.call) ? "held-for-call" : "handed-to-call";
+    if (pending === undefined) return SHELL_END_NO_NOTICE;
+    return pending.attemptedOn === undefined || this.#owedSpeech.owes(pending.call) ? SAY_HELD_FOR_CALL_OUTCOME : SHELL_END_HANDED_TO_CALL;
   }
 
   /** Retries a held session-end notice on its own call; true while it is still waiting there. */
@@ -2344,11 +2355,11 @@ export class AgentVoxServer {
       const completed = shell.closed && !this.#stopping && listener === "socket" && call.shellSessionId === shell.id
         ? shell.completion(call.requestId) : undefined;
       if (completed !== undefined) return completed;
-      if (this.#stopping || listener !== "socket" || !shell.matches(call.shellSessionId ?? null)) return "not-bound-session";
+      if (this.#stopping || listener !== "socket" || !shell.matches(call.shellSessionId ?? null)) return SAY_NOT_BOUND_SESSION_OUTCOME;
       return shell.reply(call.requestId, (origin, requestId) =>
         this.#deliverShellReplyOrHold(origin, requestId, call.text, () => { shell.replyNotHeard(requestId); }), signal);
     }
-    if (call.shellSessionId !== undefined) return "not-bound-session";
+    if (call.shellSessionId !== undefined) return SAY_NOT_BOUND_SESSION_OUTCOME;
     // After the session filter: no call means nothing to speak into, which is what Claude needs to
     // know (a token retired by a hang-up reads as no-live-call); with a call live, only a say
     // carrying its token reaches the router.
@@ -2357,9 +2368,9 @@ export class AgentVoxServer {
       if (this.#live === null) {
         // Spoken nowhere and kept for no call, but newer than a reply a dropped call left.
         this.#delegation.onSayWithoutCall();
-        return "no-live-call";
+        return SAY_NO_LIVE_CALL_OUTCOME;
       }
-      if (!this.#replyTokens.accepts(call.replyToken)) return "reply-token-refused";
+      if (!this.#replyTokens.accepts(call.replyToken)) return SAY_TOKEN_REFUSED_OUTCOME;
       return this.#delegation.acceptSay(call.text, (fate) => {
         // A reply kept for the next call is announced by the router's `replyKept`, once.
         if (fate.kind === "kept") return;
@@ -2369,13 +2380,21 @@ export class AgentVoxServer {
     const adapter = this.#adapter;
     if (adapter !== null) {
       const outcome = adapter.acceptSay(call, deliver);
-      if (outcome === "sent" || outcome === "no-live-call" || outcome === "reply-token-refused") {
-        this.#publishSayNotice(call, outcome, requestId);
+      switch (outcome) {
+        case SAY_SENT_OUTCOME:
+          this.#publishSayNotice(call, "sent", requestId);
+          break;
+        case SAY_NO_LIVE_CALL_OUTCOME:
+          this.#publishSayNotice(call, "no-live-call", requestId);
+          break;
+        case SAY_TOKEN_REFUSED_OUTCOME:
+          this.#publishSayNotice(call, "reply-token-refused", requestId);
+          break;
       }
       return outcome;
     }
-    const outcome: SayOutcome = call.sessionId === null ? deliver() : "not-bound-session";
-    this.#emit(sayReceivedEvent(call, outcome, outcome === "sent" ? this.#delegation.requestInScope() : null));
+    const outcome: SayOutcome = call.sessionId === null ? deliver() : SAY_NOT_BOUND_SESSION_OUTCOME;
+    this.#emit(sayReceivedEvent(call, outcome, outcome === SAY_SENT_OUTCOME ? this.#delegation.requestInScope() : null));
     return outcome;
   }
 
@@ -2418,22 +2437,22 @@ export class AgentVoxServer {
 
   /** A sideband can refuse while the originating call still owns the request. */
   #deliverShellReply(origin: symbol | undefined, text: string, reportUnconfirmed: () => void): SayOutcome {
-    if (origin === undefined) return "no-live-call";
+    if (origin === undefined) return SAY_NO_LIVE_CALL_OUTCOME;
     const live = this.#live;
     if (live !== null && origin === this.#shellCall) {
       const closing = this.#closeRequests.get(live);
       if (closing === undefined) {
         const outcome = this.#delegation.acceptSay(text, undefined, reportUnconfirmed);
-        return outcome === "no-live-call" ? "reply-unavailable" : outcome;
+        return outcome === SAY_NO_LIVE_CALL_OUTCOME ? SAY_REPLY_UNAVAILABLE_OUTCOME : outcome;
       }
-      if (this.#callOwner !== null && endingLeavesReply(closing)) return "reply-unavailable";
+      if (this.#callOwner !== null && endingLeavesReply(closing)) return SAY_REPLY_UNAVAILABLE_OUTCOME;
     }
     // A dropped call can reconnect on its original surface, and a committed handover keeps
     // ownership while its replacement sideband connects.
     if (this.#shellDrop?.call === origin || this.#setups.some((setup) => setup.handover === origin && setup.cancellation === undefined)) {
-      return "reply-unavailable";
+      return SAY_REPLY_UNAVAILABLE_OUTCOME;
     }
-    return "no-live-call";
+    return SAY_NO_LIVE_CALL_OUTCOME;
   }
 
   /** Records only notices actually issued, with the request attribution captured at the say. */
@@ -3345,7 +3364,7 @@ export class AgentVoxServer {
 /** Identifies the health response of a bridge predating the private socket, without changing it. */
 async function olderBridgeAnswers(port: number): Promise<boolean> {
   try {
-    const response = await fetch(`http://127.0.0.1:${String(port)}/api/health`, { signal: AbortSignal.timeout(500), redirect: "error" });
+    const response = await fetch(`http://127.0.0.1:${String(port)}${HEALTH_PATH}`, { signal: AbortSignal.timeout(500), redirect: "error" });
     if (!response.ok) return false;
     const body: unknown = await response.json();
     return isRecord(body) && body["ok"] === true && typeof body["version"] === "string" && typeof body["run"] === "string";

@@ -8,17 +8,21 @@
  * voice model.
  * @see ../../../docs/superpowers/specs/2026-11-09-reply-token.md
  */
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type Server as NetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ConnectClientEvent, ConnectServerEvent } from "openai/resources/live/sideband/sideband";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { SAY_RESULT_TEXT, type BridgeState } from "@agtvox/contracts";
+import { SAY_PATH, SAY_REFUSAL_HTTP_STATUS, SAY_RESULT_TEXT, SAY_TOKEN_REFUSED_OUTCOME, type BridgeState } from "@agtvox/contracts";
 import { DEFAULT_CONFIG } from "../src/config.js";
 import { renderCallStartRow } from "../src/claude/envelope.js";
 import type { SidebandEvents, SidebandLike } from "../src/openai/live-session.js";
 import type { EmitInput, EventKind } from "../src/observability/events.js";
+import { createVoiceToolsServer } from "../src/mcp/voice-tools.js";
+import { socketFetch } from "../src/socket-http.js";
 import { AgentVoxServer } from "../src/server.js";
 import { postJson, postSocketJson, requireSocket, startCall } from "./http/helpers.js";
 import { privateHome } from "./support/private-home.js";
@@ -55,6 +59,7 @@ const BOUND = "sess-bound-1";
 const tokenNo = (n: number): string => `vrt_${String(n).padStart(32, "T")}`;
 
 let dir: string;
+let bridgeHome: string;
 let inbox: NetServer;
 let socketPath: string;
 let server: AgentVoxServer;
@@ -79,8 +84,9 @@ beforeEach(async () => {
   events = [];
   minted = 0;
   failCreate = false;
+  bridgeHome = privateHome();
   server = new AgentVoxServer({
-    home: privateHome(),
+    home: bridgeHome,
     config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "test-key-not-real", openaiProjectId: "p" },
     publicDir: dir,
     emit: (event) => {
@@ -192,7 +198,7 @@ async function takeUpSpokenRequest(sideband: ScriptedSideband, id: string): Prom
   await postJson(`${baseUrl}/hooks/user-prompt-submit`, { session_id: BOUND, prompt: request.text });
 }
 
-const REFUSED = { status: 403, body: { ok: false, outcome: "reply-token-refused", error: SAY_RESULT_TEXT["reply-token-refused"] } };
+const REFUSED = { status: 403, body: { ok: false, outcome: "reply-token-refused", error: SAY_RESULT_TEXT[SAY_TOKEN_REFUSED_OUTCOME] } };
 
 describe("a say needs the live call's reply token", () => {
   it("speaks a say carrying the call's token, any number of times", async () => {
@@ -208,6 +214,40 @@ describe("a say needs the live call's reply token", () => {
     expect(await say({ text: "Wrong token.", replyToken: tokenNo(99) })).toEqual(REFUSED);
     expect(await say({ text: "Not a token.", replyToken: "hello" })).toEqual(REFUSED);
     expect(spoken(sideband)).toEqual([]);
+  });
+
+  it("uses the shared token refusal on the private say route and the real MCP tool", async () => {
+    const sideband = await call();
+    const outcome = SAY_TOKEN_REFUSED_OUTCOME;
+    const message = SAY_RESULT_TEXT[outcome];
+    expect.soft(await postSocketJson(requireSocket(server.socketPath), SAY_PATH, {
+      sessionId: BOUND,
+      text: "No token.",
+    })).toEqual({
+      status: SAY_REFUSAL_HTTP_STATUS[outcome],
+      body: { ok: false, outcome, error: message },
+    });
+
+    const port = Number(new URL(baseUrl).port);
+    const mcp = createVoiceToolsServer({ port, sessionId: BOUND }, socketFetch(port, bridgeHome));
+    const client = new Client({ name: "reply-token-test", version: "0.0.0" });
+    const [host, tool] = InMemoryTransport.createLinkedPair();
+    try {
+      await mcp.connect(tool);
+      await client.connect(host);
+      expect.soft(await client.callTool({ name: "say", arguments: { text: "Still no token." } })).toEqual({
+        isError: false,
+        content: [{ type: "text", text: message }],
+      });
+      expect(spoken(sideband)).toEqual([]);
+      expect(events.filter((event) => event.kind === "request.notice-issued").map((event) => event.data)).toEqual([
+        { reason: "reply-token-refused" },
+        { reason: "reply-token-refused" },
+      ]);
+    } finally {
+      await client.close();
+      await mcp.close();
+    }
   });
 
   it("filters by session first: another session's say is not-bound-session, token or not", async () => {

@@ -34,7 +34,7 @@
  * @see ../../../docs/superpowers/specs/2026-12-09-ready-call.md
  */
 import { setTimeout as sleep } from "node:timers/promises";
-import { readyResultSchema, type ReadyResult } from "@agtvox/contracts";
+import { HEALTH_PATH, READY_PATH, readyResultSchema, type ReadyResult } from "@agtvox/contracts";
 import { z } from "zod";
 import { isConnectionFailure } from "./bridge-port.js";
 import { companionPageUrl } from "./page-url.js";
@@ -182,7 +182,7 @@ const healthVersionSchema = z.looseObject({ version: z.string().min(1) });
 async function bridgeVersion(port: number, deps: ReadyDeps, signal: AbortSignal): Promise<string | null> {
   let res: Response;
   try {
-    res = await deps.fetch(`http://127.0.0.1:${String(port)}/api/health`, {
+    res = await deps.fetch(`http://127.0.0.1:${String(port)}${HEALTH_PATH}`, {
       signal: AbortSignal.any([signal, AbortSignal.timeout(HEALTH_TIMEOUT_MS)]),
     });
   } catch (err) {
@@ -213,7 +213,7 @@ export async function readyCall(port: number, sessionId: string | null, deps: Re
   const lifetime = caller ?? new AbortController().signal;
   const deadline = (): AbortSignal => AbortSignal.any([lifetime, AbortSignal.timeout(READY_TIMEOUT_MS)]);
   let signal = deadline();
-  const ask = (): Promise<Response> => deps.fetch(`http://127.0.0.1:${String(port)}/api/tools/ready`, {
+  const ask = (): Promise<Response> => deps.fetch(`http://127.0.0.1:${String(port)}${READY_PATH}`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ sessionId }),

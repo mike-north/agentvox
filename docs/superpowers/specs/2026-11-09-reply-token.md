@@ -288,7 +288,7 @@ those outcomes ever see them.
 - Newer clients read `outcome` and print the shared text as a non-error result (exit 0), like
   `not-bound-session`.
 
-The text, `SAY_RESULT_TEXT["reply-token-refused"]`, repeated in `bin/vox` and pinned by its UAT:
+The text, `SAY_RESULT_TEXT["reply-token-refused"]`, which `bin/vox` prints from its generated contracts block:
 
 > Not spoken: this reply did not carry the reply token for the current call. Use the token from
 > the latest Agent Vox message in this conversation; subagents never speak, so report to the main

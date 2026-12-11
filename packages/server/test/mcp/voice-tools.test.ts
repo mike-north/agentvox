@@ -618,11 +618,29 @@ describe("vox MCP server", () => {
     },
   );
 
-  it.each(["", "\u00a0"])("accepts say text at the cap with optional padding %j", async (padding) => {
+  it.each(["\uFFFD", "\0"])("counts the replacement character or NUL at the cap: %j", async (character) => {
+    const bridge = await withBridge();
+    const client = await connectHost({ VOX_PORT: String(bridge.port) });
+    const text = "Before \\0" + character + " after.";
+
+    expect((await client.callTool({ name: "say", arguments: { text } })).isError).toBe(false);
+    expect(bridge.requests[0]?.body).toEqual({ text, sessionId: null });
+
+    const tooLong = await client.callTool({ name: "say", arguments: { text: ENGLISH_AT_CAP + character } });
+    expect(tooLong.isError).toBe(true);
+    expect(JSON.stringify(tooLong)).toContain("say text is 901 characters; the limit is 900");
+    expect(bridge.requests).toHaveLength(1);
+  });
+
+  it.each([
+    ["ordinary English", ENGLISH_AT_CAP],
+    ["nonbreaking space padding", `\u00a0${ENGLISH_AT_CAP}\u00a0`],
+    ["English after a Unicode byte-order mark", `\uFEFF${ENGLISH_AT_CAP}`],
+  ])("sends text at the character cap to the bridge: %s", async (_label, text) => {
     const bridge = await withBridge();
     const client = await connectHost({ VOX_PORT: String(bridge.port) });
 
-    const result = await client.callTool({ name: "say", arguments: { text: `${padding}${ENGLISH_AT_CAP}${padding}` } });
+    const result = await client.callTool({ name: "say", arguments: { text } });
 
     expect(result.isError).toBe(false);
     expect(bridge.requests[0]?.body).toEqual({ text: ENGLISH_AT_CAP, sessionId: null });

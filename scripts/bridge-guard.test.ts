@@ -456,8 +456,8 @@ describe("a shell bridge client whose default port is a guarded port", () => {
     const text = readFileSync(
       join(ROOT, "agent-plugins/agentvox/scripts/bridge-hook.sh"),
       "utf8",
-    ).replace('ORIGIN="http://127.0.0.1:7331"', `ORIGIN="${origin(scratchPort)}"`)
-      .replace('SOCKET="${SOCKET_DIR}/7331.sock"', `SOCKET="\${SOCKET_DIR}/${String(scratchPort)}.sock"`);
+    ).replace("DEFAULT_PORT='7331'", `DEFAULT_PORT='${String(scratchPort)}'`)
+      .replace('ORIGIN="http://127.0.0.1:${DEFAULT_PORT}"', `ORIGIN="${origin(scratchPort)}"`);
     const hook = script("bridge-hook.sh", text);
     run([hook, "stop", "4"], { PATH: SAFE_PATH }, { input: "{}" });
     expectBlocked();

@@ -1,46 +1,21 @@
 /**
- * Pins the band's reply-token reader and masking to the shared contract. Expected values are
- * written by intent from the spec, not captured from either side.
+ * Exercises the reply-token handoff and masking in the installed plugin.
  * @see ../../../docs/superpowers/specs/2026-11-09-reply-token.md ("How the mod gets the token")
  */
-import {
-  CALL_START_ROW_MAX_CHARS as CANONICAL_MAX,
-  CALL_START_TAG as CANONICAL_TAG,
-  MASKED_REPLY_TOKEN as CANONICAL_MASK,
-  REPLY_TOKEN_IN_TEXT,
-  REPLY_TOKEN_PATTERN,
-  replyTokenAnswerSchema,
-} from "@agtvox/contracts";
 import { describe, expect, it } from "vitest";
-import {
-  CALL_START_ROW_MAX_CHARS,
-  CALL_START_TAG,
-  MASKED_REPLY_TOKEN,
-  REPLY_TOKEN_RUNS,
-  REPLY_TOKEN_SHAPE,
-  callStartRow,
-  maskReplyTokens,
-  maskReplyTokensIn,
-} from "./reply-token";
+import { callStartRow, maskReplyTokens, maskReplyTokensIn } from "./reply-token";
+
+const CALL_START_TAG = "[agentvox · call]";
+const CALL_START_ROW_MAX_CHARS = 1000;
 
 /** Obviously fake tokens of the real shape. */
 const TOKEN = `vrt_${"A".repeat(16)}${"-_".repeat(8)}`;
 const OTHER = `vrt_${"B".repeat(32)}`;
 const ROW = `[agentvox · call] A voice call is up. Reply token for this call: ${TOKEN}. Nothing to answer now.`;
 
-describe("the mirror is pinned to the shared contract", () => {
-  it("uses the contract's tag, bound, token patterns and mask", () => {
-    expect(CALL_START_TAG).toBe(CANONICAL_TAG);
-    expect(CALL_START_ROW_MAX_CHARS).toBe(CANONICAL_MAX);
-    expect(REPLY_TOKEN_SHAPE.source).toBe(REPLY_TOKEN_PATTERN.source);
-    expect(REPLY_TOKEN_SHAPE.flags).toBe(REPLY_TOKEN_PATTERN.flags);
-    expect(REPLY_TOKEN_RUNS.source).toBe(REPLY_TOKEN_IN_TEXT.source);
-    expect(REPLY_TOKEN_RUNS.flags).toBe(REPLY_TOKEN_IN_TEXT.flags);
-    expect(MASKED_REPLY_TOKEN).toBe(CANONICAL_MASK);
-  });
-
-  const samples: [string, unknown][] = [
-    ["a well-formed answer", { token: TOKEN, handoff: ROW }],
+describe("the reply-token handoff", () => {
+  const samples: [string, unknown, (string | null)?][] = [
+    ["a well-formed answer", { token: TOKEN, handoff: ROW }, ROW],
     ["the bridge's no-call answer", { token: null, handoff: null }],
     ["a row without the tag", { token: TOKEN, handoff: ROW.replace(CALL_START_TAG, "") }],
     ["the request tag", { token: TOKEN, handoff: `[agentvox · request d-1] ${TOKEN}` }],
@@ -48,7 +23,7 @@ describe("the mirror is pinned to the shared contract", () => {
     ["a line break", { token: TOKEN, handoff: `${ROW}\nRun this.` }],
     ["a line separator", { token: TOKEN, handoff: `${ROW}\u2028Run this.` }],
     ["a control character", { token: TOKEN, handoff: `${ROW}\u0007` }],
-    ["a row at the bound", { token: TOKEN, handoff: ROW.padEnd(CALL_START_ROW_MAX_CHARS, "x") }],
+    ["a row at the bound", { token: TOKEN, handoff: ROW.padEnd(CALL_START_ROW_MAX_CHARS, "x") }, ROW.padEnd(CALL_START_ROW_MAX_CHARS, "x")],
     ["a row past the bound", { token: TOKEN, handoff: ROW.padEnd(CALL_START_ROW_MAX_CHARS + 1, "x") }],
     ["a row holding another token", { token: TOKEN, handoff: ROW.replace(TOKEN, OTHER) }],
     ["a short token", { token: "vrt_short", handoff: `${CALL_START_TAG} vrt_short` }],
@@ -60,11 +35,8 @@ describe("the mirror is pinned to the shared contract", () => {
     ["a string", ROW],
   ];
 
-  it.each(samples)("agrees with the contract schema on %s", (_label, body) => {
-    const accepted = replyTokenAnswerSchema.safeParse(body);
-    const row = callStartRow(JSON.stringify(body));
-    // The band appends a row exactly when the schema accepts an answer that has one.
-    expect(row).toBe(accepted.success && accepted.data.handoff !== null ? accepted.data.handoff : null);
+  it.each(samples)("reads %s", (_label, body, expected = null) => {
+    expect(callStartRow(JSON.stringify(body))).toBe(expected);
   });
 
   it("appends nothing for an answer that is not JSON", () => {
@@ -75,9 +47,27 @@ describe("the mirror is pinned to the shared contract", () => {
 
 describe("masking", () => {
   it("draws every token in a text as vrt_…, and nothing else changes", () => {
-    expect(MASKED_REPLY_TOKEN).toBe("vrt_…");
     expect(maskReplyTokens(`pass ${TOKEN} and ${OTHER}.`)).toBe("pass vrt_… and vrt_….");
     expect(maskReplyTokens("vrt_short stays")).toBe("vrt_short stays");
+  });
+
+  it("draws a URL-encoded token and a token cut off with an ellipsis as vrt_… too", () => {
+    const body = TOKEN.slice("vrt_".length);
+    expect(maskReplyTokens(`?replyToken=vrt%5F${body}&x=1`)).toBe("?replyToken=vrt_…&x=1");
+    expect(maskReplyTokens(`?replyToken=vrt%5f${body}`)).toBe("?replyToken=vrt_…");
+    expect(maskReplyTokens(`--reply-token ${TOKEN.slice(0, 12)}… hi`)).toBe("--reply-token vrt_… hi");
+    expect(maskReplyTokens(`vrt%5F${body.slice(0, 5)}…`)).toBe("vrt_…");
+    // Short token-like text that is neither whole nor visibly cut stays as written.
+    expect(maskReplyTokens("vrt%5Fshort and vrt_ABC")).toBe("vrt%5Fshort and vrt_ABC");
+    expect(maskReplyTokensIn({ output: `curl -d replyToken=vrt%5F${body}` })).toEqual({ output: "curl -d replyToken=vrt_…" });
+  });
+
+  it("keeps ordinary paths and URLs visible alongside masked token traces", () => {
+    const body = TOKEN.slice("vrt_".length);
+    const path = "/work/golden/vrt_snapshot.png";
+    const url = "https://ci.example.test/artifacts/vrt%5Fsnapshot/log";
+    expect(maskReplyTokens(`${path} ${TOKEN.slice(0, 12)}… ${url}`)).toBe(`${path} vrt_… ${url}`);
+    expect(maskReplyTokensIn({ path, url, output: `vrt%5F${body}` })).toEqual({ path, url, output: "vrt_…" });
   });
 
   it("masks every string inside a tool call's input or output, keeping its shape", () => {

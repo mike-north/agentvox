@@ -11,6 +11,7 @@
  *
  * @see ../../../../docs/superpowers/specs/2026-12-02-shell-agent-sessions.md
  */
+import { SAY_HELD_FOR_CALL_OUTCOME, SAY_SENT_OUTCOME } from "@agtvox/contracts";
 import { SHELL_DELIVERY_LEASE_MS } from "./adapter.js";
 
 /** What one attempt to speak an owed reply came to. `gone`: its call can never take it now. */
@@ -33,7 +34,7 @@ export interface OwedSpeechDeps {
    * Completes the reply's request on the bridge's side: `held-for-call` when the call refused it
    * for a whole lease, `sent` when the bridge spoke it before then.
    */
-  readonly settle: (requestId: string, outcome: "sent" | "held-for-call") => void;
+  readonly settle: (requestId: string, outcome: typeof SAY_SENT_OUTCOME | typeof SAY_HELD_FOR_CALL_OUTCOME) => void;
   /** The bridge spoke a held reply itself. */
   readonly spoken: (requestId: string) => void;
   /** Retries other speech owed to the live call; true while some is still waiting. */
@@ -109,7 +110,7 @@ export class OwedSpeech {
       this.release(reply.requestId);
       if (attempt === "spoken") {
         if (reply.settled) this.deps.spoken(reply.requestId);
-        else this.deps.settle(reply.requestId, "sent");
+        else this.deps.settle(reply.requestId, SAY_SENT_OUTCOME);
       }
     }
     const noticesWaiting = this.deps.retryNotices();
@@ -138,6 +139,6 @@ export class OwedSpeech {
     clearTimeout(reply.settleTimer);
     if (reply.settled || this.#owed.get(reply.requestId) !== reply) return;
     reply.settled = true;
-    this.deps.settle(reply.requestId, "held-for-call");
+    this.deps.settle(reply.requestId, SAY_HELD_FOR_CALL_OUTCOME);
   }
 }

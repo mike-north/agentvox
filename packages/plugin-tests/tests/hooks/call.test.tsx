@@ -83,6 +83,19 @@ test("a model invocation rings once through the hook and never runs the replacem
   expect(places(engine)).toEqual([]);
 });
 
+test("a model invocation rejects a ring answer with no disposition", async ($, on) => {
+  const clock = mock.clock(on, { now: 1_700_000_000_000 });
+  const engine = standIn(on, HERE, idleState(null));
+  engine.bridge.ringAnswer = { message: "Ringing. Press Start call." };
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const result = await $.command.run({
+    command: "agentvox:vox", args: "", origin: { kind: "model" }, presentation: "full",
+  } as never);
+  expect(result.text).toBe("Can't ring: Agent Vox gave an invalid answer.");
+  expect(places(engine)).toEqual([]);
+});
+
 test("an unbound band reports its expired ring to the originating session", async ($, on) => {
   const clock = mock.clock(on, { now: 1_700_000_000_000 });
   const idle = idleState(null);

@@ -22,8 +22,8 @@ in the same environment so the commands can reach its private socket.
    other local commands.
 2. Run `vox listen --session "$session_id" &` as a background job. Save its job handle or Bash
    PID and wait for its result in the same shell. Bash exposes the PID as `$!`, which you can
-   save as `listener_pid` and pass to `wait "$listener_pid"`. One-shot listen waits 45 seconds
-   by default. If you can watch live output, use `vox listen --session "$session_id" --follow`
+   save as `listener_pid` and pass to `wait "$listener_pid"`. One-shot listen waits 45 seconds by default. <!-- vox-contract: listen-timeout -->
+   If you can watch live output, use `vox listen --session "$session_id" --follow`
    instead. Read only complete lines from a follow stream.
 3. Delivery is at least once. After a listener stalls or its lease expires, two hosts can both
    see the same request ID. Run a single listener if the hosts do not share their handled IDs.
@@ -35,7 +35,7 @@ in the same environment so the commands can reach its private socket.
    wrong or you need a decision. The main agent sends the spoken reply for work it delegates.
    Save `request_id`, the spoken reply as `reply`, and its disposition as `pending` together before
    attempting to send. Use one or two speakable sentences when possible,
-   with at most six and at most 900 characters. Keep code, paths, lists, and long output in the
+   with at most six sentences and at most 900 characters. Keep code, paths, lists, and long output in the <!-- vox-contract: say-limits -->
    terminal. Explain any question or choice aloud so the user can answer without a screen.
    With several questions, say how many, name them, and ask one at a time unless the user asks for
    all of them. Shorten the text if the bridge reports that it exceeds the token budget.
