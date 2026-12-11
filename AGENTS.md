@@ -120,7 +120,9 @@ as a lost page would, and in `-dropped-asked` the user then asks what their ques
 closing notice to be said, from the twelve-second start allowance up to the thirty-second cap),
 `shell-held-reply` (`-lease`, `-session-end`, `-stop`: a shell reply and end notice the call refuses
 are held for that call and said once it can take them; these scenarios play the shell agent
-through the checkout's `vox`), and `phone-link` and `phone-rejoin`,
+through the checkout's `vox`), `ready-from-thread` (`-mcp` and `-cli`: asked in the terminal,
+the session readies a call, the page names it and no call starts until Call is pressed), and
+`phone-link` and `phone-rejoin`,
 which exercise phone calls and reload recovery through the mailbox against LocalStack, only when
 `VOX_E2E_LOCALSTACK_ENDPOINT` is exported (never AWS, dummy credentials, a bucket of the run's own);
 otherwise it is skipped. A new scenario is one file in
