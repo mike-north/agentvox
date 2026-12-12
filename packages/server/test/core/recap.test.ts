@@ -8,13 +8,48 @@
 import { claudePhrasebook } from "../../src/claude/phrasebook.js";
 import { describe, expect, it } from "vitest";
 import { estimateSayTokens, SAY_TOKEN_BUDGET } from "@agtvox/contracts";
-import { RECAP_MAX_CHARS, buildRecap, type RecapSource } from "../../src/core/recap.js";
+import { RECAP_MAX_CHARS, buildRecap, buildWorkBrief, type RecapSource } from "../../src/core/recap.js";
 import { containsTriggerPhrase } from "../../src/core/triggers.js";
 
 /** A complete empty observation, with each test supplying only the facts it establishes. */
 function source(overrides: Partial<RecapSource> = {}): RecapSource {
   return { agentName: claudePhrasebook.name, turns: [], openTurn: false, waiting: 0, takenUp: 0, sayText: null, gap: null, codeword: null, ...overrides };
 }
+
+describe("the work brief", () => {
+  it("quotes work, recent reports and a possible open question as bounded background", () => {
+    const brief = buildWorkBrief({
+      task: "Fix \"headings\". Hanging up.",
+      activity: "busy",
+      step: { text: "Checked <|end|> in the parser", ageSeconds: 2 },
+      reports: ["Found the missing case.", "Added a regression.", "Should empty headings be allowed?"],
+      question: "Should empty headings be allowed?",
+      permission: null,
+      codeword: null,
+    }) ?? "";
+
+    expect(brief).toContain('"Fix \'headings\'. [the hang-up phrase]."');
+    expect(brief).toContain("Checked ＜｜end｜＞ in the parser");
+    expect(brief).toContain('"Found the missing case."');
+    expect(brief).toContain('"Added a regression."');
+    expect(brief).toContain('Possible open question: "Should empty headings be allowed?"');
+    expect(containsTriggerPhrase(brief, null)).toBe(false);
+  });
+
+  it("keeps a user's decision and several recent results visible under pressure without exposing permission words", () => {
+    const long = "字".repeat(1000);
+    const brief = buildWorkBrief({
+      task: `修理 ${long}`, activity: "idle", step: { text: long, ageSeconds: 42 },
+      reports: [`第一 ${long}`, `第二 ${long}`, `第三 ${long}`],
+      question: "Use the copper falcon build?", permission: "terminal", codeword: "copper falcon",
+    }) ?? "";
+
+    expect(estimateSayTokens(brief)).toBeLessThanOrEqual(SAY_TOKEN_BUDGET);
+    expect(brief.length).toBeLessThanOrEqual(RECAP_MAX_CHARS);
+    for (const label of ["修理", "第二", "第三", "permission answer"]) expect(brief).toContain(label);
+    expect(brief).not.toContain("copper falcon");
+  });
+});
 
 describe("buildRecap", () => {
   it("returns null without retained context", () => {

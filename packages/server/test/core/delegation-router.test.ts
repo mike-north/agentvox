@@ -4018,6 +4018,7 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
       h.router.onVoiceStandby(true);
       h.router.onAgentEvent(permissionEvent("p-standby", decisions));
       expect(decisions).toEqual([{ behavior: "passthrough" }]);
+      expect(h.router.workBrief()).toContain("permission answer in the terminal");
       expect(h.voice).toEqual([{
         kind: "commentary", delegationId: null, content: "Claude is waiting for a permission answer in the terminal.",
       }]);
@@ -4068,6 +4069,7 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
         expect(decisions).toEqual([{ behavior: "passthrough" }]);
         expect(decisionsAtPause).toEqual(decisions);
         expect(pendingAtPause).toBeNull();
+        expect(h.router.workBrief()).toContain("permission answer in the terminal");
         expect(waitStillArmed).toBe(false);
         expect(kinds(h, "permission.released")).toMatchObject([
           { ids: { permission: "p-boundary" }, data: { why: "the call entered standby before a voice decision" } },
@@ -6140,6 +6142,120 @@ describe("early outcome word diagnostics", () => {
 });
 
 /** Rejoin uses only bridge observations, isolated by conversation and binding lifetimes. */
+describe("work brief lifecycle", () => {
+  /** A tool step observed in the bound session's own turn. */
+  const step = { kind: "tool.used", toolName: "Read", summary: "read the heading parser", bySubagent: false } as const;
+  const task = "Investigate how the parser handles empty headings.";
+  const question = "Should the parser allow empty headings?";
+  const start = (h: Harness, userPrompt: string): void => {
+    h.router.onAgentEvent({ kind: "turn.started", requestId: null, userPrompt });
+  };
+
+  it.each(["yes", "Continue.", "Yes, please do that.", "Blue", "Option B", "👍"])("keeps the work topic after the short answer %s and drops the previous question and step", (answer) => {
+    const h = harness();
+    start(h, task);
+    h.router.onAgentEvent(step);
+    h.router.acceptSay(question);
+    expect(h.router.workBrief()).toContain(question);
+    start(h, answer);
+    expect(h.router.workBrief()).toContain(task);
+    expect(h.router.workBrief()).not.toContain("Last observed step");
+    expect(h.router.workBrief()).not.toContain("Possible open question");
+  });
+
+  it("updates the topic for a new task and treats a dated step as history once idle", () => {
+    const h = harness();
+    start(h, task);
+    h.router.onAgentEvent(step);
+    h.nowMs += 25_000;
+    expect(h.router.workBrief()).toContain("Last known session state at setup: busy");
+    expect(h.router.workBrief()).toContain("25 seconds before setup");
+    h.router.onAgentEvent({ kind: "agent.idle", reason: "waiting" });
+    expect(h.router.workBrief()).toContain("Last known session state at setup: idle");
+    expect(h.router.workBrief()).toContain("25 seconds before setup");
+    start(h, "Fix tests");
+    expect(h.router.workBrief()).toContain("Fix tests");
+    expect(h.router.workBrief()).not.toContain(step.summary);
+    start(h, "パーサーが空の見出しを受け入れるよう修正してください");
+    expect(h.router.workBrief()).toContain("パーサーが空の見出しを受け入れるよう修正してください");
+  });
+
+  it("keeps a say question at turn end and clears it on a later report without a question", () => {
+    const h = harness();
+    start(h, task);
+    h.router.acceptSay(question);
+    h.router.onAgentEvent({ kind: "turn.finished", finalText: "Done for now." });
+    expect(h.router.workBrief()).toContain(`Possible open question: "${question}"`);
+    h.router.acceptSay("The caller has already decided.");
+    expect(h.router.workBrief()).not.toContain("Possible open question");
+  });
+
+  it.each(["tool.used", "turn.finished", "agent.idle"] as const)("clears a terminal permission after %s", (kind) => {
+    const h = harness();
+    h.voiceUp = false;
+    const decisions: PermissionDecision[] = [];
+    h.router.onAgentEvent(permissionEvent("pass", decisions));
+    expect(decisions).toEqual([{ behavior: "passthrough" }]);
+    expect(h.router.workBrief()).toContain("permission answer in the terminal");
+    const events = { "tool.used": step, "turn.finished": { kind: "turn.finished", finalText: "" }, "agent.idle": { kind: "agent.idle", reason: "idle" } } as const;
+    h.router.onAgentEvent(events[kind]);
+    expect(h.router.workBrief() ?? "").not.toContain("permission answer");
+  });
+
+  it("retains the terminal permission after a voice hold expires", () => {
+    const h = harness();
+    const decisions: PermissionDecision[] = [];
+    h.router.onAgentEvent(permissionEvent("expiry", decisions));
+    expect(h.router.workBrief()).toContain("permission prompt was pending");
+    const hold = h.timers.find((timer) => timer.ms === 20_000 && !timer.cancelled);
+    expect(hold).toBeDefined();
+    hold?.fn();
+    expect(decisions).toEqual([]);
+    expect(h.router.workBrief()).toContain("permission answer in the terminal");
+  });
+
+  it.each(["unreachable", "rebind"])("forgets work from a previous session after %s", (boundary) => {
+    const h = harness();
+    start(h, task);
+    h.router.onAgentEvent(step);
+    h.router.acceptSay(question);
+    if (boundary === "unreachable") goneAway(h);
+    else h.router.onSessionBound(anotherSession(h));
+    expect(h.router.workBrief()).toBeNull();
+    h.router.onAgentEvent(step);
+    if (boundary === "unreachable") expect(h.router.workBrief()).toBeNull();
+  });
+
+  it("retains the user's relayed words only after the request is taken up", async () => {
+    const h = harness();
+    h.router.onInputTranscript(inputDelta(task, 100, 200));
+    await h.router.onDelegation(delegation("task-relay", 300));
+    expect(h.router.workBrief() ?? "").not.toContain(task);
+    h.router.onAgentEvent({ kind: "request.taken-up", requestId: "task-relay" });
+    expect(h.router.workBrief()).toContain(task);
+  });
+
+  it("keeps the topic when a relayed answer resolves an open question", async () => {
+    const h = harness();
+    start(h, task);
+    h.router.acceptSay(question);
+    h.router.onAgentEvent({ kind: "turn.finished", finalText: "" });
+    h.router.onInputTranscript(inputDelta("Yes, go for it.", 100, 200));
+    await h.router.onDelegation(delegation("task-answer", 300));
+    h.router.onAgentEvent({ kind: "request.taken-up", requestId: "task-answer" });
+    expect(h.router.workBrief()).toContain(task);
+    expect(h.router.workBrief()).not.toContain("Possible open question");
+  });
+
+  it("accepts a standalone one-word task when no answer is pending", () => {
+    const h = harness();
+    start(h, task);
+    h.router.onAgentEvent({ kind: "turn.finished", finalText: "" });
+    start(h, "Rebase");
+    expect(h.router.workBrief()).toContain('Latest user request in the session: "Rebase"');
+  });
+});
+
 describe("honest rejoin background", () => {
   /** A request and a call gap with deterministic lifecycle signals, never a real call. */
   async function gapWithRequest(takenUp = true): Promise<Harness> {

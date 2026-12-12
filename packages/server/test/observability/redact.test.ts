@@ -12,6 +12,19 @@ import { describe, expect, it } from "vitest";
 import { redact } from "../../src/observability/redact.js";
 
 describe("redact", () => {
+  it.each([
+    'Authorization: Digest username="fixture", nonce="fixture-nonce", response="fixture-response"',
+    'Authorization: Basic Zml4dHVyZQ==',
+    'authorization: Bearer fixture-token',
+    'Proxy-Authorization: Custom first="quoted", second="quoted; secret"',
+    'Cookie: session=fixture-session; other="fixture-cookie"',
+    'Set-Cookie: session=fixture-session; Path=/; HttpOnly',
+    '"Authorization": "Digest first=\\"quoted\\", second=\\"fixture\\""',
+    'Authorization: Digest username="fixture",\r\n response="fixture-response"',
+  ])("redacts the entire credential header %s", (header) => {
+    expect(redact(`Headers:\n${header}\nOther: safe`)).toMatch(/^Headers:\n"?\[redacted:[a-z-]+\]\nOther: safe$/u);
+  });
+
   it("replaces a call's reply token wherever it appears in text, and under a token field", () => {
     const token = `vrt_${"T".repeat(32)}`;
     expect(redact(`say carried ${token}.`)).toBe("say carried [redacted:reply-token].");

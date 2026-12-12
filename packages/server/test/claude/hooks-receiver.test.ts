@@ -280,7 +280,7 @@ describe("UserPromptSubmit", () => {
       prompt: "please run the tests",
     });
     expect(res).toEqual({ status: 200, json: {} });
-    expect(events).toEqual([{ kind: "prompt_submitted", sessionId: BOUND, requestId: null }]);
+    expect(events).toEqual([{ kind: "prompt_submitted", sessionId: BOUND, requestId: null, userPrompt: "please run the tests" }]);
   });
 
   it("ignores a payload without a prompt", async () => {
@@ -288,6 +288,13 @@ describe("UserPromptSubmit", () => {
     expect(res).toEqual({ status: 200, json: {} });
     expect(events).toEqual([]);
   });
+
+  it.each(["[agentvox · context 1] Internal bridge row", "/deploy staging", "<command-name>/compact</command-name>", "<task-notification>Internal update</task-notification>"])(
+    "keeps control input out of work context: %s", async (prompt) => {
+      await post("/hooks/user-prompt-submit", { session_id: BOUND, prompt });
+      expect(events).toEqual([{ kind: "prompt_submitted", sessionId: BOUND, requestId: null }]);
+    },
+  );
 
   it("ignores an envelope entering some other session", async () => {
     await post("/hooks/user-prompt-submit", { session_id: OTHER, hook_event_name: "UserPromptSubmit", prompt: ENVELOPE });
@@ -408,6 +415,7 @@ describe("PermissionRequest", () => {
     expect(res).toEqual({ status: 200, json: {} });
     await new Promise((r) => setTimeout(r, 50));
     expect(events.map((e) => e.kind)).toEqual(["permission_request", "permission_withdrawn"]);
+    expect(events[1]).toMatchObject({ terminalPrompt: true });
   });
 
   it.each([

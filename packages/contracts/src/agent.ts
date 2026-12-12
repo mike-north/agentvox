@@ -129,7 +129,7 @@ export const agentDescriptionSchema = z.strictObject({
  * emits, so no event names a session. The agent's own event names stay inside its adapter.
  *
  *  - `turn.started`: the agent began a turn; `requestId` is the spoken request it was started
- *    for, or null for a prompt the user typed.
+ *    for, or null for a prompt the user typed. `userPrompt` holds an observed excerpt of typed work.
  *  - `turn.finished`: the turn ended, with the agent's final text. Only this answers the requests
  *    assigned to the turn; a spoken reply never does.
  *  - `tool.used`: the agent used a tool, with a one-line summary. `bySubagent` is true when a
@@ -137,7 +137,8 @@ export const agentDescriptionSchema = z.strictObject({
  *    not that the agent's own turn is running, since a background subagent can go on after the
  *    turn has ended.
  *  - `permission.requested` / `permission.withdrawn`: the agent is holding a permission request
- *    under `id`, or the hold ended without a verdict from the bridge.
+ *    under `id`, or the hold ended without a verdict from the bridge. `terminalPrompt` marks a
+ *    withdrawal that returned control to the terminal prompt.
  *  - `agent.idle`: the agent is waiting for the user, and why.
  *  - `agent.notice`: something the user should know, in a closed `category`: `permission` for a
  *    prompt that must be answered in the terminal, `other` for everything else.
@@ -153,11 +154,11 @@ export const agentDescriptionSchema = z.strictObject({
  * checks the live call's reply token, so no adapter can make the call speak by emitting.
  */
 export type AgentEvent =
-  | { readonly kind: "turn.started"; readonly requestId: string | null }
+  | { readonly kind: "turn.started"; readonly requestId: string | null; readonly userPrompt?: string | undefined }
   | { readonly kind: "turn.finished"; readonly finalText: string }
   | { readonly kind: "tool.used"; readonly toolName: string; readonly summary: string; readonly bySubagent: boolean }
   | { readonly kind: "permission.requested"; readonly id: string; readonly toolName: string; readonly description: string }
-  | { readonly kind: "permission.withdrawn"; readonly id: string }
+  | { readonly kind: "permission.withdrawn"; readonly id: string; readonly terminalPrompt?: true | undefined }
   | { readonly kind: "agent.idle"; readonly reason: string }
   | { readonly kind: "agent.notice"; readonly category: "permission" | "other"; readonly message: string }
   | { readonly kind: "agent.changed"; readonly description: AgentDescription }
@@ -168,11 +169,11 @@ export type AgentEvent =
 
 /** Runtime schema of an {@link AgentEvent}; strict, so a stray callback or session id is refused. */
 export const agentEventSchema = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("turn.started"), requestId: z.string().nullable() }),
+  z.strictObject({ kind: z.literal("turn.started"), requestId: z.string().nullable(), userPrompt: z.string().optional() }),
   z.strictObject({ kind: z.literal("turn.finished"), finalText: z.string() }),
   z.strictObject({ kind: z.literal("tool.used"), toolName: z.string(), summary: z.string(), bySubagent: z.boolean() }),
   z.strictObject({ kind: z.literal("permission.requested"), id: z.string(), toolName: z.string(), description: z.string() }),
-  z.strictObject({ kind: z.literal("permission.withdrawn"), id: z.string() }),
+  z.strictObject({ kind: z.literal("permission.withdrawn"), id: z.string(), terminalPrompt: z.literal(true).optional() }),
   z.strictObject({ kind: z.literal("agent.idle"), reason: z.string() }),
   z.strictObject({ kind: z.literal("agent.notice"), category: z.enum(["permission", "other"]), message: z.string() }),
   z.strictObject({ kind: z.literal("agent.changed"), description: agentDescriptionSchema }),

@@ -1,7 +1,6 @@
 /**
  * The bridge's shared redaction pass: strips every secret shape the bridge handles from a value
- * before the value reaches an outbound diagnostic sink (the event file, the terminal or a
- * surface), so the no-secrets invariant holds even for an event added carelessly. Shape-based
+ * before the value reaches a diagnostic sink or becomes an excerpt for call setup. Shape-based
  * redaction runs at each sink. Provider errors also need literal credential redaction before the
  * call site hands them to the sinks. OpenAI start failures allow only status and validated type
  * and code identifiers at the source. Provider message and param fields are discarded before sink
@@ -47,6 +46,9 @@ interface StringRule {
  * presigned-URL rule runs before the bare key rule so a whole credential parameter is replaced.
  */
 const STRING_RULES: readonly StringRule[] = [
+  // Any parameter in a credential header may be secret. Quotes do not end the value, and a
+  // folded continuation is still part of the header. Omit the rest of the line in pasted commands.
+  { pattern: /\b(?:(?:Proxy-)?Authorization|(?:Set-)?Cookie)["']?[ \t]*:[^\r\n]*(?:\r?\n[ \t][^\r\n]*)*/gi, replacement: "[redacted:credential-header]" },
   // Presigned URL signing parameters (SigV4 query-string auth). The value runs to the next `&`,
   // fragment or delimiter; `X-Amz-Expires`, `X-Amz-Date` and the like are not secret and stay.
   { pattern: /(X-Amz-(?:Signature|Credential|Security-Token))=[^&#\s"'<>]*/g, replacement: "$1=[redacted]" },
@@ -76,7 +78,7 @@ const STRING_RULES: readonly StringRule[] = [
  * camelCase or snake_case word (`messagingToken`, `remoteLink`, `api_key`), so `monkey` is not
  * caught. Numbers and booleans under these names carry no secret and pass through.
  */
-const SECRET_FIELD_WHOLE = /^(?:token|link|key|apikey|api_key|openaiProjectId|openai_project_id|secret|password|authorization|credentials?)$/i;
+const SECRET_FIELD_WHOLE = /^(?:token|link|key|apikey|api_key|openaiProjectId|openai_project_id|secret|password|(?:proxy-)?authorization|(?:set-)?cookie|credentials?)$/i;
 const SECRET_FIELD_SUFFIX = /(?:[a-z0-9](?:Token|Link|Key|Secret|Password|Credentials?)|_(?:token|link|key|secret|password|credentials?))$/;
 
 function isSecretField(name: string): boolean {
@@ -92,6 +94,8 @@ const SDP_BODY = /^v=0\r?\n/;
 const REDACTED = "[redacted]";
 
 /** Returns `value` with every secret it holds replaced; the input is left untouched. */
+export function redact(value: string): string;
+export function redact(value: unknown): unknown;
 export function redact(value: unknown): unknown {
   return redactValue(value, new Set());
 }

@@ -275,9 +275,16 @@ phone link, a private bucket you control.
   See [what the phone link carries](docs/phone-link.md#security-model).
 - **Audio goes straight to OpenAI.** The browser (or phone) and OpenAI exchange audio directly over
   WebRTC. The bridge doesn't relay audio, and Agent Vox sends no telemetry anywhere.
-- **What OpenAI sees.** Your microphone audio, the model's speech, short descriptions of what the
-  agent is doing, pending permission questions, and the text the agent chooses to speak. The rest
-  of the agent's output stays in your terminal.
+- **What OpenAI sees.** During calls, OpenAI receives audio, short progress and permission notes,
+  and spoken replies. At the start of a call or phone handover, the bridge also sends a short
+  work brief. The bridge collects this context while it is bound to a session, including between
+  calls. The brief can include an excerpt of a prompt typed in the terminal or a relayed voice
+  request, the last observed tool step, up to three recent accepted `say` reports, a possible
+  question from a terminal reply or report, and known activity and permission status. The bridge
+  redacts recognized credentials from the brief. For shell sessions, the brief carries over on
+  phone handover or when the same caller reconnects after a dropped call. After an ordinary
+  hang-up, the next shell call starts without a work brief even if the shell is still bound.
+  [Details on what leaves your machine](docs/security.md).
 - **Only a deliberate answer approves anything.** Your raw words are never parsed to approve a
   permission, stop the agent or hang up. The bridge acts only when the voice model speaks an exact
   phrase, and a permission needs a one-time codeword tied to that request. If nobody answers within
