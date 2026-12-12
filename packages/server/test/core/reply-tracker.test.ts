@@ -61,7 +61,7 @@ function rig(): Rig {
     const startMs = now;
     advance(forMs);
     // The whole sentence reached the bridge as it began.
-    tracker.voiceSaid({ text: sentence, startMs, endMs: now, arrivedSince: (atMs) => (startMs >= atMs ? sentence : "") });
+    tracker.voiceSaid({ text: sentence, startMs, endMs: now, beganAtOrAfter: (stamp) => startMs >= stamp, arrivedSince: (atMs) => (startMs >= atMs ? sentence : "") });
   };
   const speaking = (fragment: string, forMs = 0): void => {
     tracker.voiceSpeaking({ text: fragment, startMs: now - forMs, endMs: now });
@@ -75,17 +75,190 @@ function rig(): Rig {
 const REPLY = "This checkout is on the call-handoff-bugs branch, two commits ahead of main.";
 const offer = { requestId: "d_1", text: REPLY, reoffer: false, staleSince: null, askedWith: "what branch is this?", quotedSince: "" } as const;
 
+describe("reply verdicts through voice standby", () => {
+  it("records an active re-offer unheard on time (bug: reply-overtaken lost its unheard verdict in standby)", () => {
+    const { tracker, verdicts, advance } = rig();
+    tracker.offer({ ...offer, reoffer: true });
+    advance(5_000);
+    tracker.setVoicePaused(true);
+    tracker.offer({ ...offer, requestId: "d_2" });
+
+    advance(DEFAULT_REPLY_HEARD_WINDOW_MS - 5_001);
+    expect(verdicts).toEqual([]);
+    advance(1);
+    expect(verdicts).toMatchObject([
+      { kind: "unheard", why: "quiet", reply: { requestId: "d_1", reoffer: true } },
+    ]);
+    expect(tracker.pending().map((reply) => reply.requestId)).toEqual(["d_2"]);
+  });
+
+  it("starts a fresh window on resume for a reply handed over during standby", () => {
+    const { tracker, verdicts, advance } = rig();
+    tracker.setVoicePaused(true);
+    tracker.offer(offer);
+    advance(DEFAULT_REPLY_HEARD_WINDOW_MS * 2);
+    expect(verdicts).toEqual([]);
+
+    tracker.setVoicePaused(false);
+    advance(5_000);
+    tracker.setVoicePaused(true);
+    advance(DEFAULT_REPLY_HEARD_WINDOW_MS - 5_001);
+    expect(verdicts).toEqual([]);
+    advance(1);
+    expect(verdicts).toMatchObject([
+      { kind: "unheard", why: "quiet", reply: { requestId: "d_1" } },
+    ]);
+    expect(tracker.pending()).toEqual([]);
+  });
+});
+
 /** Whether the model saying `sentences`, in order, after `reply` is offered voices it. */
 function voices(reply: string, sentences: readonly string[], askedWith = ""): boolean {
   const { tracker, verdicts, say } = rig();
   tracker.offer({ ...offer, text: reply, askedWith });
   for (const sentence of sentences) say(sentence);
+  tracker.voiceQuiet();
   return verdicts.some((v) => v.kind === "voiced");
 }
 
 describe("what counts as the model saying a reply", () => {
   it("matches a paraphrase that shares three content words", () => {
     expect(voices(REPLY, ["You're on call-handoff-bugs, a couple of commits ahead."])).toBe(true);
+  });
+
+  describe("faithful rewordings that the stem matcher accepts", () => {
+    const regression = "The regression tests ran to completion and didn’t pass on the release branch.";
+    const nightly = "The nightly deployment never reached production.";
+    const config = "The staging deployment configuration is invalid.";
+    const timeouts = "There were no timeouts in the staging deployment.";
+    const timing = "The indexing job finished in 2.5 seconds.";
+    const dashboard = "The staging dashboard build is ready for production.";
+    const multi = "The staging dashboard build finished. The regression tests passed on the release branch.";
+
+    it.each<readonly [string, ...string[]]>([
+      [REPLY, "You're on call-handoff-bugs, a couple of commits ahead."],
+      [REPLY, "This checkout is on call-handoff-bugs, 2 commits ahead of main."],
+      [REPLY, "Two commits ahead of main, this checkout is on the call-handoff-bugs branch."],
+      [REPLY, "This checkout is on call-handoff-bugs.", "It's two ahead of main."],
+      [REPLY, "On the call-handoff-bugs branch, this checkout is ahead of main by two commits."],
+      [REPLY, "The call-handoff-bugs branch is 2 ahead of main in this checkout."],
+      [REPLY, "You're on the call-handoff-bugs branch and main is two commits behind."],
+      [regression, "The regression tests ran to completion and failed on the release branch."],
+      [regression, "On the release branch, the regression tests didn't pass, but they did run to completion."],
+      [regression, "The regression tests ran to completion and were unsuccessful on the release branch."],
+      [regression, "The regression tests ran to completion and came back red on the release branch."],
+      [nightly, "The nightly deployment didn't reach production."],
+      [nightly, "The nightly deployment failed to reach production."],
+      [config, "The staging deployment configuration isn't valid."],
+      [config, "The configuration for the staging deployment is invalid."],
+      [timeouts, "The staging deployment finished with zero timeouts."],
+      [timeouts, "The staging deployment went through without any timeouts."],
+      [timing, "The indexing job finished in two point five seconds."],
+      [timing, "The indexing job took two and a half seconds to finish."],
+      [dashboard, "The staging dashboard build isn’t just ready for production, it’s already packaged."],
+      [multi, "The release branch's regression tests passed.", "The staging dashboard build finished."],
+      [multi, "The staging dashboard build is finished, and the release branch's regression tests succeeded."],
+      ["The regression tests ran to completion and failed on the release branch.", regression],
+      ["The staging deployment configuration isn't valid.", config],
+      ["The nightly deployment failed to reach production.", nightly],
+      [dashboard, "No, the staging dashboard build is ready for production."],
+      [dashboard, "No the staging dashboard build is ready for production."],
+      [dashboard, "No, no the staging dashboard build is ready for production."],
+      ["PR no 322 is ready for review.", "PR 322 is ready for review."],
+      ["PR 322 is ready for review.", "PR no 322 is ready for review."],
+      ["Build no 322 passed the staging smoke tests.", "Build 322 passed the staging smoke tests."],
+      ["Run no 322 passed the staging smoke tests.", "Run 322 passed the staging smoke tests."],
+      ["Wouldn’t you like me to rerun the regression tests on the release branch?", "Would you like me to rerun the regression tests on the release branch?"],
+      ["Would you like me to rerun the regression tests on the release branch?", "Wouldn't you like me to rerun the regression tests on the release branch?"],
+    ])("voices %s as %s", (reply, ...sentences) => {
+      const { tracker, verdicts, say, advance } = rig();
+      tracker.offer({ ...offer, text: reply, askedWith: "" });
+      for (const sentence of sentences) say(sentence);
+      advance(DEFAULT_REPLY_HEARD_WINDOW_MS);
+      expect(verdicts.map((verdict) => verdict.kind)).toEqual(["voiced"]);
+    });
+  });
+
+  it.each([
+    ["IT tickets are open for the staging outage.", "No IT tickets are open for the staging outage."],
+    ["The staging server will issue 503 responses during deployment.", "The staging server will issue no 503 responses during deployment."],
+    ["The latest build is ready.", "The latest build is no longer ready."],
+    ["Only staging dashboard builds are ready for production.", "Not only staging dashboard builds are ready for production."],
+  ])("leaves wording outside the negation check to stem matching: %s / %s", (first, second) => {
+    expect(voices(first, [second])).toBe(true);
+    expect(voices(second, [first])).toBe(true);
+  });
+
+  it.each([
+    ["The latest build is ready.", "The latest build is not ready."],
+    ["The latest build is ready.", "The latest build isn’t ready."],
+    ["The staging build is ready for production.", "The staging build isnʼt ready for production."],
+    ["The staging build isn´ t ready for production.", "The staging build is ready for production."],
+    ["The staging build is ready for production.", "The staging build isn’ t ready for production."],
+    ["The staging build does pass smoke tests.", "The staging build doesn＇t pass smoke tests."],
+    ["The staging build doesn＇t pass smoke tests.", "The staging build does pass smoke tests."],
+    ["The staging build isn't ready for production.", "The staging build is ready for production."],
+    ["The latest build is not ready.", "The latest build is ready."],
+    ["The latest build isn't ready.", "The latest build is ready."],
+    ["The nightly deployment reached production.", "The nightly deployment never reached production."],
+    ["The nightly deployment never reached production.", "The nightly deployment reached production."],
+    ["No the latest build is ready.", "No the latest build is not ready."],
+    ["The staging build can ship today.", "The staging build cannot ship today."],
+    ["The staging build cannot ship today.", "The staging build can ship today."],
+    ["I cannot recommend the staging build for production.", "I recommend the staging build for production."],
+    ["I recommend the staging build for production.", "I can not recommend the staging build for production."],
+    ["The staging dashboard build can, under current policy, go to production.", "The staging dashboard build cannot, under current policy, go to production."],
+    ["The staging dashboard build cannot, under current policy, go to production.", "The staging dashboard build can, under current policy, go to production."],
+    ["The staging dashboard build can—under current policy—go to production.", "The staging dashboard build cannot—under current policy—go to production."],
+    ["The staging dashboard build cannot—under current policy—go to production.", "The staging dashboard build can — under current policy — go to production."],
+    ["The staging dashboard build is (ready).", "The staging dashboard build is (not ready)."],
+    ["The staging dashboard build is (not ready).", "The staging dashboard build is ready."],
+    ["The latest build is never ready.", "The latest build is never not ready."],
+    ["The latest build is never not ready.", "The latest build is never ready."],
+    ["No errors appeared. The latest build is ready.", "The latest build is not ready."],
+  ])("leaves %s unheard when the model says %s", (reply, transcript) => {
+    const { tracker, verdicts, say, advance } = rig();
+    tracker.offer({ ...offer, text: reply, askedWith: "" });
+    say(transcript);
+    expect(verdicts).toEqual([]);
+    advance(DEFAULT_REPLY_HEARD_WINDOW_MS);
+    expect(verdicts).toMatchObject([{ kind: "unheard", why: "quiet" }]);
+  });
+
+  it("vetoes a reply with a matching opening and a negation-flipped ending", () => {
+    const { tracker, verdicts, say, advance } = rig();
+    tracker.offer({ ...offer, text: "The staging dashboard build finished. The regression tests are passing on the release branch.", askedWith: "" });
+    say("The staging dashboard build finished.");
+    say("The regression tests are not passing on the release branch.");
+    advance(DEFAULT_REPLY_HEARD_WINDOW_MS);
+    expect(verdicts).toMatchObject([{ kind: "unheard", why: "quiet" }]);
+  });
+
+  it.each([
+    ["The latest build is ready.", "The latest build is not ready."],
+    ["The latest build is not ready.", "The latest build is ready."],
+  ])("vetoes a reply when either sentence in one telling contradicts it: %s / %s", (first, second) => {
+    const { tracker, verdicts, say, advance } = rig();
+    tracker.offer({ ...offer, text: "The latest build is ready.", askedWith: "" });
+    say(first);
+    say(second);
+    advance(DEFAULT_REPLY_HEARD_WINDOW_MS);
+    expect(verdicts).toMatchObject([{ kind: "unheard", why: "quiet" }]);
+  });
+
+  it("does not credit a contradicted reply when a permission takes the floor", () => {
+    const { tracker, verdicts, say, userSays } = rig();
+    tracker.offer({ ...offer, text: "The staging dashboard build finished. The regression tests are passing on the release branch.", askedWith: "" });
+    say("The staging dashboard build finished.");
+    say("The regression tests are not passing on the release branch.");
+    userSays("please continue");
+    tracker.floorTaken();
+    expect(verdicts.map((verdict) => verdict.kind)).toEqual(["unheard"]);
+  });
+
+  it("voices a shortened reply that preserves negation", () => {
+    const reply = "The latest staging build is not ready for the handoff this afternoon.";
+    expect(voices(reply, ["The latest staging build isn't ready."])).toBe(true);
   });
 
   it("does not match a lead-in or a backchannel", () => {
@@ -160,7 +333,7 @@ describe("what counts as the model saying a reply", () => {
     tracker.offer({ ...offer, text: "The parser bug is fixed and the parser tests pass now.", askedWith: "" });
     advance(900);
     // Every fragment of the lead-in arrived before the offer; only its closing whitespace after.
-    tracker.voiceSaid({ text: "Let me see about the parser bug and its tests.", startMs: 4_400, endMs: 4_900, arrivedSince: (atMs) => (atMs <= 4_400 ? "Let me see about the parser bug and its tests." : "") });
+    tracker.voiceSaid({ text: "Let me see about the parser bug and its tests.", startMs: 4_400, endMs: 4_900, beganAtOrAfter: (stamp) => stamp <= 4_400, arrivedSince: (atMs) => (atMs <= 4_400 ? "Let me see about the parser bug and its tests." : "") });
     advance(DEFAULT_REPLY_HEARD_WINDOW_MS);
     expect(verdicts.map((v) => v.kind)).toEqual(["unheard"]);
   });
@@ -173,7 +346,8 @@ describe("what counts as the model saying a reply", () => {
     tracker.offer({ ...offer, text: "The parser is fixed, and its tests pass.", askedWith: "fix the parser" });
     advance(2_500);
     const text = "Okay so Claude says the parser is fixed and the tests pass.";
-    tracker.voiceSaid({ text, startMs: 4_400, endMs: 7_500, arrivedSince: (atMs) => (atMs <= 4_400 ? text : atMs <= 5_100 ? "Claude says the parser is fixed and the tests pass." : "") });
+    tracker.voiceSaid({ text, startMs: 4_400, endMs: 7_500, beganAtOrAfter: (stamp) => stamp <= 4_400, arrivedSince: (atMs) => (atMs <= 4_400 ? text : atMs <= 5_100 ? "Claude says the parser is fixed and the tests pass." : "") });
+    tracker.voiceQuiet();
     expect(verdicts.map((v) => v.kind)).toEqual(["voiced"]);
   });
 
@@ -187,7 +361,8 @@ describe("what counts as the model saying a reply", () => {
     advance(1_000);
     const text = "You're on main, two commits ahead.";
     // Timeline 300 ms before the offer, as a late-anchored session would place it; arrived after.
-    tracker.voiceSaid({ text, startMs: 4_700, endMs: 5_600, arrivedSince: (atMs) => (atMs <= 5_200 ? text : "") });
+    tracker.voiceSaid({ text, startMs: 4_700, endMs: 5_600, beganAtOrAfter: (stamp) => stamp <= 5_200, arrivedSince: (atMs) => (atMs <= 5_200 ? text : "") });
+    tracker.voiceQuiet();
     expect(verdicts.map((v) => v.kind)).toEqual(["voiced"]);
   });
 
@@ -249,6 +424,7 @@ describe("what counts as the model saying a reply", () => {
       say("Has it shipped yet?");
       expect(verdicts).toEqual([]);
       say("It's done, it shipped to staging.");
+      tracker.voiceQuiet();
       expect(verdicts.map((v) => v.kind)).toEqual(["voiced"]);
     });
   });
@@ -331,11 +507,14 @@ describe("what counts as the model saying a reply", () => {
 });
 
 describe("ReplyTracker", () => {
-  it("records a reply as voiced when the model says it, with how long it took", () => {
+  it("confirms a complete match when the transcript quiets and records when the model said it", () => {
     const { tracker, verdicts, advance, say } = rig();
     tracker.offer(offer);
     advance(1200);
     say("You're on call-handoff-bugs, two commits ahead of main.");
+    expect(verdicts).toEqual([]);
+    advance(700);
+    tracker.voiceQuiet();
     expect(verdicts).toEqual([{ kind: "voiced", reply: { ...offer, offeredAt: 0 }, afterMs: 1200 }]);
     advance(DEFAULT_REPLY_HEARD_WINDOW_MS * 2);
     expect(verdicts).toHaveLength(1);
@@ -365,6 +544,7 @@ describe("ReplyTracker", () => {
     userSays("okay ");
     advance(7300);
     say("Quick answer: you're on call-handoff-bugs, two commits ahead of main.");
+    tracker.voiceQuiet();
     expect(verdicts.map((v) => v.kind)).toEqual(["voiced"]);
   });
 
@@ -416,6 +596,7 @@ describe("ReplyTracker", () => {
     tracker.offer(offer);
     tracker.offer({ ...offer, requestId: "d_2", text: "The latest commit adds the call test loop." });
     say("The newest commit adds the call test loop.");
+    tracker.voiceQuiet();
     expect(verdicts.map((v) => v.reply.requestId)).toEqual(["d_2"]);
     expect(tracker.pending().map((r) => r.requestId)).toEqual(["d_1"]);
   });
@@ -449,6 +630,7 @@ describe("a reply spoken only in part", () => {
     say("Testing live: I'm going first, since the permission prompt shows up when I run a command.");
     expect(verdicts).toEqual([]);
     say("Now the count. One, two, three, four, five, and so on up to fourteen, fifteen.");
+    tracker.voiceQuiet();
     expect(verdicts.map((v) => v.kind)).toEqual(["voiced"]);
   });
 
@@ -511,6 +693,7 @@ describe("a reply spoken only in part", () => {
     say("Testing live. I'm speaking first, because the permission prompt appears the moment I run a command.", 3_000);
     tracker.offer({ ...offer, requestId: "d_2", text: "The logs are clean and nothing failed overnight." });
     say("The logs are clean, nothing failed overnight.", 2_000);
+    tracker.voiceQuiet();
     tracker.floorTaken();
     expect(verdicts.map((v) => [v.kind, v.reply.requestId])).toEqual([
       ["voiced", "d_2"],
@@ -702,6 +885,7 @@ describe("a reply spoken only in part", () => {
     say("Then deploy the staging branch.", 1_000);
     expect(verdicts).toEqual([]);
     say("Next step is up to you.", 1_000);
+    tracker.voiceQuiet();
     expect(verdicts.map((v) => v.kind)).toEqual(["voiced"]);
   });
 
@@ -740,6 +924,7 @@ describe("a reply spoken only in part", () => {
     say("The parser is fixed and its tests pass on main.", 2_000);
     userSays("mm-hmm ");
     say("Want me to commit it?", 1_000);
+    tracker.voiceQuiet();
     expect(verdicts.map((v) => v.kind)).toEqual(["voiced"]);
   });
 
@@ -749,6 +934,7 @@ describe("a reply spoken only in part", () => {
     say("The parser is fixed and its tests pass on main.", 2_000);
     advance(DEFAULT_TURN_GAP_MS + 300);
     say("Want me to commit it?", 1_000);
+    tracker.voiceQuiet();
     expect(verdicts.map((v) => v.kind)).toEqual(["voiced"]);
   });
 
@@ -798,6 +984,7 @@ describe("the model's speech in progress", () => {
     }
     expect(verdicts).toEqual([]);
     say("You're on call-handoff-bugs, two commits ahead of main.");
+    tracker.voiceQuiet();
     expect(verdicts.map((v) => v.kind)).toEqual(["voiced"]);
   });
 });

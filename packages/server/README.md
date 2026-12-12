@@ -84,18 +84,18 @@ approval), or choose the MCP tool, which the sandbox does not confine:
 ```json
 {
   "sandbox": {
-    "excludedCommands": ["vox say *", "vox doctor"]
+    "excludedCommands": ["vox say *", "vox doctor", "vox ready"]
   },
   "permissions": {
-    "allow": ["Bash(vox say:*)"]
+    "allow": ["Bash(vox say:*)", "Bash(vox ready:*)"]
   }
 }
 ```
 
 The exclusion matches only a single command that begins with `vox`: `vox say "<text>"` on its own,
 with no `VOX_PORT=` prefix, full path, pipe, heredoc, `&&` or `;`. A command written any other way
-stays sandboxed. Only `vox say` and `vox doctor` leave the sandbox. A project's `.claude/settings.json`
-works only when neither your user settings nor an organization's managed settings set
+stays sandboxed. These settings exclude `vox say`, `vox doctor` and `vox ready`. A project's
+`.claude/settings.json` works only when neither your user settings nor an organization's managed settings set
 `allowUnsandboxedCommands: false`; where an organization's policy forbids exclusions, the MCP tool
 is the path. If `vox say` runs inside the sandbox without the exclusion, it says the sandbox is the
 likely cause and repeats this. Checked on macOS with Claude Code 2.1.322; Linux and organization-managed sandbox settings are untested. Windows is unsupported.
@@ -174,12 +174,13 @@ starts the call. Allow microphone access and talk.
 | `vox start [options]`                  | Starts the bridge and opens the companion page. Call (and `/agentvox:vox`) runs this for you.                                                                                                                                                                                           |
 | `vox say --reply-token <token> <text>` | Speaks a reply as short as can be while giving you what you need to understand and decide, at most six sentences (900 characters) through the call. This is how Claude answers aloud; the token is the call's, from the latest Agent Vox message, and a reply without it is not spoken. |
 | `vox mcp`                              | Runs an MCP server that gives Claude a native `say` tool: `claude mcp add -s user vox -- vox mcp`.                                                                                                                                                                                      |
+| `vox ready`                            | Gets a call ready for the Claude Code session running it: binds the bridge there when no call is up anywhere and opens the page. It never starts a call; you press Call. For sessions with no Call button, such as a project thread.                                                    |
 | `vox probe <text>`                     | Types `<text>` into a running session as a real message, to check the connection, and prints any reply.                                                                                                                                                                                 |
 | `vox stop`                             | Stops the running bridge and waits until its port is closed. It refuses while a call is up; `vox stop --hang-up` ends the call first.                                                                                                                                                   |
 | `vox --version`                        | Prints the version.                                                                                                                                                                                                                                                                     |
 
 Each subcommand has its own `--help` (`vox say --help`, `vox start --help`, `vox probe --help`,
-`vox stop --help`, `vox mcp --help`).
+`vox ready --help`, `vox stop --help`, `vox mcp --help`).
 
 ## Requirements
 

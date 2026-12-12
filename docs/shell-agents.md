@@ -33,7 +33,10 @@ If an ID reappears with a pending disposition, submit the saved reply with the s
 if the first send never happened.
 If the call could not accept the reply yet, keep it pending and retry the same ID and saved reply
 before advancing to the next request.
-Listen exits with 0 for a request, 3 for timeout, 4 for transport loss, 5 for a wrong or ended
+If a reply that waited in standby goes unconfirmed, `listen` returns a `reply-not-heard`
+notice with the completed request's ID. Give its saved reply in the terminal and listen again.
+A retry of `say` for that ID returns `not-heard` without sending another copy.
+Listen exits with 0 for a request or reply notice, 3 for timeout, 4 for transport loss, 5 for a wrong or ended
 session, 6 for busy or cancelled, 7 for an expired or superseded delivery, and 8 if CLI output
 could not flush in time.
 
@@ -54,3 +57,35 @@ and `AWS_REGION` through that environment's secrets. AWS credentials use the SDK
 chain. Its network policy must allow OpenAI and S3. Share the returned phone link with the human;
 anyone holding the link can join until it expires. The shell agent cannot be interrupted by voice
 or have its permission prompts answered by voice, so handle those in its terminal workflow.
+
+## Agents that run commands in a sandbox
+
+The bridge that `vox session start` starts runs inside the agent's sandbox. It needs to write to
+`~/.agentvox`, which holds its private socket and logs, and to use the network: it listens on a
+loopback port and reaches OpenAI and, for a phone link, S3. `vox listen`, `vox say` and
+`vox session end` need only the network, to connect to the bridge's socket. When the sandbox
+refuses the bridge either one, `vox session start` exits 4 and names what was refused.
+
+Codex's default `workspace-write` sandbox refuses both. Turn on its network access in
+`~/.codex/config.toml`:
+
+```toml
+[sandbox_workspace_write]
+network_access = true
+```
+
+Then approve running `vox session start` outside the sandbox when Codex asks, once per session.
+Codex asks only under an approval policy that lets it, such as `on-request`; under `never` it
+cannot, and the start fails. Every other command stays sandboxed, and nothing else the agent runs
+can write to `~/.agentvox`.
+
+If you would rather not approve each start, you can instead let the sandbox write to the bridge's
+folder by adding `writable_roots = ["~/.agentvox"]` to that table. No approval is needed then, but
+every command the agent runs can change that folder, including the bridge's `.env` settings.
+
+Network access applies to every command the agent runs in the sandbox, not only to `vox`.
+
+When Codex's `shell_environment_policy` passes only some variables to its commands (for example
+`inherit = "core"`), a `VOX_PORT` or `VOX_SESSION` exported where Codex started does not reach
+`vox`. Pass `--port` and `--session` on the command line instead, or add the variables to
+`shell_environment_policy.set`.

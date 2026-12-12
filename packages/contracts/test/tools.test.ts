@@ -8,6 +8,9 @@
 import { describe, expect, it } from "vitest";
 import {
   doctorInputSchema,
+  readyInputSchema,
+  readyRequestSchema,
+  readyResultSchema,
   estimateSayTokens,
   SAY_TOKEN_BUDGET,
   sayTooManyTokensMessage,
@@ -175,5 +178,36 @@ describe("doctor input", () => {
   it("rejects a non-object", () => {
     expect(doctorInputSchema.safeParse(undefined).success).toBe(false);
     expect(doctorInputSchema.safeParse("doctor").success).toBe(false);
+  });
+});
+
+// `ready` gets a call ready for the asking session only; see readyInputSchema's comment.
+describe("ready input", () => {
+  it("takes no arguments", () => {
+    expect(readyInputSchema.parse({})).toEqual({});
+  });
+
+  it("refuses a session argument, so an agent cannot name another session's call", () => {
+    expect(readyInputSchema.safeParse({ sessionId: "other" }).success).toBe(false);
+    expect(readyInputSchema.safeParse({ session: "other" }).success).toBe(false);
+  });
+});
+
+describe("ready request and result", () => {
+  it("carries the asking session's id, trimmed, and refuses a blank or oversized one", () => {
+    expect(readyRequestSchema.parse({ sessionId: " s-1 " })).toEqual({ sessionId: "s-1" });
+    expect(readyRequestSchema.safeParse({ sessionId: " " }).success).toBe(false);
+    expect(readyRequestSchema.safeParse({ sessionId: "x".repeat(129) }).success).toBe(false);
+  });
+
+  it("has no outcome that starts or places a call", () => {
+    const outcomes = readyResultSchema.options.map((option) => option.shape.outcome.value);
+    expect(outcomes).toEqual(["ready", "here", "busy", "unknown-session", "unavailable"]);
+  });
+
+  it("names the other session for busy and refuses unknown fields", () => {
+    expect(readyResultSchema.parse({ outcome: "busy", starting: false, session: { label: "proj" } }))
+      .toEqual({ outcome: "busy", starting: false, session: { label: "proj" } });
+    expect(readyResultSchema.safeParse({ outcome: "ready", session: { label: "p" }, pageRaised: true, call: "c1" }).success).toBe(false);
   });
 });

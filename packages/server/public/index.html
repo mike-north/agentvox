@@ -40,7 +40,7 @@
           </svg>
           <div id="bars" class="bars"></div>
         </div>
-        <button id="start" type="button" class="start" hidden>
+        <button id="start" type="button" class="start" aria-describedby="call-destination start-hint" hidden>
           <svg id="start-icon-audio" class="icon" width="32" height="32" viewBox="0 0 24 24" aria-hidden="true">
             <path d="M4 9h4l5-4v14l-5-4H4z" /><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12" />
           </svg>
@@ -49,6 +49,7 @@
           </svg>
           <span id="start-label">Start call</span>
         </button>
+        <p id="call-destination" class="call-destination" hidden></p>
         <p id="start-hint" class="hint" hidden></p>
         <p id="status" class="status" data-tone="pending" role="status">
           <svg class="icon status-muted" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
@@ -57,6 +58,10 @@
           <span id="status-text">Not in a call</span>
         </p>
         <p id="request-status" class="request-status" data-tone="pending" aria-live="polite" hidden></p>
+        <p id="microphone-alert" class="request-status" data-tone="problem" role="alert" hidden>Microphone disconnected. You can’t be heard.</p>
+        <p id="standby-status" class="request-status" data-tone="pending" role="status" hidden></p>
+        <p id="standby-not-delivered" class="request-status" data-tone="problem" role="alert" hidden></p>
+        <p id="standby-savings" class="request-status" data-tone="pending" hidden></p>
       </section>
 
       <!-- Device identity stays local and exists only while this page carries a call. -->
@@ -140,7 +145,7 @@
           <svg class="icon" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
             <path d="M2.5 13.5c5.2-4.6 13.8-4.6 19 0 .5.5.5 1.2 0 1.7l-1.8 1.8c-.4.4-1.1.5-1.6.1l-2.2-1.6c-.4-.3-.6-.7-.6-1.2v-1.6c-2.2-.8-4.4-.8-6.6 0v1.6c0 .5-.2.9-.6 1.2l-2.2 1.6c-.5.4-1.2.3-1.6-.1l-1.8-1.8c-.5-.5-.5-1.2 0-1.7z" />
           </svg>
-          <span>End</span>
+          <span>End call</span>
         </button>
       </div>
 

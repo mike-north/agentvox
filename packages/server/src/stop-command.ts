@@ -11,7 +11,9 @@
  * or port (the pid is only checked for liveness), and it never falls back to TCP.
  *
  * Like `vox link` it is a human's command with no MCP twin: an agent may run it only with the
- * user's go-ahead.
+ * user's go-ahead. The one other caller is `ready` (`ready-command.ts`), which uses
+ * {@link stopBridge} without a hang-up to replace a bridge older than itself, so the same refusal
+ * keeps any call that is not idle up.
  *
  * Exit status: 0 when the bridge confirmed a stop; 1 when the command cannot reach or confirm the
  * bridge, it refused, cannot be stopped this way, or is still running after the wait; 2 for a
@@ -34,9 +36,9 @@ import { BRIDGE_PROCESS_START_HEADER, isRunning as isProcessRunning } from "./ut
 export const STOP_WAIT_MS = 40_000;
 
 /** How long `vox stop` waits for the bridge's answer; a hang-up closes the live session first. */
-// Before Live's fifteen-second close deadline begins, a stop may wait up to twelve seconds for a
-// shell call that is refusing speech to take it, then up to thirty for the closing notice.
-export const STOP_REQUEST_TIMEOUT_MS = 75_000;
+// A stop may wait up to thirty seconds in all for a shell call to take and say its closing notice
+// before Live's fifteen-second close deadline begins.
+export const STOP_REQUEST_TIMEOUT_MS = 60_000;
 
 /** How often the wait looks at the port. */
 const POLL_MS = 50;
@@ -47,9 +49,8 @@ export const STOP_HELP = `Usage:
 
 Asks the running bridge to exit, then waits up to a few seconds until its socket stops answering.
 With a shell agent's call up, the bridge first tells the caller what happened to their requests
-and may wait up to thirty seconds for that to be spoken (up to twelve more if the call's
-connection is briefly refusing speech); if it could not confirm the caller heard it, a note on
-stderr says so.
+and may wait up to thirty seconds for that to be spoken; if it could not confirm the caller heard
+it, a note on stderr says so.
 This is the supported way to stop the bridge; do not signal it by hand.
 
 If a call is up, starting, ending or placed and waiting for its page, the bridge refuses and
@@ -169,6 +170,7 @@ function shownSocketErrorCode(err: unknown): string {
 const PHASE_WORDS: Readonly<Record<StopBlockingPhase, string>> = {
   connecting: "starting",
   live: "up",
+  "awaiting-rejoin": "waiting for the phone to reconnect",
   ending: "ending",
   placed: "placed and waiting for its page",
 };

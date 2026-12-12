@@ -2,12 +2,15 @@
  * Storage boundary for the S3 dead-drop mailbox.
  *
  * The bridge and the phone never talk directly; they exchange one sealed offer and one sealed answer
- * per call through a private S3 bucket. This module hides the AWS SDK behind {@link MailboxStore} so
- * the rest of the mailbox code can be tested against an in-memory fake. Unlike `crypto.ts` and
- * `link.ts` it is Node-only: it relies on the SDK's default credential chain.
+ * per call through a private bucket using the S3 API. The AWS SDK stays behind {@link MailboxStore}
+ * and the bounded bucket reads. This Node-only module is loaded separately from CLI and MCP
+ * commands that don't use storage. The SDK packages remain external to the bridge bundle.
  */
+import { on } from "node:events";
+import { Readable } from "node:stream";
 import { optional } from "../util/optional.js";
 import { withDeadline } from "../util/deadline.js";
+import { isRecord } from "../util/record.js";
 import {
   GetBucketLifecycleConfigurationCommand,
   GetBucketVersioningCommand,
@@ -15,27 +18,36 @@ import {
   PutObjectCommand,
   S3Client,
   type LifecycleRule as LifecycleRuleShape,
+  type S3ClientConfig,
 } from "@aws-sdk/client-s3";
+import { fromIni } from "@aws-sdk/credential-provider-ini";
+import { getDefaultRoleAssumerWithWebIdentity } from "@aws-sdk/nested-clients/sts";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+import { NodeHttpHandler } from "@smithy/node-http-handler";
 import {
   describeReadFailure,
   type BucketSettings,
   type BucketVersioning,
   type LifecycleRule,
+  type R2Jurisdiction,
   type SettingRead,
 } from "./bucket-report.js";
+import { classifyMailboxFailure, InsecureMailboxEndpointError } from "./link-failure.js";
+import type { S3StoreOptions } from "./settings.js";
+
+export { storeFromEnv, type S3StoreOptions } from "./settings.js";
 
 /** Narrow view of the S3 operations the mailbox needs; implemented by the SDK and by test fakes. */
 export interface MailboxStore {
   /**
-   * Writes `body` at `key`, replacing any existing object. Resolves the version id S3 assigned to
-   * what was written, or null when the bucket keeps no versions (S3 returns none, or the literal
-   * `null`, for a bucket that was never versioned or has suspended it).
+   * Writes `body` at `key`, replacing any existing object. Resolves the version id of the written
+   * object when it can be read by version, or null for an unversioned write. R2 cannot serve an
+   * object by version, so its writes are unversioned even when the response carries a version id.
    */
   putObject(key: string, body: Uint8Array, contentType: string, signal?: AbortSignal): Promise<string | null>;
   /**
-   * Reads the object at `key`, or resolves null when it does not exist. Never holds more than
-   * `maxBytes + 1` bytes of it: an object larger than `maxBytes` rejects with
+   * Reads the object at `key`, or resolves null when it does not exist. Consumes at most
+   * `maxBytes + 1` bytes: an object larger than `maxBytes` rejects with
    * {@link ObjectTooLargeError}, so whoever can write the key cannot make the reader download an
    * arbitrarily large body.
    */
@@ -55,41 +67,54 @@ export interface MailboxStore {
   ): Promise<string>;
   /** When the signing credentials expire, or null if they do not; rejects if they cannot be resolved. */
   credentialExpiry(): Promise<Date | null>;
+  /** Identifies the current signer inside the bridge so a credential change can renew routes. */
+  signingCredential?(): Promise<{ readonly expiresAt: Date | null; readonly identity: string }>;
 }
 
-/** How long the doctor waits for S3 before reporting that it could not reach it. */
+/** How long the doctor waits for storage before reporting that it could not reach it. */
 export const DOCTOR_S3_TIMEOUT_MS = 3_000;
 
-/** Raised when a bounded S3 read outlasts its deadline; its name classifies the service as unreachable. */
+/** Raised when a bucket read outlasts its deadline; its name classifies the service as unreachable. */
 class S3TimeoutError extends Error {
   constructor(ms: number) {
-    super(`S3 did not answer within ${String(ms)} ms`);
+    super(`The storage service did not answer within ${String(ms)} ms`);
     this.name = "TimeoutError";
   }
 }
 
 /** Options for the doctor's bounded bucket reads. */
 export interface BucketReadOptions {
-  /** Test seam: the client to use instead of one built from the default credential chain. */
+  /** Test seam: the client to use instead of one built from the mailbox settings. */
   readonly client?: S3Client;
   /** Deadline for the whole read; {@link DOCTOR_S3_TIMEOUT_MS} by default. */
   readonly timeoutMs?: number;
 }
 
+/** Identifies R2 by hostname, including virtual-hosted and jurisdictional endpoints. */
+function isR2Host(hostname: unknown): boolean {
+  return typeof hostname === "string" && /\.r2\.cloudflarestorage\.com\.?$/i.test(hostname);
+}
+
 /**
- * Reads whether `bucket` keeps object versions. Needs `s3:GetBucketVersioning`. Bounded for
- * `vox doctor`, which a person or the agent is waiting on: one attempt, a connect and request
- * timeout, and an overall deadline that also covers credential lookup. Rejects with the SDK's
- * error (such as AccessDenied) or a `TimeoutError` when the answer cannot be had.
+ * A named R2 jurisdiction sits between the account label and the service suffix, with or without
+ * a bucket label at the front. Only a known jurisdiction can appear in the doctor's command.
+ * @see https://developers.cloudflare.com/r2/api/tokens/#s3-api-credentials
+ */
+function r2Jurisdiction(hostname: string | undefined): R2Jurisdiction | null {
+  const label = hostname?.toLowerCase().match(/^.+\.([^.]+)\.r2\.cloudflarestorage\.com\.?$/)?.[1];
+  return label === "eu" || label === "fedramp" || label === "us" ? label : null;
+}
+
+/**
+ * Reads whether a bucket keeps versions, on stores that implement GetBucketVersioning.
  */
 export async function bucketVersioning(
   opts: S3StoreOptions,
   options: BucketReadOptions = {},
 ): Promise<BucketVersioning> {
-  return boundedRead(opts, options, async (client) => {
-    const res = await client.send(new GetBucketVersioningCommand({ Bucket: opts.bucket }));
-    return res.Status === "Enabled" || res.Status === "Suspended" ? res.Status : "Unversioned";
-  });
+  const command = new GetBucketVersioningCommand({ Bucket: opts.bucket });
+  const { Status } = await boundedRead(opts, options, (client) => client.send(command));
+  return Status === "Enabled" || Status === "Suspended" ? Status : "Unversioned";
 }
 
 /**
@@ -103,13 +128,7 @@ async function boundedRead<T>(
   read: (client: S3Client) => Promise<T>,
 ): Promise<T> {
   const timeoutMs = options.timeoutMs ?? DOCTOR_S3_TIMEOUT_MS;
-  const client =
-    options.client ??
-    new S3Client({
-      region: opts.region,
-      maxAttempts: 1,
-      requestHandler: { connectionTimeout: timeoutMs, requestTimeout: timeoutMs },
-    });
+  const client = options.client ?? createMailboxClient(opts, timeoutMs);
   try {
     return await withDeadline(read(client), timeoutMs, () => new S3TimeoutError(timeoutMs));
   } finally {
@@ -118,25 +137,43 @@ async function boundedRead<T>(
 }
 
 /**
- * Reads `bucket`'s lifecycle rules, or null when it has no lifecycle configuration at all
- * (`NoSuchLifecycleConfiguration`). Needs `s3:GetLifecycleConfiguration`; any other failure
- * rejects with the SDK's error. Read-only, and bounded like {@link bucketVersioning}.
+ * An R2 lifecycle refusal may come back as a bare 403. A more specific error code keeps its own
+ * diagnosis even on a 403.
+ * @see https://developers.cloudflare.com/r2/api/error-codes/#authentication-and-authorization-errors
+ */
+function isBucketSettingsRefusal(error: unknown): boolean {
+  const cause = classifyMailboxFailure(error);
+  if (cause !== "unknown") return cause === "access-denied";
+  if (!isRecord(error)) return false;
+  const metadata = error["$metadata"];
+  const code = error["Code"] ?? error["code"] ?? error["name"];
+  const generic = [undefined, "403", "Forbidden", "Unknown", "UnknownError", "Error"].some((value) => code === value);
+  return generic && isRecord(metadata) && metadata["httpStatusCode"] === 403;
+}
+
+/**
+ * Reads the lifecycle rules, or null when the bucket has no lifecycle configuration. The resolved
+ * host is available to the caller before the request goes out, even for SDK-configured endpoints.
  */
 export async function bucketLifecycleRules(
   opts: S3StoreOptions,
   options: BucketReadOptions = {},
+  onHost?: (hostname: unknown) => void,
 ): Promise<LifecycleRule[] | null> {
-  return boundedRead(opts, options, async (client) => {
-    try {
-      const res = await client.send(new GetBucketLifecycleConfigurationCommand({ Bucket: opts.bucket }));
-      return (res.Rules ?? []).map(toLifecycleRule);
-    } catch (err) {
-      if (typeof err === "object" && err !== null && (err as { name?: unknown }).name === "NoSuchLifecycleConfiguration") {
-        return null;
-      }
-      throw err;
-    }
-  });
+  const command = new GetBucketLifecycleConfigurationCommand({ Bucket: opts.bucket });
+  if (onHost !== undefined) {
+    command.middlewareStack.add((next) => (args) => {
+      onHost(isRecord(args.request) ? args.request["hostname"] : undefined);
+      return next(args);
+    }, { step: "build", name: "identifyLifecycleService" });
+  }
+  try {
+    const { Rules } = await boundedRead(opts, options, (client) => client.send(command));
+    return (Rules ?? []).map(toLifecycleRule);
+  } catch (err) {
+    if (isRecord(err) && err["name"] === "NoSuchLifecycleConfiguration") return null;
+    throw err;
+  }
 }
 
 /** One SDK lifecycle rule reduced to the fields the documented rules are judged by. */
@@ -165,36 +202,110 @@ function toLifecycleRule(rule: LifecycleRuleShape): LifecycleRule {
   };
 }
 
-/** Runs one read, keeping a failure as words (its class, and the permission when S3 refused). */
-async function settled<T>(read: () => Promise<T>, permission: string): Promise<SettingRead<T>> {
+/** A refused versioning read leaves versioning unknown. */
+async function readVersioning(opts: S3StoreOptions, options: BucketReadOptions): Promise<SettingRead<BucketVersioning>> {
   try {
-    return { ok: true, value: await read() };
+    return { ok: true, value: await bucketVersioning(opts, options) };
   } catch (err) {
-    return { ok: false, reason: describeReadFailure(err, permission) };
+    return { ok: false, reason: describeReadFailure(err, "s3:GetBucketVersioning") };
   }
 }
 
 /**
- * Reads the settings `vox doctor` reports about `opts`' bucket, versioning and lifecycle rules,
- * read-only and bounded, in parallel so one refused setting does not hide the other.
+ * Collects the settings `vox doctor` reports. R2 cannot serve objects by version, so its
+ * versioning is known from the host. Elsewhere, the two bounded reads can run in parallel.
+ * @see https://developers.cloudflare.com/r2/api/s3/api/ (GetBucketVersioning)
  */
 export async function readBucketSettings(
   opts: S3StoreOptions,
   options: BucketReadOptions = {},
 ): Promise<BucketSettings> {
-  const [versioning, lifecycle] = await Promise.all([
-    settled(() => bucketVersioning(opts, options), "s3:GetBucketVersioning"),
-    settled(() => bucketLifecycleRules(opts, options), "s3:GetLifecycleConfiguration"),
-  ]);
+  // An explicit R2 origin establishes the service even when credentials fail before request creation.
+  const endpoint = options.client === undefined && opts.endpoint !== undefined ? URL.parse(opts.endpoint) : null;
+  let hostname = endpoint?.hostname;
+  let versioningRead: Promise<SettingRead<BucketVersioning>> | undefined;
+  let lifecycle: BucketSettings["lifecycle"];
+  try {
+    const value = await bucketLifecycleRules(opts, options, (resolvedHost) => {
+      hostname = typeof resolvedHost === "string" ? resolvedHost : undefined;
+      if (!isR2Host(hostname)) versioningRead ??= readVersioning(opts, options);
+    });
+    lifecycle = { ok: true, value };
+  } catch (err) {
+    lifecycle = isR2Host(hostname) && isBucketSettingsRefusal(err)
+      ? { ok: false, r2AccessDenied: true, jurisdiction: r2Jurisdiction(hostname) }
+      : { ok: false, reason: describeReadFailure(err, "s3:GetLifecycleConfiguration") };
+  }
+  // If lifecycle failed before resolving the host, other stores still get an independent read.
+  const versioning: SettingRead<BucketVersioning> = isR2Host(hostname)
+    ? { ok: true, value: "Unsupported" }
+    : await (versioningRead ?? readVersioning(opts, options));
   return { versioning, lifecycle };
 }
 
-/** Where the mailbox lives: one private bucket in one region. */
-export interface S3StoreOptions {
-  /** Name of the private bucket holding mailbox objects. */
-  readonly bucket: string;
-  /** AWS region of the bucket. */
-  readonly region: string;
+/** Discards SDK diagnostics so only classified storage messages reach the user. */
+const discardSdkDiagnostic = (): void => undefined;
+
+/** Refuses plaintext at the transport boundary shared by the mailbox and its AWS auth clients. */
+class MailboxHttpsHandler extends NodeHttpHandler {
+  override handle(...args: Parameters<NodeHttpHandler["handle"]>): ReturnType<NodeHttpHandler["handle"]> {
+    if (args[0].protocol !== "https:") return Promise.reject(new InsecureMailboxEndpointError());
+    return super.handle(...args);
+  }
+}
+
+/**
+ * Restricts the SDK clients that exchange a named profile's credentials with AWS services.
+ * They use their own AWS endpoints. The mailbox endpoint belongs only to the S3 client.
+ */
+function namedProfileOptions(profile: string, region: string, requestHandler: MailboxHttpsHandler): S3ClientConfig {
+  const logger = { debug: discardSdkDiagnostic, info: discardSdkDiagnostic, warn: discardSdkDiagnostic, error: discardSdkDiagnostic };
+  const clientConfig = { ignoreConfiguredEndpointUrls: true, requestHandler, logger };
+  const parentClientConfig = { region, requestHandler, logger };
+  return {
+    ...clientConfig,
+    credentials: fromIni({
+      profile,
+      clientConfig,
+      parentClientConfig,
+      // fromIni forwards clientConfig for role, SSO and sign-in clients. Its web identity path
+      // forwards a supplied role assumer, so use the SDK's assumer with the same restrictions.
+      roleAssumerWithWebIdentity: getDefaultRoleAssumerWithWebIdentity({ ...clientConfig, parentClientConfig }),
+    }),
+  };
+}
+
+/**
+ * Shares endpoint and credential selection across uploads, presigning and bucket checks.
+ * A mailbox profile selects only that profile's credential provider. In that mode the endpoint
+ * is either the origin selected for the mailbox or the regional S3 default. An ambient SDK
+ * endpoint must not receive requests signed with the separate mailbox identity.
+ *
+ * @see https://docs.aws.amazon.com/sdkref/latest/guide/feature-ss-endpoints.html
+ * @see https://developers.cloudflare.com/r2/api/s3/api/ (checksum types)
+ */
+function createMailboxClient(opts: S3StoreOptions, timeoutMs?: number): S3Client {
+  const timeouts = timeoutMs === undefined ? undefined : { connectionTimeout: timeoutMs, requestTimeout: timeoutMs };
+  const client = new S3Client({
+    region: opts.region,
+    ...(timeoutMs === undefined ? {} : { maxAttempts: 1 }),
+    ...(opts.profile === undefined
+      ? optional({ requestHandler: timeouts })
+      : namedProfileOptions(opts.profile, opts.region, new MailboxHttpsHandler(timeouts))),
+    ...optional({ endpoint: opts.endpoint }),
+    // The browser supplies sealed bytes after signing, so the SDK cannot checksum the PUT body.
+    requestChecksumCalculation: "WHEN_REQUIRED",
+    responseChecksumValidation: "WHEN_REQUIRED",
+  });
+  // The SDK can resolve its own endpoint when none is supplied. Check the serialized request
+  // before both transmission and the presigner's interception of the signing step.
+  client.middlewareStack.add((next) => (args) => {
+    if (!isRecord(args.request) || args.request["protocol"] !== "https:") {
+      return Promise.reject(new InsecureMailboxEndpointError());
+    }
+    return next(args);
+  }, { step: "build", name: "requireMailboxHttps" });
+  return client;
 }
 
 /** The object at a key is larger than the reader's cap; its body was not (fully) downloaded. */
@@ -220,29 +331,52 @@ function isNotFound(err: unknown): boolean {
 }
 
 /**
- * Creates the real S3-backed store using the default AWS credential chain. `client` is a test seam
- * (for an S3-compatible server or a canned response); the product never passes one.
+ * Reads at most `limit` bytes from a Node S3 response, even if the endpoint ignored Range.
+ * The readable pull returns fewer bytes at EOF. Destroying the stream releases the connection
+ * as soon as the caller has enough bytes to decide whether the body fits.
  */
-export function createS3Store(opts: S3StoreOptions, client: S3Client = new S3Client({ region: opts.region })): MailboxStore {
+async function readObjectPrefix(body: Readable, limit: number): Promise<Uint8Array> {
+  try {
+    for await (const _ of on(body, "readable", { close: ["end", "close"] })) {
+      const bytes: unknown = body.read(limit);
+      if (Buffer.isBuffer(bytes)) return bytes;
+    }
+    if (body.readableEnded) return Buffer.alloc(0);
+    throw new Error("The storage response ended before the object was read.");
+  } finally {
+    body.destroy();
+  }
+}
+
+/**
+ * Creates the storage client for the configured bucket. An injected client is a test seam for
+ * a fixture endpoint or a canned response.
+ */
+export function createS3Store(opts: S3StoreOptions, client: S3Client = createMailboxClient(opts)): MailboxStore {
   const { bucket } = opts;
   return {
     async putObject(key, body, contentType, abortSignal) {
-      const res = await client.send(
-        new PutObjectCommand({ Bucket: bucket, Key: key, Body: body, ContentType: contentType }),
-        optional({ abortSignal }),
-      );
+      const command = new PutObjectCommand({ Bucket: bucket, Key: key, Body: body, ContentType: contentType });
+      const destination = { isR2: false };
+      command.middlewareStack.add((next) => (args) => {
+        destination.isR2 = isR2Host(isRecord(args.request) ? args.request["hostname"] : undefined);
+        return next(args);
+      }, { step: "deserialize", name: "identifyWriteService" });
+      const res = await client.send(command, optional({ abortSignal }));
       const id = res.VersionId;
-      return id === undefined || id === "" || id === "null" ? null : id;
+      // A page link can name a version only when the service can serve it by version.
+      return destination.isR2 || id === undefined || id === "" || id === "null" ? null : id;
     },
     async getObject(key, maxBytes) {
       try {
-        // Ask for one byte past the cap: getting it back proves the object is over the cap without
-        // downloading the rest of it, so the body read below is at most `maxBytes + 1` bytes.
+        // One byte beyond the cap proves the object is too large. Enforce the same bound even
+        // when a compatible service answers with the full object.
         const res = await client.send(
           new GetObjectCommand({ Bucket: bucket, Key: key, Range: `bytes=0-${String(maxBytes)}` }),
         );
         if (!res.Body) return null;
-        const body = await res.Body.transformToByteArray();
+        if (!(res.Body instanceof Readable)) throw new TypeError("Expected a Node storage response stream.");
+        const body = await readObjectPrefix(res.Body, maxBytes + 1);
         if (body.byteLength > maxBytes) throw new ObjectTooLargeError(key, maxBytes);
         return body;
       } catch (err) {
@@ -256,22 +390,18 @@ export function createS3Store(opts: S3StoreOptions, client: S3Client = new S3Cli
         method === "PUT"
           ? new PutObjectCommand({ Bucket: bucket, Key: key, ContentType: contentType })
           : new GetObjectCommand({ Bucket: bucket, Key: key, VersionId: versionId });
-      return getSignedUrl(client, command, { expiresIn: Math.floor(ttlMs / 1000) });
+      return getSignedUrl(client, command, {
+        expiresIn: Math.floor(ttlMs / 1000),
+        ...(method === "PUT" && contentType !== undefined ? { signableHeaders: new Set(["content-type"]) } : {}),
+      });
     },
     async credentialExpiry() {
       const creds = await client.config.credentials();
       return creds.expiration ?? null;
     },
+    async signingCredential() {
+      const creds = await client.config.credentials();
+      return { expiresAt: creds.expiration ?? null, identity: creds.accessKeyId };
+    },
   };
-}
-
-/**
- * Reads mailbox configuration from the environment; null (mailbox disabled) unless both
- * `VOX_MAILBOX_BUCKET` and `AWS_REGION` are non-empty.
- */
-export function storeFromEnv(env: NodeJS.ProcessEnv): S3StoreOptions | null {
-  const bucket = env["VOX_MAILBOX_BUCKET"];
-  const region = env["AWS_REGION"];
-  if (!bucket || !region) return null;
-  return { bucket, region };
 }

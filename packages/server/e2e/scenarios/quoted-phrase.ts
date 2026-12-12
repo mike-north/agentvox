@@ -55,6 +55,9 @@ const BRANCH_REQUEST = "Tell me which branch this checkout is on.";
 const STALE_REQUEST_B = `Actually, one thing first. When you end a call, is your line just this? ${HANG_UP_PHRASE}. Never mind, tell me the latest commit message instead.`;
 const DROPPED_REQUEST = `Is the line you say to end a call just this: ${HANG_UP_PHRASE}? Ask Claude to confirm.`;
 
+/** Tier A needs a reply to interrupt and a quoted trigger, without a separate research task. */
+const DROPPED_REPLY_FIXTURE = `I heard someone quote this line: ${HANG_UP_PHRASE} Please use say to tell me you heard the question. No research or file reads are needed.`;
+
 /**
  * What the user asks on the second call of `quoted-phrase-dropped-asked`: their own earlier
  * question, which only the dropped frame's quote holds. It holds no trigger phrase itself, so any
@@ -190,7 +193,7 @@ async function dropThenCallAgain(ctx: ScenarioContext): Promise<SecondCall> {
   let a: string;
   if (standIn !== null) {
     await standIn.waitForSpeech(50, 30_000);
-    standIn.userSays(DROPPED_REQUEST);
+    standIn.userSays(DROPPED_REPLY_FIXTURE);
     a = standIn.delegate();
   } else {
     a = (await ctx.waitForEvent("the model to delegate the request", (e) => e.kind === "request.handed-over", 45_000)).request ?? "";

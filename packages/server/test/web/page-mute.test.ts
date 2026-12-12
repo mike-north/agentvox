@@ -71,7 +71,8 @@ beforeAll(async () => {
             contents: `/** The page's socket edge answers SDP locally and opens no connection. */
               export class BridgeConnection {
                 start() {} stop() {}
-                send(name) {
+                send(name, args) {
+                  if (name === "call.start") pageOffers.push(args);
                   const result = name === "call.start" ? { sdpAnswer: "v=0 answer" }
                     : name === "remoteLink.mint" ? { id: "qr-link", link: "https://fake.s3/page#m=key", expiresAt: "2099-01-01T00:00:00.000Z" }
                     : undefined;
@@ -123,11 +124,15 @@ function bootPage(): {
   readonly channel: () => Channel;
   readonly clickForget: () => void;
   readonly close: () => void;
+  readonly elements: ReadonlyMap<string, Element>;
+  readonly acquireMicrophone: () => Promise<unknown>;
+  readonly offers: readonly unknown[];
   readonly page: Page;
   readonly track: { enabled: boolean };
 } {
   const close = vi.fn();
   const elements = new Map<string, Element>();
+  const offers: unknown[] = [];
   const channels: Channel[] = [];
   const track = Object.assign(new EventTarget(), {
     enabled: true,
@@ -140,6 +145,7 @@ function bootPage(): {
     getTracks: () => [track],
     getAudioTracks: () => [track],
   });
+  const acquireMicrophone = vi.fn(() => Promise.resolve(microphone));
   /** A negotiated browser peer whose media never leaves the test. */
   class Peer extends EventTarget {
     readonly iceGatheringState = "complete";
@@ -158,10 +164,15 @@ function bootPage(): {
   const module: { exports: unknown } = { exports: {} };
   runInNewContext(bundle, {
     module,
+    pageOffers: offers,
     crypto,
+    performance,
     URL,
     URLSearchParams,
     AbortController,
+    Date: class extends Date {
+      static override now(): number { return 100_000; }
+    },
     DOMException,
     TextEncoder,
     TextDecoder,
@@ -199,8 +210,9 @@ function bootPage(): {
     },
     location: { hash: "", search: "", pathname: "/", protocol: "http:", host: "127.0.0.1:54321" },
     localStorage: { getItem: () => null, setItem: () => undefined },
-    navigator: { mediaDevices: { getUserMedia: () => Promise.resolve(microphone) } },
+    navigator: { mediaDevices: { getUserMedia: acquireMicrophone } },
     requestAnimationFrame: () => 0,
+    setInterval: () => 0,
     setTimeout: () => 0,
     clearTimeout,
     console: { warn: () => undefined },
@@ -209,6 +221,9 @@ function bootPage(): {
   return {
     page: module.exports as Page,
     close,
+    elements,
+    acquireMicrophone,
+    offers,
     clickForget: () => { elements.get("forget")?.dispatchEvent(new Event("click")); },
     track,
     channel: () => {
@@ -218,6 +233,40 @@ function bootPage(): {
     },
   };
 }
+
+/** Lets the page's click handler see the same trusted flag a physical press would carry. */
+function pressStart(element: Element | undefined): void {
+  if (element === undefined) throw new Error("Start call is missing");
+  const click = new Event("click");
+  Object.defineProperty(click, "isTrusted", { value: true });
+  element.dispatchEvent(click);
+}
+
+it("shows the countdown and sends the displayed ring only after pickup", async () => {
+  const h = bootPage();
+  const ring = { id: "ring-1", status: "waiting", expiresAt: 400_000, sessionLabel: "Ringing project" } as const;
+  h.page.onBridgeState({ ...IDLE, call: { ...IDLE.call, placement: ring } }, 1, "run");
+  expect(h.elements.get("start-hint")?.textContent).toContain("5:00");
+  expect(h.elements.get("start-hint")?.textContent).toContain("Ringing project");
+  const start = h.elements.get("start");
+  start?.dispatchEvent(new Event("click"));
+  expect(h.acquireMicrophone).not.toHaveBeenCalled();
+  pressStart(start);
+  await vi.waitFor(() => { expect(h.offers).toEqual([{ sdpOffer: "v=0 offer", bindingGeneration: null, ring: ring.id }]); });
+});
+
+it("offers a fresh Start after expiry without sending the expired ring id", async () => {
+  const h = bootPage();
+  const ring = { id: "ring-1", status: "waiting", expiresAt: 220_000 } as const;
+  h.page.onBridgeState({ ...IDLE, call: { ...IDLE.call, placement: ring } }, 1, "run");
+  const start = h.elements.get("start");
+  h.page.onBridgeState({ ...IDLE, call: { ...IDLE.call, placement: { id: ring.id, status: "lapsed" } } }, 2, "run");
+  expect(h.elements.get("start-hint")?.textContent).toContain("Ring expired");
+  expect(start?.disabled).toBe(false);
+  expect(h.acquireMicrophone).not.toHaveBeenCalled();
+  pressStart(start);
+  await vi.waitFor(() => { expect(h.offers).toEqual([{ sdpOffer: "v=0 offer", bindingGeneration: null }]); });
+});
 
 it("regression: a terminal mute confirmed during setup disables the microphone when media becomes live", async () => {
   const h = bootPage();
@@ -253,6 +302,26 @@ it("keeps a reloaded tab open when the other tab's ending arrives before idle", 
   h.page.onBridgeState(IDLE, 2, "run");
 
   expect(h.close).not.toHaveBeenCalled();
+});
+
+it("offers pickup on a tab that stayed open after its prior call ended", async () => {
+  const h = bootPage();
+  h.page.onBridgeState(IDLE, 1, "run");
+  const starting = h.page.voice.start();
+  h.page.onBridgeState(CONNECTING, 2, "run");
+  await starting;
+  h.channel().message({ type: "session.started" });
+  h.page.onBridgeState(LIVE, 3, "run");
+  h.page.onBridgeEvent({ kind: "call.ended", by: "page" });
+  h.channel().message({ type: "session.closed" });
+  h.page.onBridgeState(IDLE, 4, "run");
+  expect(h.elements.get("notice")?.hidden).toBe(false);
+  const ring = { id: "later-ring", status: "waiting", expiresAt: 400_000 } as const;
+  h.page.onBridgeState({ ...IDLE, call: { ...IDLE.call, placement: ring } }, 5, "run");
+  expect(h.elements.get("notice")?.hidden).toBe(true);
+  expect(h.elements.get("start-hint")?.textContent).toContain("5:00");
+  expect(h.elements.get("start")?.hidden).toBe(false);
+  expect(h.acquireMicrophone).toHaveBeenCalledTimes(1);
 });
 
 it("keeps a forgotten transcript empty when a bridge caption arrives after the media closes", async () => {

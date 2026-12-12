@@ -87,6 +87,9 @@ export class CommandResponse {
   readonly written = new Promise<boolean>((resolve) => { this.#settle = resolve; });
   #settled = false;
 
+  /** Whether the connection placing this call can display and play standby cues. */
+  constructor(readonly standbyCues = false) {}
+
   finish(): void {
     if (this.#settled) return;
     this.#settled = true;
@@ -136,6 +139,9 @@ export interface CommandDispatcherDeps {
 /** Each command's argument schema, typed per name so a generic name keeps its own types. */
 type ArgsSchemas = { readonly [N in CommandName]: z.ZodType<CommandArgs<N>> };
 const ARGS_SCHEMAS: ArgsSchemas = commandArgsSchemas;
+
+/** Identifies an older Call offer solely to return a reload instruction on the command reply. */
+const LEGACY_CALL_START_ARGS = commandArgsSchemas["call.start"].omit({ bindingGeneration: true });
 
 /** An idempotent outcome together with the original command identity that governs its reuse. */
 interface RememberedOutcome {
@@ -300,6 +306,9 @@ export class CommandDispatcher {
   ): Promise<CommandAnswer> {
     const parsed = ARGS_SCHEMAS[name].safeParse(rawArgs);
     if (!parsed.success) {
+      if (name === "call.start" && LEGACY_CALL_START_ARGS.safeParse(rawArgs).success) {
+        return rejected(commandId, "invalid-args", "Reload the page before pressing Call again.");
+      }
       // Strict-object errors can include caller-supplied keys of any length in a cached answer.
       const message = parsed.error.issues.some((issue) => issue.code === "unrecognized_keys")
         ? "Unexpected command argument keys."

@@ -259,6 +259,7 @@ describe("a reply the call ended on before it was spoken", () => {
     expect(await ending).toBe(true);
     expect(kinds("voice.ended").map((e) => (e.data as { reason: string }).reason)).toEqual(["close-timeout"]);
     vi.useRealTimers();
+    expect(kinds("voice.ended").map((e) => (e.data as { reason: string }).reason)).toEqual(["close-timeout"]);
     first.lose({ code: 1006, reason: "", unsent: 0 });
     expect(kinds("voice.ended")).toHaveLength(1);
     expect(server.stateStore.state.call.dropped).toBeUndefined();

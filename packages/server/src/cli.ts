@@ -17,14 +17,19 @@
  *    needs only the bridge on `VOX_PORT`, so it reads no settings file.
  *  - `stop [--hang-up]` asks the running bridge on `VOX_PORT` to exit and waits for its port to
  *    close (`stop-command.ts`); it refuses while a call is not idle unless `--hang-up` is given.
+ *  - `ready` gets a call ready for the Claude Code session running it: binds an idle bridge there
+ *    and brings up the page, without starting a call (`ready-command.ts`), the same as the MCP
+ *    `ready` tool.
  *  - `doctor` reports what the running bridge is doing from its state snapshot
  *    (`doctor-command.ts`), the same report as the MCP `doctor` tool.
- *    It reads no settings file either, but points out a project `.env` that holds settings which
- *    are no longer read.
+ *    It checks the phone mailbox with this process's storage settings and points out ignored
+ *    settings in a project `.env`.
+ *  - `ring` asks the running bridge to ring the companion page for the invoking session,
+ *    using the same private request and result as the MCP tool.
  *
  * Each command has its own `--help` page.
  *
- * The OpenAI key and project, the mailbox's bucket and region, the user's name and the log
+ * The OpenAI key and project, the phone mailbox's storage settings, the user's name and the log
  * settings come from the shell, and from `~/.agentvox/.env` for any the shell does not set. That is
  * the only `.env` read: never a project's, and never merged into the process's environment.
  *
@@ -45,8 +50,9 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
-import { readPackageVersion } from "./package-version.js";
-import { DEFAULT_CONFIG } from "./config.js";
+import { sessionReportSchema } from "@agtvox/contracts";
+import { readPackageVersion, staleBuildNote } from "./package-version.js";
+import { DEFAULT_CONFIG, standbyEnabledFromEnv } from "./config.js";
 import {
   configuredUserName,
   readUserEnvFile,
@@ -60,6 +66,8 @@ import {
 import { AGENTVOX_HOME, ensurePrivateDir } from "./private-files.js";
 import { checkStateDir, PrivateSocketRefusal } from "./private-socket.js";
 import { openBrowser } from "./open-browser.js";
+import { ringInputSchema } from "@agtvox/contracts";
+import { requestRing } from "./ring-command.js";
 import {
   EventLog,
   eventsDirFromEnv,
@@ -73,11 +81,17 @@ import { CallSummarySink } from "./observability/call-summary-sink.js";
 import { companionPageUrl } from "./page-url.js";
 import { parseBridgePort } from "./bridge-port.js";
 import { DOCTOR_HELP, DoctorUsageError, inspectBridge, parseDoctorArgs } from "./doctor-command.js";
+import { READY_HELP, ReadyUsageError, parseReadyArgs, readyCall } from "./ready-command.js";
+import { READY_STARTUP_ENV, readyStartupRefusal, startBridgeForReady, withRestartLock, type ReadyStartupResult } from "./ready-startup.js";
+import { socketFetch } from "./socket-http.js";
+import { hangUpCall } from "./hang-up-command.js";
+import { LONG_REJOIN_WARNING, phoneRejoinMinutes } from "./mailbox/rejoin-policy.js";
 import { STOP_HELP, StopUsageError, parseStopArgs, stopBridge } from "./stop-command.js";
 import { LINK_HELP, LinkUsageError, mintLink, parseLinkArgs } from "./link-command.js";
 import type { BoundSession } from "./claude/bound-session.js";
 import { createCommandRunner, type RunCommand } from "./claude/run-command.js";
 import { userNameSetting } from "./core/user-name.js";
+import { INVALID_MAILBOX_ENDPOINT, InvalidMailboxEndpointError, storeFromEnv, type S3StoreOptions } from "./mailbox/settings.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 /** Package root: one level above both `src/` (tsx) and `dist/` (built). */
@@ -104,6 +118,9 @@ Usage:
   vox link [options]                  mint a link for one phone call through the running
                                       bridge and print it (vox link --help)
   vox doctor                          report what the running bridge is doing (vox doctor --help)
+  vox ring                            ring the companion page for this session (vox ring --help)
+  vox ready                           get a call ready for this Claude Code session, without
+                                      starting it (vox ready --help)
   vox stop [--hang-up]                stop the running bridge (vox stop --help)
 
 The bridge binds to a running interactive Claude Code session. Usually Call on the band
@@ -221,6 +238,12 @@ async function resolveBoundSession(cli: ParsedCli, runCommand?: RunCommand, emit
     if (!(await socketValidationSupported())) return resolveSession(cli.sessionId, { cwd: cli.cwd, ...optional({ runCommand, emit }) });
     const socket = process.env["CLAUDE_CODE_MESSAGING_SOCKET"];
     const token = process.env["CLAUDE_CODE_MESSAGING_TOKEN"];
+    if ((!socket || !token) && cli.sessionId !== undefined) {
+      const session = await resolveSession(cli.sessionId, { cwd: cli.cwd, ...optional({ runCommand, emit }) });
+      if (session.sessionId !== cli.sessionId) throw new Error("Can't identify the invoking session.");
+      await validateSessionSocket(session.socketPath, optional({ runCommand }));
+      return session;
+    }
     if (!socket || !token || !cli.sessionId) throw new Error("Can't identify this session's inbox. Check the session and try again.");
     await validateSessionSocket(socket, optional({ runCommand }));
     return boundSessionFromEnv(
@@ -314,23 +337,54 @@ function pageUserName(
 
 /** Reports a settings read and whether permissions needed attention, without logging values. */
 function reportSettingsRead(emit: EventSink, userEnv: UserEnvFile): void {
+  const message =
+    userEnv.file === null
+      ? `.env: none found at ${userEnvFilePath()}; using the shell's environment only`
+      : userEnv.permissions === "tightened"
+        ? `.env: read ${userEnv.file}; other users could read it, so it was narrowed to your account (treat its keys as seen)`
+        : userEnv.permissions === "exposed"
+          ? `.env: read ${userEnv.file} (other users may still be able to read it because permissions could not be narrowed). Restrict access and treat its keys as seen.`
+          : `.env: read ${userEnv.file}`;
   emit({
     level: userEnv.permissions === "tightened" || userEnv.permissions === "exposed" ? "warn" : "info",
     src: "cli",
     kind: "bridge.env-file",
-    msg:
-      userEnv.file === null
-        ? `.env: none found at ${userEnvFilePath()}; using the shell's environment only`
-        : userEnv.permissions === "tightened"
-          ? `.env: read ${userEnv.file}; other users could read it, so it was narrowed to your account (treat its keys as seen)`
-          : userEnv.permissions === "exposed"
-            ? `.env: read ${userEnv.file} (other users may still be able to read it because permissions could not be narrowed). Restrict access and treat its keys as seen.`
-            : `.env: read ${userEnv.file}`,
+    msg: message,
     data: { path: userEnv.file },
   });
 }
 
-async function runServer(cli: ParsedCli): Promise<void> {
+/**
+ * The shell session a bridge started by `vox session start` was spawned for, while that command
+ * still holds the startup channel; undefined for every other bridge. Set once, as the bridge
+ * starts, so a failure anywhere in start-up can be reported back (see {@link reportShellStartFailure}).
+ */
+let startupShellId: string | undefined;
+
+/** The longest reason `vox session start` accepts from its bridge; a longer one is shortened to fit. */
+const SHELL_START_REASON_MAX = 1000;
+
+/**
+ * Tells the `vox session start` that spawned this bridge why it is not starting. That command
+ * discards the bridge's own output, so without this the person or agent who ran it reads only
+ * that the bridge did not start. Resolves once the message is sent, or at once for a bridge with
+ * no startup channel.
+ */
+function reportShellStartFailure(message: string): Promise<void> {
+  const send = process.send?.bind(process);
+  const sessionId = startupShellId;
+  if (!process.connected || send === undefined || sessionId === undefined) return Promise.resolve();
+  // One report per start: a refusal reported where it happens is not reported again on the way out.
+  startupShellId = undefined;
+  const reason = message.length > SHELL_START_REASON_MAX ? `${message.slice(0, SHELL_START_REASON_MAX - 1)}…` : message;
+  return new Promise((resolve) => {
+    send({ type: "shell-start-failed", sessionId, message: reason }, () => { resolve(); });
+  });
+}
+
+/** Runs the bridge. Ready starts it unbound so the ordinary queued Ready choice owns binding. */
+async function runServer(cli: ParsedCli, readyStartup: boolean): Promise<void> {
+  startupShellId = process.send === undefined ? undefined : cli.shellId;
   // The socket's identity rests on this directory. Check it before reading settings or opening
   // logs, which may otherwise narrow its mode and conceal an unsafe pre-existing directory.
   if (process.platform !== "win32") checkStateDir(AGENTVOX_HOME, process.getuid?.() ?? -1);
@@ -340,26 +394,41 @@ async function runServer(cli: ParsedCli): Promise<void> {
   const shell = process.env;
   const userEnv = readUserEnvFile();
   const settings = resolveSettings(shell, userEnv.values);
+  const voiceSettings = voiceSettingsFrom(settings);
+  if (readyStartup) {
+    const refusal = readyStartupRefusal(shell);
+    if (refusal !== null) throw new Error(refusal);
+  }
+  const rejoinMinutes = phoneRejoinMinutes(settings.VOX_PHONE_REJOIN_MINUTES);
+  if (rejoinMinutes > 1440) process.stderr.write(`vox: ${LONG_REJOIN_WARNING}\n`);
   const userName = pageUserName(cli.user, shell, userEnv.values);
-  const [{ storeFromEnv }, { AgentVoxServer }] = await Promise.all([
-    import("./mailbox/s3-store.js"),
-    import("./server.js"),
-  ]);
-  const mailbox = storeFromEnv(settings);
+  let mailbox: S3StoreOptions | null = null;
+  let mailboxEndpointInvalid = false;
+  try {
+    mailbox = storeFromEnv(settings);
+  } catch (err) {
+    if (!(err instanceof InvalidMailboxEndpointError)) throw err;
+    mailboxEndpointInvalid = true;
+  }
+  const { AgentVoxServer } = await import("./server.js");
   const run = newRunId();
   const summaries = new CallSummarySink(join(eventsDirFromEnv(settings), "summaries"));
   const events = openEventLog(run, settings, [(event) => { summaries.record(event); }]);
   const commands = createCommandRunner();
   const server = new AgentVoxServer({
     commands,
+    showRingPage: (port) => { openBrowser(companionPageUrl(port, userName)); },
     config: {
       ...DEFAULT_CONFIG,
       port: cli.port,
       voice: cli.voice,
       openBrowser: cli.open,
-      ...voiceSettingsFrom(settings),
+      ...voiceSettings,
       mailbox,
+      mailboxEndpointInvalid,
+      phoneRejoinMinutes: rejoinMinutes,
       logTranscript: transcriptLoggingFromEnv(settings),
+      standbyEnabled: standbyEnabledFromEnv(settings),
     },
     publicDir: join(PACKAGE_ROOT, "public"),
     home: homedir(),
@@ -392,7 +461,7 @@ async function runServer(cli: ParsedCli): Promise<void> {
   process.once("SIGHUP", shutdown);
   // The detached shell child stays provisionally owned until the parent delivers its join URL.
   // IPC also reports an abrupt parent exit without signalling a bridge that may hold a call.
-  const ownedShellId = process.send === undefined ? undefined : cli.shellId;
+  const ownedShellId = startupShellId;
   let listening = false;
   let committed = false;
   const abandon = (): void => {
@@ -409,7 +478,7 @@ async function runServer(cli: ParsedCli): Promise<void> {
   }
   let session: BoundSession | null = null;
   try {
-    if (cli.shellId === undefined) session = await resolveBoundSession(cli, commands.run, events.emit);
+    if (cli.shellId === undefined && !readyStartup) session = await resolveBoundSession(cli, commands.run, events.emit);
   } catch (err) {
     // A stop that arrived mid-lookup ended the lookup; the shutdown it started exits the process.
     if (lifecycle.stopping) return;
@@ -419,15 +488,30 @@ async function runServer(cli: ParsedCli): Promise<void> {
   if (cli.shellId !== undefined && !(await server.startShellSession(cli.shellId))) {
     throw new Error("Could not bind the requested startup shell session");
   }
+  const { socketValidationSupported } = await import("./claude/session-report.js");
+  const moduleReported = process.env["VOX_SESSION_HANDOFF"] === "1" && await socketValidationSupported() &&
+    Boolean(process.env["CLAUDE_CODE_MESSAGING_SOCKET"] && process.env["CLAUDE_CODE_MESSAGING_TOKEN"]);
+  const ringStartup = process.env["VOX_RING_STARTUP"] === "1";
+  const listingBased = !moduleReported && cli.socket === undefined;
+  if (session !== null && ringStartup) server.prepareRingStartup(session, listingBased);
   let port: number;
   try {
-    port = await server.listen();
+    // Like the band's launcher, the child can take inbox credentials from the session
+    // environment. The first plugin report supersedes this initial report.
+    const inheritedInbox = readyStartup ? sessionReportSchema.safeParse({
+      sessionId: shell["CLAUDE_CODE_SESSION_ID"], cwd: cli.cwd,
+      socketPath: shell["CLAUDE_CODE_MESSAGING_SOCKET"], token: shell["CLAUDE_CODE_MESSAGING_TOKEN"],
+      sequence: 0,
+    }).data : undefined;
+    port = await server.listen(inheritedInbox);
   } catch (err) {
     if (!(err instanceof PrivateSocketRefusal)) throw err;
     // The refusal is the user's whole answer: logged once, as an error the terminal also shows.
     events.emit({ level: "error", src: "cli", kind: "bridge.start-refused", msg: err.message, data: { reason: err.reason } });
+    await reportShellStartFailure(err.message);
     await events.close();
     await summaries.flush();
+    if (readyStartup) throw err;
     process.exit(1);
   }
   listening = true;
@@ -447,20 +531,20 @@ async function runServer(cli: ParsedCli): Promise<void> {
     msg: `Agent Vox ${version} listening at http://127.0.0.1:${String(port)}/`,
     data: { version, port, socket, pid: process.pid },
   });
-  const { socketValidationSupported } = await import("./claude/session-report.js");
-  const moduleReported = process.env["VOX_SESSION_HANDOFF"] === "1" && await socketValidationSupported();
-  if (session !== null) server.bindSession(session, { moduleReported, listingBased: !moduleReported && cli.socket === undefined });
+  if (session !== null && !ringStartup) server.bindSession(session, { moduleReported, listingBased });
   const url = companionPageUrl(port, userName);
   events.emit({ level: "info", src: "cli", kind: "bridge.page-url", msg: `companion page: ${url}`, data: { url } });
   reportSettingsRead(events.emit, userEnv);
   events.emit({
-    level: "info",
+    level: mailboxEndpointInvalid ? "warn" : "info",
     src: "cli",
     kind: "bridge.remote-links",
     msg:
-      mailbox === null
-        ? "remote links: off (set VOX_MAILBOX_BUCKET and AWS_REGION)"
-        : `remote links: enabled (bucket ${mailbox.bucket})`,
+      mailboxEndpointInvalid
+        ? `remote links: off. ${INVALID_MAILBOX_ENDPOINT}`
+        : mailbox === null
+          ? "remote links: off (set VOX_MAILBOX_BUCKET and AWS_REGION)"
+          : `remote links: enabled (bucket ${mailbox.bucket})`,
     data: { bucket: mailbox?.bucket ?? null },
   });
   if (settings.OPENAI_API_KEY === undefined || settings.OPENAI_API_KEY === "") {
@@ -480,7 +564,17 @@ async function runServer(cli: ParsedCli): Promise<void> {
       data: { name: "OPENAI_PROJECT_ID" },
     });
   }
-  if (cli.open) openBrowser(url);
+  if (readyStartup) await reportReadyStartup(null);
+  else if (cli.open) openBrowser(url);
+}
+
+/** Acknowledges listener readiness or refusal before the detached child leaves the channel. */
+function reportReadyStartup(refusal: string | null): Promise<void> {
+  const result: ReadyStartupResult = { type: "ready-startup", refusal };
+  return new Promise((resolve) => {
+    if (process.send === undefined || !process.connected) resolve();
+    else process.send(result, () => { resolve(); });
+  });
 }
 
 /**
@@ -570,6 +664,42 @@ async function runDoctor(argv: readonly string[]): Promise<void> {
 }
 
 /**
+ * `vox ready`: gets a call ready for this Claude Code session (see `ready-command.ts`), prints
+ * what happened and sets the exit status. A usage error prints the ready usage and exits 2.
+ */
+async function runReady(argv: readonly string[]): Promise<void> {
+  let request;
+  try {
+    request = parseReadyArgs(argv);
+  } catch (err) {
+    if (!(err instanceof ReadyUsageError)) throw err;
+    process.stderr.write(`vox: ${err.message}\n${READY_HELP}`);
+    process.exitCode = 2;
+    return;
+  }
+  if (request.help) {
+    process.stdout.write(READY_HELP);
+    return;
+  }
+  const port = parseBridgePort(process.env["VOX_PORT"]);
+  if (!port.ok) {
+    refuseVoxPort(port.message);
+    return;
+  }
+  const sessionId = process.env["CLAUDE_CODE_SESSION_ID"];
+  const outcome = await readyCall(port.port, sessionId === undefined || sessionId === "" ? null : sessionId, {
+    fetch: socketFetch(port.port),
+    start: (signal) => startBridgeForReady(fileURLToPath(import.meta.url), port.port, signal),
+    stop: () => stopBridge(port.port, false),
+    startRefusal: () => readyStartupRefusal(),
+    exclusive: (work) => withRestartLock(port.port, work),
+    open: (url) => { openBrowser(url); },
+  });
+  (outcome.ok ? process.stdout : process.stderr).write(`${outcome.ok ? "" : "vox: "}${outcome.text}\n`);
+  process.exitCode = outcome.ok ? 0 : 1;
+}
+
+/**
  * `vox stop`: prints what happened and sets the exit status. A usage error prints the stop usage
  * and exits 2, as `vox link`'s do.
  */
@@ -598,8 +728,60 @@ async function runStop(argv: readonly string[]): Promise<void> {
   process.exitCode = outcome.code;
 }
 
+/** Human-facing hang-up uses the launcher surface and never starts or stops the bridge. */
+async function runHangUp(argv: readonly string[]): Promise<void> {
+  const usage = "Usage: vox hang-up\nEnd the current call from your terminal.\n";
+  if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) {
+    process.stdout.write(usage);
+    return;
+  }
+  if (argv.length !== 0) {
+    process.stderr.write(usage);
+    process.exitCode = 2;
+    return;
+  }
+  if (agentToolEnvironment(process.env)) {
+    process.stderr.write("vox: run vox hang-up from your own terminal.\n");
+    process.exitCode = 1;
+    return;
+  }
+  const port = parseBridgePort(process.env["VOX_PORT"]);
+  if (!port.ok) {
+    refuseVoxPort(port.message);
+    return;
+  }
+  const result = await hangUpCall(port.port);
+  (result.ok ? process.stdout : process.stderr).write(`${result.ok ? "" : "vox: "}${result.message}\n`);
+  process.exitCode = result.ok ? 0 : 1;
+}
+
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
+  // A stale checkout build is said once per command, on stderr so no result is altered.
+  // doctor reports it in its own text, on both surfaces, so it is not said twice there.
+  const stale = argv[0] === "doctor" ? null : staleBuildNote();
+  if (stale !== null) process.stderr.write(`vox: note: ${stale}\n`);
+  if (argv[0] === "ring") {
+    const args = argv.slice(1);
+    if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
+      process.stdout.write("Usage: vox ring\nRing the companion page for the invoking session. Press Start call on the page to connect.\n");
+      return;
+    }
+    if (!ringInputSchema.safeParse(args.length === 0 ? {} : args).success) {
+      process.stderr.write("vox: ring takes no arguments. See vox ring --help.\n");
+      process.exitCode = 2;
+      return;
+    }
+    const port = parseBridgePort(process.env["VOX_PORT"]);
+    if (!port.ok) {
+      refuseVoxPort(port.message);
+      return;
+    }
+    const result = await requestRing(port.port, process.env["CLAUDE_CODE_SESSION_ID"] ?? null);
+    (result.ok ? process.stdout : process.stderr).write(`${result.message}\n`);
+    process.exitCode = result.ok ? 0 : 1;
+    return;
+  }
   if (argv[0] === "session" || argv[0] === "listen") {
     process.exitCode = await runShellCommand(argv);
     return;
@@ -608,12 +790,20 @@ async function main(): Promise<void> {
     await runStop(argv.slice(1));
     return;
   }
+  if (argv[0] === "hang-up") {
+    await runHangUp(argv.slice(1));
+    return;
+  }
   if (argv[0] === "doctor") {
     await runDoctor(argv.slice(1));
     return;
   }
   if (argv[0] === "link") {
     await runLink(argv.slice(1));
+    return;
+  }
+  if (argv[0] === "ready") {
+    await runReady(argv.slice(1));
     return;
   }
   const parsed = parseCli(argv);
@@ -625,11 +815,22 @@ async function main(): Promise<void> {
     process.stdout.write(parsed.help === "probe" ? PROBE_HELP : START_HELP);
     return;
   }
-  if (parsed.command === "probe") await runProbe(parsed);
-  else await runServer(parsed);
+  if (parsed.command === "probe") {
+    await runProbe(parsed);
+    return;
+  }
+  // A caller that disappears during startup must still leave an unbound bridge.
+  const readyStartup = process.env[READY_STARTUP_ENV] === "1";
+  try {
+    await runServer(parsed, readyStartup);
+  } catch (err) {
+    if (readyStartup) await reportReadyStartup(errorMessage(err));
+    throw err;
+  }
 }
 
-main().catch((err: unknown) => {
+main().catch(async (err: unknown) => {
   process.stderr.write(`vox: ${errorMessage(err)}\n`);
+  await reportShellStartFailure(errorMessage(err));
   process.exit(1);
 });

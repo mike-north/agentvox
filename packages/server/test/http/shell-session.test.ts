@@ -8,7 +8,9 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { MCP_BUNDLE } from "../support/server-build.js";
 import { dirname } from "node:path";
+import { DEFAULT_REPLY_HEARD_WINDOW_MS } from "../../src/core/reply-tracker.js";
 import { ShellAgentAdapter } from "../../src/shell/adapter.js";
+import { OWED_SPEECH_RETRY_MS } from "../../src/shell/owed-speech.js";
 import { MAILBOX_URL_TTL_MS } from "../../src/mailbox/mailbox.js";
 import { openMailboxState } from "../../src/mailbox/call-objects.js";
 import { STAGED_TRANSCRIPT_LIMIT } from "../../src/openai/live-session.js";
@@ -29,6 +31,8 @@ const CLAUDE = { sessionId: "synthetic-claude", socketPath: "/tmp/synthetic-shel
 
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => {
+  // A test can time out while awaiting an event with its application clock still frozen.
+  vi.useRealTimers();
   for (const dispose of cleanup.splice(0)) await dispose();
 });
 
@@ -127,12 +131,12 @@ it("bug: an ended shell session pins a laptop call whose start response disconne
   expect((await h.bind()).status).toBe(200);
   const client = request({
     hostname: "127.0.0.1", port: h.port, path: "/api/surface/commands", method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", origin: `http://127.0.0.1:${String(h.port)}` },
   });
   client.on("error", () => undefined);
   client.end(JSON.stringify({
     surface: { host: "page", role: "media", id: "abandoning-page" },
-    command: { type: "command", name: "call.start", id: "start", args: { sdpOffer: "v=0 offer" } },
+    command: { type: "command", name: "call.start", id: "start", args: { bindingGeneration: h.server.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 offer" } },
   }));
   await entered.promise;
   expect((await h.end()).status).toBe(200);
@@ -170,6 +174,7 @@ it("bug: an unused invitation survives the end of its issuing shell generation",
   expect(minted.status).toBe(200);
   const { link } = minted.body as { link: string };
   const phone = await openOnPhone(fake, link);
+  expect(new TextDecoder().decode(fake.objects.get(`calls/${phone.link.id}/index.html`))).not.toContain("voice-mailbox-start-on-open");
   expect(h.server.stateStore.state.remoteLink).toBeTruthy();
   await h.end();
   h.server.bindSession(CLAUDE);
@@ -537,7 +542,10 @@ it.each(["session end", "bridge stop"])("speaks a temporarily refused shell repl
   expect((await settled).status).toBe(200);
 });
 
-/** Makes the shell delivery lease, and nothing else the bridge times, pass in a few milliseconds. */
+/**
+ * Shortens the delivery lease while the transport refuses speech. Restore before making the
+ * transport writable, since the reply's heard window uses the same duration.
+ */
 function shortLease(): () => void {
   const schedule = globalThis.setTimeout;
   const clock = vi.spyOn(globalThis, "setTimeout").mockImplementation((callback, ms, ...args) =>
@@ -628,6 +636,55 @@ it("bug: session end over an unwritable sideband never tells the caller", async 
 });
 
 // Issue #268: a stop over an unwritable sideband hung up without the held reply or the closing notice.
+// Found by the call loop's shell-held-reply-stop: the stop reads no transcript, so the held reply
+// it had just spoken was judged unheard after the heard window and appended a second time while
+// the closing notice was waited for.
+it("bug: a graceful stop offers a held shell reply it spoke a second time during the closing notice", async () => {
+  const settling = gate();
+  const h = await fixture({
+    exit: () => undefined,
+    emit: (event) => {
+      if (event.kind === "request.undelivered" && event.ids?.request === "d_queued"
+        && "reason" in event.data && event.data.reason === "bridge-stopping") {
+        settling.release();
+      }
+    },
+  });
+  await h.bind();
+  await h.call();
+  const first = await takeRequest(h);
+  await queueRequest(h, "d_queued", "Inspect the build", 1);
+  const reply = { session: SHELL, requestId: first, text: "The release is ready." };
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  try {
+    h.setVoiceWritable(false);
+    expect((await h.post("/api/tools/say", reply)).body).toMatchObject({ outcome: "reply-unavailable" });
+    // Offset the two polls so the owed-reply retry runs before the stop observes writability.
+    vi.advanceTimersByTime(OWED_SPEECH_RETRY_MS / 2);
+    const stopping = h.post("/api/bridge/stop", { hangUp: true });
+    await settling.promise;
+    h.setVoiceWritable(true);
+    await vi.advanceTimersByTimeAsync(OWED_SPEECH_RETRY_MS);
+
+    const stopped = "The bridge is stopping.";
+    expect(replyText(h, stopped)).toHaveLength(1);
+    // The reply's whole heard window elapses while the closing notice is still unspoken.
+    await vi.advanceTimersByTimeAsync(DEFAULT_REPLY_HEARD_WINDOW_MS);
+    expect(replyText(h, reply.text)).toHaveLength(1);
+    const notice = replyText(h, stopped)[0];
+    if (notice?.type !== "session.commentary.append" || typeof notice.event_id !== "string") throw new Error("expected closing notice");
+    h.voiceEvent({ event_id: "ev_stop", type: "session.output_transcript.delta", client_event_id: notice.event_id,
+      delta: "I can't take any more requests. The request about Inspect the build was dropped from the queue. The bridge is stopping.",
+      start_ms: 2000, end_ms: 2001 });
+    // Let the attributed audio play out before the notice's twelve-second start deadline.
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect((await stopping).status).toBe(200);
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(replyText(h, reply.text)).toHaveLength(1);
+});
+
 it("bug: bridge stop over an unwritable sideband hangs up on a caller it never told", async () => {
   const h = await fixture({ exit: () => undefined });
   await h.bind();
@@ -1208,14 +1265,25 @@ it("bug: a closing phrase or a missing late refusal lets graceful stop cut off d
 
 it("bug: graceful stop hangs indefinitely when no output can confirm the closing notice", async () => {
   const emit = vi.fn();
-  const h = await fixture({ emit, exit: () => undefined });
+  const appended = gate();
+  const h = await fixture({
+    emit,
+    exit: () => undefined,
+    onVoiceSend: (event) => {
+      if (event.type === "session.commentary.append" && event.content.includes("The bridge is stopping.")) appended.release();
+    },
+  });
   await h.bind();
   await h.call();
-  const schedule = globalThis.setTimeout;
-  const clock = vi.spyOn(globalThis, "setTimeout").mockImplementation((callback, ms, ...args) =>
-    schedule(callback, ms === 12_000 ? 10 : ms, ...args));
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   try {
-    const stopped = await h.post("/api/bridge/stop", { hangUp: true });
+    const stopping = h.post("/api/bridge/stop", { hangUp: true });
+    await appended.promise;
+    // Give speech twelve seconds to start, measured from the actual append.
+    await vi.advanceTimersByTimeAsync(11_999);
+    expect(h.voiceSends().some((event) => event.type === "session.close")).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    const stopped = await stopping;
     expect(stopped.status).toBe(200);
     // bug #269: the stop result says the caller may not have heard the closing notice.
     expect(stopped.body).toEqual({ ok: true, outcome: "stopping", pid: process.pid, unconfirmed: { notice: true, refusals: 0 } });
@@ -1224,7 +1292,7 @@ it("bug: graceful stop hangs indefinitely when no output can confirm the closing
     expect(h.voiceSends().filter((event) => event.type === "session.commentary.append")).toHaveLength(1);
     expect(h.voiceSends().some((event) => event.type === "session.close")).toBe(true);
   } finally {
-    clock.mockRestore();
+    vi.useRealTimers();
   }
 });
 

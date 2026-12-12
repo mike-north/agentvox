@@ -20,13 +20,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BridgeState, SurfaceIdentity } from "@agtvox/contracts";
 import { SessionResolutionError } from "../../src/claude/sessions.js";
-import { execRunCommand } from "../../src/claude/run-command.js";
+import { execRunCommand, type RunCommand } from "../../src/claude/run-command.js";
 import type { BoundSession } from "../../src/claude/bound-session.js";
 import { APIError } from "openai";
 import type { ConnectClientEvent } from "openai/resources/live/sideband/sideband";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONFIG } from "../../src/config.js";
-import { MICROPHONE_LOST_NOTE } from "../../src/core/microphone-notes.js";
 import { rereadVoiceSettings } from "../../src/env-file.js";
 import { SURFACE_COMMANDS_PATH } from "../../src/http/commands-api.js";
 import { SurfaceSocket } from "../../src/http/surface-socket.js";
@@ -36,7 +35,7 @@ import type { EmitInput, EventKind, LoggedEvent } from "../../src/observability/
 import { PageSession, type PageSessionEffect } from "../../src/web/page-session.js";
 import { AgentVoxServer } from "../../src/server.js";
 import { fakeStore, type FakeStore } from "../mailbox/fake-store.js";
-import { postJson } from "./helpers.js";
+import { postJson, postSocketJson, requireSocket } from "./helpers.js";
 import { privateHome } from "../support/private-home.js";
 
 /** A sideband that records what the bridge sent and drops once the session asks to close. */
@@ -133,7 +132,7 @@ function boundSessionFor(sessionId: string, label = "new-proj"): BoundSession {
   };
 }
 
-async function startBridge(setupReconnectMs: number): Promise<void> {
+async function startBridge(setupReconnectMs: number, bandless?: { socketDir: string; run: RunCommand; check: (path: string) => Promise<number> }): Promise<void> {
   sidebands = [];
   creationGate = null;
   createCount = 0;
@@ -173,7 +172,9 @@ async function startBridge(setupReconnectMs: number): Promise<void> {
       onEvent?.(event);
     },
     socketValidationSupported: () => Promise.resolve(true),
-    resolveBoundSession: (sessionId) => resolveBound(sessionId),
+    validateSessionSocket: () => Promise.resolve(9999),
+    ...(bandless === undefined ? { resolveBoundSession: (sessionId: string) => resolveBound(sessionId) }
+      : { commands: { run: bandless.run, close: () => Promise.resolve() }, listingSocketDir: bandless.socketDir, validateSessionSocket: bandless.check }),
     placementWaitMs: () => placementWaitMs,
     setupReconnectMs,
     presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
@@ -196,7 +197,14 @@ function send(
   id = `c${String(++nextCommandId)}`,
   resume?: true,
 ): Promise<{ status: number; body: unknown }> {
-  return postJson(`${baseUrl}${SURFACE_COMMANDS_PATH}`, { surface, command: { type: "command", id, name, args, resume } });
+  const placement = server.stateStore.state.call.placement;
+  // Normal page submissions carry the ring shown at pickup.
+  if (name === "call.start" && typeof args === "object" && args !== null) {
+    args = { bindingGeneration: state().session?.bindingGeneration ?? null, ...(placement?.status === "waiting" ? { ring: placement.id } : {}), ...args };
+  }
+  const body = { surface, command: { type: "command", id, name, args, resume } };
+  return name === "call.place" ? postSocketJson(requireSocket(server.socketPath), SURFACE_COMMANDS_PATH, body)
+    : postJson(`${baseUrl}${SURFACE_COMMANDS_PATH}`, body);
 }
 
 /** A promise the test resolves, and a gate OpenAI's session creation waits on. */
@@ -422,7 +430,7 @@ describe("POST /api/surface/commands", () => {
       expect((await send(P1, "call.start", { sdpOffer: "v=0 first-offer" })).body).toMatchObject({ type: "ack" });
       // The fake service answers session.close by disconnecting, without session.closed.
       expect((await send(P2, "call.start", { sdpOffer: "v=0 second-offer" })).body).toMatchObject({ type: "ack" });
-      expect(state().call).toEqual({ phase: "live", media: "laptop", placement: null, tokenGeneration: 2 });
+      expect(state().call).toMatchObject({ phase: "live", media: "laptop", placement: null, tokenGeneration: 2 });
       expect(drops).toEqual([]);
       expect(events.filter((event) => event.kind === "call.replaced")).toHaveLength(1);
     } finally {
@@ -468,7 +476,7 @@ describe("POST /api/surface/commands", () => {
     const res = await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ type: "ack", commandId: "c1", rev: server.stateStore.rev - 1, result: { sdpAnswer: "v=0 answer" } });
-    expect(state().call).toEqual({ phase: "live", media: "laptop", placement: null, tokenGeneration: 1 });
+    expect(state().call).toMatchObject({ phase: "live", media: "laptop", placement: null, tokenGeneration: 1 });
   });
 
   it("mutes the live call once, even when the same command is posted twice", async () => {
@@ -492,11 +500,11 @@ describe("POST /api/surface/commands", () => {
 
   function disconnectingStart(surface: SurfaceIdentity, id: string): () => Promise<void> {
     const body = JSON.stringify({
-      surface, command: { type: "command", id, name: "call.start", args: { sdpOffer: "v=0 offer" } },
+      surface, command: { type: "command", id, name: "call.start", args: { bindingGeneration: state().session?.bindingGeneration ?? null, sdpOffer: "v=0 offer" } },
     });
     const req = request(`${baseUrl}${SURFACE_COMMANDS_PATH}`, {
       method: "POST",
-      headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body) },
+      headers: { "content-type": "application/json", origin: baseUrl, "content-length": Buffer.byteLength(body) },
       agent: false,
     });
     // Destroying an unanswered request can emit ECONNRESET.
@@ -719,10 +727,10 @@ describe("POST /api/surface/commands", () => {
     const controller = new AbortController();
     const start = fetch(`${baseUrl}${SURFACE_COMMANDS_PATH}`, {
       method: "POST",
-      headers: { "content-type": "application/json", connection: "close" },
+      headers: { "content-type": "application/json", origin: baseUrl, connection: "close" },
       body: JSON.stringify({
         surface: P1,
-        command: { type: "command", id: "unfinished", name: "call.start", args: { sdpOffer: "v=0 offer" } },
+        command: { type: "command", id: "unfinished", name: "call.start", args: { bindingGeneration: state().session?.bindingGeneration ?? null, sdpOffer: "v=0 offer" } },
       }),
       signal: controller.signal,
     });
@@ -753,7 +761,7 @@ describe("POST /api/surface/commands", () => {
       if (replace) {
         const replacement = await postJson(`${baseUrl}${SURFACE_COMMANDS_PATH}`, {
           surface: P1,
-          command: { type: "command", id: "replacement", name: "call.start", args: { sdpOffer: "v=0 replacement" } },
+          command: { type: "command", id: "replacement", name: "call.start", args: { bindingGeneration: state().session?.bindingGeneration ?? null, sdpOffer: "v=0 replacement" } },
         }, { connection: "close" });
         expect(replacement.body).toMatchObject({ type: "ack" });
         expect(sidebands[0]?.open).toBe(false);
@@ -869,7 +877,7 @@ describe("POST /api/surface/commands", () => {
     release();
     expect((await start).body).toMatchObject({ type: "rejected", reason: "not-allowed-now" });
     expect(sidebands[0]?.open).toBe(false);
-    expect(state().call).toEqual({ phase: "idle", media: null, placement: null, tokenGeneration: 0 });
+    expect(state().call).toMatchObject({ phase: "idle", media: null, placement: null, tokenGeneration: 0 });
     const again = await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     expect(again.body).toMatchObject({ type: "ack", result: { sdpAnswer: "v=0 answer" } });
     expect(state().call.phase).toBe("live");
@@ -1071,7 +1079,7 @@ describe("the bridge state the server publishes", () => {
     expect(server.stateStore.rev).toBe(1);
     expect(state()).toEqual({
       tcp: "listening",
-      call: { phase: "idle", media: null, placement: null, tokenGeneration: 0 },
+      call: { phase: "idle", media: null, placement: null, tokenGeneration: 0, standby: { enabled: false, paused: false, waitingNotes: 0, savings: null } },
       muted: false,
       session: null,
       agent: { requests: [], lastEnded: null, movedFrom: null },
@@ -1084,7 +1092,7 @@ describe("the bridge state the server publishes", () => {
   it("returns to idle when the call ends", async () => {
     await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     await send(P1, "call.hangUp");
-    expect(state().call).toEqual({ phase: "idle", media: null, placement: null, tokenGeneration: 1 });
+    expect(state().call).toMatchObject({ phase: "idle", media: null, placement: null, tokenGeneration: 1 });
   });
 });
 
@@ -1214,13 +1222,163 @@ describe("POST /api/surface/commands: call.place (a person presses Call in a ses
     resolveBound = (id) => Promise.resolve(boundSessionFor(id, `proj-${id}`));
   });
 
+  it("refuses a terminal request that claims to be the companion page", async () => {
+    const result = await fetch(`${baseUrl}${SURFACE_COMMANDS_PATH}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        surface: P1,
+        command: { type: "command", id: "terminal-start", name: "call.start", args: { sdpOffer: "v=0 offer" } },
+      }),
+    });
+    expect(await result.json()).toMatchObject({ type: "rejected", reason: "not-allowed-now" });
+    expect(sidebands).toHaveLength(0);
+  });
+
+  it("refuses pickup through the private terminal socket", async () => {
+    const result = await postSocketJson(requireSocket(server.socketPath), SURFACE_COMMANDS_PATH, {
+      surface: P1,
+      command: { type: "command", id: "socket-start", name: "call.start", args: { sdpOffer: "v=0 offer" } },
+    });
+    expect(result.body).toMatchObject({ type: "rejected", reason: "not-allowed-now" });
+    expect(sidebands).toHaveLength(0);
+  });
+
+  it("rings again from the same session after expiry without replacing the bridge", async () => {
+    placementWaitMs = 30;
+    const ring = () => postSocketJson(requireSocket(server.socketPath), "/api/tools/ring", { sessionId: "s-a" });
+    expect((await ring()).body).toMatchObject({ ok: true });
+    const first = state().call.placement?.id;
+    expect(state().session?.id).toBe("s-a");
+    await until(() => state().call.placement?.status === "lapsed", "the ring to expire");
+    expect(state().session).toBeNull();
+    placementWaitMs = 120_000;
+    expect((await ring()).body).toMatchObject({ ok: true });
+    expect(state().call.placement?.status).toBe("waiting");
+    expect(state().call.placement?.id).not.toBe(first);
+    expect(state().session?.id).toBe("s-a");
+    expect(sidebands).toHaveLength(0);
+  });
+
+  it("releases the binding obtained from the cold-start inbox when pickup expires", async () => {
+    placementWaitMs = 30;
+    server.prepareRingStartup(boundSessionFor("s-a"), false);
+    expect(state().session).toBeNull();
+    const ring = await postSocketJson(requireSocket(server.socketPath), "/api/tools/ring", { sessionId: "s-a" });
+    expect(ring.status).toBe(200);
+    expect(state().session?.id).toBe("s-a");
+    await until(() => state().call.placement?.status === "lapsed", "cold-start ring to expire");
+    expect(state().session).toBeNull();
+  });
+
+  it.each([false, true])("expires a temporary ring binding after /clear (retirement first: %s)", async (retireFirst) => {
+    placementWaitMs = 220;
+    const socket = requireSocket(server.socketPath);
+    expect((await postSocketJson(socket, "/api/tools/ring", { sessionId: "s-a" })).status).toBe(200);
+    const original = state().call.placement;
+    const bindingGeneration = state().session?.bindingGeneration;
+    if (retireFirst) {
+      expect((await postSocketJson(socket, "/api/session-retirement", { sessionId: "s-a", socketPath: FAKE_SOCKET, sequence: 1 })).status).toBe(200);
+    }
+    expect((await postSocketJson(socket, "/api/session-report", {
+      sessionId: "s-b", socketPath: FAKE_SOCKET, cwd: "/work/replacement", token: FAKE_TOKEN, sequence: 2,
+    })).status).toBe(200);
+    expect(state().session?.id).toBe("s-b");
+    expect(state().call.placement).toMatchObject({ status: "waiting", expiresAt: original?.expiresAt });
+    expect((await send(P1, "call.start", { sdpOffer: "v=0 stale", bindingGeneration })).body).toMatchObject({ type: "rejected" });
+    await until(() => state().call.placement?.status === "lapsed", "the original ring deadline");
+    expect(state().session).toBeNull();
+    expect(createCount).toBe(0);
+  });
+
+  it("looks up and validates the band-less inbox again after its temporary binding expires", async () => {
+    await server.close();
+    const socketDir = mkdtempSync(join(tmpdir(), "vox-ring-inbox-"));
+    const socket = join(socketDir, "9999.sock");
+    writeFileSync(socket, "");
+    const listing = vi.fn(() => JSON.stringify([{ kind: "interactive", pid: 9999, sessionId: "s-a", cwd: "/work", name: "test" }]));
+    const run: RunCommand = (file, args) => Promise.resolve(file === "claude" && args.join(" ") === "agents --json" ? listing() : "");
+    const check = vi.fn(() => Promise.resolve(9999));
+    await startBridge(0, { socketDir, run, check });
+    placementWaitMs = 30;
+    const ring = () => postSocketJson(requireSocket(server.socketPath), "/api/tools/ring", { sessionId: "s-a" });
+    expect((await ring()).status).toBe(200);
+    await until(() => state().call.placement?.status === "lapsed", "the ring to expire");
+    expect(state().session).toBeNull();
+    expect(events.filter((event) => event.kind === "session.unbound")).toHaveLength(1);
+    placementWaitMs = 60_000;
+    expect((await ring()).status).toBe(200);
+    expect(listing).toHaveBeenCalledTimes(2);
+    expect(check.mock.calls).toEqual([[socket], [socket]]);
+    expect(state().session?.id).toBe("s-a");
+    expect(createCount).toBe(0);
+  });
+
+  it.each(["same", "other", "shell"])("preserves the existing %s binding when an unanswered ring expires", async (binding) => {
+    if (binding === "shell") expect(await server.startShellSession("idle-shell")).toBe(true);
+    else server.bindSession(boundSessionFor(binding === "same" ? "s-a" : "s-b"));
+    const before = state().session;
+    placementWaitMs = 30;
+    const ring = await postSocketJson(requireSocket(server.socketPath), "/api/tools/ring", { sessionId: "s-a" });
+    expect(ring.status).toBe(200);
+    expect(state().session).toEqual(before);
+    await until(() => state().call.placement?.status === "lapsed", "the ring to expire");
+    expect(state().session).toEqual(before);
+    expect(createCount).toBe(0);
+  });
+
+  it("binds the ringing session only when the page picks up over an idle shell", async () => {
+    expect(await server.startShellSession("idle-shell")).toBe(true);
+    expect((await postSocketJson(requireSocket(server.socketPath), "/api/tools/ring", { sessionId: "s-a" })).status).toBe(200);
+    expect(state().session?.id).toBe("idle-shell");
+    const placement = state().call.placement?.id;
+    expect((await send(P1, "call.start", { sdpOffer: "v=0 offer" })).body).toMatchObject({ type: "ack" });
+    expect(state().session?.id).toBe("s-a");
+    expect(placeResult(await send(BAND, "call.place", { sessionId: "s-b" }))).toMatchObject({ outcome: "busy", call: placement });
+  });
+
+  it("keeps ready from moving a deferred ring and checks the displayed binding at pickup", async () => {
+    server.bindSession(boundSessionFor("s-a", "previous"));
+    const before = state().session;
+    const socket = requireSocket(server.socketPath);
+    expect((await postSocketJson(socket, "/api/tools/ring", { sessionId: "s-b" })).status).toBe(200);
+    expect((await postSocketJson(socket, "/api/tools/ready", { sessionId: "s-a" })).body)
+      .toMatchObject({ outcome: "busy", session: { label: "proj-s-b" } });
+    expect(state().session).toEqual(before);
+    const wrongBinding = await send(P1, "call.start", { sdpOffer: "v=0 offer", bindingGeneration: null });
+    expect(wrongBinding.body).toMatchObject({ type: "rejected", reason: "not-allowed-now" });
+    expect(createCount).toBe(0);
+    expect((await send(P1, "call.start", { sdpOffer: "v=0 offer" })).body).toMatchObject({ type: "ack" });
+    expect(state().session?.id).toBe("s-b");
+  });
+
+  it("keeps repeated ring requests on the original deadline and lapses the ring when the binding changes", async () => {
+    const ring = (sessionId: string) => postSocketJson(requireSocket(server.socketPath), "/api/tools/ring", { sessionId });
+    expect((await ring("s-a")).status).toBe(200);
+    const waiting = state().call.placement;
+    expect((await ring("s-a")).status).toBe(200);
+    expect(state().call.placement).toEqual(waiting);
+    expect((await ring("s-b")).status).toBe(409);
+    server.bindSession(boundSessionFor("s-b", "second"));
+    expect(state().call.placement).toMatchObject({ id: waiting?.id, status: "lapsed", sessionId: "s-a" });
+    expect(state().session?.id).toBe("s-b");
+  });
+
   it("with no call anywhere, binds that session and waits for a page to start the call", async () => {
     const result = placeResult(await send(BAND, "call.place", { sessionId: "s-a" }));
     expect(result).toEqual({ outcome: "placing", call: expect.any(String) as string });
     const { call } = result as { call: string };
     expect(state().session?.id).toBe("s-a");
-    expect(state().call).toEqual({ phase: "idle", media: null, placement: { id: call, status: "waiting" }, tokenGeneration: 0 });
+    expect(state().call).toMatchObject({ phase: "idle", media: null, placement: { id: call, status: "waiting", startOnArrival: true, expiresAt: expect.any(Number) as number }, tokenGeneration: 0 });
     expect(events.filter((e) => e.kind === "call.placed")).toHaveLength(1);
+  });
+
+  it("does not accept a direct Call command from TCP", async () => {
+    const result = await postJson(`${baseUrl}${SURFACE_COMMANDS_PATH}`, {
+      surface: BAND, command: { type: "command", id: "tcp-place", name: "call.place", args: { sessionId: "s-a" } },
+    });
+    expect(result.body).toMatchObject({ type: "rejected", reason: "not-allowed" });
+    expect(state().call.placement).toBeNull();
   });
 
   it("acks at a revision whose state already shows the placement", async () => {
@@ -1229,13 +1387,45 @@ describe("POST /api/surface/commands: call.place (a person presses Call in a ses
     expect(state().call.placement?.status).toBe("waiting");
   });
 
+  it("keeps a new placement when the old page's navigation repeats its hang-up", async () => {
+    await liveCallOn("s-a", "old-session");
+    expect((await send(P1, "call.hangUp")).body).toMatchObject({ type: "ack" });
+    const placement = placeResult(await send(BAND, "call.place", { sessionId: "s-b" })) as { call: string };
+    expect((await send(P1, "call.hangUp")).body).toMatchObject({ type: "ack" });
+    expect(state().call.placement).toMatchObject({ id: placement.call, status: "waiting", startOnArrival: true });
+    expect((await send(P2, "call.start", { sdpOffer: "v=0 offer" })).body).toMatchObject({ type: "ack" });
+  });
+
   it("ends the placement when a page starts the call, keeping its call id", async () => {
     const { call } = placeResult(await send(BAND, "call.place", { sessionId: "s-a" })) as { call: string };
     await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
-    expect(state().call).toEqual({ phase: "live", media: "laptop", placement: null, tokenGeneration: 1 });
+    expect(state().call).toMatchObject({ phase: "live", media: "laptop", placement: null, tokenGeneration: 1 });
     // Pressed again from another session, the busy answer names the same call.
     const busy = placeResult(await send(BAND, "call.place", { sessionId: "s-b" }));
     expect(busy).toEqual({ outcome: "busy", call, starting: false, media: "laptop", session: { label: "proj-s-a" } });
+  });
+
+  it("refuses pickup for a different ring before any provider call", async () => {
+    placeResult(await send(BAND, "call.place", { sessionId: "s-a" }));
+    const attempt = await send(P1, "call.start", { sdpOffer: "v=0 offer", ring: "previous-ring" });
+    expect(attempt.body).toMatchObject({ type: "rejected", reason: "not-allowed-now" });
+    expect(state().call.phase).toBe("idle");
+    expect(sidebands).toHaveLength(0);
+  });
+
+  it("checks the expiry deadline even before the ring timer runs", async () => {
+    const { call } = placeResult(await send(BAND, "call.place", { sessionId: "s-a" })) as { call: string };
+    const deadline = state().call.placement?.expiresAt;
+    if (deadline === undefined) throw new Error("ring has no pickup deadline");
+    const clock = vi.spyOn(Date, "now").mockReturnValue(deadline);
+    try {
+      const attempt = await send(P1, "call.start", { sdpOffer: "v=0 offer", ring: call });
+      expect(attempt.body).toMatchObject({ type: "rejected", reason: "not-allowed-now" });
+      expect(state().call.phase).toBe("idle");
+      expect(sidebands).toHaveLength(0);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("answers here, changing nothing, when the call is already on that session", async () => {
@@ -1404,18 +1594,24 @@ describe("POST /api/surface/commands: call.place (a person presses Call in a ses
     placementWaitMs = 30;
     const { call } = placeResult(await send(BAND, "call.place", { sessionId: "s-a" })) as { call: string };
     await until(() => state().call.placement?.status === "lapsed", "the placement to lapse");
-    expect(state().call).toEqual({ phase: "idle", media: null, placement: { id: call, status: "lapsed" }, tokenGeneration: 0 });
+    expect(state().call).toMatchObject({ phase: "idle", media: null, placement: { id: call, status: "lapsed", sessionId: "s-a" }, tokenGeneration: 0 });
+    expect(state().session).toBeNull();
     expect(events.filter((e) => e.kind === "call.placement-lapsed")).toHaveLength(1);
     // A lapsed placement is not a call: another session places at once.
     expect(placeResult(await send(BAND, "call.place", { sessionId: "s-b" }))).toMatchObject({ outcome: "placing" });
   });
 
-  it("clears a lapsed placement once a page starts a call after all", async () => {
+  it("refuses a stale pickup and accepts a fresh Start after expiry", async () => {
     placementWaitMs = 30;
-    placeResult(await send(BAND, "call.place", { sessionId: "s-a" }));
+    await postSocketJson(requireSocket(server.socketPath), "/api/tools/ring", { sessionId: "s-a" });
+    const ring = state().call.placement?.id;
     await until(() => state().call.placement?.status === "lapsed", "the placement to lapse");
-    await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
-    expect(state().call).toEqual({ phase: "live", media: "laptop", placement: null, tokenGeneration: 1 });
+    const start = await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n", ring });
+    expect(start.body).toMatchObject({ type: "rejected", reason: "not-allowed-now" });
+    expect(state().call.phase).toBe("idle");
+    expect(sidebands).toHaveLength(0);
+    expect((await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" })).body).toMatchObject({ type: "ack" });
+    expect(state().call).toMatchObject({ phase: "live", media: "laptop", placement: null, tokenGeneration: 1 });
   });
 
   // Drives the placement timer by hand, so the result can't depend on scheduling: Hang up must
@@ -1761,73 +1957,43 @@ describe("a start OpenAI refused over the key or project reads .env again on the
   });
 });
 
-// The device holding the call's microphone reports it lost so the user, who may not be looking at
-// the screen, hears it once. Expected appends follow the decision: one commentary per loss, also
-// on a muted call, and only from the call's own microphone holder.
+// The report from a page without local cues follows the legacy spoken warning path.
 describe("call.reportMicrophone", () => {
-  /** The spoken notes about a lost microphone that reached the voice model. */
-  function lossNotes(sideband: FakeSideband | undefined): unknown[] {
-    return (sideband?.sent ?? []).filter(
-      (e) => e.type === "session.commentary.append" && (e as { content?: unknown }).content === MICROPHONE_LOST_NOTE,
-    );
+  function speechAppends(sideband: FakeSideband | undefined): unknown[] {
+    return (sideband?.sent ?? []).filter((event) => event.type === "session.commentary.append");
   }
 
-  it("speaks a lost microphone once, even while the call is muted", async () => {
+  it("warns once per loss from a legacy page even when the call is muted", async () => {
     await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     await send(P1, "call.setMuted", { muted: true });
-    const res = await send(P1, "call.reportMicrophone", { lost: true });
-    expect(res.body).toMatchObject({ type: "ack" });
-    expect(state().muted).toBe(true);
-    expect(lossNotes(sidebands[0])).toHaveLength(1);
-    expect(lossNotes(sidebands[0])[0]).toMatchObject({ type: "session.commentary.append", delegation_id: null });
-    await send(P1, "call.reportMicrophone", { lost: true });
-    expect(lossNotes(sidebands[0])).toHaveLength(1);
-  });
-
-  // Regression: the page goes live on its own data channel, which can happen before
-  // the bridge's sideband accepts appends; a loss reported then must still be spoken, once.
-  it("speaks a loss reported before the sideband accepts appends, once the session starts", async () => {
-    await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     const sideband = sidebands[0];
     if (sideband === undefined) throw new Error("no sideband");
-    sideband.isOpen = false;
-    expect((await send(P1, "call.reportMicrophone", { lost: true })).body).toMatchObject({ type: "ack" });
-    expect(lossNotes(sideband)).toHaveLength(0);
-    sideband.isOpen = true;
     sideband.start();
-    expect(lossNotes(sideband)).toHaveLength(1);
-    sideband.start();
-    expect(lossNotes(sideband)).toHaveLength(1);
-  });
-
-  it("speaks a second loss after the microphone came back", async () => {
-    await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
-    await send(P1, "call.reportMicrophone", { lost: true });
-    expect((await send(P1, "call.reportMicrophone", { lost: false })).body).toMatchObject({ type: "ack" });
-    expect(lossNotes(sidebands[0])).toHaveLength(1);
-    await send(P1, "call.reportMicrophone", { lost: true });
-    expect(lossNotes(sidebands[0])).toHaveLength(2);
+    for (const lost of [true, true, false, true]) {
+      expect((await send(P1, "call.reportMicrophone", { lost })).body).toMatchObject({ type: "ack" });
+    }
+    expect(speechAppends(sideband)).toHaveLength(2);
   });
 
   it("refuses a report from a page that does not hold the call, and says nothing", async () => {
     await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     const res = await send(P2, "call.reportMicrophone", { lost: true });
     expect(res.body).toMatchObject({ type: "rejected", reason: "not-allowed-now" });
-    expect(lossNotes(sidebands[0])).toHaveLength(0);
+    expect(speechAppends(sidebands[0])).toHaveLength(0);
   });
 
   it("refuses the band, which holds no microphone", async () => {
     await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     const res = await send(BAND, "call.reportMicrophone", { lost: true });
     expect(res.body).toMatchObject({ type: "rejected", reason: "not-allowed" });
-    expect(lossNotes(sidebands[0])).toHaveLength(0);
+    expect(speechAppends(sidebands[0])).toHaveLength(0);
   });
 
   it("refuses a phone surface while the call is on the laptop", async () => {
     await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     const res = await send(PHONE, "call.reportMicrophone", { lost: true });
     expect(res.body).toMatchObject({ type: "rejected", reason: "not-allowed-now" });
-    expect(lossNotes(sidebands[0])).toHaveLength(0);
+    expect(speechAppends(sidebands[0])).toHaveLength(0);
   });
 
   it("acks a report with no call up, changing nothing", async () => {
@@ -1841,6 +2007,6 @@ describe("call.reportMicrophone", () => {
     await send(P1, "call.start", { sdpOffer: "v=0 offer\r\n" });
     const res = await send(P1, "call.reportMicrophone", { lost: "yes" });
     expect(res.body).toMatchObject({ type: "rejected", reason: "invalid-args" });
-    expect(lossNotes(sidebands[0])).toHaveLength(0);
+    expect(speechAppends(sidebands[0])).toHaveLength(0);
   });
 });

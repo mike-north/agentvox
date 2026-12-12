@@ -45,7 +45,7 @@ import { DefaultMicrophoneFollower } from "./default-microphone.js";
 import type { MicrophoneSwitchProblem } from "./microphone-problem.js";
 import type { TranscriptRole } from "./transcript.js";
 import type { SdpExchange } from "./transport.js";
-import type { SdpExchangeAnswer } from "./transport-types.js";
+import type { CallSelection, SdpExchangeAnswer } from "./transport-types.js";
 import { parseVoiceChannelEvent, type VoiceChannelCommand } from "./voice-events.js";
 import type { VoiceState } from "./voice-state.js";
 
@@ -55,12 +55,14 @@ export type { VoiceState } from "./voice-state.js";
 export interface VoiceClientEvents {
   /** Unexpected media observation before idle; a phone reconciles it with final bridge state. */
   readonly onDropped?: (reason: CallDropReason) => void;
+  /** Returns whether the page is keeping the call and replacing the peer. */
+  readonly onReconnect?: (reason: "peer-failed" | "peer-disconnected") => boolean;
   readonly onState: (state: VoiceState) => void;
   readonly onTranscript: (role: TranscriptRole, delta: string, startMs: number, endMs: number) => void;
   /** The server acknowledged that microphone input is now muted (`true`) or live (`false`). */
   readonly onMuteChanged: (muted: boolean) => void;
   /** A human-readable problem; the client has already cleaned up if the problem was fatal. */
-  readonly onError: (message: string) => void;
+  readonly onError: (message: string, cause?: unknown) => void;
   /** The microphone was granted ("on"), refused ("denied"), or released ("off"). */
   readonly onMicrophone: (state: "on" | "off" | "denied") => void;
   /**
@@ -153,6 +155,8 @@ export class VoiceClient {
   #commandCounter = 0;
   /** Whether this attempt's microphone was granted, so cleanup knows to report it released. */
   #microphoneGranted = false;
+  #preserveCapture = false;
+  #disconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
   /**
    * @param exchange trades the offer for the answer (see `transport.ts`).
@@ -169,9 +173,14 @@ export class VoiceClient {
     return this.#state;
   }
 
-  /** Begins a conversation. Must be called from a user gesture (microphone permission, autoplay). */
-  async start(): Promise<void> {
+  /**
+   * Begins a conversation from a user gesture (microphone permission, autoplay). The selection
+   * belongs to this attempt even if the displayed binding changes during negotiation.
+   */
+  async start(selection?: CallSelection, continuing = false): Promise<void> {
     if (this.#state !== "idle") return;
+    this.#preserveCapture = continuing;
+    this.#inputHeld = continuing;
     this.#setState("connecting");
     const attempt = new AbortController();
     this.#attempt = attempt;
@@ -206,8 +215,8 @@ export class VoiceClient {
           this.#setState("live");
         }, (err: unknown) => {
           if (attempt !== this.#attempt) return;
-          this.#events.onError(errorMessage(err));
-          this.#cleanup();
+          this.#events.onError(errorMessage(err), err);
+          this.#cleanup(this.#preserveCapture);
         });
       };
       connection.addEventListener("track", (event) => {
@@ -232,14 +241,22 @@ export class VoiceClient {
         reportTransition();
         switch (connection.connectionState) {
           case "failed":
+            if (this.#state === "live" && this.#events.onReconnect?.("peer-failed") === true) break;
             if (this.#state !== "closing") this.#events.onDropped?.("connection-lost");
             this.#events.onError("The voice connection failed.");
-            this.#cleanup();
+            this.#cleanup(this.#preserveCapture);
             break;
           case "disconnected":
             this.#events.onPeer("unstable");
+            this.#clearDisconnectTimer();
+            this.#disconnectTimer = setTimeout(() => {
+              if (this.#state === "live" && connection === this.#peer && connection.connectionState === "disconnected") {
+                this.#events.onReconnect?.("peer-disconnected");
+              }
+            }, 5000);
             break;
           case "connected":
+            this.#clearDisconnectTimer();
             this.#events.onPeer("ok");
             maybeLive();
             break;
@@ -250,7 +267,9 @@ export class VoiceClient {
 
       let microphone: MediaStream;
       try {
-        microphone = await navigator.mediaDevices.getUserMedia({ audio: MICROPHONE_CONSTRAINTS });
+        microphone = this.#microphone?.getAudioTracks().some((track) => track.readyState === "live") === true
+          ? this.#microphone
+          : await navigator.mediaDevices.getUserMedia({ audio: MICROPHONE_CONSTRAINTS });
       } catch (err) {
         if (attempt === this.#attempt && err instanceof DOMException && err.name === "NotAllowedError") {
           this.#events.onMicrophone("denied");
@@ -270,7 +289,7 @@ export class VoiceClient {
       this.#events.onMicrophone("on");
       this.#events.onStreams(microphone, null);
       for (const track of microphone.getAudioTracks()) {
-        track.enabled = !this.#muted;
+        track.enabled = !this.#muted && !this.#inputHeld;
         const sender = connection.addTrack(track, microphone);
         if (this.#sender !== null) continue;
         this.#sender = sender;
@@ -291,7 +310,7 @@ export class VoiceClient {
       const sdp = connection.localDescription?.sdp;
       if (sdp === undefined || sdp === "") throw new Error("The browser produced no SDP offer.");
 
-      const answer = await this.#exchange(sdp, this.#clientId, attempt.signal);
+      const answer = await this.#exchange(sdp, this.#clientId, attempt.signal, selection);
       if (attempt !== this.#attempt) return; // ended while negotiating
       if (answer.claimCall !== undefined) {
         readiness.claimCall = answer.claimCall;
@@ -308,8 +327,8 @@ export class VoiceClient {
       // An attempt that was ended or replaced has already been cleaned up; its failure (often
       // just the abort) is not news, and cleaning up again would tear down the newer call.
       if (attempt !== this.#attempt) return;
-      this.#events.onError(errorMessage(err));
-      this.#cleanup();
+      this.#events.onError(errorMessage(err), err);
+      this.#cleanup(this.#preserveCapture);
     }
   }
 
@@ -382,7 +401,12 @@ export class VoiceClient {
    * Cleanup closes are intentional and never report another drop.
    */
   release(): void {
-    if (this.#state !== "idle") this.#cleanup();
+    if (this.#state !== "idle" || this.#microphone !== null) this.#cleanup();
+  }
+
+  /** Retires one peer while keeping its capture disabled for the replacement. */
+  suspend(): void {
+    this.#cleanup(true);
   }
 
   /** Starts moving this call's microphone to the system default input whenever that changes. */
@@ -456,8 +480,11 @@ export class VoiceClient {
           break;
         case "session.closed": {
           const reason = callDropReason(event.reason ?? "unknown");
+          // A provider close can follow a lost bridge sideband. Only the page knows whether this
+          // call has a continuity channel that can distinguish a drop from a confirmed ending.
+          if (this.#state === "live" && this.#events.onReconnect?.("peer-failed") === true) break;
           if (reason !== null && this.#state !== "closing") this.#events.onDropped?.(reason);
-          this.#cleanup();
+          this.#cleanup(this.#preserveCapture && this.#state === "connecting");
           break;
         }
         case "session.input_transcript.delta":
@@ -479,9 +506,10 @@ export class VoiceClient {
     });
     channel.addEventListener("close", () => {
       if (channel !== this.#channel) return; // already cleaned up (normal close)
+      if (this.#state === "live" && this.#events.onReconnect?.("peer-failed") === true) return;
       if (this.#state !== "closing") this.#events.onDropped?.("connection-lost");
       this.#events.onError("Disconnected from the voice session.");
-      this.#cleanup();
+      this.#cleanup(this.#preserveCapture);
     });
   }
 
@@ -498,7 +526,7 @@ export class VoiceClient {
     this.#clearTimer();
     this.#timer = setTimeout(() => {
       this.#events.onError(message);
-      this.#cleanup();
+      this.#cleanup(this.#preserveCapture && this.#state === "connecting");
     }, ms);
   }
 
@@ -512,33 +540,49 @@ export class VoiceClient {
     this.#events.onState(state);
   }
 
-  /** Releases the microphone, channel and peer connection and returns to idle. */
-  #cleanup(): void {
+  #clearDisconnectTimer(): void {
+    if (this.#disconnectTimer !== null) clearTimeout(this.#disconnectTimer);
+    this.#disconnectTimer = null;
+  }
+
+  /** Returns to idle, keeping capture disabled only between peers of a continuing call. */
+  #cleanup(keepCapture = false): void {
     this.#clearTimer();
+    this.#clearDisconnectTimer();
     this.#attempt?.abort();
     this.#attempt = null;
-    this.#stopCapture();
+    if (keepCapture) {
+      this.#follower?.stop();
+      this.#follower = null;
+      this.#pendingMicrophone?.getTracks().forEach((track) => { track.stop(); });
+      this.#pendingMicrophone = null;
+      this.#inputHeld = true;
+      this.#applyMicrophoneEnabled();
+    } else {
+      this.#stopCapture();
+    }
     const channel = this.#channel;
     const peer = this.#peer;
     this.#channel = null;
     this.#peer = null;
-    this.#microphone = null;
     this.#pendingMicrophone = null;
     this.#sender = null;
     this.#output = null;
-    this.#muted = false;
-    this.#inputHeld = false;
+    if (!keepCapture) this.#muted = false;
+    this.#inputHeld = keepCapture;
     channel?.close();
     peer?.close();
     this.#audio.srcObject = null;
-    this.#events.onMuteChanged(false);
+    if (!keepCapture) this.#events.onMuteChanged(false);
     this.#events.onMicrophoneProblem?.(null);
-    this.#events.onStreams(null, null);
+    this.#events.onStreams(this.#microphone, null);
     this.#events.onAudioBlocked(false);
     this.#events.onPeer("ok");
     // A refusal stays visible after the attempt is cleaned up; only a released microphone resets.
-    if (this.#microphoneGranted) this.#events.onMicrophone("off");
-    this.#microphoneGranted = false;
+    if (!keepCapture) {
+      if (this.#microphoneGranted) this.#events.onMicrophone("off");
+      this.#microphoneGranted = false;
+    }
     this.#setState("idle");
   }
 }

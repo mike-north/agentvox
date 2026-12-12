@@ -22,10 +22,16 @@
 export { estimateSayTokens, SAY_TOKEN_BUDGET, SAY_TOKEN_LIMIT, SAY_TOKEN_WEIGHTS, sayTooManyTokensMessage } from "./say-tokens.js";
 export {
   doctorInputSchema,
+  ringInputSchema,
+  ringRequestSchema,
+  ringResultSchema,
   DEFAULT_LISTEN_TIMEOUT,
   shellSessionIdSchema,
   listenInputSchema,
   listenResultSchema,
+  listenOfferResultSchema,
+  LISTEN_RECEIPTS_HEADER,
+  LISTEN_REPLY_NOTICE_RECEIPT,
   SHELL_END_CALLER_NOTICES,
   shellEndResultSchema,
   type ShellEndCallerNotice,
@@ -41,6 +47,10 @@ export {
   sayReplyUnavailableSchema,
   sayTooLongMessage,
   type SayOutcome,
+  readyInputSchema,
+  readyRequestSchema,
+  readyResultSchema,
+  type ReadyResult,
 } from "./tools.js";
 export {
   containsReplyToken,
@@ -114,6 +124,9 @@ export {
   type CallDropRecovery,
   VOICE_SETTINGS,
   bridgeStateSchema,
+  callStandbySavingsSchema,
+  type CallStandby,
+  type CallStandbySavings,
   type BridgeFeatures,
   type BridgeSessionState,
   type BridgeState,

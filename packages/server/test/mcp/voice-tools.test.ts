@@ -157,6 +157,16 @@ afterEach(async () => {
 });
 
 describe("vox MCP server", () => {
+  it("rings on the private socket for the invoking session and offers no session override", async () => {
+    const bridge = await withBridge(200, { ok: true, message: "Ringing. Press Start call." });
+    const client = await connectHost({ VOX_PORT: String(bridge.port), CLAUDE_CODE_SESSION_ID: "ring-session" });
+    const { tools } = await client.listTools();
+    expect(tools.find((tool) => tool.name === "ring")?.inputSchema).toMatchObject({ properties: {}, additionalProperties: false });
+    const result = await client.callTool({ name: "ring", arguments: {} });
+    expect(result.isError).toBe(false);
+    expect(textOf(result)).toBe("Ringing. Press Start call.");
+    expect(bridge.requests).toEqual([{ method: "POST", url: "/api/tools/ring", body: { sessionId: "ring-session" } }]);
+  });
   it.each(["say", "doctor"])("%s never reaches a TCP-only bridge", async (tool) => {
     const bridge = await withBridge();
     const client = await connectHost({ VOX_PORT: String(bridge.port), HOME: privateHome() });
@@ -169,7 +179,7 @@ describe("vox MCP server", () => {
 
     expect(client.getServerVersion()).toEqual({ name: "vox", version: readPackageVersion() });
     const { tools } = await client.listTools();
-    expect(tools.map((t) => t.name)).toEqual(["say", "listen", "doctor"]);
+    expect(tools.map((t) => t.name)).toEqual(["say", "listen", "doctor", "ring", "ready"]);
     const say = tools.find((t) => t.name === "say");
     expect(say?.description).toContain(
       "as short as you can while giving them what they need to understand and decide, at most six sentences",
@@ -260,7 +270,7 @@ describe("vox MCP server", () => {
     registerShellRoutes(router, {
       start: () => Promise.resolve(null), end: () => null,
       startResult: () => null,
-      listen: (session, timeout, signal, claimId) => adapter.listen(session, timeout, signal, claimId),
+      listen: (...args) => adapter.listen(...args),
       validateDelivery: (session, deliveryId) => !adapter.matches(session) ? "wrong-session" : adapter.validateDelivery(deliveryId) ? "current" : "delivery-expired",
       beginOutput: (session, deliveryId) => !adapter.matches(session) ? "wrong-session" : adapter.beginOutput(deliveryId) ? "current" : "delivery-expired",
       confirmOutput: (deliveryId) => { adapter.confirmOutput(deliveryId); },
@@ -308,7 +318,7 @@ describe("vox MCP server", () => {
     registerShellRoutes(router, {
       start: () => Promise.resolve(null), end: () => null,
       startResult: () => null,
-      listen: (session, timeout, signal, claim) => adapter.listen(session, timeout, signal, claim),
+      listen: (...args) => adapter.listen(...args),
       validateDelivery: (_session, delivery) => adapter.validateDelivery(delivery) ? "current" : "delivery-expired",
       beginOutput: (_session, delivery) => adapter.beginOutput(delivery) ? "current" : "delivery-expired",
       confirmOutput: (deliveryId) => { adapter.confirmOutput(deliveryId); },
@@ -354,7 +364,7 @@ describe("vox MCP server", () => {
     registerShellRoutes(router, {
       start: () => Promise.resolve(null), end: () => null,
       startResult: () => null,
-      listen: (session, timeout, signal, claim) => adapter.listen(session, timeout, signal, claim),
+      listen: (...args) => adapter.listen(...args),
       validateDelivery: () => "delivery-expired", beginOutput: () => "delivery-expired", confirmOutput: () => undefined, status: () => null, mint: () => Promise.resolve(null),
     });
     const port = await closedPort();
@@ -799,7 +809,7 @@ describe("vox MCP server with an invalid VOX_PORT", () => {
   it("still lists its tools, so the host can start it and the tools can explain", async () => {
     const client = await connectHost({ VOX_PORT: "abc", VOX_TEST_DEFAULT_PORT_BLOCKED: "1" });
     const { tools } = await client.listTools();
-    expect(tools.map((t) => t.name)).toEqual(["say", "listen", "doctor"]);
+    expect(tools.map((t) => t.name)).toEqual(["say", "listen", "doctor", "ring", "ready"]);
   });
 });
 

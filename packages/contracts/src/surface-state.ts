@@ -17,8 +17,8 @@ import { z } from "zod";
 import { deliveryStateSchema, type DeliveryState } from "./agent.js";
 
 /**
- * A call a person placed from the bound session (`call.place`) that no page has started:
- *  - `waiting`: the bridge waits for a page to start it, and a page that sees it does;
+ * A call requested from a session that no page has started:
+ *  - `waiting`: the companion page offers pickup until the bridge's deadline;
  *  - `lapsed`: no page started it in time, so the call did not start. It stays until the next
  *    call, placement, hang-up or bind, so a surface can say so rather than go quiet.
  * Its id is the one a `busy` answer names. Holds nothing secret.
@@ -26,6 +26,14 @@ import { deliveryStateSchema, type DeliveryState } from "./agent.js";
 export interface CallPlacement {
   readonly id: string;
   readonly status: "waiting" | "lapsed";
+  /** Bridge deadline in Unix milliseconds, included on snapshots for the companion page. */
+  readonly expiresAt?: number;
+  /** A direct Call action already authorized the page to start this placement. */
+  readonly startOnArrival?: boolean;
+  /** Session that requested pickup, when different from the current binding or after expiry. */
+  readonly sessionId?: string;
+  /** Display name of a deferred destination when it differs from the current binding. */
+  readonly sessionLabel?: string;
 }
 
 /** Why a call ended unexpectedly, without service payloads or transcript text. @public */
@@ -52,7 +60,7 @@ export function callDropDetail(reason: CallDropReason, recovery: CallDropRecover
 }
 
 /** Where a call is: none, being set up, carrying audio, or being torn down. */
-export type CallPhase = "idle" | "connecting" | "live" | "ending";
+export type CallPhase = "idle" | "connecting" | "live" | "awaiting-rejoin" | "ending";
 
 /** Which device holds the call's microphone: the laptop page or a phone through the mailbox. */
 export type CallMedia = "laptop" | "phone";
@@ -128,6 +136,26 @@ export interface BridgeFeatures {
 export const VOICE_SETTINGS = ["OPENAI_API_KEY", "OPENAI_PROJECT_ID"] as const;
 export type VoiceSetting = (typeof VOICE_SETTINGS)[number];
 
+/** The idle portion of a call and its value at the published voice rates. */
+export const callStandbySavingsSchema = z.strictObject({
+  mode: z.enum(["measured", "estimated"]),
+  milliseconds: z.number().nonnegative(),
+  usd: z.number().nonnegative(),
+});
+export type CallStandbySavings = z.infer<typeof callStandbySavingsSchema>;
+
+/** What the call's audio page needs to show about standby and waiting notes. */
+export const callStandbySchema = z.strictObject({
+  enabled: z.boolean(),
+  paused: z.boolean(),
+  /** Number of cued notes still waiting for wake or for a delivery disposition after wake. */
+  waitingNotes: z.number().int().nonnegative(),
+  /** Number of cued notes the bridge could not confirm from the call transcript. */
+  undeliveredNotes: z.number().int().positive().exactOptional(),
+  savings: callStandbySavingsSchema.nullable(),
+});
+export type CallStandby = z.infer<typeof callStandbySchema>;
+
 /** The full state of a bridge, as every surface receives it. */
 export interface BridgeState {
   /** TCP listener state, visible only to terminal control and launcher surfaces. */
@@ -139,6 +167,8 @@ export interface BridgeState {
     readonly placement: CallPlacement | null;
     /** Last unexpected end, until the next call, placement, hang-up or bind. Absent on older bridges. */
     readonly dropped?: CallDropReason;
+    /** Speech-wake state and cost information, sent only to pages that support it. */
+    readonly standby?: CallStandby;
     /**
      * Which reply token the call holds, by number: how many tokens this bridge run has minted,
      * never the token itself. It changes exactly when the token does (a new or replacing call, a
@@ -147,6 +177,10 @@ export interface BridgeState {
      * older clients validate a strict state; absent from older bridges.
      */
     readonly tokenGeneration?: number;
+    /** Wall-clock deadline for the phone to return with its continuation proof. */
+    readonly rejoinUntil?: number;
+    /** The phone's last confirmed signed routes shorten its configured window. */
+    readonly rejoinLimited?: boolean;
   };
   /** Whether the call's microphone is muted; false whenever no call is up. */
   readonly muted: boolean;
@@ -182,11 +216,21 @@ export interface BridgeState {
 export const bridgeStateSchema = z.strictObject({
   tcp: z.enum(["listening", "port-in-use"]).exactOptional(),
   call: z.strictObject({
-    phase: z.enum(["idle", "connecting", "live", "ending"]),
+    phase: z.enum(["idle", "connecting", "live", "awaiting-rejoin", "ending"]),
     media: z.enum(["laptop", "phone"]).nullable(),
-    placement: z.strictObject({ id: z.string(), status: z.enum(["waiting", "lapsed"]) }).nullable(),
+    placement: z.strictObject({
+      id: z.string(),
+      status: z.enum(["waiting", "lapsed"]),
+      expiresAt: z.number().int().positive().exactOptional(),
+      startOnArrival: z.boolean().exactOptional(),
+      sessionId: z.string().exactOptional(),
+      sessionLabel: z.string().exactOptional(),
+    }).nullable(),
     dropped: z.enum(["connection-lost", "expired", "unknown"]).exactOptional(),
+    standby: callStandbySchema.exactOptional(),
     tokenGeneration: z.number().int().min(0).exactOptional(),
+    rejoinUntil: z.number().int().positive().exactOptional(),
+    rejoinLimited: z.boolean().exactOptional(),
   }),
   muted: z.boolean(),
   session: z

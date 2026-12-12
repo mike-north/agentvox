@@ -66,6 +66,10 @@ export interface MailboxConnectionOptions {
   /** The link changed; called only on a change. */
   readonly onLink: (link: LinkState) => void;
   readonly fetchFn?: typeof fetch;
+  /** The continuation owner sees every fresh publication, even at an unchanged revision. */
+  readonly onPublication?: (state: MailboxState) => void;
+  /** Reload preserves the desired-state counter, including an unacknowledged write. */
+  readonly nextSeq?: () => number;
   /** Runs `fn` after `ms`; returns a cancel. Defaults to `setTimeout`. */
   readonly setTimer?: (fn: () => void, ms: number) => () => void;
 }
@@ -138,11 +142,18 @@ export class MailboxConnection {
   /** The highest `seq` whose write the mailbox accepted. */
   #landedSeq = 0;
   #pending: PendingStatement[] = [];
+  #statusUrl: string;
+  #controlUrl: string;
+  #routesRevision = 0;
+  #acknowledgedRoutes = 0;
 
   constructor(opts: MailboxConnectionOptions) {
     this.#opts = opts;
     this.#fetch = opts.fetchFn ?? ((input, init) => fetch(input, init));
     this.#setTimer = opts.setTimer ?? defaultSetTimer;
+    this.#statusUrl = opts.call.statusGetUrl;
+    this.#controlUrl = opts.call.controlPutUrl;
+    this.#routesRevision = opts.call.rejoin?.routes.revision ?? 0;
   }
 
   /** Starts polling the bridge's object; it keeps polling until {@link stop}. */
@@ -223,9 +234,8 @@ export class MailboxConnection {
         );
       });
     }
-    this.#seq += 1;
-    const seq = this.#seq;
-    const written: DesiredState = { seq, ...this.#desired };
+    const seq = this.#nextSeq();
+    const written: DesiredState = { ...this.#desired, seq };
     const outcome = new Promise<CommandOutcome<N>>((resolve) => {
       this.#pending.push({
         name,
@@ -248,8 +258,11 @@ export class MailboxConnection {
     const { call } = this.#opts;
     let landed = false;
     try {
-      const body = await sealDesiredState(call.callKey, call.id, desired);
-      const res = await this.#fetch(call.controlPutUrl, {
+      const body = await sealDesiredState(call.callKey, call.id, {
+        ...desired,
+        ...(this.#routesRevision === 0 ? {} : { routesRevision: this.#routesRevision }),
+      });
+      const res = await this.#fetch(this.#controlUrl, {
         method: "PUT",
         headers: { "content-type": "application/octet-stream" },
         body: body.slice(),
@@ -267,6 +280,12 @@ export class MailboxConnection {
     const unlanded = this.#pending.filter((p) => p.seq > this.#landedSeq);
     this.#pending = this.#pending.filter((p) => p.seq <= this.#landedSeq);
     for (const p of unlanded) p.failed("failed", "The phone could not reach the mailbox.");
+  }
+
+  /** The counter orders declarations across both media replacement and a page reload. */
+  #nextSeq(): number {
+    this.#seq = this.#opts.nextSeq?.() ?? this.#seq + 1;
+    return this.#seq;
   }
 
   #pollNow(): void {
@@ -318,6 +337,23 @@ export class MailboxConnection {
     if (fresh) {
       this.#lastBody = body;
       this.#armStaleness();
+      this.#opts.onPublication?.(object);
+      const routes = object.routes;
+      if (routes !== undefined && routes.revision > this.#routesRevision) {
+        this.#routesRevision = routes.revision;
+        this.#statusUrl = routes.status;
+        this.#controlUrl = routes.control;
+      }
+      // A landed declaration is durable in the desired-state slot until the bridge reads it.
+      if (this.#routesRevision > this.#acknowledgedRoutes && object.state.call.phase === "live") {
+        if (this.#seq === 0) this.#desired = { ...this.#desired, muted: object.state.muted };
+        const declaration: DesiredState = { ...this.#desired, seq: this.#nextSeq() };
+        this.#acknowledgedRoutes = this.#routesRevision;
+        this.#writes = this.#writes.then(async () => {
+          await this.#write(declaration);
+          if (this.#landedSeq < declaration.seq) this.#acknowledgedRoutes = 0;
+        });
+      }
     }
     this.#onObject(object);
     if (fresh && !this.#isStopped()) this.#setLink("open");
@@ -326,7 +362,7 @@ export class MailboxConnection {
   /** Reads one complete status response; transport failures and unreadable bodies are no state. */
   async #readStatus(signal: AbortSignal): Promise<ArrayBuffer | null> {
     try {
-      const res = await this.#fetch(this.#opts.call.statusGetUrl, { cache: "no-store", signal });
+      const res = await this.#fetch(this.#statusUrl, { cache: "no-store", signal });
       return res.ok ? await res.arrayBuffer() : null;
     } catch {
       return null;

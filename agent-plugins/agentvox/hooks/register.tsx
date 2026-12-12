@@ -82,7 +82,7 @@ import { CANCEL, CONFIRM, ConfirmationButtons } from "./confirmation-buttons";
 import { SPINNER_FRAMES, SPINNER_MS, spinnerFrame } from "./spinner";
 import { ToggleButton } from "./toggle-button";
 import { SESSION_ID_HEADER, formatSayNotice } from "./say-notices";
-import { isMintBashCommand, MINT_TOOL_REFUSAL } from "./mint-tool-guard";
+import { isMintBashCommand, isPickupBashCommand, MINT_TOOL_REFUSAL, PICKUP_TOOL_REFUSAL } from "./mint-tool-guard";
 import { REPLY_TOKEN_URL, callStartRow, maskReplyTokens, maskReplyTokensIn } from "./reply-token";
 import {
   createBridgeHttp,
@@ -377,6 +377,8 @@ function remoteLinkOf(state: BridgeState): VoiceStatus["remoteLink"] {
 /** Where the bridge's call is, in the band's terms. */
 function callOf(state: BridgeState): VoiceStatus["call"] {
   switch (state.call.phase) {
+    case "awaiting-rejoin":
+      return "reconnecting";
     case "connecting":
       return "connecting";
     case "live":
@@ -480,13 +482,20 @@ function viewOf(link: BandLink, sessionId: string): VoiceStatus {
     };
   }
   const { state } = link.held;
-  const boundHere = state.session !== null && state.session.id === sessionId;
+  const placement = state.call.placement;
+  const boundHere = placement?.status === "waiting" && placement.sessionId !== undefined
+    ? placement.sessionId === sessionId : state.session !== null && state.session.id === sessionId;
+  const lapsedFor = placement?.sessionId;
+  const lapsedHere = lapsedFor === undefined ? boundHere : lapsedFor === sessionId;
+  const call = callOf(state);
   return {
     reachable: true,
     voiceMissing: [...state.features.voice.missing],
     boundLabel: state.session?.label ?? null,
     boundHere,
-    call: callOf(state),
+    call: call === "lapsed" && !lapsedHere ? "none" : call,
+    ...(state.call.rejoinLimited === true && state.call.rejoinUntil !== undefined
+      ? { rejoinLimitedUntil: state.call.rejoinUntil } : {}),
     ...(state.call.dropped === undefined ? {} : { dropped: state.call.dropped }),
     muted: state.muted,
     pendingTool: state.permission?.toolName ?? null,
@@ -655,7 +664,7 @@ async function poll($: EngineInterface, link: BandLink): Promise<void> {
     const pollSession = await $.session.id();
     try {
       const res = await fetchBridge($, link, snapshotUrl(BAND_SURFACE, cursor), {
-        headers: { "x-agentvox-call-drop": "1", "x-agentvox-token-generation": "1", [SESSION_ID_HEADER]: pollSession },
+        headers: { "x-agentvox-call-drop": "1", "x-agentvox-token-generation": "1", "x-agentvox-rejoin": "1", [SESSION_ID_HEADER]: pollSession },
       });
       snapshot = res.ok ? parseSnapshot(res.text) : null;
     } catch {
@@ -915,13 +924,13 @@ async function showPage(
 }
 
 /**
- * Starts Agent Vox bound to this session with no browser page when none answers. Null once it answers, else why it did
- * not start, in the start script's words (which say what to do).
+ * Starts Agent Vox with no browser page when none answers. A ring startup prepares the inbox
+ * without binding it. Returns null once the bridge answers, or the start script's refusal.
  */
-async function startAgentVox($: EngineInterface, sessionId: string): Promise<string | null> {
+async function startAgentVox($: EngineInterface, sessionId: string, ringOnly: boolean): Promise<string | null> {
   try {
     const result = await $.process.run(
-      ["bash", `${$.plugin.root}/scripts/start-bridge.sh`, sessionId, await $.session.cwd()],
+      ["bash", `${$.plugin.root}/scripts/start-bridge.sh`, sessionId, await $.session.cwd(), ...(ringOnly ? ["--for-ring"] : [])],
       { env: { VOX_PORT: String(BRIDGE_PORT) }, timeoutMs: START_TIMEOUT_MS },
     );
     if (result.exitCode === 0) return null;
@@ -942,16 +951,30 @@ async function prepareAgentVox(
   link: BandLink,
   sessionId: string,
   onStarting?: () => Promise<void>,
+  ringOnly = false,
 ): Promise<string | null> {
   if (link.reachable !== true) await poll($, link);
   if (link.reachable !== true) {
     if (onStarting !== undefined) await onStarting();
-    const notStarted = await startAgentVox($, sessionId);
+    const notStarted = await startAgentVox($, sessionId, ringOnly);
     if (notStarted !== null) return notStarted;
     await poll($, link);
   }
   if ((await reportSession($, link)) === "failed") return "Can't verify this session's inbox. Check that the session is still running.";
   return null;
+}
+
+/** Program-origin invocations get the same non-replacing ring capability as the CLI and MCP. */
+async function ringFromBand($: EngineInterface, link: BandLink): Promise<string> {
+  const sessionId = await $.session.id();
+  const notStarted = await prepareAgentVox($, link, sessionId, undefined, true);
+  if (notStarted !== null) return `Can't ring: ${notStarted}`;
+  const response = await fetchBridge($, link, `${BRIDGE_ORIGIN}/api/tools/ring`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId }),
+  });
+  const answer: unknown = JSON.parse(response.text);
+  return typeof answer === "object" && answer !== null && "message" in answer && typeof answer.message === "string"
+    ? answer.message : "Can't ring: Agent Vox gave an invalid answer.";
 }
 
 /** The line a refused press shows: the bridge's reason, worded as why the band can't call. */
@@ -993,8 +1016,8 @@ async function placeCall($: EngineInterface, link: BandLink, replacing?: string)
       case "placing": {
         const page = await showPage($, link);
         return page === "failed"
-          ? "Calling from this session: open the page to start the call."
-          : "Calling from this session: the page starts the call.";
+          ? "Starting the call from this session. Open the companion page to connect."
+          : "Starting the call from this session.";
       }
       case "here":
         await showPage($, link);
@@ -1272,7 +1295,7 @@ function bandErrors(s: VoiceStatus): string[] {
     const detail = s.dropped === "connection-lost" ? "the connection was lost" : s.dropped === "expired" ? "the voice session expired" : "the call ended unexpectedly";
     errors.push(`Your call dropped: ${detail}. Press Call to start again.`);
   }
-  if (s.reachable && s.boundHere && s.call === "lapsed") errors.push("The call didn't start: check the page");
+  if (s.reachable && s.call === "lapsed") errors.push("The ring expired. Press Call to start a new call.");
   // A setting is not call state: it is reported whenever the bridge lacks it. The bridge reads
   // .env again when Call is pressed, so adding the setting is enough.
   if (s.voiceMissing.length > 0) errors.push(missingLine(s.voiceMissing));
@@ -1297,6 +1320,10 @@ function stateView(s: VoiceStatus): Omit<BandView, "errors" | "phoneLink"> {
   if (s.calling === "starting") return view([state(BUSY, "dim", "Starting Agent Vox…")]);
   if (s.calling === "asking") return view([state(BUSY, "dim", "Calling…")]);
   if (s.question !== null) return { ...view([]), question: questionText(s.question) };
+  if (s.call === "reconnecting") {
+    const limit = s.rejoinLimitedUntil === undefined ? "" : ` until ${new Date(s.rejoinLimitedUntil).toLocaleTimeString()}. Signing credentials shorten the window. Use long-lived credentials such as an IAM user key or Cloudflare R2.`;
+    return { ...view([state(BUSY, "dim", `Phone reconnecting${limit}`)], ["hang-up"]), lead: [s.boundHere ? "begin" : "call-here"] };
+  }
   const elsewhere = s.boundLabel ?? "another session";
   if (!s.boundHere && s.call === "live") {
     return {
@@ -1322,7 +1349,7 @@ function stateView(s: VoiceStatus): Omit<BandView, "errors" | "phoneLink"> {
   }
   if (s.call === "placing")
     return view(
-      [state(BUSY, "dim", "Starting the call…")],
+      [state(BUSY, "dim", "Waiting for the companion page…")],
       ["voice", "hang-up"],
     );
   if (s.call === "connecting")
@@ -1742,8 +1769,9 @@ export const register: Register = (on) => {
   });
 
   // `/agentvox:vox` is the Call press typed: the same path, answered here so no model turn is spent.
-  on("command.run", { command: VOICE_COMMAND }, async ($) => {
+  on("command.run", { command: VOICE_COMMAND }, async ($, event) => {
     try {
+      if (!isDirectUserCommand(event.origin)) return { text: await ringFromBand($, link) };
       return { text: await placeCall($, link) };
     } catch (err) {
       // Never let a failure fall through to the command file, which would spend a model turn.
@@ -1755,7 +1783,8 @@ export const register: Register = (on) => {
 
   // A model tool cannot use the human invitation paths; direct commands use process primitives.
   on("tool.call", { tool: "Bash" }, (_$, e, next) =>
-    isMintBashCommand(e.command) ? { deny: MINT_TOOL_REFUSAL } : next(e));
+    isPickupBashCommand(e.command) ? { deny: PICKUP_TOOL_REFUSAL }
+      : isMintBashCommand(e.command) ? { deny: MINT_TOOL_REFUSAL } : next(e));
 
   on("command.run", { command: LINK_COMMAND }, async ($, e) => ({
     text: await makePhoneLink($, link, e.origin),
@@ -1764,6 +1793,7 @@ export const register: Register = (on) => {
   on("command.run", { command: GLOBAL_VOICE_COMMAND }, async ($, e, next) => {
     if (!ownsGlobalCommand) return next(e);
     try {
+      if (!isDirectUserCommand(e.origin)) return { text: await ringFromBand($, link) };
       return { text: await placeCall($, link) };
     } catch (err) {
       return { text: cantCall(err instanceof Error ? err.message : String(err)) };
@@ -1920,7 +1950,7 @@ export const register: Register = (on) => {
           onPress={cancelLink}
         />
         <Text dimColor>{view.phoneLink.face}</Text>
-        <Text> Phone link open: whoever opens it takes this call</Text>
+        <Text> Phone link ready · opening it takes the call</Text>
       </Box>
     );
     const withHelp = (primary: readonly ReturnType<typeof Box>[]): ReturnType<typeof Box> => {

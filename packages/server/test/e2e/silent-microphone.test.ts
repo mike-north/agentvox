@@ -95,14 +95,15 @@ describe("the silent microphone script", () => {
 });
 
 describe("playing a clip into the silent microphone", () => {
-  const play = (b: ReturnType<typeof browser>, base64: string) => (b.context[PLAY_INTO_MICROPHONE] as (clip: string) => Promise<number>)(base64);
+  const play = (b: ReturnType<typeof browser>, base64: string) => (b.context[PLAY_INTO_MICROPHONE] as (clip: string) => Promise<unknown>)(base64);
 
-  it("plays the clip into the microphone's own stream and answers its length", async () => {
+  it("reports the clip's duration and the time the source started", async () => {
     const b = browser();
     runInNewContext(SILENT_MICROPHONE_SCRIPT, b.context);
     await b.mediaDevices.getUserMedia({ audio: true });
+    b.context["Date"] = { now: () => 1_800_000_000_000 };
     b.did.length = 0;
-    expect(await play(b, btoa("clip-bytes"))).toBe(2.5);
+    expect(await play(b, btoa("clip-bytes"))).toEqual({ seconds: 2.5, startedAt: 1_800_000_000_000 });
     expect(b.did).toEqual(["resume 1", "decode 1 clip-bytes", "clip 1->destination", "play 1"]);
   });
 
@@ -116,10 +117,10 @@ describe("playing a clip into the silent microphone", () => {
     expect(b.did.filter((d) => d.startsWith("play"))).toEqual(["play 2"]);
   });
 
-  it("plays nothing and answers 0 before the page has opened a microphone", async () => {
+  it("reports no playback before the page has opened a microphone", async () => {
     const b = browser();
     runInNewContext(SILENT_MICROPHONE_SCRIPT, b.context);
-    expect(await play(b, btoa("x"))).toBe(0);
+    expect(await play(b, btoa("x"))).toBeNull();
     expect(b.did).toEqual([]);
   });
 });

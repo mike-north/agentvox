@@ -33,11 +33,11 @@ Paths that may move are written here and nowhere else in the contributor docs. O
 | `src/http/`                                  | Tiny router (exact paths, loopback `Host` guard), `/api/*` routes, the surface WebSocket.                                                                                                                                                                                                                                                                                                                                                                                   |
 | `src/observability/`                         | The event log: the typed event catalogue, JSONL files in `~/.agentvox/events/`, redaction at the sink.                                                                                                                                                                                                                                                                                                                                                                      |
 | `src/mailbox/`                               | Optional phone link: sealed WebRTC offer and answer through a private S3 bucket.                                                                                                                                                                                                                                                                                                                                                                                            |
-| `src/mcp/`                                   | The stdio MCP server (`vox mcp`) that gives agents the `say`, `listen` and `doctor` tools.                                                                                                                                                                                                                                                                                                                                                                                  |
+| `src/mcp/`                                   | The stdio MCP server (`vox mcp`) that gives agents the `say`, `listen`, `doctor` and `ready` tools.                                                                                                                                                                                                                                                                                                                                                                         |
 | `src/web/`                                   | Companion page source, bundled by esbuild into `public/main.js`; own tsconfig (DOM lib).                                                                                                                                                                                                                                                                                                                                                                                    |
 | `public/`                                    | Static page assets (`index.html`, `style.css`); `main.js` and `remote.html` are build output, untracked.                                                                                                                                                                                                                                                                                                                                                                    |
 | `bin/vox`                                    | Bash dispatcher: `vox say` is bash + curl only; other subcommands exec the Node programs in `dist/`.                                                                                                                                                                                                                                                                                                                                                                        |
-| `test/`                                      | Vitest suites mirroring `src/`; `test/cli/vox.test.ts` is the UAT for `bin/vox`.                                                                                                                                                                                                                                                                                                                                                                                            |
+| `test/`                                      | Vitest suites mirroring `src/`. The UAT for `bin/vox` lives in `test/cli/`.                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `e2e/`                                       | The call test loop (`pnpm e2e:call`): a real bridge, page, plugin and scratch Claude session with a scripted voice model (Tier A), or the real one (Tier B, local only); never packed.                                                                                                                                                                                                                                                                                      |
 | `e2e/harness/headless-chrome.ts`             | The only place Chrome is started for automation: always `--mute-audio`, scratch profile, own process group, stopped by pid. `pnpm check` fails on any other Chrome spawn.                                                                                                                                                                                                                                                                                                   |
 | contracts package, `@agtvox/contracts`       | Private: the types and zod schemas every boundary shares; bundled into `agentvox`, imports only zod.                                                                                                                                                                                                                                                                                                                                                                        |
@@ -87,8 +87,9 @@ to a shared config (`tsconfig.base.json`, `eslint.config.js`, the lockfile), sti
 `pnpm build && pnpm check && pnpm test` before it is done. The cache lives in `.nx/cache` in this
 checkout; nothing is shared with other checkouts or machines unless `NX_CACHE_DIRECTORY` is set.
 
-Work is done when `pnpm build && pnpm check && pnpm test` pass. CI runs the same, after
-`pnpm install --frozen-lockfile`.
+Work is done when `pnpm build && pnpm check && pnpm test` pass. CI runs those same commands.
+Its check and test jobs each run `pnpm install --frozen-lockfile` and `pnpm build` before
+running in parallel, and the required `verify` check waits for both to pass.
 
 `pnpm check:plugins` makes stale generated plugin artifacts and marketplace registries fail both
 locally and in CI. The installed aipm CLI has no strict-validation flag, so the script scopes
@@ -108,12 +109,19 @@ runs the loop against another built checkout. The scenarios are `what-branch` (`
 `port-guard`, `kernel-guard`, `queued-handover` (a request handed over while a turn typed in the
 terminal runs is told to the voice model as queued, then as started), `lost-microphone` and
 `lost-microphone-at-start` (the call's microphone is lost mid-call, or before it is live, with no
-other input: one report, one note to the voice model, the shared spoken line), `quoted-phrase`
+other input: one report, a visual alert and a falling disconnect tone), `quoted-phrase`
 (`-stale`, `-dropped` and `-dropped-asked`: the user's words quoted back with a trigger phrase
 named, not spoken; Tier B runs the two `-dropped` ones, whose second call follows one the run ends
-as a lost page would, and in `-dropped-asked` the user then asks what their question was), and
-`phone-link`,
-which calls through the mailbox against LocalStack, only when
+as a lost page would, and in `-dropped-asked` the user then asks what their question was),
+`standby-probe-reply` (Tier B measures a terminal reply appended after a completed delegation and standby, before and after speech),
+`standby-probe-keepalive` (Tier B measures idle pauses while sending thinking appends),
+`standby-probe-idle` (Tier B measures idle pauses after small talk without a delegation),
+`shell-stop-notice` (`-heard`, `-unheard`, `-capped`: `vox stop` waits for a shell call's
+closing notice to be said, from the twelve-second start allowance up to the thirty-second cap),
+`shell-held-reply` (`-lease`, `-session-end`, `-stop`: a shell reply and end notice the call refuses
+are held for that call and said once it can take them; these scenarios play the shell agent
+through the checkout's `vox`), and `phone-link` and `phone-rejoin`,
+which exercise phone calls and reload recovery through the mailbox against LocalStack, only when
 `VOX_E2E_LOCALSTACK_ENDPOINT` is exported (never AWS, dummy credentials, a bucket of the run's own);
 otherwise it is skipped. A new scenario is one file in
 `packages/server/e2e/scenarios/`. A run keeps what it creates in one root under `/tmp`
@@ -172,12 +180,23 @@ these invariants serve. Weigh a change against them; only the maintainer changes
 - **Consent comes only from the voice model's trigger phrases.** The user's raw speech is never
   parsed to approve a permission, stop Claude or hang up.
 - **Only `say` text is spoken.** Nothing else Claude produces is read aloud.
+- **Call initiation respects the person's choice.** A ring offers pickup without opening the
+  microphone or starting the voice service. An unanswered ring releases only its temporary binding.
+  Pressing Call on the band or typing an engine-attested direct `/agentvox:vox` command authorizes the
+  companion page to start immediately. A phone link minted through a human entry point starts on
+  open. Shell-session invitations wait for **Start call** in the phone page only. The bridge accepts
+  a valid offer from the invitation without independently verifying the press. The bridge refuses
+  laptop offers on the terminal socket or without the companion origin, and a ring pickup must match
+  the current, unexpired ring. Direct Call placement uses the private socket. The plugin refuses
+  visible Bash requests to place or pick up a call. Deliberately disguised same-user code can
+  request direct Call placement over the private socket, imitate browser pickup traffic, or drive
+  browser input. These checks do not provide process authentication.
 - **MCP and CLI have parity (MUST).** Every capability the agent can use is available both as an
   MCP tool (`vox mcp`) and as a `vox` subcommand, with the same inputs, validation (one shared
   schema, `tools.ts` in `@agtvox/contracts`), limits and results. A change to one surface lands on
   the other in the same change, with tests on both. Parity covers the capabilities the agent uses
-  (today `say`, `listen` and `doctor`), not surface infrastructure such as `vox start`, `vox probe`,
-  `vox link`, `vox stop` and `vox watch`, which have no MCP twin. `doctor` is one inspector
+  (today `say`, `listen`, `ring`, `doctor` and `ready`), not surface infrastructure such as `vox start`, `vox probe`,
+  `vox link`, `vox hang-up`, `vox stop` and `vox watch`, which have no MCP twin. `doctor` is one inspector
   (`doctor-command.ts`) behind both surfaces, with one no-argument schema in `tools.ts`.
   `vox link` is a terminal command for people. `/agentvox:link` mints only for an engine-attested
   direct user command (`composer` or `bridge`), and its own output tells the person that the
@@ -191,6 +210,10 @@ these invariants serve. Weigh a change against them; only the maintainer changes
   mint path and must not be described as process authentication.
   This human entry point adds no agent-facing mint tool; any future agent-facing link capability
   must have MCP and CLI parity.
+  `ready` (`ready-command.ts`) is the one agent capability that may move the binding: only to the
+  caller's own session, only while no call is up or being placed, and it never starts a call. It
+  may also start a bridge, or restart one older than itself through the bridge's own stop route,
+  which refuses while a call is not idle.
 - **Setup lets the user choose MCP or CLI (MUST).** Installation and onboarding offer an explicit,
   optional choice between MCP-tool orchestration and CLI orchestration (`vox` via Bash, with its
   permission rule). Neither is forced; the docs and any setup flow describe both paths.

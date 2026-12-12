@@ -384,6 +384,14 @@ body.sheet-open .start {
   line-height: 18px;
 }
 
+/* Session labels keep their original case and wrap within the call controls. */
+.call-destination {
+  margin: 0;
+  max-width: min(100%, 320px);
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+
 .hint {
   margin: 0;
   max-width: 320px;
@@ -478,7 +486,7 @@ body.sheet-open .status {
   color: var(--danger);
 }
 
-body.sheet-open .request-status {
+body.sheet-open .request-status:not(#microphone-alert, #standby-not-delivered) {
   display: none;
 }
 
@@ -880,6 +888,11 @@ body.sheet-open .request-status {
   color: var(--ink-2);
   display: grid;
   place-items: center;
+}
+
+/* An expired ring leaves Start call available for a new call. */
+.ring-expired {
+  color: var(--danger);
 }
 
 .notice:not(.duplicate) #notice-icon-duplicate,

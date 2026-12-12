@@ -11,19 +11,16 @@
  * Rules:
  *  - One tab per call. A page served by the bridge waits for its first bridge state before
  *    starting anything: a call that is not idle there belongs to another tab, so this one defers
- *    (`show-duplicate`); otherwise it starts its call only for a placement the bridge is waiting
- *    on. Opening the page never starts a call by itself, whatever its URL asks for. A call this
+ *    (`show-duplicate`); otherwise it offers pickup for an incoming ring or starts a direct Call
+ *    placement once. Opening a local page alone leaves media idle. A call this
  *    page itself started before any state arrived is its own, not another tab's.
- *  - A page opened from a remote link has no bridge to ask: it starts its call on load, unless its
- *    one-shot link is already spent. During its call, mailbox state can end its media but never
+ *  - A page opened from a remote link has no bridge to ask: it starts on load when the invitation explicitly allows it and the one-shot link is usable. During its call, mailbox state can end its media but never
  *    starts another call.
  *  - A deferring tab becomes active when the other tab's setup ends before it goes live.
  *    If the other call went live, an end within the handover window is treated as a reload;
  *    after the window, the tab shows that the call ended elsewhere and closes.
- *  - A call placed from a session (`call.placement` waiting) is started by the active local page
- *    that sees it with no call of its own, on its first state or any later one: that is how
- *    pressing Call in a session reaches an open page. Each placement is started at most once, so
- *    a start that failed (a refused microphone) is not retried behind the person's back.
+ *  - A ring lets a deferring tab return to its start screen when the other call is gone.
+ *    The local page starts capture only from its Start call control.
  *  - A state from a different bridge run means the bridge restarted. The new bridge knows nothing
  *    of this page's call, so a call this page had up ends.
  *  - A confirmed bridge ending applies to this page only while it carries that call. A detailed
@@ -57,7 +54,7 @@ export type LocalCallPhase = "idle" | "connecting" | "live";
 /** Something that happened to the page. */
 export type PageSessionInput =
   /** The page loaded: from a remote link or not, with that link already spent or not. */
-  | { readonly type: "loaded"; readonly remote: boolean; readonly linkSpent: boolean }
+  | { readonly type: "loaded"; readonly remote: boolean; readonly linkSpent: boolean; readonly startOnOpen?: boolean }
   /** A full confirmed snapshot; revisions order state only within its bridge run. */
   | { readonly type: "state"; readonly run: string; readonly rev: number; readonly state: BridgeState }
   /** The wait for a first state ran out (or the bridge could not be asked). */
@@ -79,7 +76,10 @@ export type PageSessionInput =
 
 /** Something the page must do. */
 export type PageSessionEffect =
-  | { readonly kind: "start-call" }
+  /** A usable invitation requested through a human entry point starts on open. */
+  | { readonly kind: "start-phone-call" }
+  /** Carries the authorized placement ID through to the companion's offer. */
+  | { readonly kind: "start-placed-call"; readonly id: string }
   /** Another tab holds the call: show that, and start nothing. */
   | { readonly kind: "show-duplicate" }
   /** Stop deferring: this tab is the active one again. */
@@ -124,6 +124,8 @@ export class PageSession {
   #rev = -1;
   /** A delayed snapshot from a run already left cannot terminate a newer explicit attempt. */
   readonly #retiredRuns = new Set<string>();
+  /** A failed microphone attempt must never silently retry the same direct Call action. */
+  #startedPlacement: string | null = null;
   #ownedLocalCall: OwnedLocalCall | null = null;
   /** Retained after local media idle so current bridge state can settle a media-only loss. */
   #provisionalLocalLoss: OwnedLocalCall | null = null;
@@ -135,8 +137,6 @@ export class PageSession {
   /** A phone media observation that must not outrank a final authenticated bridge ending. */
   #pendingMediaDrop: CallDropReason | null = null;
   #awaitingLocalEnding = false;
-  /** The placements this page has started a call for, by id. */
-  readonly #placementsTaken = new Set<string>();
 
   constructor(opts: { now: () => number; handoverMs?: number }) {
     this.#now = opts.now;
@@ -152,7 +152,7 @@ export class PageSession {
   handle(input: PageSessionInput): PageSessionEffect[] {
     switch (input.type) {
       case "loaded":
-        return this.#loaded(input.remote, input.linkSpent);
+        return this.#loaded(input.remote, !input.linkSpent && input.startOnOpen === true);
       case "state":
         return this.#state(input.run, input.rev, input.state);
       case "no-state-yet":
@@ -208,11 +208,11 @@ export class PageSession {
     }
   }
 
-  #loaded(remote: boolean, linkSpent: boolean): PageSessionEffect[] {
+  #loaded(remote: boolean, startOnOpen: boolean): PageSessionEffect[] {
     this.#remote = remote;
     if (!remote) return [];
     this.#decided = true;
-    return linkSpent ? [] : [{ kind: "start-call" }];
+    return startOnOpen ? [{ kind: "start-phone-call" }] : [];
   }
 
   /** Whether a snapshot can still speak for the current bridge; callers check before rendering it. */
@@ -227,6 +227,7 @@ export class PageSession {
       if (this.#run !== null) this.#retiredRuns.add(this.#run);
       this.#ownedLocalCall = null;
       this.#duplicateEstablished = false;
+      this.#startedPlacement = null;
       // A different process cannot confirm how the previous process's call ended.
       this.#provisionalLocalLoss = null;
     }
@@ -285,9 +286,9 @@ export class PageSession {
 
   /** Starting and deferring are local-page decisions; a phone's link already chose its call. */
   #localState(state: BridgeState): PageSessionEffect[] {
-    const otherCallUp = state.call.phase !== "idle";
+    // A dropped phone owns no laptop tab or microphone. This page can end or replace it.
+    const otherCallUp = state.call.phase !== "idle" && state.call.phase !== "awaiting-rejoin";
     const established = state.call.phase === "live" || state.call.phase === "ending";
-    const placed = this.#newPlacement(state);
     if (!this.#decided) {
       this.#decided = true;
       if (this.#localCall !== "idle") return [];
@@ -296,7 +297,7 @@ export class PageSession {
         this.#duplicateEstablished = established;
         return [{ kind: "show-duplicate" }];
       }
-      return this.#take(placed) ? [{ kind: "start-call" }] : [];
+      return this.#startPlacedCall(state.call.placement);
     }
 
     if (this.#duplicateSince !== null) {
@@ -304,26 +305,19 @@ export class PageSession {
       if (otherCallUp) return [];
       const handover = this.#now() - this.#duplicateSince < this.#handoverMs;
       this.#duplicateSince = null;
-      if (this.#take(placed)) return [{ kind: "leave-duplicate" }, { kind: "start-call" }];
+      if (state.call.placement?.status === "waiting") return [{ kind: "leave-duplicate" }, ...this.#startPlacedCall(state.call.placement)];
       if (handover || !this.#duplicateEstablished) return [{ kind: "leave-duplicate" }];
       return [{ kind: "leave-duplicate" }, { kind: "close-tab", message: CALL_ENDED_IN_OTHER_TAB }];
     }
-    if (this.#localCall === "idle" && this.#take(placed)) return [{ kind: "start-call" }];
-    return [];
+    return otherCallUp ? [] : this.#startPlacedCall(state.call.placement);
   }
 
-  /** The id of a waiting placement in `state` this page has not started a call for; null when none. */
-  #newPlacement(state: BridgeState): string | null {
-    const placement = state.call.placement;
-    if (placement?.status !== "waiting" || this.#placementsTaken.has(placement.id)) return null;
-    return placement.id;
-  }
-
-  /** Records that this page starts the call for placement `id`; false when there is none to start. */
-  #take(id: string | null): boolean {
-    if (id === null) return false;
-    this.#placementsTaken.add(id);
-    return true;
+  /** Only a current placement from a direct Call action can start media on a snapshot. */
+  #startPlacedCall(placement: BridgeState["call"]["placement"]): PageSessionEffect[] {
+    if (this.#localCall !== "idle" || placement?.status !== "waiting" || placement.startOnArrival !== true ||
+        placement.id === this.#startedPlacement || (placement.expiresAt !== undefined && this.#now() >= placement.expiresAt)) return [];
+    this.#startedPlacement = placement.id;
+    return [{ kind: "start-placed-call", id: placement.id }];
   }
 
   #noStateYet(): PageSessionEffect[] {

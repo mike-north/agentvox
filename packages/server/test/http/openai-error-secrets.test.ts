@@ -74,7 +74,7 @@ class PageSocket {
   }
 
   static async open(url: string): Promise<PageSocket> {
-    const ws = new WebSocket(url);
+    const ws = new WebSocket(url, { headers: { origin: new URL(url.replace(/^ws:/, "http:")).origin } });
     const socket = new PageSocket(ws);
     await new Promise<void>((resolve, reject) => {
       ws.addEventListener("open", () => {
@@ -192,7 +192,7 @@ async function startCall(): Promise<Record<string, unknown>> {
 }
 
 function requestStart(socket: PageSocket, id = "start-1"): void {
-  socket.send({ type: "command", id, name: "call.start", args: { sdpOffer: SDP_OFFER } });
+  socket.send({ type: "command", id, name: "call.start", args: { bindingGeneration: null, sdpOffer: SDP_OFFER } });
 }
 
 async function startFailures(): Promise<unknown[]> {
@@ -389,7 +389,7 @@ describe("OpenAI call-start diagnostics", () => {
   it("keeps a masked key in a mid-call error away from the page and the log", async () => {
     refusal = null;
     page = await PageSocket.open(wsUrl);
-    page.send({ type: "command", id: "start-1", name: "call.start", args: { sdpOffer: "v=0 offer" } });
+    page.send({ type: "command", id: "start-1", name: "call.start", args: { bindingGeneration: null, sdpOffer: "v=0 offer" } });
     await page.until((frame) => frame.type === "ack");
     sideband.emit({
       type: "error",
@@ -411,7 +411,7 @@ describe("OpenAI call-start diagnostics", () => {
   ])("redacts $kind from a sideband error in the page and logs", async ({ projectId, apiKey }) => {
     refusal = null;
     page = await PageSocket.open(wsUrl);
-    page.send({ type: "command", id: "start-1", name: "call.start", args: { sdpOffer: "v=0 offer" } });
+    page.send({ type: "command", id: "start-1", name: "call.start", args: { bindingGeneration: null, sdpOffer: "v=0 offer" } });
     await page.until((frame) => frame.type === "ack");
     sideband.emit({
       type: "error",
@@ -442,7 +442,7 @@ describe("OpenAI call-start diagnostics", () => {
   it("ends the call without exposing its unrecognized service close reason", async () => {
     refusal = null;
     page = await PageSocket.open(wsUrl);
-    page.send({ type: "command", id: "start-1", name: "call.start", args: { sdpOffer: "v=0 offer" } });
+    page.send({ type: "command", id: "start-1", name: "call.start", args: { bindingGeneration: null, sdpOffer: "v=0 offer" } });
     const { rev: startRev } = await page.until((frame) => frame.type === "ack");
 
     const close = { type: "session.closed", event_id: "e-close", reason: `Refused ${API_KEY} for ${PROJECT_ID}` };
@@ -467,7 +467,7 @@ describe("OpenAI call-start diagnostics", () => {
   it("redacts configured credentials from the sideband's close reason before logging it", async () => {
     refusal = null;
     page = await PageSocket.open(wsUrl);
-    page.send({ type: "command", id: "start-1", name: "call.start", args: { sdpOffer: "v=0 offer" } });
+    page.send({ type: "command", id: "start-1", name: "call.start", args: { bindingGeneration: null, sdpOffer: "v=0 offer" } });
     await page.until((frame) => frame.type === "ack");
 
     sideband.disconnect({ code: 1011, reason: `Refused ${API_KEY} for ${PROJECT_ID}`, unsent: 0 });

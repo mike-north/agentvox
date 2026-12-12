@@ -7,7 +7,6 @@
 import { describe, expect, it } from "vitest";
 import { isRunning } from "../src/util/process-liveness.js";
 import { parseStopArgs, stopBridge, StopUsageError, STOP_REQUEST_TIMEOUT_MS } from "../src/stop-command.js";
-import { SHELL_STOP_WRITABLE_WAIT_MS } from "../src/shell/owed-speech.js";
 import { NOTICE_WAIT_CAP_MS } from "../src/shell/disposition.js";
 import { CLOSE_TIMEOUT_MS } from "../src/openai/live-session.js";
 
@@ -28,9 +27,9 @@ describe("parseStopArgs", () => {
 
 describe("stopBridge", () => {
   it("outwaits every wait a graceful stop may make before it answers", () => {
-    // A graceful stop may wait for the call to take speech, then for the closing notice, then for
-    // Live to close; the client must outwait all three or it reports a failed stop that succeeded.
-    expect(STOP_REQUEST_TIMEOUT_MS).toBeGreaterThan(SHELL_STOP_WRITABLE_WAIT_MS + NOTICE_WAIT_CAP_MS + CLOSE_TIMEOUT_MS);
+    // A graceful stop may wait for speech (the call taking it and the closing notice share one cap),
+    // then for Live to close; the client must outwait both or it reports a failed stop that succeeded.
+    expect(STOP_REQUEST_TIMEOUT_MS).toBeGreaterThan(NOTICE_WAIT_CAP_MS + CLOSE_TIMEOUT_MS);
   });
   it("fails, naming the wait, when the process is still running after the bridge agreed", async () => {
     const out = await stopBridge(7, false, {

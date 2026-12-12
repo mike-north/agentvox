@@ -107,11 +107,11 @@ describe("RemoteLinkControl", () => {
   it("a mint failure is reported once, holds no link and is not retried", async () => {
     const h = harness();
     const open = h.control.ensureLink();
-    h.mints[0]?.resolve({ ok: false, message: "Phone links need AWS credentials, and the bridge's have expired or are missing. Sign in to AWS again, then try the link." });
+    h.mints[0]?.resolve({ ok: false, message: "The bridge's storage credentials are missing, invalid or expired. Check the credentials configured for phone links, then try again." });
     // Not awaiting `open`: were a retry sent, it would never settle here.
     await new Promise((r) => setTimeout(r, 0));
     void open;
-    expect(h.failures).toEqual(["Phone links need AWS credentials, and the bridge's have expired or are missing. Sign in to AWS again, then try the link."]);
+    expect(h.failures).toEqual(["The bridge's storage credentials are missing, invalid or expired. Check the credentials configured for phone links, then try again."]);
     expect(h.control.link).toBeNull();
     expect(h.mints).toHaveLength(1);
   });

@@ -4,7 +4,7 @@
  * answer with an outcome; `bin/vox` repeats its character limit and wording, pinned here by the
  * `vox` UAT, and leaves the token-estimate refusal (`say-tokens.ts`) to the route.
  * So the surfaces can never disagree about what a valid call looks like or what Claude is told
- * about it. `listen` and `doctor` also have shared input schemas here.
+ * about it. `listen`, `doctor` and `ready` also have shared input schemas here.
  */
 import { z } from "zod";
 import { containsReplyToken, SAY_HOLDS_REPLY_TOKEN_MESSAGE } from "./reply-token.js";
@@ -92,25 +92,40 @@ export const sayShape = {
 /** Complete `say` input as advertised to Claude. */
 export const sayInputSchema = z.object(sayShape);
 
-/** A bounded waiting claim for the next spoken request in a shell session. */
+/** A bounded wait for a spoken request or a reply disposition in a shell session. */
 export const listenInputSchema = z.strictObject({
   session: shellSessionIdSchema.optional(),
   claimId: z.uuidv4().optional(),
   timeout: z.number().int().min(0).max(600).default(DEFAULT_LISTEN_TIMEOUT),
 });
 
-/** Response shared by the CLI and MCP listener, preserving each speaker's words. */
-export const listenResultSchema = z.discriminatedUnion("outcome", [
-  z.object({ outcome: z.literal("request"), deliveryId: z.uuidv4(), expiresAt: z.number().int(), request: z.object({
-    id: z.string(),
-    exchange: z.array(z.object({ speaker: z.enum(["user", "voice"]), text: z.string() })),
-  }) }),
+/** Ownership of one attempt to deliver an item to a listening shell agent. */
+const listenLeaseFields = { deliveryId: z.uuidv4(), expiresAt: z.number().int() };
+const listenRequestResult = z.object({ outcome: z.literal("request"), ...listenLeaseFields, request: z.object({
+  id: z.string(),
+  exchange: z.array(z.object({ speaker: z.enum(["user", "voice"]), text: z.string() })),
+}) });
+/** A disposition for a completed request, addressed by the original request ID. */
+const listenNoticeResult = z.strictObject({ outcome: z.literal("reply-not-heard"), requestId: z.string() });
+const listenOtherResults = [
   z.object({ outcome: z.literal("timeout") }),
   z.object({ outcome: z.literal("wrong-session") }),
   z.object({ outcome: z.literal("already-listening") }),
   z.object({ outcome: z.literal("cancelled") }),
   z.object({ outcome: z.literal("delivery-expired") }),
   z.object({ outcome: z.literal("bridge-unavailable") }),
+] as const;
+
+/** Response published to the CLI or MCP caller. */
+export const listenResultSchema = z.discriminatedUnion("outcome", [listenRequestResult, listenNoticeResult, ...listenOtherResults]);
+
+/** Private socket header advertising that this listener can receipt leased reply notices. */
+export const LISTEN_RECEIPTS_HEADER = "agentvox-listen-receipts";
+export const LISTEN_REPLY_NOTICE_RECEIPT = "reply-not-heard";
+
+/** Private bridge response, with leased notices offered only to listeners that can receipt them. */
+export const listenOfferResultSchema = z.discriminatedUnion("outcome", [
+  listenRequestResult, listenNoticeResult.extend(listenLeaseFields), ...listenOtherResults,
 ]);
 
 /**
@@ -129,6 +144,8 @@ export const shellEndResultSchema = z.strictObject({ ok: z.literal(true), caller
 /**
  * What the bridge did with a `say` call it accepted. `sent`: the text went to the voice agent
  * through a currently open transport; this is a handoff, not confirmation of audio playout.
+ * `not-heard`: a completed shell request's standby reply went unconfirmed. A retry reports
+ * this disposition without sending another copy. The same disposition is available through listen.
  * `no-live-call`: no live voice session accepted the text, so the reply belongs in the terminal.
  * `reply-unavailable`: the shell request's call could not take the reply yet. The request stays
  * pending and the agent can retry the same saved reply. The bridge also keeps the reply for that
@@ -157,6 +174,7 @@ export const shellEndResultSchema = z.strictObject({ ok: z.literal(true), caller
  */
 export const SAY_OUTCOMES = [
   "sent",
+  "not-heard",
   "not-bound-session",
   "wrong-request",
   "no-live-call",
@@ -179,6 +197,7 @@ export const sayResultSchema = z.object({ ok: z.literal(true), outcome: z.enum(S
  */
 export const SAY_RESULT_TEXT: Readonly<Record<SayOutcome, string>> = {
   sent: "Sent to the voice agent.",
+  "not-heard": "Speech not confirmed for this reply. Put your reply in the terminal. The request is complete. Do not send it again.",
   "no-live-call": "Not spoken: no live call could accept this reply; nobody heard it. Put your reply in the terminal.",
   "reply-unavailable": "Not spoken yet: the call could not accept this reply. Keep it pending and retry the same request ID and saved reply.",
   "held-for-call":
@@ -219,3 +238,52 @@ export const sayReplyUnavailableSchema = z.strictObject({
  * this one empty, strict schema and cannot drift into different options.
  */
 export const doctorInputSchema = z.strictObject({});
+
+/** The tool takes no arguments. Its client supplies a caller-controlled session identity, which cannot authorize pickup. */
+export const ringInputSchema = z.strictObject({});
+
+/** Requests pickup for the named session, subject to the bridge's binding and availability checks. */
+export const ringRequestSchema = ringInputSchema.extend({ sessionId: z.string().trim().min(1).max(128) });
+
+/** Both terminal surfaces relay the same pickup or refusal text. */
+export const ringResultSchema = z.strictObject({ ok: z.boolean(), message: z.string() });
+/**
+ * The `ready` tool's input: none. `ready` gets a call ready for the asking agent's own session:
+ * it binds an idle bridge to that session and brings the companion page up, so the person only
+ * has to press Call. The session is always the caller's own (from its environment), never an
+ * argument, so neither `vox ready` nor the MCP tool can name another session.
+ */
+export const readyInputSchema = z.strictObject({});
+
+/**
+ * What `POST /api/tools/ready` carries: the asking session's id, which each agent surface reads
+ * from its own environment (`CLAUDE_CODE_SESSION_ID`). Trimmed, 1 to 128 characters, as a
+ * surface names a session in `session.bind`.
+ */
+export const readyRequestSchema = z.strictObject({
+  sessionId: z.string().trim().min(1).max(128),
+});
+
+/**
+ * What the bridge decided for a `ready`. Only `ready` changed anything (it may have bound the
+ * session); no outcome starts, places, moves or ends a call:
+ *  - `ready`: no call was up or being placed; the bridge is bound to the asking session now and
+ *    waits for the person to press Call on the page. `pageRaised` says whether an existing page
+ *    tab was brought forward (when not, the caller opens the page);
+ *  - `here`: a call is already up, or being placed, on the asking session; nothing changed;
+ *  - `busy`: a call is up (`starting` false) or being placed (`starting` true) on another
+ *    session, named by its label; nothing changed;
+ *  - `unknown-session`: the bridge cannot find the asking session; nothing changed;
+ *  - `unavailable`: the bridge cannot get a call ready now (voice settings missing, a shell call
+ *    holding the binding, or the bridge stopping), said in `message`; nothing changed.
+ */
+export const readyResultSchema = z.discriminatedUnion("outcome", [
+  z.strictObject({ outcome: z.literal("ready"), session: z.strictObject({ label: z.string() }), pageRaised: z.boolean() }),
+  z.strictObject({ outcome: z.literal("here"), session: z.strictObject({ label: z.string() }), pageRaised: z.boolean() }),
+  z.strictObject({ outcome: z.literal("busy"), starting: z.boolean(), session: z.strictObject({ label: z.string() }) }),
+  z.strictObject({ outcome: z.literal("unknown-session"), message: z.string() }),
+  z.strictObject({ outcome: z.literal("unavailable"), message: z.string() }),
+]);
+
+/** A `ready` decision, as the bridge answers it and both agent surfaces read it. */
+export type ReadyResult = z.infer<typeof readyResultSchema>;

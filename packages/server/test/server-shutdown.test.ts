@@ -16,7 +16,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONFIG } from "../src/config.js";
 import type { SidebandEvents, SidebandLike } from "../src/openai/live-session.js";
 import { AgentVoxServer, CallSetupCancelledError } from "../src/server.js";
-import { postSocketJson, requireSocket } from "./http/helpers.js";
+import { postJson, postSocketJson, requireSocket } from "./http/helpers.js";
 import { privateHome } from "./support/private-home.js";
 
 /** Records outgoing event types without retaining request or reply text in test failures. */
@@ -55,6 +55,7 @@ class ShutdownSideband implements SidebandLike {
 }
 
 const SESSION_ID = "session-shutdown";
+let baseUrl: string;
 let server: AgentVoxServer;
 let inbox: Server;
 let sideband: ShutdownSideband;
@@ -94,13 +95,13 @@ beforeEach(async () => {
       connect: () => sideband,
     },
   });
-  await server.listen();
+  baseUrl = `http://127.0.0.1:${String(await server.listen())}`;
   server.bindSession({ sessionId: SESSION_ID, socketPath, token: null, label: "shutdown-test", cwd: null, interrupt: { kind: "none" } });
-  // HTTP over the private listener avoids client-pool timers in the application's timer count.
-  expect((await postSocketJson(requireSocket(server.socketPath), "/api/surface/commands", {
+  // Call setup uses the companion origin. Close the client connection before measuring timers.
+  expect((await postJson(`${baseUrl}/api/surface/commands`, {
     surface: { host: "page", role: "media", id: "shutdown-tab" },
-    command: { type: "command", id: "start-shutdown", name: "call.start", args: { sdpOffer: "v=0 offer" } },
-  })).body).toMatchObject({ type: "ack" });
+    command: { type: "command", id: "start-shutdown", name: "call.start", args: { bindingGeneration: server.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 offer" } },
+  }, { connection: "close" })).body).toMatchObject({ type: "ack" });
 });
 
 afterEach(async () => {
@@ -125,9 +126,9 @@ describe("bridge shutdown", () => {
     await vi.waitFor(() => { expect(sideband.closeRequested).toBe(true); });
 
     let startSettled = false;
-    const starting = postSocketJson(requireSocket(server.socketPath), "/api/surface/commands", {
+    const starting = postJson(`${baseUrl}/api/surface/commands`, {
       surface: { host: "page", role: "media", id: "shutdown-racing-tab" },
-      command: { type: "command", id: "start-during-shutdown", name: "call.start", args: { sdpOffer: "v=0 second offer" } },
+      command: { type: "command", id: "start-during-shutdown", name: "call.start", args: { bindingGeneration: server.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 second offer" } },
     }).then((answer) => {
       startSettled = true;
       return answer;

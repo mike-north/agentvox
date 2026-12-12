@@ -15,7 +15,7 @@ import { DEFAULT_LISTEN_TIMEOUT, listenInputSchema, shellEndResultSchema, shellS
 import { parseBridgePort } from "../bridge-port.js";
 import { companionPageUrl } from "../page-url.js";
 import { agentToolEnvironment, PHONE_LINK_REFUSAL } from "../link-command.js";
-import { bridgeReady, checkDelivery, confirmOutput, listenDeadline, listenRequest, shellPost, writeListenOutput, writeOutput, type ListenRequest, type ListenResult } from "./listen-client.js";
+import { bridgeReady, checkDelivery, confirmOutput, isListenDelivery, listenDeadline, listenOutputResult, listenRequest, replyNotHeardText, shellPost, writeListenOutput, writeOutput, type ListenDelivery, type ListenResult } from "./listen-client.js";
 
 const EXIT = {
   success: 0,
@@ -53,7 +53,7 @@ const EXIT_HELP = {
     [EXIT.blockedOutput, "Output could not flush in time."],
   ],
   listen: [
-    [EXIT.success, "Request printed (one-shot)."],
+    [EXIT.success, "Request or reply notice printed (one-shot)."],
     [EXIT.failed, "Unexpected listen or output failure."],
     [EXIT.usage, "Invalid arguments."],
     [EXIT.timeout, "Wait timed out (one-shot)."],
@@ -74,19 +74,21 @@ const EXIT_HELP = {
 
 const LISTEN_HELP = `Usage: vox listen [--session id] [--timeout seconds] [--claim id] [--follow] [--json]
 
-Wait for one spoken request (default wait: ${String(DEFAULT_LISTEN_TIMEOUT)} seconds). VOX_SESSION supplies the session ID.
+Wait for a spoken request or reply notice (default wait: ${String(DEFAULT_LISTEN_TIMEOUT)} seconds). VOX_SESSION supplies the session ID.
 Delivery is at least once. Skip work for an ID you already handled and resend its saved reply.
 Reuse --claim with the same UUID to recover an attempt that has yet to receive
 permission to publish. After permission is granted, retry after the lease expires.
-With --follow, print one flushed line per request until stopped. With --json, each line
+With --follow, print one flushed line per request or notice until stopped. With --json, each line
 is a listen result JSON object.
 Follow mode is equivalent to calling the MCP listen tool repeatedly. Reply with vox say
 using the printed request ID to finish each turn. Follow retries busy and idle polls.
 Ctrl-C or SIGTERM lets the current bounded poll and any resulting output finish.
 `;
 
-function formatRequest(result: ListenRequest, json: boolean, follow: boolean): string {
-  if (json) return JSON.stringify(result);
+/** Formats an offered item before the last check that its lease still grants publication. */
+function formatListenItem(result: ListenDelivery, json: boolean, follow: boolean): string {
+  if (json) return JSON.stringify(listenOutputResult(result));
+  if (result.outcome === "reply-not-heard") return replyNotHeardText(result.requestId);
   const lines = [
     `Request: ${result.request.id}`,
     ...result.request.exchange.map(({ speaker, text }) => `${speaker === "user" ? "User" : "Voice model"}: ${text}`),
@@ -96,6 +98,7 @@ function formatRequest(result: ListenRequest, json: boolean, follow: boolean): s
 
 function listenExit(result: ListenResult): ExitCode {
   switch (result.outcome) {
+    case "reply-not-heard":
     case "request": return EXIT.success;
     case "timeout": return EXIT.timeout;
     case "bridge-unavailable": return problem("bridge is not running or did not respond", EXIT.noBridge);
@@ -119,10 +122,10 @@ async function runListen(port: number, sessionId: string, timeout: number, json:
     while (!isStopping()) {
       const deadline = listenDeadline(pollTimeout);
       let result = await listenRequest(port, sessionId, pollTimeout, claimId ?? randomUUID(), deadline);
-      if (result.outcome === "request") {
-        const output = `${formatRequest(result, json, follow)}\n`;
+      if (isListenDelivery(result)) {
+        const output = `${formatListenItem(result, json, follow)}\n`;
         result = await checkDelivery(port, sessionId, result, deadline, "output");
-        if (result.outcome === "request") {
+        if (isListenDelivery(result)) {
           const { deliveryId, expiresAt } = result;
           await writeListenOutput(output, expiresAt, isStopping);
           await confirmOutput(port, deliveryId);
@@ -176,6 +179,8 @@ async function phoneLinkQr(link: string): Promise<string> {
 }
 
 const startupMessage = z.object({ type: z.literal("shell-ready"), sessionId: shellSessionIdSchema });
+/** Why a bridge this command spawned is not starting, as the bridge tells it over the startup channel. */
+const startupFailure = z.object({ type: z.literal("shell-start-failed"), sessionId: shellSessionIdSchema, message: z.string().min(1).max(1000) });
 const invitation = z.object({ link: z.url().nullable() });
 
 async function startShell(port: number, user: string | null, voice: string | undefined, json: boolean, noQr: boolean, recoverId?: string): Promise<ExitCode> {
@@ -211,30 +216,35 @@ async function startShell(port: number, user: string | null, voice: string | und
         detached: true, stdio: ["ignore", "ignore", "ignore", "ipc"], env: { ...process.env, VOX_PORT: String(port) },
       });
       const spawned = child;
+      // The bridge's reason, when it reported one before giving up; its own output is discarded.
+      let bridgeReason: string | undefined;
       const ready = await new Promise<boolean>((resolve) => {
         const deadline = AbortSignal.any([stopping.signal, AbortSignal.timeout(5000)]);
         const failed = (): void => { finish(false); };
         const message = (value: unknown): void => {
+          const failure = startupFailure.safeParse(value);
+          if (failure.success && failure.data.sessionId === id) bridgeReason = failure.data.message;
           const parsed = startupMessage.safeParse(value);
           finish(parsed.success && parsed.data.sessionId === id);
         };
         const finish = (ok: boolean): void => {
           deadline.removeEventListener("abort", failed);
           spawned.off("message", message);
-          spawned.off("exit", failed);
           spawned.off("disconnect", failed);
           resolve(ok);
         };
         deadline.addEventListener("abort", failed, { once: true });
         spawned.once("message", message);
-        spawned.once("exit", failed);
+        // Not "exit": Node may report the exit before messages the bridge sent just before it,
+        // which would drop its reason. The channel's "disconnect" comes only once it has drained.
         spawned.once("disconnect", failed);
         spawned.once("error", failed);
       });
       if (!ready) {
         if (isStopping()) return EXIT.busyOrCancelled;
         if (agentToolEnvironment(process.env) && await bridgeReady(port)) return problem(PHONE_LINK_REFUSAL, EXIT.failed);
-        return problem("owned bridge did not start with the requested shell session", EXIT.noBridge);
+        return problem(bridgeReason === undefined ? "owned bridge did not start with the requested shell session"
+          : `owned bridge did not start: ${bridgeReason}`, EXIT.noBridge);
       }
       response = await shellPost(port, "/api/shell/invitation", { sessionId: id, user }, AbortSignal.any([stopping.signal, AbortSignal.timeout(20_000)]));
     }

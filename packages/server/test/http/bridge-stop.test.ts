@@ -25,7 +25,7 @@ import { SURFACE_COMMANDS_PATH } from "../../src/http/commands-api.js";
 import { AgentVoxServer } from "../../src/server.js";
 import { socketFetch } from "../../src/socket-http.js";
 import { privateHome } from "../support/private-home.js";
-import { getWithHost, postJson, requireSocket, startCall } from "./helpers.js";
+import { getWithHost, postJson, postSocketJson, requireSocket, startCall } from "./helpers.js";
 
 /** When true, a new voice transport ignores `session.close` until {@link Voice.releaseClose}, holding a hang-up in "ending". */
 let holdClose = false;
@@ -153,10 +153,12 @@ async function exited(): Promise<number> {
 /** Posts a surface command and returns the bridge's answer. */
 function command(surface: SurfaceIdentity, name: string, args: unknown = {}): Promise<{ status: number; body: unknown }> {
   commandCount += 1;
-  return postJson(`${base}${SURFACE_COMMANDS_PATH}`, {
+  const body = {
     surface,
     command: { type: "command", id: `stop-cmd-${String(commandCount)}`, name, args },
-  });
+  };
+  return name === "call.place" ? postSocketJson(requireSocket(server.socketPath), SURFACE_COMMANDS_PATH, body)
+    : postJson(`${base}${SURFACE_COMMANDS_PATH}`, body);
 }
 
 /** The call phase the bridge publishes. */
@@ -207,7 +209,7 @@ function holdResolution(): { readonly entered: Promise<void>; readonly release: 
 
 /** Starts a call from the page without waiting for it to finish setting up. */
 function startCallUnawaited(): Promise<{ status: number; body: unknown }> {
-  return command(PAGE, "call.start", { sdpOffer: "v=0 offer" });
+  return command(PAGE, "call.start", { bindingGeneration: server.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 offer" });
 }
 
 describe("POST /api/bridge/stop", () => {
@@ -392,7 +394,7 @@ describe("POST /api/bridge/stop", () => {
     holdClose = true;
     const stopping = postStop({ hangUp: true });
     await until(async () => (await phase()) === "ending", "ending");
-    expect((await command({ host: "page", role: "media", id: "second-page" }, "call.start", { sdpOffer: "v=0 offer" })).body).toMatchObject({
+    expect((await command({ host: "page", role: "media", id: "second-page" }, "call.start", { bindingGeneration: server.stateStore.state.session?.bindingGeneration ?? null, sdpOffer: "v=0 offer" })).body).toMatchObject({
       type: "rejected",
       reason: "not-allowed-now",
     });

@@ -20,7 +20,7 @@
  */
 import type { SurfaceIdentity } from "@agtvox/contracts";
 import { decodeLink } from "../mailbox/link.js";
-import { mailboxTransport, type PageSeals } from "./mailbox-transport.js";
+import { mailboxTransport, type PageSeals, type PhoneContinuation } from "./mailbox-transport.js";
 import { newClientId, type BridgeLink, type LocalBridgeLink, type SdpExchange, type Transport } from "./transport-types.js";
 
 export { newClientId, type BridgeFollower, type BridgeLink, type CallBridgeLink, type LocalBridgeLink, type SdpExchange, type Transport } from "./transport-types.js";
@@ -53,9 +53,14 @@ function abortReason(signal: AbortSignal): Error {
  * A superseded exchange rejects locally. Once settled, its cleanup cannot hang up the new holder.
  */
 function bridgeExchange(bridge: BridgeLink, userName: string | null): SdpExchange {
-  return (sdp, _clientId, signal) => {
+  return (sdp, _clientId, signal, selection) => {
     if (signal.aborted) return Promise.reject(abortReason(signal));
-    const outcome = bridge.send("call.start", userName === null ? { sdpOffer: sdp } : { sdpOffer: sdp, user: userName });
+    const outcome = bridge.send("call.start", {
+      sdpOffer: sdp,
+      bindingGeneration: selection?.bindingGeneration ?? null,
+      ...(selection?.ring === undefined ? {} : { ring: selection.ring }),
+      ...(userName === null ? {} : { user: userName }),
+    });
     return new Promise((resolve, reject) => {
       const onAbort = (): void => {
         void bridge.send("call.hangUp", {});
@@ -102,9 +107,10 @@ export function resolveTransport(
   seals: PageSeals,
   userName: string | null,
   connectBridge: (surface: SurfaceIdentity) => LocalBridgeLink,
+  continuation?: PhoneContinuation,
 ): Transport {
   const ticket = decodeLink(hash);
-  if (ticket !== null) return mailboxTransport(ticket, seals);
+  if (ticket !== null) return mailboxTransport(ticket, seals, undefined, undefined, continuation);
   const clientId = newClientId();
   return localTransport(clientId, userName, connectBridge(pageSurface(clientId)));
 }
