@@ -6,13 +6,13 @@
  */
 import { z } from "zod";
 
-/** Commands the router issues to the GPT-Live session (over the sideband connection). */
+/** Commands the router issues to the GPT-Live session (over the sideband connection). @public */
 export type VoiceCommand =
   | { readonly kind: "thinking"; readonly content: string; readonly delegationId: string | null }
   | { readonly kind: "commentary"; readonly content: string; readonly delegationId: string | null }
   | { readonly kind: "instructions"; readonly content: string; readonly delegationId: string | null };
 
-/** Runtime schema of a {@link VoiceCommand}. */
+/** Runtime schema of a {@link VoiceCommand}. @public */
 export const voiceCommandSchema = z.object({
   kind: z.enum(["thinking", "commentary", "instructions"]),
   content: z.string(),

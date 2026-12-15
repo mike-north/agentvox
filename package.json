@@ -43,6 +43,7 @@
   "devDependencies": {
     "@ai-plugin-marketplace/cli": "0.8.0",
     "@ai-plugin-marketplace/core": "0.11.0",
+    "@api-extractor-tools/eslint-plugin": "^0.3.0",
     "@changesets/changelog-github": "^1.0.1",
     "@changesets/cli": "^3.0.3",
     "@changesets/config": "^4.0.1",
@@ -51,6 +52,7 @@
     "@eslint-community/eslint-plugin-eslint-comments": "^4.8.1",
     "@eslint/js": "^9.39.0",
     "@manypkg/get-packages": "^3.1.0",
+    "@microsoft/api-extractor": "^7.60.1",
     "@stryker-mutator/core": "10.1.1",
     "@stryker-mutator/vitest-runner": "10.1.1",
     "@types/node": "^24.10.0",
