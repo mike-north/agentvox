@@ -1,5 +1,6 @@
 node_modules
 dist
+temp
 .stage
 pnpm-lock.yaml
 coverage
@@ -12,3 +13,6 @@ scratch
 
 # Toolkit-owned sidecar; aipm writes its own formatting.
 .aipm/generated-root.json
+
+# API Extractor writes the API reports in its own formatting.
+*.api.md
