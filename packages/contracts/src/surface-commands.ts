@@ -71,8 +71,15 @@ const callIdSchema = z.string().min(1).max(128);
  *
  * @see https://www.w3.org/TR/webrtc/#rtcpeerconnectionstate-enum
  * @see https://www.w3.org/TR/webrtc/#rtciceconnectionstate-enum
+ * @public
  */
 export const PEER_CONNECTION_STATES = ["new", "connecting", "connected", "disconnected", "failed", "closed"] as const;
+/**
+ * The states of a page's ICE transport, as the browser names them.
+ *
+ * @see https://www.w3.org/TR/webrtc/#rtciceconnectionstate-enum
+ * @public
+ */
 export const ICE_CONNECTION_STATES = [
   "new",
   "checking",
@@ -83,10 +90,12 @@ export const ICE_CONNECTION_STATES = [
   "closed",
 ] as const;
 
+/** One of {@link PEER_CONNECTION_STATES}: a state of a page's `RTCPeerConnection`. @public */
 export type PeerConnectionState = (typeof PEER_CONNECTION_STATES)[number];
+/** One of {@link ICE_CONNECTION_STATES}: a state of a page's ICE transport. @public */
 export type IceConnectionState = (typeof ICE_CONNECTION_STATES)[number];
 
-/** Each command's argument schema, by name. Strict, so a command cannot carry unknown fields. */
+/** Each command's argument schema, by name. Strict, so a command cannot carry unknown fields. @public */
 export const commandArgsSchemas = {
   "call.start": z.strictObject({
     sdpOffer: sdpOfferSchema,
@@ -113,7 +122,7 @@ export const commandArgsSchemas = {
   "call.place": z.strictObject({ sessionId: sessionIdSchema, replacing: callIdSchema.exactOptional() }),
 } as const;
 
-/** Each command's result schema, by name; `undefined` for a command whose ack carries no result. */
+/** Each command's result schema, by name; `undefined` for a command whose ack carries no result. @public */
 export const commandResultSchemas = {
   "call.start": z.strictObject({ sdpAnswer: z.string() }),
   "call.setMuted": z.undefined(),
@@ -143,19 +152,19 @@ export const commandResultSchemas = {
   ]),
 } as const;
 
-/** The name of a command the bridge knows. */
+/** The name of a command the bridge knows. @public */
 export type CommandName = keyof typeof commandArgsSchemas;
 
-/** Every command name, in the order the design lists them. */
+/** Every command name, in the order the design lists them. @public */
 export const COMMAND_NAMES = Object.keys(commandArgsSchemas) as readonly CommandName[];
 
-/** The validated arguments of command `N` (a user name is trimmed). */
+/** The validated arguments of command `N` (a user name is trimmed). @public */
 export type CommandArgs<N extends CommandName> = z.output<(typeof commandArgsSchemas)[N]>;
 
-/** What command `N`'s ack carries as `result`; `undefined` when it carries none. */
+/** What command `N`'s ack carries as `result`; `undefined` when it carries none. @public */
 export type CommandResult<N extends CommandName> = z.output<(typeof commandResultSchemas)[N]>;
 
-/** Whether `name` is a command the bridge knows. */
+/** Whether `name` is a command the bridge knows. @public */
 export function isCommandName(name: string): name is CommandName {
   return Object.hasOwn(commandArgsSchemas, name);
 }
@@ -169,6 +178,8 @@ export function isCommandName(name: string): name is CommandName {
  * - `superseded`: another connection took over this command's result;
  * - `unavailable`: the feature it needs is not configured (voice, remote links);
  * - `failed`: the bridge tried and an upstream failed.
+ *
+ * @public
  */
 export const REJECT_REASONS = [
   "unknown-command",
@@ -179,7 +190,8 @@ export const REJECT_REASONS = [
   "superseded",
   "failed",
 ] as const;
+/** One of {@link REJECT_REASONS}: why the bridge rejected a surface's command. @public */
 export type RejectReason = (typeof REJECT_REASONS)[number];
 
-/** Runtime schema of a {@link RejectReason}. */
+/** Runtime schema of a {@link RejectReason}. @public */
 export const rejectReasonSchema = z.enum(REJECT_REASONS);

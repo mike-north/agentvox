@@ -8,16 +8,16 @@
 import { z } from "zod";
 import { bridgeEnvelopeSchema, receivedBridgeEnvelopeSchema, type BridgeEnvelope } from "./surface-envelopes.js";
 
-/** A liveness frame the bridge sends every `everyMs`, so a surface can tell a quiet link from a dead one. */
+/** A liveness frame the bridge sends every `everyMs`, so a surface can tell a quiet link from a dead one. @public */
 export interface HeartbeatFrame {
   readonly type: "heartbeat";
   readonly everyMs: number;
 }
 
-/** Anything the bridge sends on a surface's WebSocket: an envelope or a heartbeat. */
+/** Anything the bridge sends on a surface's WebSocket: an envelope or a heartbeat. @public */
 export type BridgeFrame = BridgeEnvelope | HeartbeatFrame;
 
-/** Runtime schema of a {@link BridgeFrame}. */
+/** Runtime schema of a {@link BridgeFrame}. @public */
 export const bridgeFrameSchema = z.union([
   bridgeEnvelopeSchema,
   z.strictObject({ type: z.literal("heartbeat"), everyMs: z.number().int().positive() }),
@@ -27,6 +27,8 @@ export const bridgeFrameSchema = z.union([
  * Runtime schema of a {@link BridgeFrame} as a surface reads it: {@link bridgeFrameSchema} with
  * a tolerant `call.ended` (see {@link receivedBridgeEnvelopeSchema}). Use it where frames are
  * received; the strict one stays the definition of what the bridge may send.
+ *
+ * @public
  */
 export const receivedBridgeFrameSchema = z.union([
   receivedBridgeEnvelopeSchema,
@@ -38,5 +40,7 @@ export const receivedBridgeFrameSchema = z.union([
  * bridge does not speak; `noHello`, it sent something else first or nothing in time;
  * `invalidFrame`, a frame was not JSON or not an envelope. An oversized frame closes with the
  * standard 1009 instead.
+ *
+ * @public
  */
 export const SOCKET_CLOSE = { protocol: 4001, noHello: 4002, invalidFrame: 4003 } as const;

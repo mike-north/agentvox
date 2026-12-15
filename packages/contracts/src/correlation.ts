@@ -10,7 +10,7 @@
  */
 import { z } from "zod";
 
-/** The ids a record may carry, each under its fixed name. */
+/** The ids a record may carry, each under its fixed name. @public */
 export interface CorrelationIds {
   /** One bridge process: a short random id minted when it starts (`r_` and 6 hex characters). */
   readonly run?: string;
@@ -30,7 +30,7 @@ export interface CorrelationIds {
   readonly command?: string;
 }
 
-/** Every correlation id name, in the order the contract lists them. */
+/** Every correlation id name, in the order the contract lists them. @public */
 export const CORRELATION_ID_NAMES = [
   "run",
   "session",
@@ -42,7 +42,7 @@ export const CORRELATION_ID_NAMES = [
   "command",
 ] as const satisfies readonly (keyof CorrelationIds)[];
 
-/** Runtime schema of {@link CorrelationIds}: each id, when present, is a non-empty string. */
+/** Runtime schema of {@link CorrelationIds}: each id, when present, is a non-empty string. @public */
 export const correlationIdsSchema = z
   .object({
     run: z.string().min(1).exactOptional(),

@@ -1,0 +1,6 @@
+// Emits declarations only, into `temp/types`, for API Extractor to read (api-extractor.json). Kept
+// apart from `dist` so checking the API report never rewrites build output another task is reading.
+{
+  "extends": "./tsconfig.build.json",
+  "compilerOptions": { "outDir": "temp/types", "emitDeclarationOnly": true }
+}

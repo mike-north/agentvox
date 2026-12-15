@@ -91,6 +91,11 @@ Work is done when `pnpm build && pnpm check && pnpm test` pass. CI runs those sa
 Its check and test jobs each run `pnpm install --frozen-lockfile` and `pnpm build` before
 running in parallel, and the required `verify` check waits for both to pass.
 
+Every export of the contracts package carries a TSDoc comment with a release tag (`@public`,
+`@beta`, `@alpha` or `@internal`); API Extractor and eslint both fail without one. The package's
+exported API is recorded in its `etc/contracts.api.md`. `pnpm check` fails while that report is out
+of date, and `pnpm fix` rewrites it; commit the result with the change that caused it.
+
 `pnpm check:plugins` makes stale generated plugin artifacts and marketplace registries fail both
 locally and in CI. The installed aipm CLI has no strict-validation flag, so the script scopes
 `CI=true` to `aipm validate` to make its freshness findings fatal. After changing a plugin config,
