@@ -70,7 +70,8 @@ export type PrivateSocketRefusalReason =
   | "not-a-socket"
   | "already-running"
   | "port-in-use"
-  | "socket-unchecked";
+  | "socket-unchecked"
+  | "not-permitted";
 
 /** A reason the bridge will not start, worded for the user in `message`. */
 export class PrivateSocketRefusal extends Error {
@@ -111,14 +112,34 @@ function notPrivate(reason: "state-dir-not-private" | "run-dir-not-private", sho
 }
 
 /**
+ * The refusal for a directory the bridge is not allowed to write: the system denied creating it or
+ * binding the socket in it (`EPERM` or `EACCES`). The directory may be perfectly private; what
+ * stops the bridge is usually a sandbox around the command that started it, such as a coding
+ * agent's, so the message names the folder to allow rather than a mode to change.
+ */
+function notPermitted(shown: string, code: string): PrivateSocketRefusal {
+  return new PrivateSocketRefusal(
+    "not-permitted",
+    `Agent Vox won't start: it is not allowed to write in ${shown} (${code}). If a sandbox runs this command, such as a coding agent's, allow it to write to ~/${BRIDGE_STATE_DIR} and start again.`,
+  );
+}
+
+/** Whether a file-system error means the system denied the operation, rather than that the path is unusable. */
+function isDenied(err: unknown): err is NodeJS.ErrnoException {
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  return code === "EPERM" || code === "EACCES";
+}
+
+/**
  * Checks `~/.agentvox` itself, the run directory's parent: it must be a real directory (not a
  * symlink), owned by `uid`, and writable by nobody else, since anyone who can write it could swap
  * `run/` between the checks and the bind. It may be readable by others; what it holds is narrowed
  * file by file elsewhere. Creates it owner-only when missing.
  */
 export function checkStateDir(dir: string, uid: number): void {
-  const refusal = notPrivate("state-dir-not-private", `~/${BRIDGE_STATE_DIR}`);
-  mkdirIfMissing(dir, refusal);
+  const shown = `~/${BRIDGE_STATE_DIR}`;
+  const refusal = notPrivate("state-dir-not-private", shown);
+  mkdirIfMissing(dir, shown, refusal);
   const info = inspect(dir, refusal);
   if (info.isSymbolicLink() || !info.isDirectory() || info.uid !== uid || (info.mode & GROUP_AND_OTHER_WRITE) !== 0) {
     throw refusal;
@@ -132,8 +153,9 @@ export function checkStateDir(dir: string, uid: number): void {
  * repaired.
  */
 export function prepareRunDir(dir: string, uid: number): void {
-  const refusal = notPrivate("run-dir-not-private", `~/${BRIDGE_RUN_DIR}`);
-  mkdirIfMissing(dir, refusal);
+  const shown = `~/${BRIDGE_RUN_DIR}`;
+  const refusal = notPrivate("run-dir-not-private", shown);
+  mkdirIfMissing(dir, shown, refusal);
   const info = inspect(dir, refusal);
   if (
     info.isSymbolicLink() ||
@@ -146,12 +168,16 @@ export function prepareRunDir(dir: string, uid: number): void {
   }
 }
 
-/** Creates `dir` with mode `0700` (under the umask) unless something is already there. */
-function mkdirIfMissing(dir: string, refusal: PrivateSocketRefusal): void {
+/**
+ * Creates `dir` with mode `0700` (under the umask) unless something is already there. A creation
+ * the system denies is refused as {@link notPermitted}; any other failure as `refusal`.
+ */
+function mkdirIfMissing(dir: string, shown: string, refusal: PrivateSocketRefusal): void {
   try {
     mkdirSync(dir, { mode: PRIVATE_DIR_MODE });
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw refusal;
+    if ((err as NodeJS.ErrnoException).code === "EEXIST") return;
+    throw isDenied(err) ? notPermitted(shown, err.code ?? "EPERM") : refusal;
   }
 }
 
@@ -249,6 +275,7 @@ export async function clearStaleSocket(path: string, connectTo: ConnectToSocket 
   try {
     unlinkSync(path);
   } catch (err) {
+    if (isDenied(err)) throw notPermitted(`~/${BRIDGE_RUN_DIR}`, err.code ?? "EPERM");
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
   }
 }
@@ -289,12 +316,13 @@ export async function preparePrivateSocket(host: PrivateSocketHost, port: number
  * Binds `server` to the socket at `path` and resolves once it listens. The socket file is created
  * under a `077` umask, so it is owner-only from its first instant; the bind happens inside the
  * synchronous `listen` call, so the narrowed umask covers it and nothing else. Where the umask
- * cannot be set (a worker thread), the private directory still protects it.
+ * cannot be set (a worker thread), the private directory still protects it. A bind the system
+ * denies is refused as {@link notPermitted}; any other failure rejects with the error itself.
  */
 export function listenPrivately(server: Server, path: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const onError = (err: Error): void => {
-      reject(err);
+      reject(isDenied(err) ? notPermitted(`~/${BRIDGE_RUN_DIR}`, err.code ?? "EPERM") : err);
     };
     server.once("error", onError);
     let previous: number | null = null;

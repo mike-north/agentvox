@@ -13,10 +13,10 @@
  * @see ../../../docs/superpowers/specs/2026-11-09-local-trust.md (Part 1, "Files and permissions")
  */
 
-/** The bridge's per-user state directory, relative to the user's home. */
+/** The bridge's per-user state directory, relative to the user's home. @public */
 export const BRIDGE_STATE_DIR = ".agentvox";
 
-/** The directory of running bridges' sockets, relative to the user's home. */
+/** The directory of running bridges' sockets, relative to the user's home. @public */
 export const BRIDGE_RUN_DIR = `${BRIDGE_STATE_DIR}/run`;
 
 /**
@@ -24,6 +24,8 @@ export const BRIDGE_RUN_DIR = `${BRIDGE_STATE_DIR}/run`;
  * `home`: `<home>/.agentvox/run/<port>.sock`. `port` must be a TCP port number, 1 to 65535, so it
  * cannot change the path's shape; anything else throws a `RangeError`. A trailing slash on `home`
  * is dropped.
+ *
+ * @public
  */
 export function bridgeSocketPath(home: string, port: number): string {
   if (!Number.isInteger(port) || port < 1 || port > 65535) {

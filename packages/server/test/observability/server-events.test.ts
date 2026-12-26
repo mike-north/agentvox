@@ -371,6 +371,8 @@ describe("the hops that were silent", () => {
     sideband.emit({ type: "session.output_transcript.delta", event_id: "other", delta: "Hello again. ", start_ms: 1000, end_ms: 1800 });
     expect(server.stateStore.state.call.standby).toMatchObject({ paused: false, waitingNotes: 1 });
     sideband.emit({ type: "session.output_transcript.delta", event_id: "note", delta: note + " ", start_ms: 2100, end_ms: 3000 });
+    expect(server.stateStore.state.call.standby).toMatchObject({ paused: false, waitingNotes: 1 });
+    await until("request.reply-voiced");
     expect(server.stateStore.state.call.standby).toMatchObject({ paused: false, waitingNotes: 0 });
     expect(server.stateStore.state.call.standby).not.toHaveProperty("undeliveredNotes");
   });

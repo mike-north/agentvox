@@ -11,7 +11,7 @@
   "scripts": {
     "build": "pnpm -r build",
     "build:plugins": "aipm build",
-    "check": "concurrently --success all --names packages,plugins,workspace,scripts,zero-major,pinned-actions,port-kill,plugin-versions,chrome-launch,contributor-skills,public-names --prefix \"[{name}]\" \"pnpm check:packages\" \"pnpm check:plugins\" \"pnpm check:workspace\" \"pnpm check:scripts\" \"pnpm check:zero-major\" \"pnpm check:pinned-actions\" \"pnpm check:port-kill-guard\" \"pnpm check:plugin-versions\" \"pnpm check:chrome-launch-guard\" \"pnpm check:contributor-skills\" \"pnpm check:public-names\"",
+    "check": "concurrently --success all --names packages,plugins,workspace,scripts,zero-major,pinned-actions,port-kill,plugin-versions,chrome-launch,contributor-skills,public-names,syncpack --prefix \"[{name}]\" \"pnpm check:packages\" \"pnpm check:plugins\" \"pnpm check:workspace\" \"pnpm check:scripts\" \"pnpm check:zero-major\" \"pnpm check:pinned-actions\" \"pnpm check:port-kill-guard\" \"pnpm check:plugin-versions\" \"pnpm check:chrome-launch-guard\" \"pnpm check:contributor-skills\" \"pnpm check:public-names\" \"pnpm check:syncpack\"",
     "check:packages": "pnpm -r --parallel --aggregate-output check",
     "check:ts": "nx run-many --targets=check:typecheck,check:typecheck-web,check:lint-ts --projects=agentvox,@agtvox/contracts",
     "check:plugins": "tsc -p tsconfig.json && CI=true aipm validate",
@@ -23,6 +23,7 @@
     "check:chrome-launch-guard": "node scripts/check-chrome-launch-guard.ts",
     "check:contributor-skills": "node scripts/check-contributor-skills.ts",
     "check:public-names": "node scripts/check-public-names.ts",
+    "check:syncpack": "syncpack lint",
     "check:plugin-versions": "node scripts/sync-plugin-versions.ts --check",
     "fix": "pnpm -r fix && pnpm fix:workspace",
     "fix:workspace": "prettier --write \"**/*.{md,json,yaml,yml}\" && eslint --ignore-pattern \"packages/**\" --ignore-pattern \"agent-plugins/**\" --fix .",
@@ -42,6 +43,7 @@
   "devDependencies": {
     "@ai-plugin-marketplace/cli": "0.8.0",
     "@ai-plugin-marketplace/core": "0.11.0",
+    "@api-extractor-tools/eslint-plugin": "^0.3.0",
     "@changesets/changelog-github": "^1.0.1",
     "@changesets/cli": "^3.0.3",
     "@changesets/config": "^4.0.1",
@@ -50,6 +52,7 @@
     "@eslint-community/eslint-plugin-eslint-comments": "^4.8.1",
     "@eslint/js": "^9.39.0",
     "@manypkg/get-packages": "^3.1.0",
+    "@microsoft/api-extractor": "^7.60.1",
     "@stryker-mutator/core": "10.1.1",
     "@stryker-mutator/vitest-runner": "10.1.1",
     "@types/node": "^24.10.0",
@@ -60,6 +63,7 @@
     "nx": "24.0.4",
     "prettier": "^3.6.2",
     "skills": "1.7.6",
+    "syncpack": "^15.3.3",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.46.0",
     "vitest": "^3.2.4"

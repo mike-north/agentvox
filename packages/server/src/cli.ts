@@ -354,8 +354,37 @@ function reportSettingsRead(emit: EventSink, userEnv: UserEnvFile): void {
   });
 }
 
+/**
+ * The shell session a bridge started by `vox session start` was spawned for, while that command
+ * still holds the startup channel; undefined for every other bridge. Set once, as the bridge
+ * starts, so a failure anywhere in start-up can be reported back (see {@link reportShellStartFailure}).
+ */
+let startupShellId: string | undefined;
+
+/** The longest reason `vox session start` accepts from its bridge; a longer one is shortened to fit. */
+const SHELL_START_REASON_MAX = 1000;
+
+/**
+ * Tells the `vox session start` that spawned this bridge why it is not starting. That command
+ * discards the bridge's own output, so without this the person or agent who ran it reads only
+ * that the bridge did not start. Resolves once the message is sent, or at once for a bridge with
+ * no startup channel.
+ */
+function reportShellStartFailure(message: string): Promise<void> {
+  const send = process.send?.bind(process);
+  const sessionId = startupShellId;
+  if (!process.connected || send === undefined || sessionId === undefined) return Promise.resolve();
+  // One report per start: a refusal reported where it happens is not reported again on the way out.
+  startupShellId = undefined;
+  const reason = message.length > SHELL_START_REASON_MAX ? `${message.slice(0, SHELL_START_REASON_MAX - 1)}…` : message;
+  return new Promise((resolve) => {
+    send({ type: "shell-start-failed", sessionId, message: reason }, () => { resolve(); });
+  });
+}
+
 /** Runs the bridge. Ready starts it unbound so the ordinary queued Ready choice owns binding. */
 async function runServer(cli: ParsedCli, readyStartup: boolean): Promise<void> {
+  startupShellId = process.send === undefined ? undefined : cli.shellId;
   // The socket's identity rests on this directory. Check it before reading settings or opening
   // logs, which may otherwise narrow its mode and conceal an unsafe pre-existing directory.
   if (process.platform !== "win32") checkStateDir(AGENTVOX_HOME, process.getuid?.() ?? -1);
@@ -432,7 +461,7 @@ async function runServer(cli: ParsedCli, readyStartup: boolean): Promise<void> {
   process.once("SIGHUP", shutdown);
   // The detached shell child stays provisionally owned until the parent delivers its join URL.
   // IPC also reports an abrupt parent exit without signalling a bridge that may hold a call.
-  const ownedShellId = process.send === undefined ? undefined : cli.shellId;
+  const ownedShellId = startupShellId;
   let listening = false;
   let committed = false;
   const abandon = (): void => {
@@ -479,6 +508,7 @@ async function runServer(cli: ParsedCli, readyStartup: boolean): Promise<void> {
     if (!(err instanceof PrivateSocketRefusal)) throw err;
     // The refusal is the user's whole answer: logged once, as an error the terminal also shows.
     events.emit({ level: "error", src: "cli", kind: "bridge.start-refused", msg: err.message, data: { reason: err.reason } });
+    await reportShellStartFailure(err.message);
     await events.close();
     await summaries.flush();
     if (readyStartup) throw err;
@@ -799,7 +829,8 @@ async function main(): Promise<void> {
   }
 }
 
-main().catch((err: unknown) => {
+main().catch(async (err: unknown) => {
   process.stderr.write(`vox: ${errorMessage(err)}\n`);
+  await reportShellStartFailure(errorMessage(err));
   process.exit(1);
 });

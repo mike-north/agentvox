@@ -3992,6 +3992,14 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
       last.fn();
     }
 
+    /** Completes the current output transcript before a provisional match may settle. */
+    function finishOutput(h: Harness): void {
+      const flush = h.timers.findLast((timer) => timer.ms === DEFAULT_QUIET_FLUSH_MS && !timer.cancelled);
+      if (flush === undefined) throw new Error("no output quiet timer armed");
+      flush.cancelled = true;
+      flush.fn();
+    }
+
     function kinds(h: Harness, kind: string): EmitInput<EventKind>[] {
       return h.events.filter((e) => e.kind === kind);
     }
@@ -4247,6 +4255,7 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
       h.nowMs += 1;
       h.router.acceptSay("The build passed.");
       h.router.onOutputTranscript(outputDelta("The build passed. ", 1000, 2000));
+      finishOutput(h);
       expect(kinds(h, "request.reply-voiced")).toHaveLength(1);
       h.router.onVoiceEnded({ dropped: true });
       h.router.onVoiceStarted(h.nowMs + 30_000, null);
@@ -4261,6 +4270,7 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
       h.router.onSessionBound(sameSession(h));
       h.router.onVoiceStandby(false);
       h.router.onOutputTranscript(outputDelta(REPLY + " ", 1000, 2000));
+      finishOutput(h);
       expect(kinds(h, "request.reply-voiced")).toHaveLength(1);
     });
 
@@ -4308,6 +4318,7 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
       expect(h.timers.filter((t) => t.ms === REPLY_WINDOW_MS && !t.cancelled)).toHaveLength(1);
       h.router.onInputTranscript(inputDelta("Are you there?", 14_000, 14_500));
       h.router.onOutputTranscript(outputDelta(REPLY + " ", 15_000, 16_000));
+      finishOutput(h);
       expect(kinds(h, "request.reply-voiced")).toHaveLength(1);
       expect(kinds(h, "request.reply-unheard")).toEqual([]);
       expect(h.voice).toHaveLength(1);
@@ -4420,6 +4431,7 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
       h.router.acceptSay("Looking into the parser now, it will take a minute.");
       h.router.acceptSay("The parser is fixed and its tests pass.");
       h.router.onOutputTranscript(outputDelta("The parser is fixed, and its tests pass. ", 6_000, 8_000));
+      finishOutput(h);
       expect(h.timers.filter((t) => t.ms === REPLY_WINDOW_MS && !t.cancelled)).toEqual([]);
       expect(kinds(h, "request.reply-superseded").map((e) => [e.ids?.request, e.data])).toEqual([["d_a", { reoffer: false }]]);
       expect(kinds(h, "request.reply-voiced")).toHaveLength(1);
@@ -4484,6 +4496,7 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
       const ASKS = "The parser is fixed and its tests pass on main. Want me to commit it?";
 
       function heardWhole(h: Harness): void {
+        finishOutput(h);
         expect(kinds(h, "request.reply-voiced")).toHaveLength(1);
         expect(h.timers.filter((t) => t.ms === REPLY_WINDOW_MS && !t.cancelled)).toEqual([]);
         expect(kinds(h, "request.reply-reoffered")).toEqual([]);
@@ -4613,8 +4626,10 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
         expect(questionSent(h)).toBe(false);
         // The reply is heard to its end; its last second of audio plays, the model goes quiet, and
         // the question goes.
-        h.nowMs += 1_700;
-        fire(h, 1_700);
+        h.nowMs += 700;
+        finishOutput(h);
+        h.nowMs += 1_000;
+        fire(h, 1_000);
         expect(h.voice.map((c) => c.kind)).toEqual(["commentary", "instructions", "instructions"]);
         expect(h.voice[0]?.content).toBe("Claude wants to run 'pnpm test'. Ask the user whether to allow it.");
         expect(h.voice[2]?.content).toContain("maple");
@@ -4698,8 +4713,10 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
         h.router.onAgentEvent(permissionEvent("abcde", []));
         expect(h.router.acceptSay("All done, the tests pass.")).toBe("held-for-permission");
         modelSays(h, "six, seven, eight, nine, ten. ");
-        h.nowMs += 1_700;
-        fire(h, 1_700);
+        h.nowMs += 700;
+        finishOutput(h);
+        h.nowMs += 1_000;
+        fire(h, 1_000);
         expect(questionSent(h)).toBe(true);
         expect(h.voice.some((c) => c.content === "All done, the tests pass.")).toBe(false);
         h.router.onAgentEvent({ kind: "permission.withdrawn", id: "abcde" });
@@ -5087,13 +5104,15 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
         await replyBeingSpoken(h);
         const at = h.nowMs - 1_000_000;
         h.router.onOutputTranscript(outputDelta("six, seven, eight, nine, ten. ", at, at + 2_500));
-        expect(kinds(h, "request.reply-voiced")).toHaveLength(1);
         h.nowMs += 300;
         h.router.onAgentEvent(permissionEvent("abcde", []));
         expect(questionSent(h)).toBe(false);
         expect(kinds(h, "permission.question-deferred")).toHaveLength(1);
-        h.nowMs += 2_900;
-        fire(h, 2_900); // the audio's end, then the pause after a heard reply
+        h.nowMs += 400;
+        finishOutput(h);
+        expect(kinds(h, "request.reply-voiced")).toHaveLength(1);
+        h.nowMs += 2_500;
+        fire(h, 2_500); // the audio's end, then the pause after a heard reply
         expect(questionSent(h)).toBe(true);
       });
 
@@ -5105,8 +5124,10 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
         userSays(h, "yes, go ahead");
         h.nowMs += 500;
         modelSays(h, "six, seven, eight, nine, ten. ");
-        h.nowMs += 1_700;
-        fire(h, 1_700);
+        h.nowMs += 700;
+        finishOutput(h);
+        h.nowMs += 1_000;
+        fire(h, 1_000);
         expect(questionSent(h)).toBe(true);
         h.nowMs += 1_000;
         modelSays(h, `${approvalPhrase("maple")}. `);
@@ -5231,8 +5252,50 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
       h.router.acceptSay(REPLY);
       h.nowMs += 1_200;
       h.router.onOutputTranscript(outputDelta("Good news: the parser is fixed and the tests pass. ", 6_000, 8_000));
+      expect(kinds(h, "request.reply-voiced")).toEqual([]);
+      h.nowMs += DEFAULT_QUIET_FLUSH_MS;
+      finishOutput(h);
       expect(kinds(h, "request.reply-voiced").map((e) => [e.ids?.request, e.data])).toEqual([["d_a", { afterMs: 1_200, reoffer: false }]]);
       expect(h.timers.filter((t) => t.ms === REPLY_WINDOW_MS && !t.cancelled)).toEqual([]);
+    });
+
+    it("checks a buffered contradicted sentence before confirming a complete reply", async () => {
+      const h = harness();
+      await aTakenUp(h);
+      h.router.acceptSay("The staging dashboard build is ready.");
+      h.router.onOutputTranscript(outputDelta("The staging dashboard build is ready. The staging dashboard build is not ready.", 6_000, 8_000));
+      expect(kinds(h, "request.reply-voiced")).toEqual([]);
+      finishOutput(h);
+      expect(kinds(h, "request.reply-voiced")).toEqual([]);
+      expect(kinds(h, "request.reply-reoffered")).toHaveLength(1);
+    });
+
+    it.each([".", ""])("checks a buffered contradiction at call end with terminator %j", async (terminator) => {
+      const h = harness();
+      await aTakenUp(h);
+      h.router.acceptSay("The staging dashboard build is ready.");
+      h.router.onOutputTranscript(outputDelta(`The staging dashboard build is ready. The staging dashboard build is not ready${terminator}`, 6_000, 8_000));
+      h.router.onVoiceEnded({ dropped: true });
+      expect(kinds(h, "request.reply-voiced")).toEqual([]);
+      expect(kinds(h, "request.reply-unheard").map((event) => event.data)).toMatchObject([{ why: "call-ended" }]);
+      expect(kinds(h, "request.reply-kept")).toHaveLength(1);
+    });
+
+    it.each([
+      ["The staging dashboard build is not ready for production", "."],
+      ["The staging dashboard build is not ready", " for production."],
+    ])("ignores a contradiction that started before the offer and ended with %j + %j", async (oldSentence, completion) => {
+      const h = harness();
+      await aTakenUp(h);
+      const reply = "The staging dashboard build is ready for production.";
+      h.router.onOutputTranscript(outputDelta(oldSentence, 4_000, 6_000));
+      h.nowMs += 1_000;
+      h.router.acceptSay(reply);
+      h.nowMs += 200;
+      h.router.onOutputTranscript(outputDelta(`${completion} ${reply}`, 6_000, 8_000));
+      finishOutput(h);
+      expect(kinds(h, "request.reply-voiced")).toHaveLength(1);
+      expect(kinds(h, "request.reply-reoffered")).toEqual([]);
     });
 
     it("reoffers the reply to a request preserved across a session clear when the model only restates the question", async () => {
@@ -5266,6 +5329,7 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
       h.router.acceptSay(REPLY);
       h.nowMs += 500;
       h.router.onOutputTranscript(outputDelta("Claude says the parser is fixed and the tests pass. ", offeredAt + 100, offeredAt + 2_500));
+      finishOutput(h);
       expect(kinds(h, "request.reply-voiced").map((e) => e.ids?.request)).toEqual(["d_a"]);
     });
 
@@ -5278,6 +5342,7 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
       h.router.acceptSay(REPLY);
       h.nowMs += 900;
       h.router.onOutputTranscript(outputDelta("Good news: the parser is fixed and the tests pass. ", offeredAt - 300, offeredAt + 1_800));
+      finishOutput(h);
       expect(kinds(h, "request.reply-voiced").map((e) => e.ids?.request)).toEqual(["d_a"]);
     });
 
@@ -5294,6 +5359,7 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
       h.router.onOutputTranscript(outputDelta(" ", offeredAt + 200, offeredAt + 250));
       expect(kinds(h, "request.reply-voiced")).toEqual([]);
       h.router.onOutputTranscript(outputDelta("It is: the parser is fixed and the tests pass. ", offeredAt + 400, offeredAt + 2_500));
+      finishOutput(h);
       expect(kinds(h, "request.reply-voiced").map((e) => e.ids?.request)).toEqual(["d_a"]);
     });
 
@@ -5386,6 +5452,7 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
         h.router.acceptSay(REPLY);
         dropThenCallAgain(h);
         h.router.onOutputTranscript(outputDelta("The parser is fixed, and its tests pass. ", 70_000, 72_000));
+        finishOutput(h);
         expect(kinds(h, "request.reply-voiced").map((e) => e.data)).toEqual([{ afterMs: 0, reoffer: true }]);
         dropThenCallAgain(h);
         expect(commentary(h)).toEqual([]);

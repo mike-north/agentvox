@@ -2196,6 +2196,14 @@ export class AgentVoxServer {
         }
         throw new PrivateSocketRefusal("port-in-use", `Port ${String(requested)} is already in use.`);
       }
+      // A denied bind is a sandbox around the command (such as a coding agent's), not a busy port.
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === "EPERM" || code === "EACCES") {
+        throw new PrivateSocketRefusal(
+          "not-permitted",
+          `Agent Vox won't start: it is not allowed to listen on 127.0.0.1 (${code}). If a sandbox runs this command, such as a coding agent's, allow it network access and start again.`,
+        );
+      }
       throw err;
     }
     if (host === null) {
