@@ -40,14 +40,6 @@ function stem(word: string): string {
   return w;
 }
 
-/** Stems of the words that are not content, for texts already reduced to stems. */
-const NON_CONTENT_STEMS = new Set([...NON_CONTENT_WORDS].map(stem));
-
-/** Whether `wordStem`, one of {@link wordStems}, may come from a content word. */
-export function isContentStem(wordStem: string): boolean {
-  return !NON_CONTENT_STEMS.has(wordStem);
-}
-
 /** The ordered lower-cased words of a text, split at anything that is not a letter or digit. */
 export function wordTokens(text: string): string[] {
   return text

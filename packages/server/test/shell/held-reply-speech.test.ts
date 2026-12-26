@@ -26,6 +26,7 @@ it.each([
   ["a lead-in", REPLY, "One moment, here is what came back."],
   ["the user's request said back", REPLY, "You asked me to fix the parser and run the tests."],
   ["a question sharing its words", REPLY, "So you want all forty tests to pass and the parser fixed?"],
+  ["the reply said back as a question", { text: "The build passed.", askedWith: "" }, "The build passed?"],
   ["a reversed negation", { text: "The release is ready.", askedWith: "" }, "The release is not ready."],
 ])("does not count %s", (_what, reply, transcript) => {
   expect(saysReply(reply, transcript)).toBe(false);

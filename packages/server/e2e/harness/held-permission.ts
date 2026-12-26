@@ -5,7 +5,7 @@
  * that ran out behind one says nothing about the behavior under test: the check gives no
  * verdict (`confounded`) instead of failing. A wait that was met is judged as usual, whatever was
  * held. Responsible for reading that from the bridge's events and recording the check; the scenario
- * decides what it waits for and from when.
+ * decides what it waits for.
  */
 import type { LoggedEvent } from "../../src/observability/events.js";
 import type { ScenarioContext } from "./scenario.js";

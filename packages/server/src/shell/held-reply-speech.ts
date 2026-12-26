@@ -10,7 +10,7 @@
  * @see ../../../../docs/superpowers/specs/2026-12-02-shell-agent-sessions.md
  */
 import { contentStems, wordStems, wordTokens } from "../core/content-words.js";
-import { ReplyTracker } from "../core/reply-tracker.js";
+import { ReplyTracker, asks } from "../core/reply-tracker.js";
 import { SentenceSplitter } from "../core/triggers.js";
 import type { LiveSessionEvents, LiveVoiceSession } from "../openai/live-session.js";
 
@@ -81,7 +81,8 @@ export class HeldReplyWatch {
  * that here, so such a reply is matched on those words.
  */
 export function saysReply(reply: Pick<HeldReplyAppend, "text" | "askedWith">, transcript: string): boolean {
-  if (wordTokens(transcript).join(" ") === wordTokens(reply.text).join(" ")) return true;
+  const said = wordTokens(transcript).join(" ");
+  if (said !== "" && said === wordTokens(reply.text).join(" ") && asks(transcript) === asks(reply.text)) return true;
   const asked = wordStems(reply.askedWith);
   const onlyUsersWords = [...contentStems(reply.text)].every((word) => asked.has(word));
   let voiced = false;

@@ -18,14 +18,7 @@ heard is recorded in the event log, at debug level so the bridge terminal does n
 `request.reply-cut-by-user`, `request.reply-unheard`), not drawn. A reply of several sentences is
 followed to its last words, which may come after a backchannel from the user or a pause, since the
 model is still telling the same reply. That tells the bridge when the model has finished it; it
-does not decide whether the reply was heard. A reply is recognised by its own content words, those
-the user did not supply: three of them, or all when it has fewer. One dropped word would then fail a
-short reply told in full, so a one-sentence reply with three or fewer that gives a number in digits is also
-heard when a single qualifier is missing ("114 open issues in the repo" for "in the agentvox repo"),
-provided all its other content words were spoken, the model added none of its own, neither side
-holds a negation, and the user did not ask who, which, what, where, when or why
-(`core/reply-near-miss.ts`). In doubt a reply is unheard: a repeat costs less than a lost answer. A
-reply the model began is voiced once its end is
+does not decide whether the reply was heard. A reply the model began is voiced once its end is
 heard, and also when it settles without it (quiet, or replaced after the model stopped), because
 the model condenses a long reply in its own words and often leaves out its last ones: in the live
 bridge's logged calls, two in five replies never had their last words said. The one exception is
