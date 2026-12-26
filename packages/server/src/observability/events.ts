@@ -31,7 +31,7 @@ export interface OpenAiStartErrorDetail {
  * the grace window, the user's speech began after it, the permission it answered was settled or
  * replaced, or the call ended or the bridge was re-bound while it waited.
  */
-export type TriggerIgnoredWhy = "no-question-audio" | "no-speech" | "spoke-after" | "settled" | "call-ended" | "re-bound";
+export type TriggerIgnoredWhy = "no-question-audio" | "no-speech" | "spoke-after" | "settled" | "quoted" | "questioned" | "call-ended" | "re-bound";
 
 /**
  * Which part of the bridge recorded an event: the observability design's sources, with its `ui`

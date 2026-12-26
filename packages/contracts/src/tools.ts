@@ -109,6 +109,7 @@ const listenLeaseFields = { deliveryId: z.uuidv4(), expiresAt: z.number().int() 
 const listenRequestResult = z.object({ outcome: z.literal("request"), ...listenLeaseFields, request: z.object({
   id: z.string(),
   exchange: z.array(z.object({ speaker: z.enum(["user", "voice"]), text: z.string() })),
+  continues: z.object({ requestId: z.string(), earlierWords: z.string().optional(), words: z.string() }).optional(),
 }) });
 /** A disposition for a completed request, addressed by the original request ID. */
 const listenNoticeResult = z.strictObject({ outcome: z.literal("reply-not-heard"), requestId: z.string() });

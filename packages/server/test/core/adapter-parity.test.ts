@@ -980,8 +980,8 @@ it("posts once to the shell bound after cut preparation with the originating cal
         msg: "delivered; waiting for the session to take it up", ids: replacementIds, data: {}, durMs: "<ms>",
       },
       {
-        level: "warn", src: "router", kind: "voice.command.dropped",
-        msg: 'voice offline; dropped thinking: "The request is queued until the shell agent listens. Tell the user it is still …"',
+        level: "info", src: "router", kind: "voice.command.dropped",
+        msg: 'the call that delegated the request has ended; dropped thinking: "The request is queued until the shell agent listens. Tell the user it is still …"',
         ids: replacementIds, data: { kind: "thinking", chars: 87 },
       },
       {
@@ -1003,8 +1003,8 @@ it("posts once to the shell bound after cut preparation with the originating cal
         msg: "answered: turn 1 ended", ids: replacementIds, data: { turn: 1 }, durMs: "<ms>",
       },
       {
-        level: "warn", src: "router", kind: "voice.command.dropped",
-        msg: 'voice offline; dropped thinking: "The shell agent replied and its turn ended. No further result is pending for th…"',
+        level: "info", src: "router", kind: "voice.command.dropped",
+        msg: 'the call that delegated the request has ended; dropped thinking: "The shell agent replied and its turn ended. No further result is pending for th…"',
         ids: replacementIds, data: { kind: "thinking", chars: 90 },
       },
     ]);

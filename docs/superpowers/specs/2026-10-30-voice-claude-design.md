@@ -195,7 +195,11 @@ emit a **structured spoken trigger phrase** that we parse from the output transc
   last words, a terminated "Hanging up." is acted on as soon as it arrives instead of after the
   700 ms quiet flush that completes other unterminated sentences.
 - Phrase matching is exact-ish (case/punctuation-insensitive) on completed sentences; anything
-  else is ignored and the terminal prompt remains the source of truth.
+  else is ignored and the terminal prompt remains the source of truth. Two marks do count: a phrase
+  with a quotation mark in its sentence, or inside a quotation begun in an earlier one with no pause
+  since, is being mentioned, and one with a question mark is being
+  asked about, so neither acts, for any of the four phrases. A stray mark in the transcript can
+  therefore cost a repeated request, which is preferred to an action nobody decided on.
 - A phrase counts only when the user has spoken since the model could last have been steered
   without them: since the pending permission's question was put to the model (for every phrase
   while one is pending), else since the call began. Text that reaches the model (a `say`, a tool

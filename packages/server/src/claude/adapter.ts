@@ -336,12 +336,12 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     if (request.context !== undefined && !canSignal) {
       this.#emit({ level: "debug", src: "bridge", kind: "request.context-fallback", msg: "request carries conversation because context delivery is unavailable", ids: { request: request.id }, data: { reason: "plugin" } });
     }
-    const fallback = renderDelegationEnvelope(request.id, request.exchange, this.#deps.userName(), this.#deps.replyToken?.() ?? null);
+    const fallback = renderDelegationEnvelope(request.id, request.exchange, this.#deps.userName(), this.#deps.replyToken?.() ?? null, request.continues);
     const envelope: SpokenRequest = {
       id: request.id,
       text: request.context === undefined || !canSignal
         ? fallback
-        : renderActSignal(request.id, request.context.first, request.context.last, this.#deps.userName(), this.#deps.replyToken?.() ?? null),
+        : renderActSignal(request.id, request.context.first, request.context.last, this.#deps.userName(), this.#deps.replyToken?.() ?? null, request.continues),
       ...(canSignal ? { context: { rows, fallback } } : {}),
     };
     if (sessionId !== null && (this.#claimRequired || pluginAttached)) {
@@ -492,7 +492,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     offer.claimedBy = null;
     offer.claimGeneration = null;
     if (freshAttempt) this.#offeredAt.set(id, this.#now());
-    this.#handoff.offer({ id, text: renderDelegationEnvelope(id, offer.request.exchange, this.#deps.userName(), this.#deps.replyToken?.() ?? null) });
+    this.#handoff.offer({ id, text: renderDelegationEnvelope(id, offer.request.exchange, this.#deps.userName(), this.#deps.replyToken?.() ?? null, offer.request.continues) });
     if (freshAttempt) {
       this.#emit({ level: "info", src: "bridge", kind: "request.reoffered", msg: "the previous claim was not submitted; offered anew", ids: { request: id }, data: {} });
       this.#publish({ kind: "request.reoffered", requestId: id });
