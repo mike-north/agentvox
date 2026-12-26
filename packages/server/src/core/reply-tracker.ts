@@ -408,7 +408,7 @@ export class ReplyTracker {
    * that was cut off). A reply still pending for the same request is dealt with first, as
    * {@link supersede} says.
    */
-  offer(reply: Omit<TrackedReply, "offeredAt">, options: { readonly cut?: boolean; readonly clientEventId?: string | null } = {}): void {
+  offer(reply: Omit<TrackedReply, "offeredAt">, options: { readonly cut?: boolean; readonly clientEventId?: string | null } = {}): TrackedReply {
     this.supersede(reply.requestId);
     const entry: Pending = {
       reply: { ...reply, offeredAt: this.#deps.now() },
@@ -428,6 +428,7 @@ export class ReplyTracker {
     };
     this.#pending.push(entry);
     this.#arm(entry);
+    return entry.reply;
   }
 
   /**
@@ -614,13 +615,13 @@ export class ReplyTracker {
   }
 
   /** The call ended. Only a complete, uncontradicted match can still be confirmed. */
-  callEnded(): void {
+  callEnded(onVerdict = this.#deps.onVerdict): void {
     this.#voicePaused = false;
     this.#lastVoiceEndMs = null;
     for (const entry of [...this.#pending]) {
       const verdict = entry.matchedAt !== null && !entry.negationFlipped
         ? this.#voicedVerdict(entry) : { kind: "unheard", reply: entry.reply, why: "call-ended" } as const;
-      this.#settle(entry, verdict);
+      this.#settle(entry, verdict, onVerdict);
     }
   }
 
@@ -688,17 +689,17 @@ export class ReplyTracker {
     }, this.#deps.windowMs ?? DEFAULT_REPLY_HEARD_WINDOW_MS);
   }
 
-  #settle(entry: Pending, verdict: ReplyVerdict): void {
+  #settle(entry: Pending, verdict: ReplyVerdict, onVerdict = this.#deps.onVerdict): void {
     if (!this.#pending.includes(entry)) return;
     entry.cancel();
     this.#pending = this.#pending.filter((p) => p !== entry);
     // Contradicted speech remains unheard even if the partial-delivery rules would credit it.
     if (entry.negationFlipped && (verdict.kind === "voiced" || verdict.kind === "cut-by-user")) {
-      this.#deps.onVerdict({ kind: "unheard", reply: entry.reply, why: "quiet" }, entry.clientEventId, false);
+      onVerdict({ kind: "unheard", reply: entry.reply, why: "quiet" }, entry.clientEventId, false);
       return;
     }
     const transcriptMatched = verdict.kind === "voiced" && entry.matchedAt !== null && entry.words.all.size > 0;
-    this.#deps.onVerdict(verdict, entry.clientEventId, transcriptMatched);
+    onVerdict(verdict, entry.clientEventId, transcriptMatched);
   }
 }
 
