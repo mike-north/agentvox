@@ -67,7 +67,7 @@ const QUOTED_PART = String.raw`"(?:\\.|[^"\\\r\n])*"|'[^'\r\n]*'|\\.`;
  * part, JSON punctuation ends the value, so the object around a quoted field survives.
  */
 const ASSIGNED_VALUE =
-  String.raw`(?:\\"(?:(?!\\")[^\r\n])*(?:\\")?` +
+  String.raw`(?:\\"(?:\\\\(?:\\.|[^\r\n])|(?!\\")[^\r\n])*(?:\\")?` +
   String.raw`|(?:[^\s"'\\]+|${QUOTED_PART})(?:${QUOTED_PART}|[^\s"'\\,}\]])*(?:["'][^\r\n]*)?` +
   String.raw`|["'][^\r\n]*)`;
 

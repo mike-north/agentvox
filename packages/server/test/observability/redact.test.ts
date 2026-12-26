@@ -92,6 +92,7 @@ describe("redact", () => {
     expect(redact(`DB_PASSWORD='ab'\\''fake' psql`)).toBe("DB_PASSWORD=[redacted] psql");
     expect(redact('DB_PASSWORD="ab"fake psql')).toBe("DB_PASSWORD=[redacted] psql");
     expect(redact('{\\"API_TOKEN\\": \\"a b;c fake\\"}')).toBe('{\\"API_TOKEN\\": [redacted]}');
+    expect(redact('{\\"API_TOKEN\\": \\"a\\\\\\"fake\\", \\"b\\": 1}')).toBe('{\\"API_TOKEN\\": [redacted], \\"b\\": 1}');
     expect(redact("OPENAI_API_KEY=sk-test-not-real-0123456789abcdef x")).toBe("OPENAI_API_KEY=[redacted] x");
     expect(redact("MONKEY=1 KEYBOARD=us")).toBe("MONKEY=1 KEYBOARD=us");
   });
