@@ -190,8 +190,11 @@ export class TranscriptAssembler {
   #newestMs = 0;
   /** Absolute position of the latest cut, where the next request's voice lines begin; null before the first. */
   #lastCutMs: number | null = null;
-  /** The cuts that claimed words, oldest first, and where what each was cut from ends (absolute ms). */
-  #claimingCuts: { readonly requestId: string; readonly session: number; readonly untilMs: number }[] = [];
+  /**
+   * The cuts that claimed words, oldest first, and the stretch each was cut from (absolute ms):
+   * from the turn gap before its first words, where one more word would join them, to its end.
+   */
+  #claimingCuts: { readonly requestId: string; readonly session: number; readonly fromMs: number; readonly untilMs: number }[] = [];
   /** How many sessions have begun ({@link DelegationMark.session}). */
   #session = 0;
   /** Wall-clock time of the current session's 0 ms. Zero until the first session begins. */
@@ -260,10 +263,10 @@ export class TranscriptAssembler {
 
   /**
    * Whether a cut at `mark` would claim any of the user's words: some unclaimed fragment holding
-   * text starts before it.
+   * a letter or digit starts before it.
    */
   claimsAt(mark: DelegationMark): boolean {
-    return this.#inputUpTo(mark).some((f) => f.claimedBy === null && f.startMs < mark.atMs && f.text.trim() !== "");
+    return this.#inputUpTo(mark).some((f) => f.claimedBy === null && f.startMs < mark.atMs && holdsWords(f.text));
   }
 
   /** Absolute end of the latest-ending user fragment received, or null when none is kept. */
@@ -340,7 +343,7 @@ export class TranscriptAssembler {
     const user = this.#group(taken);
     if (!taken.some((f) => holdsWords(f.text))) return this.#repeatLatestTurn(input, mark, requestId);
     const continues = this.#continuationOf(input, taken, requestId);
-    this.#claimingCuts.push({ requestId, session: mark.session, untilMs });
+    this.#claimingCuts.push({ requestId, session: mark.session, fromMs: (user[0]?.startMs ?? cutMs) - this.#turnGapMs, untilMs });
     const voiceFragments = this.#output.filter((f) => f.session <= mark.session && (sinceMs === null || f.startMs >= sinceMs) && f.startMs < untilMs);
     const voice = this.#group(voiceFragments);
     const tagged: ExchangeTurn[] = [
@@ -349,7 +352,7 @@ export class TranscriptAssembler {
     ];
     // Stable sort: at equal start times the user's turn comes first, as it was listed first.
     const fragments = [...taken, ...voiceFragments].sort((a, b) => a.startMs - b.startMs || a.deliveryId - b.deliveryId);
-    const latestUser = this.#fragmentGroups(taken).filter((group) => this.#turnOf(group).text !== "").at(-1) ?? [];
+    const latestUser = this.#fragmentGroups(taken).filter((group) => holdsWords(this.#turnOf(group).text)).at(-1) ?? [];
     return { turns: tagged.sort((a, b) => a.startMs - b.startMs), fragmentIds: fragments.map((f) => f.deliveryId), intendedFragmentIds: latestUser.map((f) => f.deliveryId), userTurnOpen, repeats: [], continues };
   }
 
@@ -370,16 +373,18 @@ export class TranscriptAssembler {
       return { turns: [], fragmentIds: [], intendedFragmentIds: [], userTurnOpen: false, repeats: [], continues: null };
     }
     const words = latest.group.filter((f) => holdsWords(f.text));
-    const unclaimed = words.filter((f) => f.claimedBy === null);
-    if (unclaimed.length === 0) {
+    // Its punctuation goes with it either way, so none is left to open the next request.
+    const unclaimed = latest.group.filter((f) => f.claimedBy === null && f.text.trim() !== "");
+    if (!unclaimed.some((f) => holdsWords(f.text))) {
       const repeats = [...new Set(words.flatMap((f) => (f.claimedBy === null ? [] : [f.claimedBy])))];
+      for (const fragment of unclaimed) fragment.claimedBy = requestId;
       return { turns: [{ ...latest.turn, speaker: "user" }], fragmentIds: words.map((f) => f.deliveryId), intendedFragmentIds: words.map((f) => f.deliveryId), userTurnOpen: false, repeats, continues: null };
     }
     for (const fragment of unclaimed) fragment.claimedBy = requestId;
     const own = this.#turnOf(unclaimed);
     this.#lastCutMs = Math.max(this.#lastCutMs ?? cutMs, own.endMs);
     const continues = this.#continuationOf(input, unclaimed, requestId);
-    this.#claimingCuts.push({ requestId, session: mark.session, untilMs: Math.max(cutMs, own.endMs) });
+    this.#claimingCuts.push({ requestId, session: mark.session, fromMs: own.startMs - this.#turnGapMs, untilMs: Math.max(cutMs, own.endMs) });
     return { turns: [{ ...own, speaker: "user" }], fragmentIds: unclaimed.map((f) => f.deliveryId), intendedFragmentIds: unclaimed.map((f) => f.deliveryId), userTurnOpen: false, repeats: [], continues };
   }
 
@@ -406,7 +411,7 @@ export class TranscriptAssembler {
     const previous = before.findLast((f) => f.claimedBy !== null && f.claimedBy !== requestId && holdsWords(f.text));
     const midSentence = previous !== undefined && !SENTENCE_ENDED.test(before.map((f) => f.text).join(""));
     const earlier = (midSentence ? previous.claimedBy : null)
-      ?? this.#claimingCuts.find((cut) => cut.session === first.session && first.startMs < cut.untilMs)?.requestId;
+      ?? this.#claimingCuts.find((cut) => cut.session === first.session && first.startMs >= cut.fromMs && first.startMs < cut.untilMs)?.requestId;
     if (earlier === undefined) return null;
     return { requestId: earlier, text: this.#turnOf(turn.filter((f) => taken.includes(f))).text };
   }

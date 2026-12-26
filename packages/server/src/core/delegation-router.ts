@@ -1017,7 +1017,9 @@ export class DelegationRouter {
         data: { sinceDelegationMs, chars: delta.delta.length },
       });
     }
-    if (this.#cancelMissingWords === null && this.#assembler.pendingContinuation() !== null) this.#awaitMissingWords();
+    // Counted from the latest fragment, so nothing is said while the user is still talking.
+    this.#dropMissingWords();
+    if (this.#assembler.pendingContinuation() !== null) this.#awaitMissingWords();
     this.#deps.ui({ kind: "caption", role: "user", text: delta.delta, final: false });
     if (!SPOKEN_CHARS.test(delta.delta)) return;
     const startMs = this.#assembler.absoluteMs(delta.start_ms);
@@ -1377,7 +1379,7 @@ export class DelegationRouter {
 
   /**
    * Words that carry on a request already cut wait for a delegation to take them. If none has once
-   * {@link MISSING_WORDS_GRACE_MS} pass, the voice model is told, once per request, that the agent
+   * the user has been quiet for {@link MISSING_WORDS_GRACE_MS}, the voice model is told, once per request, that the agent
    * lacks them. A delegation still being cut may take them, so the wait starts again behind one.
    */
   #awaitMissingWords(): void {
@@ -1983,6 +1985,7 @@ export class DelegationRouter {
       this.#rejectedStandbyReply = null;
     }
     this.#assembler.beginBinding(this.#now());
+    this.#dropMissingWords();
     this.#afterHandover = null;
     this.#spokenSays.length = 0;
     if (binding.preservePending === true) {
@@ -2061,6 +2064,7 @@ export class DelegationRouter {
     this.#releaseLeftByDrop("conversation-ended");
     this.#earlyOutcomeWords.reset();
     this.#assembler.clear();
+    this.#dropMissingWords();
     // A late receipt can still reach the same adapter; do not reuse its sequence.
     this.#clearContext(false);
     this.#spokenSays.length = 0;

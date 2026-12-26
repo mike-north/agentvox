@@ -6674,10 +6674,17 @@ describe("spoken consent the bridge enforces itself", () => {
       expect(h.events.map((e) => e.kind)).not.toContain("interrupt.requested");
     });
 
+    it("is not misled by an inch mark in the sentence before", () => {
+      const h = harness();
+      h.router.onInputTranscript(inputDelta("hang up", 1000, 1500));
+      h.router.onOutputTranscript(outputDelta(`It is a 27" monitor. ${HANG_UP_PHRASE}.`, 2000, 2500));
+      expect(h.router.hangUpScheduled).toBe(true);
+    });
+
     it("acts again after a pause, though a stray mark was never closed", () => {
       const h = harness();
       h.router.onInputTranscript(inputDelta("hang up", 1000, 1500));
-      h.router.onOutputTranscript(outputDelta('It is 5" wide.', 2000, 2500));
+      h.router.onOutputTranscript(outputDelta('He said "wide.', 2000, 2500));
       h.timers.findLast((t) => t.ms === DEFAULT_QUIET_FLUSH_MS && !t.cancelled)?.fn();
       h.router.onOutputTranscript(outputDelta(`${HANG_UP_PHRASE}.`, 4000, 4500));
       expect(h.router.hangUpScheduled).toBe(true);

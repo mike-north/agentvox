@@ -622,7 +622,11 @@ export class SentenceSplitter {
     const arrivals = this.#arrivals.filter((a) => a.at < end);
     const raw = this.#buffer.slice(0, end);
     const sentence = this.#stamp(raw, arrivals);
-    if ((raw.match(DOUBLE_QUOTATION_MARKS)?.length ?? 0) % 2 === 1) this.#quoting = !this.#quoting;
+    for (const mark of raw.matchAll(DOUBLE_QUOTATION_MARKS)) {
+      // A straight mark after a digit, with no quotation open, is inches or seconds.
+      if (!this.#quoting && mark[0] === '"' && /\d$/u.test(raw.slice(0, mark.index))) continue;
+      this.#quoting = !this.#quoting;
+    }
     const carried = arrivals.at(-1);
     this.#buffer = this.#buffer.slice(end);
     this.#arrivals = this.#arrivals.filter((a) => a.at >= end).map((a) => ({ at: a.at - end, stamp: a.stamp }));
