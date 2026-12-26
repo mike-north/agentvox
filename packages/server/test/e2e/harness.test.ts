@@ -58,10 +58,10 @@ function fakePluginCheckout(hook: string, bundle: string): string {
   const root = scratchDir("agentvox-e2e-plugin-");
   mkdirSync(join(root, "agent-plugins/agentvox/scripts"), { recursive: true });
   mkdirSync(join(root, "agent-plugins/agentvox/hooks"), { recursive: true });
-  writeFileSync(join(root, "agent-plugins/agentvox/scripts/bridge-hook.sh"), `${hook.trimEnd()}\nSOCKET_DIR="\${HOME}/.agentvox/run"\nSOCKET="\${SOCKET_DIR}/\${DEFAULT_PORT}.sock"\n[ -O "\${HOME}/.agentvox" ]\n`);
+  writeFileSync(join(root, "agent-plugins/agentvox/scripts/bridge-hook.sh"), `${hook.trimEnd()}\nBRIDGE_HOME="\${HOME:-}"\nSOCKET="\${BRIDGE_HOME}/.agentvox/run/\${DEFAULT_PORT}.sock"\n`);
   writeFileSync(join(root, "agent-plugins/agentvox/hooks/contracts.generated.js"), bundle);
   writeFileSync(join(root, "agent-plugins/agentvox/hooks/register.tsx"), 'const home = await $.env.get("HOME");\n  if (home === undefined || home === "") throw new Error("HOME is unavailable");\n  const socketPath = `${home}/.agentvox/run/${String(BRIDGE_PORT)}.sock`;\n');
-  writeFileSync(join(root, "agent-plugins/agentvox/scripts/start-bridge.sh"), 'SOCKET="${HOME}/.agentvox/run/${PORT}.sock"\nLOG_DIR="${HOME}/.agentvox"\n');
+  writeFileSync(join(root, "agent-plugins/agentvox/scripts/start-bridge.sh"), 'BRIDGE_HOME="${HOME}"\nSOCKET="${BRIDGE_HOME}/.agentvox/run/${PORT}.sock"\n');
   return root;
 }
 
@@ -78,10 +78,15 @@ describe("the scratch plugin copy", () => {
     expect(bundle).toContain(`export const BRIDGE_PORT = ${String(TEST_PORT)};`);
     expect(hook).not.toContain("7331");
     expect(bundle).not.toContain("7331");
-    expect(hook).toContain("/tmp/run-home/.agentvox/run");
-    expect(hook).not.toContain('${HOME}/.agentvox');
-    expect(readFileSync(join(dest, "hooks/register.tsx"), "utf8")).toContain('/tmp/run-home');
-    expect(readFileSync(join(dest, "scripts/start-bridge.sh"), "utf8")).not.toContain('${HOME}/.agentvox');
+    const start = readFileSync(join(dest, "scripts/start-bridge.sh"), "utf8");
+    for (const text of [hook, start]) {
+      expect(text).toContain("BRIDGE_HOME='/tmp/run-home'\n");
+      expect(text).not.toMatch(/\$\{?HOME/);
+    }
+    // The band's check of the socket directory and its requests both use the run's home.
+    const band = readFileSync(join(dest, "hooks/register.tsx"), "utf8");
+    expect(band).toContain('const home = "/tmp/run-home";');
+    expect(band).toContain('const socketPath = "/tmp/run-home/.agentvox/run"');
   });
 
   it("refuses a plugin whose port constant moved, rather than copying it unpatched", () => {
@@ -152,7 +157,7 @@ describe("the scratch plugin copy", () => {
       join(root, "agent-plugins/agentvox/scripts/start-bridge.sh"),
       `#!/bin/bash\n# comment 7331\nDEFAULT_PORT='7331'\n  echo "vox: VOX_PORT is now invalid; unset it to use 7331." >&2\n`,
     );
-    appendFileSync(join(root, "agent-plugins/agentvox/scripts/start-bridge.sh"), 'SOCKET="${HOME}/.agentvox/run/${PORT}.sock"\nLOG_DIR="${HOME}/.agentvox"\n');
+    appendFileSync(join(root, "agent-plugins/agentvox/scripts/start-bridge.sh"), 'BRIDGE_HOME="${HOME}"\nSOCKET="${BRIDGE_HOME}/.agentvox/run/${PORT}.sock"\n');
     writeFileSync(join(root, "agent-plugins/agentvox/scripts/token.sh"), `echo "7331 vrt_SecretTok-1_x ${"x".repeat(300)}"\n`);
     let message = "";
     try {
@@ -176,7 +181,7 @@ describe("the scratch plugin copy", () => {
       join(root, "agent-plugins/agentvox/scripts/start-bridge.sh"),
       "PORT_EMPTY='VOX_PORT is empty. Use a whole number from 1 to 65535, or unset it to use 7331.'\nDEFAULT_PORT='7331'\n",
     );
-    appendFileSync(join(root, "agent-plugins/agentvox/scripts/start-bridge.sh"), 'SOCKET="${HOME}/.agentvox/run/${PORT}.sock"\nLOG_DIR="${HOME}/.agentvox"\n');
+    appendFileSync(join(root, "agent-plugins/agentvox/scripts/start-bridge.sh"), 'BRIDGE_HOME="${HOME}"\nSOCKET="${BRIDGE_HOME}/.agentvox/run/${PORT}.sock"\n');
     expect(() => {
       copyPluginForPort(root, join(root, "copy"), TEST_PORT, "/tmp/run-home");
     }).not.toThrow();

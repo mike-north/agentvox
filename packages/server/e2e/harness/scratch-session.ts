@@ -82,12 +82,21 @@ const PORT_PATCHES: readonly PortPatch[] = [
 
 /** Paths in the copied plugin that must refer to the run's bridge home, never the user's. */
 const SOCKET_PATCHES = [
-  { file: "scripts/bridge-hook.sh", from: '"${HOME}/.agentvox/run"', to: (home: string) => shellQuote(join(home, ".agentvox/run")) },
-  { file: "scripts/bridge-hook.sh", from: '"${HOME}/.agentvox"', to: (home: string) => shellQuote(join(home, ".agentvox")) },
-  { file: "scripts/start-bridge.sh", from: '"${HOME}/.agentvox/run/${PORT}.sock"', to: (home: string) => `${shellQuote(join(home, ".agentvox/run"))}/"\${PORT}.sock"` },
-  { file: "scripts/start-bridge.sh", from: '"${HOME}/.agentvox"', to: (home: string) => shellQuote(join(home, ".agentvox")) },
-  { file: "hooks/register.tsx", from: 'const home = await $.env.get("HOME");\n  if (home === undefined || home === "") throw new Error("HOME is unavailable");\n  const socketPath = `${home}/.agentvox/run/${String(BRIDGE_PORT)}.sock`;', to: (home: string) => `const socketPath = ${JSON.stringify(join(home, ".agentvox/run"))} + \`/\${String(BRIDGE_PORT)}.sock\`;` },
+  { file: "scripts/bridge-hook.sh", from: 'BRIDGE_HOME="${HOME:-}"', to: (home: string) => `BRIDGE_HOME=${shellQuote(home)}` },
+  { file: "scripts/start-bridge.sh", from: 'BRIDGE_HOME="${HOME}"', to: (home: string) => `BRIDGE_HOME=${shellQuote(home)}` },
+  { file: "hooks/register.tsx", from: 'const home = await $.env.get("HOME");\n  if (home === undefined || home === "") throw new Error("HOME is unavailable");\n  const socketPath = `${home}/.agentvox/run/${String(BRIDGE_PORT)}.sock`;', to: (home: string) => `const home = ${JSON.stringify(home)};\n  const socketPath = ${JSON.stringify(join(home, ".agentvox/run"))} + \`/\${String(BRIDGE_PORT)}.sock\`;` },
 ] as const;
+
+/**
+ * Spellings of the socket directory that cannot be the user's in a patched copy: each file's own
+ * `BRIDGE_HOME` (patched above), the home a caller passes `private-socket.sh`, and refusal text.
+ */
+const SAFE_SOCKET_SPELLINGS: readonly { readonly file: string; readonly text: string }[] = [
+  { file: "scripts/bridge-hook.sh", text: "${BRIDGE_HOME}/.agentvox/run" },
+  { file: "scripts/start-bridge.sh", text: "${BRIDGE_HOME}/.agentvox/run" },
+  { file: "scripts/private-socket.sh", text: "$1/.agentvox/run" },
+  { file: "scripts/start-bridge.sh", text: "won't start: ~/.agentvox/run must belong to you and be private (chmod 700 ~/.agentvox/run)" },
+];
 
 /** Files of the plugin copy that never run or reach the model in a session: release notes and tests. */
 function isInert(rel: string): boolean {
@@ -180,9 +189,10 @@ export function copyPluginForPort(checkout: string, dest: string, port: number, 
   if (naming.length > 0) throw new Error(describeLiveMentions(naming));
   for (const rel of filesUnder(dest).filter((file) => !isInert(file))) {
     const lines = readFileSync(join(dest, rel), "utf8").split("\n");
+    const safe = [join(bridgeHome, ".agentvox/run"), ...SAFE_SOCKET_SPELLINGS.filter(({ file }) => file === rel).map(({ text }) => text)];
     if (lines.some((line) => !/^\s*(?:\/\/|\/\*|\*|#)/.test(line) && (
       /(?:\$\{?HOME\}?|\$\{home\})\/\.agentvox(?:\/run)?/.test(line) ||
-      line.replaceAll(join(bridgeHome, ".agentvox/run"), "").includes(".agentvox/run")
+      safe.reduce((rest, spelling) => rest.replaceAll(spelling, ""), line).includes(".agentvox/run")
     ))) {
       throw new Error(`plugin copy: ${rel} still names a real-home socket path`);
     }

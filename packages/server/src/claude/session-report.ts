@@ -74,7 +74,17 @@ interface SocketReports {
   retired: string | null;
 }
 
-/** Reports require a valid socket; ordering survives failed checks for this bridge's lifetime. */
+/**
+ * How many sockets without a current report keep their event order. The order exists to refuse an
+ * event that arrives late, so only recently ended sessions need it; the bound keeps a bridge that
+ * runs for weeks from remembering every session it ever saw.
+ */
+export const MAX_IDLE_SOCKETS = 256;
+
+/**
+ * Reports require a valid socket. A socket's event order survives failed checks, and is forgotten
+ * only once it is among the longest idle beyond {@link MAX_IDLE_SOCKETS}.
+ */
 export class SessionReports {
   readonly #reports = new Map<string, SessionReport>();
   readonly #sockets = new Map<string, SocketReports>();
@@ -154,6 +164,9 @@ export class SessionReports {
     this.#reports.delete(event.sessionId);
     this.#invalidateGeneration(event.sessionId, event.socketPath);
     state.retired = event.sessionId;
+    // Kept in the order sessions ended, which is the order `prune` forgets them in.
+    this.#sockets.delete(event.socketPath);
+    this.#sockets.set(event.socketPath, state);
     return true;
   }
 
@@ -173,9 +186,17 @@ export class SessionReports {
       this.#invalidateGeneration(id, socketPath);
     }
   }
-  /** Rechecks sockets and discards credentials when ownership can no longer be established. */
+  /**
+   * Rechecks the sockets that hold a report and discards credentials when ownership can no longer be
+   * established. Of the others, which have no credential to discard and are not checked, the longest idle
+   * beyond {@link MAX_IDLE_SOCKETS} are forgotten.
+   */
   async prune(): Promise<void> {
-    await Promise.all([...this.#sockets.keys()].map(async (path) => {
+    const reported = new Set([...this.#reports.values()].map((report) => report.socketPath));
+    const pending = new Set([...this.#pending.values()].map(({ socketPath }) => socketPath));
+    const idle = [...this.#sockets.keys()].filter((path) => !reported.has(path) && !pending.has(path));
+    for (const path of idle.slice(0, Math.max(0, idle.length - MAX_IDLE_SOCKETS))) this.#sockets.delete(path);
+    await Promise.all([...reported].map(async (path) => {
       const state = this.#sockets.get(path);
       const sequence = state?.sequence;
       try { await this.#validate(path); }

@@ -23,6 +23,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -1324,6 +1325,41 @@ it("does not send say through a socket directory owned by someone else", async (
   expect(existsSync(marker)).toBe(false);
 });
 
+describe("vox say, before it connects to the private socket", () => {
+  /** Runs `vox say` in a home `tamper` has changed; `sent` is whether curl was started at all. */
+  async function sayIn(tamper: (dirs: { state: string; run: string }) => void): Promise<{ sent: boolean; stdout: string; code: number | null }> {
+    const home = privateHome();
+    const state = join(home, ".agentvox");
+    const runDir = join(state, "run");
+    mkdirSync(runDir, { recursive: true, mode: 0o700 });
+    tamper({ state, run: runDir });
+    const bin = mkdtempSync(join(tmpdir(), "vox-private-curl-"));
+    const marker = join(bin, "called");
+    writeFileSync(join(bin, "curl"), `#!/bin/sh\ntouch '${marker}'\nprintf '{}\\n200'\n`, { mode: 0o755 });
+    const { stdout, code } = await run(["say", "hello"], { env: { HOME: home, PATH: `${bin}:/usr/bin:/bin` } });
+    return { sent: existsSync(marker), stdout, code };
+  }
+
+  it.each<[string, (dirs: { state: string; run: string }) => void]>([
+    ["private directories", () => undefined],
+    ["a state directory others may read", ({ state }) => { chmodSync(state, 0o755); }],
+  ])("sends with %s", async (_name, tamper) => {
+    expect(await sayIn(tamper)).toEqual({ sent: true, stdout: `${SAY_RESULT_TEXT.sent}\n`, code: 0 });
+  });
+
+  it.each<[string, (dirs: { state: string; run: string }) => void]>([
+    ["a group-writable state directory", ({ state }) => { chmodSync(state, 0o770); }],
+    ["a run directory others can enter", ({ run: dir }) => { chmodSync(dir, 0o755); }],
+    ["a symlinked run directory", ({ run: dir }) => { renameSync(dir, `${dir}-real`); symlinkSync(`${dir}-real`, dir); }],
+    ["a plain file where the socket belongs", ({ run: dir }) => { writeFileSync(join(dir, `${String(port)}.sock`), ""); }],
+  ])("sends nothing with %s, and says no bridge is running", async (_name, tamper) => {
+    const result = await sayIn(tamper);
+    expect(result.sent).toBe(false);
+    expect(result.stdout).toMatch(/not running/i);
+    expect(result.code).toBe(0);
+  });
+});
+
 describe("vox say", () => {
   it("accepts an explicit shell session and VOX_SESSION", async () => {
     const id = "10000000-0000-4000-8000-000000000001";
@@ -1545,10 +1581,12 @@ describe("vox say", () => {
       });
     });
 
-    it("enforces the character cap with only Bash and curl on PATH", async () => {
+    it("enforces the character cap with only Bash, curl and find on PATH", async () => {
       const bin = mkdtempSync(join(tmpdir(), "vox-bash-curl-"));
       const capture = join(bin, "curl-args");
       symlinkSync("/bin/bash", join(bin, "bash"));
+      // The private-socket check reads directory modes with find.
+      symlinkSync("/usr/bin/find", join(bin, "find"));
       writeFileSync(join(bin, "curl"), `#!/bin/bash
 printf '%s\n' "$@" >> "$VOX_TEST_CAPTURE"
 printf '{"ok":true,"outcome":"sent"}\n200'

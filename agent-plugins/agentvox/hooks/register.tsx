@@ -92,6 +92,9 @@ import {
   isBridgeUrl,
   isNonessentialRefusal,
   readCurlResult,
+  socketCheckArgv,
+  socketCheckInit,
+  verdictStands,
   type BridgeHttp,
   type BridgeRequest,
   type BridgeResponse,
@@ -487,18 +490,21 @@ async function publish($: EngineInterface, link: BandLink): Promise<void> {
 /**
  * Makes `request` of `url` on the bridge: with `$.http.fetch`, or with `curl` once the host has
  * refused a fetch because nonessential traffic is disabled (see `bridge-http.ts`). Rejects when
- * the bridge cannot be reached.
+ * the bridge cannot be reached, and when its socket might not be the user's own; `recheckSocket`
+ * asks for that to be established now rather than taken from a recent check.
  */
 async function fetchBridge(
   $: EngineInterface,
   link: BandLink,
   url: string,
   request: BridgeRequest = {},
+  recheckSocket = false,
 ): Promise<BridgeResponse> {
   if (!isBridgeUrl(url)) return $.http.fetch(url, { ...request });
   const home = await $.env.get("HOME");
   if (home === undefined || home === "") throw new Error("HOME is unavailable");
   const socketPath = `${home}/.agentvox/run/${String(BRIDGE_PORT)}.sock`;
+  if (!(await socketIsPrivate($, link, home, recheckSocket))) throw new Error("the bridge's socket is not private to this user");
   if (link.http.viaCurl) return curlBridge($, url, request, socketPath);
   try {
     // Port zero has no TCP listener. An engine that ignores socketPath therefore cannot send a
@@ -510,6 +516,20 @@ async function fetchBridge(
     link.http.viaCurl = true;
     return curlBridge($, url, request, socketPath);
   }
+}
+
+/**
+ * Whether only the user could have put the bridge's socket where it is (see `bridge-http.ts`), from
+ * a check that still stands unless `recheck` is set. Rejects where processes cannot run.
+ */
+async function socketIsPrivate($: EngineInterface, link: BandLink, home: string, recheck: boolean): Promise<boolean> {
+  const now = await $.clock.now();
+  const known = link.http.socketVerdict;
+  if (!recheck && verdictStands(known, now)) return known.isPrivate;
+  const result = await $.process.run(socketCheckArgv($.plugin.root, BRIDGE_PORT), socketCheckInit(home));
+  const isPrivate = result.exitCode === 0;
+  link.http.socketVerdict = { isPrivate, at: now };
+  return isPrivate;
 }
 
 /** Makes `request` of `url` on the bridge with `curl`; rejects where processes cannot run. */
@@ -850,7 +870,7 @@ async function reportSession($: EngineInterface, link: BandLink): Promise<"repor
     const result = await fetchBridge($, link, SESSION_REPORT_URL, {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ sessionId, cwd, socketPath, token, sequence }),
-    });
+    }, true);
     if (result.status === 501) {
       if (link.held !== null && (await $.session.id()) === sessionId) link.reported = { sessionId, run: link.held.run };
       return "unsupported";
@@ -927,6 +947,8 @@ async function prepareAgentVox(
   if (link.reachable !== true) {
     if (onStarting !== undefined) await onStarting();
     const notStarted = await startAgentVox($, sessionId, ringOnly);
+    // The start creates the socket's directories when they are missing, so an earlier refusal is out of date.
+    link.http.socketVerdict = null;
     if (notStarted !== null) return notStarted;
     await poll($, link);
   }

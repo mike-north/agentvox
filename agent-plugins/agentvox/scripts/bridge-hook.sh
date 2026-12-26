@@ -41,14 +41,17 @@ DEFAULT_PORT='7331'
 # END GENERATED VOX CONTRACTS
 
 ORIGIN="http://127.0.0.1:${DEFAULT_PORT}"
-SOCKET_DIR="${HOME}/.agentvox/run"
-SOCKET="${SOCKET_DIR}/${DEFAULT_PORT}.sock"
+BRIDGE_HOME="${HOME:-}"
+SOCKET="${BRIDGE_HOME}/.agentvox/run/${DEFAULT_PORT}.sock"
 
 hook="${1:-}"
 seconds="${2:-5}"
 [ -n "${hook}" ] || { cat >/dev/null 2>&1; exit 0; }
-# A socket outside this user's directories cannot establish the bridge's identity.
-[ -O "${HOME}/.agentvox" ] && [ -O "${SOCKET_DIR}" ] || { cat >/dev/null 2>&1; exit 0; }
+# The payload goes only to a socket nobody else could have put there, since the answer can decide a
+# permission. The port is the socket's own name.
+port="${SOCKET##*/}"
+[ -n "${BRIDGE_HOME}" ] && . "${BASH_SOURCE[0]%/*}/private-socket.sh" 2>/dev/null &&
+  socket_is_private "${BRIDGE_HOME}" "${port%.sock}" || { cat >/dev/null 2>&1; exit 0; }
 
 # The status follows the body on its own line, so the body can be passed through byte for byte.
 answer=$(curl -q -sS --noproxy '*' --unix-socket "${SOCKET}" --max-time "${seconds}" -X POST \

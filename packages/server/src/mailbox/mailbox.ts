@@ -1641,7 +1641,8 @@ export class MailboxService {
         data: { error, cause },
       });
       const expired = reservation?.cancellation.reason === err && err instanceof DOMException && err.name === "TimeoutError";
-      if (reservation !== null && (opening || expired)) {
+      // Releasing an offer whose binding ended leaves its phone waiting unless this says so.
+      if (reservation !== null && (opening || expired || !p.current())) {
         reservation.release();
         this.#preparing.delete(reservation);
         reservation = null;
@@ -1718,9 +1719,33 @@ export class MailboxService {
     return [...this.#preparing.keys()].some((reservation) => !this.#endedRegistrations.has(reservation));
   }
 
-  /** Retires invitations and releases uncommitted offers whose issuing binding ended. */
+  /** Puts the cancelled notice where a phone opening the retired link reads it. Never throws. */
+  async #tellRetired(pending: PendingMailbox): Promise<void> {
+    try {
+      await this.#putAnswer(pending, { cancelled: true });
+    } catch (err) {
+      const { message: error, cause } = describeMailboxFailure(err);
+      this.#emit({
+        level: "warn",
+        kind: "mailbox.answer-upload-failed",
+        msg: `telling the phone its link was retired failed: ${error}`,
+        ids: { mailbox: pending.id },
+        data: { error, cause },
+      });
+    }
+  }
+
+  /**
+   * Retires invitations and releases uncommitted offers whose issuing binding ended, so a link
+   * never carries a call into a session other than the one it was made for.
+   */
   retireInvalidInvitation(): void {
-    if (this.#pending !== null && !this.#pending.current()) this.#close(this.#pending);
+    const pending = this.#pending;
+    if (pending !== null && !pending.current()) {
+      this.#close(pending);
+      // The link is already dead here; the notice only spares a phone that opens it a long wait.
+      if (!this.#opts.stopping()) this.#track(this.#tellRetired(pending));
+    }
     for (const [reservation, current] of this.#preparing) {
       if (current !== null && !current()) {
         this.#preparing.delete(reservation);
