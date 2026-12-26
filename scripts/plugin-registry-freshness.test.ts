@@ -8,18 +8,29 @@
  */
 import { execFile } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
 /** Source checkout for the fixture and its installed tooling; never a command's working directory. */
 const REPO = resolve(import.meta.dirname, "..");
 const AIPM_BIN = join(dirname(createRequire(import.meta.url).resolve("@ai-plugin-marketplace/cli/package.json")), "dist/bin.js");
 
+/** The running test's marketplace copies. */
+const copies: string[] = [];
+
+// Each copy is thousands of files. Removing one test's copies as it ends keeps the file's closing
+// temp-root removal within its hook timeout on a slow disk.
+afterEach(async () => {
+  await Promise.all(copies.splice(0).map((root) => rm(root, { recursive: true, force: true })));
+}, 60_000);
+
 /** Real marketplace inputs with dependencies shared read-only; all generated artifacts stay here. */
 function copyOfMarketplace(): string {
   const root = mkdtempSync(join(tmpdir(), "vox-plugin-registry-"));
+  copies.push(root);
   for (const file of ["aipm.repo.ts", "aipm.workspace.ts", "package.json", "pnpm-workspace.yaml", "tsconfig.json", "tsconfig.base.json", "vitest.config.ts"]) {
     cpSync(join(REPO, file), join(root, file));
   }
