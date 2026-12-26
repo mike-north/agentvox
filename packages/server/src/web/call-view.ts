@@ -63,11 +63,12 @@ export type StatusTone = "hearing" | "replying" | "muted" | "pending" | "problem
  * What the live call on this page is doing beyond who is audible, as the visualiser draws it:
  *  - `listening`: awake with nothing pending;
  *  - `working`: Claude has at least one spoken request in flight;
- *  - `permission`: Claude holds a permission question for a spoken answer;
- *  - `moving`: a phone is taking this laptop's call over and the laptop still carries it.
- * Each wins over the ones above it.
+ *  - `moving`: a phone is taking this laptop's call over and the laptop still carries it;
+ *  - `permission`: Claude holds a permission question for a spoken answer.
+ * Each wins over the ones above it. A permission question comes last because it is the only one
+ * that waits on the user; a move finishes by itself.
  */
-export type CallActivity = "listening" | "working" | "permission" | "moving";
+export type CallActivity = "listening" | "working" | "moving" | "permission";
 
 /**
  * Tone of the delivery line: `pending` while a request is on its way to Claude, `working` once
@@ -321,9 +322,9 @@ function activityFor(f: CallFacts): CallActivity | null {
   if (f.voice !== "live") return null;
   const state = ownCallState(f);
   if (state === null) return "listening";
+  if (state.permission !== null) return "permission";
   // Only the laptop page carrying the outgoing call has a move to show; a phone never does.
   if (f.mode === "local" && state.call.phoneHandover === "pending") return "moving";
-  if (state.permission !== null) return "permission";
   if (state.agent.requests.length > 0) return "working";
   return "listening";
 }
@@ -452,7 +453,8 @@ function isClaudeWorking(f: CallFacts): boolean {
  * flight, a last request that ended `undelivered` or `unfinished` is kept as a warning until a
  * later request enters flight, and so is one the move from another session withdrew there
  * (`movedFrom`, named by that session); one the move left handed over there is a plain note that
- * it waits in that session. An answered end says nothing.
+ * it waits in that session. An answered end says nothing. While Claude holds a permission question
+ * it is waiting, not working, so a request it has taken up leaves only the count of later ones.
  */
 function requestDeliveryFor(f: CallFacts): CallView["requestDelivery"] {
   const state = f.bridge?.stream === "open" ? f.bridge.state : null;
@@ -478,6 +480,7 @@ function requestDeliveryFor(f: CallFacts): CallView["requestDelivery"] {
     case "delivered":
       return { tone: "pending", text: shell ? `Waiting to hand off your shell request${more}` : `Waiting for Claude to receive your request${more}` };
     case "taken-up":
+      if (state.permission !== null && !shell) return later > 0 ? { tone: "pending", text: `${String(later)} more queued` } : null;
       return shell ? { tone: "pending", text: `Waiting for the shell reply${more}` }
         : { tone: "working", text: `Claude is working${more}` };
     default:

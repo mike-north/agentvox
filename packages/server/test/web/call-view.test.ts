@@ -669,10 +669,12 @@ describe("deriveCallView requestDelivery", () => {
     expect(viewWith([], { id: "r-9", delivery: "answered" }).requestDelivery).toBeNull();
   });
 
-  it("keeps the line while a permission is pending, though the reel pauses", () => {
-    const view = viewWith(["taken-up"], null, { permission: { id: "p-1", toolName: "Bash", description: "ls" } });
-    expect(view.requestDelivery).toEqual({ tone: "working", text: "Claude is working" });
+  it("regression: never says Claude is working while it waits for a permission, but still counts later requests", () => {
+    const permission = { id: "p-1", toolName: "Bash", description: "ls" };
+    const view = viewWith(["taken-up"], null, { permission });
+    expect(view.requestDelivery).toBeNull();
     expect(view.claudeWorking).toBe(false);
+    expect(viewWith(["taken-up", "queued"], null, { permission }).requestDelivery).toEqual({ tone: "pending", text: "1 more queued" });
   });
 
   it("hides a stale delivery state when the bridge is lost, waiting or unseen", () => {
@@ -876,9 +878,15 @@ describe("deriveCallView call state", () => {
   });
 
   it("shows the move to the phone on the laptop page that carries the call", () => {
-    const view = deriveCallView(liveWith({ phoneHandover: "pending" }, { permission: PERMISSION }));
+    const view = deriveCallView(liveWith({ phoneHandover: "pending" }));
     expect(view.activity).toBe("moving");
     expect(view.status).toEqual({ text: "Moving to your phone…", tone: "pending" });
+  });
+
+  it("regression: a move to the phone does not hide a permission question waiting for an answer", () => {
+    const view = deriveCallView(liveWith({ phoneHandover: "pending" }, { permission: PERMISSION }));
+    expect(view.activity).toBe("permission");
+    expect(view.status).toEqual({ text: "Claude is asking permission", tone: "attention" });
   });
 
   it("shows no move on a laptop tab that does not carry the call, or on the phone", () => {
