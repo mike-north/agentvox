@@ -110,19 +110,29 @@ export interface ReadyDeps {
   readonly exclusive: <T>(work: () => Promise<T>) => Promise<T>;
   /** This client's own version; the bridge is restarted only when it reports an older one. */
   readonly version?: string;
-  /** Opens `url` in the user's browser, best effort. */
-  readonly open: (url: string) => void;
+  /** Asks the user's browser to open `url`; false when the opener could not be started. */
+  readonly open: (url: string) => boolean;
+}
+
+/** The page address this client tried to open, and whether the browser opener was started. */
+interface PageOpening {
+  readonly url: string;
+  readonly started: boolean;
+}
+
+/** Where the page is, claiming no more than this client knows about the browser it asked. */
+function describePage(opening: PageOpening | null): string {
+  if (opening === null) return "The Agent Vox page is in front";
+  return opening.started
+    ? `Asked the browser to open the Agent Vox page; if it did not appear, the user can open ${opening.url}`
+    : `The Agent Vox page could not be opened from here; the user needs to open ${opening.url} in a browser on this machine`;
 }
 
 /** The words a person-facing agent relays for each decision; see `readyResultSchema`. */
-function describe(result: ReadyResult, opened: string | null): ReadyOutcome {
+function describe(result: ReadyResult, opening: PageOpening | null): ReadyOutcome {
   switch (result.outcome) {
-    case "ready": {
-      const page = result.pageRaised || opened === null
-        ? "The Agent Vox page is in front"
-        : `Asked the browser to open the Agent Vox page; if it did not appear, the user can open ${opened}`;
-      return { ok: true, text: `Ready: Agent Vox is set to talk to this session (${result.session.label}). ${page}. No call has started; tell the user to press Call there when they want to talk.` };
-    }
+    case "ready":
+      return { ok: true, text: `Ready: Agent Vox is set to talk to this session (${result.session.label}). ${describePage(opening)}. No call has started; tell the user to press Call there when they want to talk.` };
     case "here":
       return {
         ok: true,
@@ -312,12 +322,12 @@ export async function readyCall(port: number, sessionId: string | null, deps: Re
     }
     return { ok: false, text: `Not readied: ${unreachable(err, port)}` };
   }
-  let opened: string | null = null;
+  let opening: PageOpening | null = null;
   if (result.outcome === "ready" && !result.pageRaised) {
-    opened = companionPageUrl(port, null);
-    deps.open(opened);
+    const url = companionPageUrl(port, null);
+    opening = { url, started: deps.open(url) };
   }
-  const outcome = describe(result, opened);
+  const outcome = describe(result, opening);
   if (restarted.from === null) return outcome;
   const was = restarted.from === "older" ? "an older version" : `version ${restarted.from}`;
   return { ...outcome, text: `Restarted Agent Vox (it was ${was}; this vox is ${ownVersion}). ${outcome.text}` };

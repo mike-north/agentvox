@@ -11,7 +11,7 @@
  * @see https://modelcontextprotocol.io/docs/concepts/tools
  */
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -221,6 +221,20 @@ describe("ready on both agent surfaces", () => {
     expect(server.stateStore.state.session?.id).toBe("s-thread");
     expect(server.stateStore.state.call).toMatchObject({ phase: "idle", placement: null });
     await vi.waitFor(() => { expect(opened()).toEqual([url]); });
+  });
+
+  // A symlink to itself is refused with ELOOP, which spawn throws at once, as it does EPERM. The
+  // search of PATH ends there, so the machine's real opener is never reached.
+  it.each(["MCP", "CLI"] as const)("bug: %s says the page could not be opened when the opener is refused, and still readies the call", async (surface) => {
+    for (const name of ["open", "xdg-open"]) {
+      rmSync(join(openerBin, name));
+      symlinkSync(name, join(openerBin, name));
+    }
+    const extra = { CLAUDE_CODE_SESSION_ID: "s-thread" };
+    const text = `Ready: Agent Vox is set to talk to this session (proj-s-thread). The Agent Vox page could not be opened from here; the user needs to open http://127.0.0.1:${String(port)}/ in a browser on this machine. No call has started; tell the user to press Call there when they want to talk.`;
+    if (surface === "MCP") expect(await mcpReady(extra)).toEqual({ isError: false, text });
+    else expect(await cliReady(extra)).toEqual({ code: 0, stdout: `${text}\n`, stderr: "" });
+    expect(server.stateStore.state.session?.id).toBe("s-thread");
   });
 
   it.each(["MCP", "CLI"] as const)("%s returns while its browser opener is still blocked", async (surface) => {
