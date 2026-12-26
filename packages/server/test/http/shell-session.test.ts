@@ -315,6 +315,34 @@ async function queueRequest(h: Awaited<ReturnType<typeof fixture>>, id = "d_orig
   await expect.poll(() => h.server.shellStatus()?.queued).toBe(queued);
 }
 
+it("bug #247: a shell reply rejected outside standby leaves the agent believing it was sent", async () => {
+  const h = await fixture();
+  await h.bind();
+  await h.call();
+  await queueRequest(h);
+  const claimed = listenResultSchema.parse((await h.listen()).body);
+  if (claimed.outcome !== "request") throw new Error("expected shell delivery");
+  expect((await h.post("/api/tools/listen/validate", { sessionId: SHELL, deliveryId: claimed.deliveryId })).status).toBe(200);
+  const say = () => h.post("/api/tools/say", { session: SHELL, requestId: "d_origin", text: "The release is ready." });
+  expect((await say()).body).toMatchObject({ outcome: "sent" });
+  const offers = () => h.voiceSends().filter((event) => event.type === "session.commentary.append" && event.content.includes("The release is ready."));
+  const rejectLatest = () => {
+    h.voiceEvent({ event_id: "ev_reject", type: "error",
+      error: { client_event_id: offers().at(-1)?.event_id ?? "", type: "invalid_request_error", code: "invalid_event", message: "refused" } });
+  };
+  expect(offers()).toHaveLength(1);
+  rejectLatest();
+  expect(offers()).toHaveLength(2);
+  expect((await h.listen()).body).toEqual({ outcome: "timeout" });
+  rejectLatest();
+  expect(offers()).toHaveLength(2);
+  const notice = await postSocketJson(h.socket, "/api/tools/listen", { sessionId: SHELL, timeout: 0, claimId: randomUUID() },
+    { "agentvox-listen-receipts": "reply-not-heard" });
+  expect(notice.body).toMatchObject({ outcome: "reply-not-heard", requestId: "d_origin" });
+  expect((await say()).body).toMatchObject({ outcome: "not-heard" });
+  expect(offers()).toHaveLength(2);
+});
+
 it("bug: a duplicate shell delegation drops the request while final speech is arriving", async () => {
   const h = await fixture();
   await h.bind();

@@ -68,6 +68,7 @@ import { OpenAiCreateError, startFailureHint } from "./openai/start-failure.js";
 import { providerErrorRedactor, redact } from "./observability/redact.js";
 import { missingVoiceSettings, STANDBY_IDLE_TIMEOUT_S, type ServerConfig, type VoiceSettings } from "./config.js";
 import { DelegationRouter } from "./core/delegation-router.js";
+import type { TrackedReply } from "./core/reply-tracker.js";
 import { StandbySavings } from "./core/standby-savings.js";
 import type { CallStandby, CallStandbySavings, SayNoticeOutcome } from "@agtvox/contracts";
 import type { SettlementNotice } from "./bridge/agent-adapter.js";
@@ -652,14 +653,11 @@ export class AgentVoxServer {
         if (!this.#waitingNoteIds.delete(id)) return;
         if (outcome !== "voiced") {
           this.#undeliveredNotes += 1;
-          if (reply?.reportUnconfirmed !== undefined) {
-            reply.reportUnconfirmed();
-          } else if (reply !== undefined) {
-            this.#publishSayNotice({ sessionId: this.boundSession?.sessionId ?? null, text: reply.text }, outcome, reply.requestId);
-          }
+          if (reply !== undefined) this.#reportReplyNotHeard(reply, outcome);
         }
         this.#publishStatus();
       },
+      onRefusedReplyUnheard: (reply, outcome) => { this.#reportReplyNotHeard(reply, outcome); },
       emit: this.#emit,
       logTranscript: opts.config.logTranscript,
       // The call dropped and the router kept this reply for the next one: the session's user is
@@ -2434,6 +2432,15 @@ export class AgentVoxServer {
       return "reply-unavailable";
     }
     return "no-live-call";
+  }
+
+  /**
+   * Tells whoever sent `reply` that it was not heard: a shell request through its own report, which
+   * `vox listen` surfaces, and a Claude session through a notice in its terminal.
+   */
+  #reportReplyNotHeard(reply: TrackedReply, outcome: "append-rejected" | "not-heard"): void {
+    if (reply.reportUnconfirmed !== undefined) reply.reportUnconfirmed();
+    else this.#publishSayNotice({ sessionId: this.boundSession?.sessionId ?? null, text: reply.text }, outcome, reply.requestId);
   }
 
   /** Records only notices actually issued, with the request attribution captured at the say. */
