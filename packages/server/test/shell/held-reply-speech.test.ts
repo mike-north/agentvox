@@ -15,6 +15,7 @@ it.each([
   ["a paraphrase", REPLY, "Okay, so the fix is in. Forty of forty tests are passing."],
   ["a transcript still missing its last punctuation", REPLY, "the parser is fixed and all forty tests pass"],
   ["a reply made only of the user's words", { text: "The build passed.", askedWith: "Check whether the build passed" }, "The build passed."],
+  ["a one-word reply that would pass for a backchannel", { text: "Yes.", askedWith: "Is it done?" }, "Yes"],
   ["a reply that asks, asked", { text: "Should I merge the branch?", askedWith: "" }, "Should I merge that branch?"],
 ])("counts %s as saying the reply", (_what, reply, transcript) => {
   expect(saysReply(reply, transcript)).toBe(true);

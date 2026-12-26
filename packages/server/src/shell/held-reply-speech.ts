@@ -9,7 +9,7 @@
  *
  * @see ../../../../docs/superpowers/specs/2026-12-02-shell-agent-sessions.md
  */
-import { contentStems, wordStems } from "../core/content-words.js";
+import { contentStems, wordStems, wordTokens } from "../core/content-words.js";
 import { ReplyTracker } from "../core/reply-tracker.js";
 import { SentenceSplitter } from "../core/triggers.js";
 import type { LiveSessionEvents, LiveVoiceSession } from "../openai/live-session.js";
@@ -73,13 +73,15 @@ export class HeldReplyWatch {
  * paraphrases replies, so this is the verdict {@link ReplyTracker} gives a reply once the model
  * goes quiet, not the exact words a closing notice is held to: enough of the reply's own content
  * words in statements, with no reversed negation. A backchannel, a lead-in or the user's question
- * said back does not count.
+ * said back does not count, unless the transcript is the reply word for word ("Yes."): attribution
+ * then shows it is the reply and no backchannel.
  *
  * The tracker cannot recognise a reply made only of the user's words ("The build passed." to "did
  * the build pass?"), since unattributed speech of them could be anything. Attribution settles
  * that here, so such a reply is matched on those words.
  */
 export function saysReply(reply: Pick<HeldReplyAppend, "text" | "askedWith">, transcript: string): boolean {
+  if (wordTokens(transcript).join(" ") === wordTokens(reply.text).join(" ")) return true;
   const asked = wordStems(reply.askedWith);
   const onlyUsersWords = [...contentStems(reply.text)].every((word) => asked.has(word));
   let voiced = false;

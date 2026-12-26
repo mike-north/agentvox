@@ -569,8 +569,8 @@ from arriving leaves the situation check not applicable and the quote not exerci
 A check may give no verdict: `n/a` (what it asks about did not arise, for a reason the run
 accounts for) leaves the scenario's outcome alone, while `not exercised` and `confounded` make the
 scenario NOT EXERCISED or CONFOUNDED, never PASS, unless a check failed. In `reply-overtaken`, an
-unmet wait for the re-offer is confounded when a permission was held during it
-(`harness/held-permission.ts`), since the bridge holds re-offers back until then. The line the runner prints as each
+unmet wait for the re-offer is confounded when a permission was still held at its end, or
+had been until moments before (`harness/held-permission.ts`), since the bridge holds re-offers back until then. The line the runner prints as each
 scenario ends names that outcome. The run's exit code is read from the outcomes by meaning
 (`harness/run-exit.ts`): 0 when every scenario selected ran and passed; 1 when one failed; 3 when
 none failed but one gave no verdict, being not exercised, confounded or skipped for the budget. A

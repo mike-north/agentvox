@@ -4317,6 +4317,18 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
         expect(h.timers.filter((t) => t.ms === REPLY_WINDOW_MS && !t.cancelled)).toEqual([]);
       });
 
+      it("keeps the newer reply, not the refused older one offered again, when the call drops", () => {
+        const h = harness({ correlateAppends: true });
+        h.router.acceptSay("Tests are running now on staging.");
+        h.nowMs += 50;
+        h.router.acceptSay("The deployment finished without errors.");
+        h.nowMs += 50;
+        h.router.onVoiceAppendSettled("vc_1", REJECTED);
+        h.nowMs += 50;
+        h.router.onVoiceEnded({ dropped: true });
+        expect(h.kept).toEqual(["The deployment finished without errors."]);
+      });
+
       it("reports it when the second offer is never spoken", () => {
         const h = refusedOnce();
         replyWindowRunsOut(h);

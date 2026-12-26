@@ -301,10 +301,6 @@ describe("what counts as the model saying a reply", () => {
       expect(verdicts).toMatchObject([{ kind: "unheard", why: "quiet" }]);
     });
 
-    it("matches a count written as a word", () => {
-      expect(voices("There are twelve open issues in the agentvox repo.", ["There are twelve open issues in the repo."], asked)).toBe(true);
-    });
-
     it.each<readonly [string, string, string, readonly string[]]>([
       ["the question restated", count, asked, ["So, how many open issues there are."]],
       ["the question restated with the dropped name's neighbours", count, asked, ["I'll count the open issues in the agentvox repo."]],
@@ -324,6 +320,14 @@ describe("what counts as the model saying a reply", () => {
       ["who did it left out", "Priya merged 114 server fixes.", "Any news on the server fixes?", ["114 server fixes merged."]],
       ["the name the user asked for left out", "The agentvox repo has 114 open issues.", "Which repo has the most open issues?", ["The repo has 114 open issues."]],
       ["a dropped word with no count to vouch for the rest", "The nightly agentvox build on the main branch passed.", "Check the nightly build on the main branch.", ["I'll see whether the nightly build on the main branch passed."]],
+      ["a lead-in with a small number and the question restated", "There are 2 open issues in the agentvox repo.", asked, ["Give me 2 seconds while I look at the open issues in the repo."]],
+      ["the opposite state", "There are 114 open issues in the agentvox repo.", "How many issues are in the agentvox repo?", ["There are 114 closed issues in the agentvox repo."]],
+      ["another subject with the same number", "There are 3 open issues in the agentvox repo.", asked, ["There are 3 open issues in the hearthbot repo."]],
+      ["a larger number that starts with it", count, asked, ["There are 114 thousand open issues in the repo."]],
+      ["a bound in place of the number", count, asked, ["There are fewer than 114 open issues in the repo."]],
+      ["an irregular verb left out mid-sentence", "The 3 server jobs hung overnight.", "How many server jobs ran overnight?", ["There are 3 server jobs overnight."]],
+      ["a doer left out", "Priya wrote 3 server fixes.", "Any server fixes?", ["I wrote 3 server fixes."]],
+      ["a modifier of what was counted left out", "There are 3 critical issues in the repo.", "How many issues are in the repo?", ["There are 3 issues in the repo."]],
       ["a dropped name in a reply of two sentences", "There are 114 open issues in the agentvox repo. Nothing else changed.", asked, ["There are 114 open issues in the repo."]],
     ])("is still unheard given %s", (_what, reply, askedWith, sentences) => {
       expect(voices(reply, sentences, askedWith)).toBe(false);

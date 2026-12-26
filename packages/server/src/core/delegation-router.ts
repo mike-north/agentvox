@@ -1504,7 +1504,7 @@ export class DelegationRouter {
         this.#finishStandbyNote(clientEventId, "append-rejected");
       }
       // Any other id is an append already settled, or a reply's first one after its re-offer went
-      // out: that reply's own verdict reports it.
+      // out: that reply's own verdict settles it, and a refusal that late is not reported apart.
       return;
     }
     if (append === undefined) return;
@@ -1668,13 +1668,13 @@ export class DelegationRouter {
   }
 
   /**
-   * Keeps, of the replies a dropped call ended on unheard, the one offered last, if the model has
+   * Keeps, of the replies a dropped call ended on unheard, the one first offered last, if the model has
    * been offered it only once: one already offered again has had its two offers, unless the
    * provider refused the first and the model never received that one. Nothing ended unheard
    * leaves a reply kept from an earlier drop, never offered since, as it was.
    */
   #keepLeftByDrop(ended: readonly TrackedReply[]): void {
-    const latest = ended.reduce<TrackedReply | null>((last, reply) => (last === null || reply.offeredAt >= last.offeredAt ? reply : last), null);
+    const latest = ended.reduce<TrackedReply | null>((last, reply) => (last === null || firstOffered(reply) >= firstOffered(last) ? reply : last), null);
     if (latest === null) return;
     const spent = latest.reoffer && latest.replacesRefusedOffer !== true;
     this.#leftByDrop = spent ? null : latest;
@@ -2731,6 +2731,7 @@ export class DelegationRouter {
     if (this.#voicePaused) this.#noteWaiting(original ?? undefined, "reply");
     this.#replies.offer({
       ...reply, reoffer: true, quotedSince: sinceTurns.join(" "), replacesRefusedOffer: reason === "refused",
+      firstOfferedAt: firstOffered(reply),
       ...(original === null ? {} : { originalAppendId: original }),
     }, { cut, clientEventId: append.id });
     this.#emit({
@@ -2750,7 +2751,7 @@ export class DelegationRouter {
   #replyUnheard(reply: TrackedReply, why: "quiet" | "cut" | "call-ended" | "re-bound" | "append-rejected"): void {
     // The end of the call or the binding reports only cued notes.
     if (why === "re-bound") this.#finishStandbyNote(reply.originalAppendId, "not-heard");
-    else if (why === "call-ended") this.#finishStandbyNote(reply.originalAppendId, "not-heard", reply);
+    else if (why === "call-ended") this.#finishStandbyNote(reply.originalAppendId, "not-heard", reply.failureReported === true ? undefined : reply);
     else this.#reportNotHeard(reply, why === "append-rejected" ? why : "not-heard");
     this.#emit({
       level: "debug",
@@ -2767,7 +2768,7 @@ export class DelegationRouter {
    * recorded, not reported.
    */
   #reportNotHeard(reply: TrackedReply, outcome: "append-rejected" | "not-heard"): void {
-    if (this.#isCued(reply)) this.#finishStandbyNote(reply.originalAppendId, outcome, reply);
+    if (this.#isCued(reply)) this.#finishStandbyNote(reply.originalAppendId, outcome, reply.failureReported === true ? undefined : reply);
     else if (reply.rejectionCode !== undefined && reply.failureReported !== true) this.#deps.onRefusedReplyUnheard?.(reply, outcome);
   }
 
@@ -3678,6 +3679,11 @@ export class DelegationRouter {
     this.#timers.add(cancel);
     return cancel;
   }
+}
+
+/** When a reply was first offered: a re-offer is no newer than the reply it repeats. */
+function firstOffered(reply: TrackedReply): number {
+  return reply.firstOfferedAt ?? reply.offeredAt;
 }
 
 /**
