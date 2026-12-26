@@ -8,6 +8,8 @@
  *  - `muted` is reported only while a call is up (connecting or live): a mute pressed before the
  *    session opened counts, a mute left over from a finished call does not;
  *  - `call.placement` and `features.voice` carry ids, a status and setting names, never a value;
+ *  - `call.phoneHandover` is reported only while the laptop still holds the call being moved, live
+ *    or closing for the move;
  *  - `remoteLink` carries the pending link's id and expiry and nothing else, whatever the caller's
  *    record holds, since the link's fragment is its key. Hiding it from roles that may not see it
  *    is the transports' job.
@@ -24,6 +26,7 @@ import type {
   DeliveryState,
   EndedDelivery,
   MovedFrom,
+  PhoneHandover,
   VoiceSetting,
 } from "@agtvox/contracts";
 
@@ -39,6 +42,8 @@ export interface BridgeStateInput {
   readonly activitySeen: boolean;
   readonly callPhase: CallPhase;
   readonly callMedia: CallMedia | null;
+  /** A move of the laptop's call to a phone that has started and not finished; null otherwise. */
+  readonly phoneHandover: PhoneHandover | null;
   /** Effective deadline of the dropped phone call and whether its routes shorten the window. */
   readonly rejoin?: { readonly until: number; readonly limited: boolean };
   /** A call placed from the bound session that no page has started; null when none. */
@@ -67,6 +72,7 @@ export interface BridgeStateInput {
 export function deriveBridgeState(input: BridgeStateInput): BridgeState {
   const { bound, pendingPermission, pendingLink } = input;
   const callUp = input.callPhase === "connecting" || input.callPhase === "live" || input.callPhase === "awaiting-rejoin";
+  const laptopHoldsCall = input.callMedia === "laptop" && (input.callPhase === "live" || input.callPhase === "ending");
   return {
     tcp: input.tcp,
     call: {
@@ -80,6 +86,7 @@ export function deriveBridgeState(input: BridgeStateInput): BridgeState {
         ...(input.rejoin.limited ? { rejoinLimited: true as const } : {}),
       }),
       placement: input.placement,
+      ...(laptopHoldsCall && input.phoneHandover !== null ? { phoneHandover: input.phoneHandover } : {}),
     },
     muted: callUp && input.muted,
     session:

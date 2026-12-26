@@ -49,6 +49,7 @@ import { RemoteLinkControl } from "./remote-link-control.js";
 import { nextSeek } from "./seek.js";
 import { WAVE_VERTICES, waveRingPath } from "./wave-ring.js";
 import { deriveCallView, whoIsSpeaking, type CallFacts, type CallView, type NodeId } from "./call-view.js";
+import { callDetails, nextInferenceClock, type InferenceClock } from "./call-details.js";
 import { createElement, requireElement } from "./dom.js";
 import { LaptopBusyError, LaptopStoppingError, LinkSpentError, LinkTakenError, PhoneStartFailedError, callConnection, spentLinkTransport } from "./mailbox-transport.js";
 import { qrModules, qrPath } from "./qr.js";
@@ -103,6 +104,8 @@ const noticeTitle = requireElement("notice-title", HTMLElement);
 const noticeDetail = requireElement("notice-detail", HTMLElement);
 const goToTabButton = requireElement("go-to-tab", HTMLButtonElement);
 const remoteAudio = requireElement("remote-audio", HTMLAudioElement);
+const detailsEl = requireElement("call-details", HTMLDetailsElement);
+const detailsList = requireElement("call-details-list", HTMLElement);
 /** Private hardware identity belongs only to this page and its current call media. */
 const audioDevices = new CallAudioDevices(requireElement("audio-devices", HTMLElement), remoteAudio, navigator.mediaDevices);
 
@@ -165,7 +168,7 @@ const resolvedTransport = resolveTransport(
   userNameFromSearch(location.search),
   (surface) =>
     new BridgeConnection({
-      url: `${surfaceSocketUrl(location)}?callDrop=1&rejoin=1&standby=1`,
+      url: `${surfaceSocketUrl(location)}?callDrop=1&rejoin=1&standby=1&phoneHandover=1`,
       surface,
       createSocket: (url) => new WebSocket(url),
       onState: (state, rev, run) => {
@@ -224,10 +227,20 @@ const facts: MutableFacts = {
 };
 
 let view: CallView = deriveCallView(facts);
+/** How long the call's voice model has been in its current inference state, for the details. */
+let inferenceClock: InferenceClock | null = null;
 
 function update(patch: Partial<CallFacts>): void {
+  const lastState = facts.bridge?.state ?? null;
   Object.assign(facts, patch);
   view = deriveCallView(facts);
+  // After a reconnect the link opens before the fresh state arrives, so for that moment the page
+  // reads the old one. Only an arriving state, or this page's media changing, may start the clock;
+  // otherwise the fresh state would pass for a change the page saw happen.
+  const stateArrived = patch.bridge !== undefined && (facts.bridge?.state ?? null) !== lastState;
+  if (view.inference === null || stateArrived || patch.voice !== undefined) {
+    inferenceClock = nextInferenceClock(inferenceClock, view.inference, Date.now());
+  }
   render();
 }
 
@@ -298,6 +311,9 @@ function render(): void {
   renderRing();
 
   viz.dataset["mode"] = view.visual;
+  // A phone that lost its media still holds the last live state; it must not read as current.
+  viz.dataset["inference"] = phone.reconnecting ? "none" : (view.inference ?? "none");
+  viz.dataset["activity"] = phone.reconnecting ? "none" : (view.activity ?? "none");
   statusEl.dataset["tone"] = view.status.tone;
   const until = bridgeState?.call.rejoinUntil;
   statusText.textContent = phone.reconnecting ? "Reconnecting…" :
@@ -308,7 +324,11 @@ function render(): void {
   microphoneAlert.hidden = facts.microphoneProblem !== "lost";
   // The phone can lose its media before the bridge replaces the last live status.
   const standby = phone.reconnecting ? undefined : bridgeState?.call.standby;
-  standbyStatus.hidden = standby === undefined;
+  // While the main status line already says standby, or the user is speaking to end it, a paused
+  // call's line adds something only for a waiting note.
+  const pauseIsPlain = standby?.paused === true && (view.status.tone === "standby" || facts.speaking === "user");
+  // A state from before the bridge was lost may be out of date: the model may have woken since.
+  standbyStatus.hidden = standby === undefined || facts.bridge?.stream !== "open" || (pauseIsPlain && standby.waitingNotes === 0);
   standbyStatus.textContent = standby === undefined ? "" : standby.paused
     ? (standby.waitingNotes > 0 ? "Note waiting. Speak to resume." : "Standby. Speak to resume.")
     : standby.waitingNotes > 0 ? "Waiting for a note to be spoken."
@@ -361,7 +381,62 @@ function render(): void {
   remoteBusy.hidden = view.remoteLink.hint === null;
   remoteBusy.textContent = view.remoteLink.hint ?? "";
   if (view.visual === "quiet") restBars();
+  renderDetails();
 }
+
+// ---------- Details ----------
+
+/** Where the details toggle's open or closed state is kept between visits. */
+const DETAILS_KEY = "agentvox.callDetails";
+/** While open, the details refresh this often so the inference timer counts. */
+const DETAILS_TICK_MS = 1000;
+let detailsTimer: ReturnType<typeof setInterval> | null = null;
+
+/** The rows now in the details list, so a tick changes only the values that differ. */
+let detailRows: { readonly label: string; readonly value: HTMLElement }[] = [];
+
+/**
+ * Refreshes the details list, only while it is open: nobody reads a closed one. Rows stay in place
+ * while their labels hold, so the timer does not drop a text selection or a reader's position.
+ */
+function renderDetails(): void {
+  if (!detailsEl.open) return;
+  const rows = callDetails(facts, inferenceClock, Date.now());
+  if (rows.length !== detailRows.length || rows.some((row, i) => row.label !== detailRows[i]?.label)) {
+    detailRows = rows.map((row) => ({ label: row.label, value: createElement("dd", undefined, row.value) }));
+    detailsList.replaceChildren(...detailRows.flatMap((row) => [createElement("dt", undefined, row.label), row.value]));
+    return;
+  }
+  rows.forEach((row, i) => {
+    const el = detailRows[i]?.value;
+    if (el !== undefined && el.textContent !== row.value) el.textContent = row.value;
+  });
+}
+
+function followDetails(): void {
+  if (detailsEl.open && detailsTimer === null) {
+    detailsTimer = setInterval(renderDetails, DETAILS_TICK_MS);
+  } else if (!detailsEl.open && detailsTimer !== null) {
+    clearInterval(detailsTimer);
+    detailsTimer = null;
+  }
+  renderDetails();
+}
+
+// Storage may be unavailable (a private window, a blocked origin); the toggle then just starts closed.
+try {
+  detailsEl.open = localStorage.getItem(DETAILS_KEY) === "open";
+} catch {
+  detailsEl.open = false;
+}
+detailsEl.addEventListener("toggle", () => {
+  try {
+    localStorage.setItem(DETAILS_KEY, detailsEl.open ? "open" : "closed");
+  } catch {
+    // Not remembered; the toggle still works for this visit.
+  }
+  followDetails();
+});
 
 /** Draws the resting row of dots. */
 function restBars(): void {

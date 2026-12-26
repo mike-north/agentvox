@@ -71,7 +71,7 @@ import { missingVoiceSettings, STANDBY_IDLE_TIMEOUT_S, type ServerConfig, type V
 import { DelegationRouter } from "./core/delegation-router.js";
 import type { TrackedReply } from "./core/reply-tracker.js";
 import { StandbySavings } from "./core/standby-savings.js";
-import type { CallStandby, CallStandbySavings, SayNoticeOutcome } from "@agtvox/contracts";
+import type { CallStandby, CallStandbySavings, PhoneHandover, SayNoticeOutcome } from "@agtvox/contracts";
 import type { SettlementNotice } from "./bridge/agent-adapter.js";
 import { claudePhrasebook } from "./claude/phrasebook.js";
 import { unboundDelivery } from "./claude/delivery-policy.js";
@@ -2517,6 +2517,7 @@ export class AgentVoxServer {
       activitySeen: agent?.session.activitySeen ?? false,
       callPhase: this.#callPhase(),
       callMedia: this.#callMedia(),
+      phoneHandover: this.#phoneHandover(),
       ...(this.#mailbox?.awaitingRejoin == null ? {} : { rejoin: this.#mailbox.awaitingRejoin }),
       placement: this.#placement,
       ...(this.#dropped === null ? {} : { dropped: this.#dropped }),
@@ -3104,6 +3105,16 @@ export class AgentVoxServer {
   #callIsUp(): boolean {
     const phase = this.#callPhase();
     return phase === "connecting" || phase === "live" || phase === "awaiting-rejoin";
+  }
+
+  /**
+   * Whether a phone is taking the laptop's call over: from the moment its offer reserves the call
+   * until it owns the call, or its set-up fails, expires or is cancelled. The laptop's call is
+   * still the one carrying audio throughout.
+   */
+  #phoneHandover(): PhoneHandover | null {
+    const pending = this.#pendingCall();
+    return pending !== undefined && this.#keepsLaptopCall(pending) ? "pending" : null;
   }
 
   /**

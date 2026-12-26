@@ -130,6 +130,8 @@ export {
   callStandbySavingsSchema,
   type CallStandby,
   type CallStandbySavings,
+  PHONE_HANDOVER_STATES,
+  type PhoneHandover,
   type BridgeFeatures,
   type BridgeSessionState,
   type BridgeState,

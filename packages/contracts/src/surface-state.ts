@@ -171,6 +171,15 @@ export const callStandbySchema = z.strictObject({
 /** What the call's audio page shows about standby and waiting notes. @public */
 export type CallStandby = z.infer<typeof callStandbySchema>;
 
+/**
+ * How far a move of the laptop's call to a phone has got, while it is under way: `pending` from the
+ * moment the phone's offer reserves the call until the phone owns it. The laptop carries the call
+ * throughout, and keeps it if the phone's set-up fails. @public
+ */
+export const PHONE_HANDOVER_STATES = ["pending"] as const;
+/** One of {@link PHONE_HANDOVER_STATES}: a phone taking the laptop's call over. @public */
+export type PhoneHandover = (typeof PHONE_HANDOVER_STATES)[number];
+
 /** The full state of a bridge, as every surface receives it. @public */
 export interface BridgeState {
   /** TCP listener state, visible only to terminal control and launcher surfaces. */
@@ -196,6 +205,12 @@ export interface BridgeState {
     readonly rejoinUntil?: number;
     /** The phone's last confirmed signed routes shorten its configured window. */
     readonly rejoinLimited?: boolean;
+    /**
+     * Set while a phone is taking the laptop's call over ({@link PhoneHandover}); absent otherwise
+     * and from older bridges. Sent only to a client that asks for it, since older clients validate
+     * a strict state.
+     */
+    readonly phoneHandover?: PhoneHandover;
   };
   /** Whether the call's microphone is muted; false whenever no call is up. */
   readonly muted: boolean;
@@ -246,6 +261,7 @@ export const bridgeStateSchema = z.strictObject({
     tokenGeneration: z.number().int().min(0).exactOptional(),
     rejoinUntil: z.number().int().positive().exactOptional(),
     rejoinLimited: z.boolean().exactOptional(),
+    phoneHandover: z.enum(PHONE_HANDOVER_STATES).exactOptional(),
   }),
   muted: z.boolean(),
   session: z

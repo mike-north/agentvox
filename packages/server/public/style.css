@@ -192,6 +192,24 @@ button:disabled {
   gap: 24px;
 }
 
+/* While the details are open the page scrolls rather than squeezing the stage, whose lines would
+   otherwise spill over the pipeline. Closed, the call fits the window so its controls stay in view. */
+body:not(.sheet-open) .call:has(> .call-details[open]) {
+  height: auto;
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+body:not(.sheet-open) .call:has(> .call-details[open]) .stage {
+  flex-shrink: 0;
+}
+
+/* A secondary line after another sits close to it, which leaves room for the details toggle. The
+   first keeps its distance, clear of the status line's pointer. */
+body:not(.sheet-open) .request-status:not([hidden]) ~ .request-status {
+  margin-top: -14px;
+}
+
 body.sheet-open .stage {
   flex: 0 0 auto;
   gap: 12px;
@@ -339,6 +357,59 @@ body.sheet-open .bars {
   opacity: 0.3;
 }
 
+/* Standby: the voice model is paused until the user speaks. The frame, the rings and the
+   microphone's dots recede, so the whole visual reads as asleep. Claude's reel recedes only while
+   it is still: while Claude works it stays bright. Nothing here moves. */
+.viz[data-inference="standby"] .rings,
+.viz[data-inference="standby"] .bars {
+  opacity: 0.12;
+}
+
+.viz[data-inference="standby"]::before {
+  opacity: 0.4;
+}
+
+.viz[data-inference="standby"]::after {
+  opacity: 0.2;
+}
+
+/* An idle reel sleeps with the model; a turning one stays bright, because Claude is working. */
+.viz[data-inference="standby"] .wheel[data-reel="still"] .ring-mid,
+.viz[data-inference="standby"] .wheel[data-reel="still"] .reel-mark {
+  opacity: 0.12;
+}
+
+/* Claude holds a permission question: the core ring takes the page's one attention colour. The
+   other rings recede for it, except while the model speaks, when they carry its voice. */
+.viz[data-activity="permission"] .rings {
+  opacity: 1;
+}
+
+.viz[data-activity="permission"]:not([data-mode="replying"]) .ring-wave,
+.viz[data-activity="permission"]:not([data-mode="replying"]) .ring-inner {
+  opacity: 0.3;
+}
+
+.viz[data-activity="permission"] .ring-core {
+  stroke: var(--danger);
+  stroke-width: 2px;
+}
+
+/* Moving to the phone: the brackets breathe between their live-call place and the frame's edge
+   until the phone has the call. */
+.viz[data-activity="moving"]::before {
+  animation: handover 1.4s ease-in-out infinite alternate;
+}
+
+@keyframes handover {
+  from {
+    inset: 10px;
+  }
+  to {
+    inset: 0;
+  }
+}
+
 /* Start / tap-to-start: one large button where the visualiser would be. */
 .start {
   width: 200px;
@@ -441,6 +512,17 @@ body.sheet-open .start {
 
 .status[data-tone="problem"] {
   color: var(--danger);
+  border-bottom-color: var(--danger);
+}
+
+/* Standby reads as asleep: lighter ink over a dashed rule. */
+.status[data-tone="standby"] {
+  color: var(--ink-2);
+  border-bottom-style: dashed;
+}
+
+/* Claude waits on the user: ink text over the attention-coloured rule. */
+.status[data-tone="attention"] {
   border-bottom-color: var(--danger);
 }
 
@@ -942,9 +1024,66 @@ body.sheet-open .request-status:not(#microphone-alert, #standby-not-delivered) {
 
   .start,
   .status[data-tone="replying"]::after,
+  .viz[data-activity="moving"]::before,
   #mute[data-syncing="true"] {
     animation: none;
   }
+}
+
+/* Debug details: a small lower-case toggle at the foot of the call, a two-column list when open. */
+.call-details {
+  align-self: center;
+  max-width: 100%;
+  width: var(--pipeline-width);
+  font: 400 11px/16px var(--font-mono);
+  color: var(--ink-2);
+}
+
+/* Closed, the toggle sits in the page's bottom margin, so it takes little height from the stage. */
+.call-details:not([open]) {
+  margin-block: -18px -24px;
+}
+
+.call-details > summary {
+  cursor: pointer;
+  width: max-content;
+  min-height: 24px;
+  margin: 0 auto;
+  padding: 4px 8px;
+  text-transform: lowercase;
+  letter-spacing: var(--track);
+}
+
+.call-details > summary:focus-visible {
+  outline: var(--rule) solid var(--ink);
+  outline-offset: 2px;
+}
+
+.call-details-list {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 2px 12px;
+  margin: 8px 0 0;
+  color: var(--ink-2);
+}
+
+/* The open transcript keeps most of the height; the list scrolls inside its own share. */
+body.sheet-open .call-details {
+  flex: none;
+}
+
+body.sheet-open .call-details-list {
+  max-height: 25vh;
+  overflow-y: auto;
+}
+
+.call-details-list dt {
+  color: var(--ink-3);
+}
+
+.call-details-list dd {
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 
 /* Browser device labels may be long; keep the private call detail small and phone-safe. */

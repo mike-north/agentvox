@@ -1,6 +1,8 @@
 /**
  * The companion page applies bridge-confirmed mute state to the microphone when media becomes
- * live, including confirmation that arrived while WebRTC was still connecting. The real page
+ * live, including confirmation that arrived while WebRTC was still connecting. It also asks the
+ * bridge for the call state it draws, and writes that state to the visualiser, the standby line
+ * and the debug details, including across a dropped socket. The real page
  * entry, media client and mute control run together behind inert browser and bridge boundaries;
  * no network or physical microphone is accessed.
  *
@@ -17,6 +19,7 @@ import type { BridgeState, ReceivedSurfaceEventBody } from "@agtvox/contracts";
 interface Page {
   readonly facts: { readonly muted: boolean };
   readonly muteControl: { readonly view: () => { readonly muted: boolean; readonly syncing: boolean } } | null;
+  readonly update: (patch: { readonly speaking: "user" | "assistant" | null }) => void;
   readonly onBridgeEvent: (event: ReceivedSurfaceEventBody) => void;
   readonly transcript: { readonly turns: () => readonly { readonly text: string }[] };
   readonly onBridgeState: (state: BridgeState, rev: number, run: string) => void;
@@ -28,14 +31,16 @@ class Element extends EventTarget {
   readonly dataset: Record<string, string> = {};
   readonly style = { setProperty: () => undefined };
   readonly classList = { add: () => undefined, remove: () => undefined, toggle: () => undefined, contains: () => false };
+  readonly children: Element[] = [];
   hidden = false;
+  open = false;
   disabled = false;
   textContent = "";
   setAttribute(): void { return; }
   removeAttribute(): void { return; }
   toggleAttribute(): void { return; }
   append(): void { return; }
-  replaceChildren(): void { return; }
+  replaceChildren(...children: Element[]): void { this.children.splice(0, this.children.length, ...children); }
   querySelector(): null { return null; }
   querySelectorAll(): Element[] { return []; }
   getBoundingClientRect(): { left: number; width: number } { return { left: 0, width: 0 }; }
@@ -51,8 +56,27 @@ class Channel extends EventTarget {
   }
 }
 
+/** The page's end of a bridge socket, whose frames the test delivers. */
+class Socket {
+  readonly readyState = 1;
+  readonly sent: { readonly type: string; readonly id?: string; readonly name?: string }[] = [];
+  onopen: (() => void) | null = null;
+  onmessage: ((event: { readonly data: string }) => void) | null = null;
+  onclose: (() => void) | null = null;
+  constructor(readonly url: string) {}
+  send(data: string): void { this.sent.push(JSON.parse(data) as Socket["sent"][number]); }
+  close(): void { return; }
+  frame(frame: unknown): void { this.onmessage?.({ data: JSON.stringify(frame) }); }
+}
+
 let bundle: string;
+/** The same page with its real bridge connection, for what depends on the order of its callbacks. */
+let connectedBundle: string;
 beforeAll(async () => {
+  [bundle, connectedBundle] = await Promise.all([bundlePage("stubbed"), bundlePage("real")]);
+});
+
+async function bundlePage(connection: "stubbed" | "real"): Promise<string> {
   const result = await build({
     entryPoints: [join(import.meta.dirname, "../../src/web/main.ts")],
     bundle: true,
@@ -64,10 +88,10 @@ beforeAll(async () => {
         name: "inert-page-edges",
         setup(builder) {
           builder.onLoad({ filter: /\/web\/main\.ts$/ }, (args) => ({
-            contents: `${readFileSync(args.path, "utf8")}\nexport { facts, muteControl, onBridgeEvent, onBridgeState, transcript, voice };`,
+            contents: `${readFileSync(args.path, "utf8")}\nexport { facts, muteControl, onBridgeEvent, onBridgeState, transcript, update, voice };`,
             loader: "ts",
           }));
-          builder.onLoad({ filter: /\/web\/bridge-connection\.ts$/ }, () => ({
+          if (connection === "stubbed") builder.onLoad({ filter: /\/web\/bridge-connection\.ts$/ }, () => ({
             contents: `/** The page's socket edge answers SDP locally and opens no connection. */
               export class BridgeConnection {
                 start() {} stop() {}
@@ -85,7 +109,7 @@ beforeAll(async () => {
             contents: `/** The meter edge never opens an audio context in a page-state test. */
               export const BAR_COUNT = 0;
               export class AudioMeter {
-                resume() {} attach() {} levels() { return { mic: 0, output: 0 }; }
+                resume() {} attach() {} cue() {} levels() { return { mic: 0, output: 0 }; }
                 micBars() { return []; } outputWave() { return null; }
               }`,
             loader: "js",
@@ -96,8 +120,8 @@ beforeAll(async () => {
   });
   const output = result.outputFiles[0];
   if (output === undefined) throw new Error("page bundle was not produced");
-  bundle = output.text;
-});
+  return output.text;
+}
 
 const IDLE: BridgeState = {
   call: { phase: "idle", media: null, placement: null },
@@ -120,7 +144,13 @@ const MUTED_CONNECTING: BridgeState = {
 };
 
 /** Starts an isolated page with one observable synthetic microphone track. */
-function bootPage(): {
+function bootPage(source = bundle): {
+  /** The page's clock, which the test moves. */
+  readonly clock: { now: number };
+  /** Every bridge socket the page opened; none with the stubbed connection. */
+  readonly sockets: readonly Socket[];
+  /** Runs the page's latest timer set for `ms`. */
+  readonly fireTimer: (ms: number) => void;
   readonly channel: () => Channel;
   readonly clickForget: () => void;
   readonly close: () => void;
@@ -133,6 +163,9 @@ function bootPage(): {
   const close = vi.fn();
   const elements = new Map<string, Element>();
   const offers: unknown[] = [];
+  const clock = { now: 100_000 };
+  const sockets: Socket[] = [];
+  const timers: { readonly fn: () => void; readonly ms: number }[] = [];
   const channels: Channel[] = [];
   const track = Object.assign(new EventTarget(), {
     enabled: true,
@@ -162,7 +195,13 @@ function bootPage(): {
     close(): void { return; }
   }
   const module: { exports: unknown } = { exports: {} };
-  runInNewContext(bundle, {
+  runInNewContext(source, {
+    WebSocket: class extends Socket {
+      constructor(url: string) {
+        super(url);
+        sockets.push(this);
+      }
+    },
     module,
     pageOffers: offers,
     crypto,
@@ -171,7 +210,7 @@ function bootPage(): {
     URLSearchParams,
     AbortController,
     Date: class extends Date {
-      static override now(): number { return 100_000; }
+      static override now(): number { return clock.now; }
     },
     DOMException,
     TextEncoder,
@@ -183,7 +222,7 @@ function bootPage(): {
     history: { replaceState: () => undefined },
     HTMLElement: Element,
     HTMLButtonElement: Element,
-    HTMLAudioElement: Element,
+    HTMLAudioElement: Element, HTMLDetailsElement: Element,
     SVGSVGElement: Element,
     SVGPathElement: Element,
     RTCPeerConnection: Peer,
@@ -213,13 +252,20 @@ function bootPage(): {
     navigator: { mediaDevices: { getUserMedia: acquireMicrophone } },
     requestAnimationFrame: () => 0,
     setInterval: () => 0,
-    setTimeout: () => 0,
+    setTimeout: (fn: () => void, ms: number) => { timers.push({ fn, ms }); return 0; },
     clearTimeout,
     console: { warn: () => undefined },
     fetch: () => Promise.reject(new Error("a page mute test must not open the network")),
   });
   return {
     page: module.exports as Page,
+    clock,
+    sockets,
+    fireTimer: (ms) => {
+      const timer = timers.findLast((t) => t.ms === ms);
+      if (timer === undefined) throw new Error(`the page set no ${String(ms)} ms timer`);
+      timer.fn();
+    },
     close,
     elements,
     acquireMicrophone,
@@ -339,4 +385,118 @@ it("keeps a forgotten transcript empty when a bridge caption arrives after the m
 
   h.page.onBridgeEvent({ kind: "caption", role: "user", text: "previous turn", final: false });
   expect(h.page.transcript.turns()).toHaveLength(0);
+});
+
+const STANDBY = { enabled: true, paused: false, waitingNotes: 0, savings: null } as const;
+const PERMISSION = { id: "p-1", toolName: "Bash", description: "ls" } as const;
+
+/** A live laptop call with `call` patched, as a fresh object like each state the bridge sends. */
+function liveState(call: Partial<BridgeState["call"]>, patch: Partial<BridgeState> = {}): BridgeState {
+  return { ...LIVE, ...patch, call: { ...LIVE.call, standby: STANDBY, ...call } };
+}
+
+/** The latest socket the page opened. */
+function latestSocket(sockets: readonly Socket[]): Socket {
+  const socket = sockets.at(-1);
+  if (socket === undefined) throw new Error("the page opened no bridge socket");
+  return socket;
+}
+
+/** Boots the page on its real connection and brings its call live, with the link open. */
+async function bootConnectedCall(): Promise<ReturnType<typeof bootPage>> {
+  const h = bootPage(connectedBundle);
+  const socket = latestSocket(h.sockets);
+  socket.onopen?.();
+  socket.frame({ type: "state", run: "run", rev: 1, state: IDLE });
+  const starting = h.page.voice.start();
+  await vi.waitFor(() => { expect(socket.sent.some((sent) => sent.name === "call.start")).toBe(true); });
+  socket.frame({ type: "state", run: "run", rev: 2, state: CONNECTING });
+  const start = socket.sent.find((sent) => sent.name === "call.start");
+  socket.frame({ type: "ack", commandId: start?.id, rev: 2, result: { sdpAnswer: "v=0 answer" } });
+  await starting;
+  h.channel().message({ type: "session.started" });
+  expect(h.page.voice.state).toBe("live");
+  return h;
+}
+
+/** The details list's value for `label`. */
+function detail(h: ReturnType<typeof bootPage>, label: string): string | undefined {
+  const cells = h.elements.get("call-details-list")?.children ?? [];
+  return cells[cells.findIndex((cell) => cell.textContent === label) + 1]?.textContent;
+}
+
+it("asks the bridge to report a pending move to the phone", () => {
+  const h = bootPage(connectedBundle);
+  expect(new URL(latestSocket(h.sockets).url).searchParams.get("phoneHandover")).toBe("1");
+});
+
+it("writes the call's inference and activity to the visualiser", async () => {
+  const h = await bootConnectedCall();
+  const socket = latestSocket(h.sockets);
+  const viz = h.elements.get("viz");
+  socket.frame({ type: "state", run: "run", rev: 3, state: liveState({ standby: { ...STANDBY, paused: true } }) });
+  expect(viz?.dataset).toMatchObject({ inference: "standby", activity: "listening" });
+  socket.frame({ type: "state", run: "run", rev: 4, state: liveState({ phoneHandover: "pending" }) });
+  expect(viz?.dataset).toMatchObject({ inference: "active", activity: "moving" });
+  socket.frame({ type: "state", run: "run", rev: 5, state: liveState({ phoneHandover: "pending" }, { permission: PERMISSION }) });
+  expect(viz?.dataset).toMatchObject({ inference: "active", activity: "permission" });
+});
+
+it("regression: a state that changed while the socket was down gives the details a lower bound, not an exact time", async () => {
+  const h = await bootConnectedCall();
+  const details = h.elements.get("call-details");
+  if (details === undefined) throw new Error("details are missing");
+  details.open = true;
+  const first = latestSocket(h.sockets);
+  first.frame({ type: "state", run: "run", rev: 3, state: liveState({}) });
+  h.clock.now += 5_000;
+  first.frame({ type: "state", run: "run", rev: 4, state: liveState({ standby: { ...STANDBY, paused: true } }) });
+  // This change arrived on an open link, so its time is exact.
+  expect(detail(h, "Voice model")).toBe("standby for 0 s");
+
+  first.onclose?.();
+  h.clock.now += 30_000;
+  h.fireTimer(1_000);
+  const second = latestSocket(h.sockets);
+  expect(second).not.toBe(first);
+  second.onopen?.();
+  second.frame({ type: "state", run: "run", rev: 9, state: liveState({}) });
+  expect(detail(h, "Voice model")).toBe("active for at least 0 s");
+});
+
+it("regression: hides the standby line while the user speaks to resume, unless a note is waiting", async () => {
+  const h = await bootConnectedCall();
+  const socket = latestSocket(h.sockets);
+  const line = h.elements.get("standby-status");
+  socket.frame({ type: "state", run: "run", rev: 3, state: liveState({ standby: { ...STANDBY, paused: true } }) });
+  h.page.update({ speaking: "user" });
+  expect(h.elements.get("status-text")?.textContent).toBe("Hearing you");
+  expect(line?.hidden).toBe(true);
+  socket.frame({ type: "state", run: "run", rev: 4, state: liveState({ standby: { ...STANDBY, paused: true, waitingNotes: 1 } }) });
+  expect(line?.hidden).toBe(false);
+  expect(line?.textContent).toBe("Note waiting. Speak to resume.");
+});
+
+it("bug: stops claiming standby once the laptop link is lost, since the model may have woken", async () => {
+  const h = await bootConnectedCall();
+  const socket = latestSocket(h.sockets);
+  socket.frame({ type: "state", run: "run", rev: 3, state: liveState({ standby: { ...STANDBY, paused: true, waitingNotes: 1 } }) });
+  expect(h.elements.get("standby-status")?.hidden).toBe(false);
+  socket.onclose?.();
+  expect(h.elements.get("standby-status")?.hidden).toBe(true);
+});
+
+it("updates the details in place while their rows hold", async () => {
+  const h = await bootConnectedCall();
+  const details = h.elements.get("call-details");
+  if (details === undefined) throw new Error("details are missing");
+  details.open = true;
+  const socket = latestSocket(h.sockets);
+  socket.frame({ type: "state", run: "run", rev: 3, state: liveState({}) });
+  const before = [...(h.elements.get("call-details-list")?.children ?? [])];
+  expect(before.length).toBeGreaterThan(0);
+  socket.frame({ type: "state", run: "run", rev: 4, state: liveState({}, { permission: PERMISSION }) });
+  expect(detail(h, "Permission pending")).toBe("yes");
+  const after = h.elements.get("call-details-list")?.children ?? [];
+  expect(after.every((cell, i) => cell === before[i])).toBe(true);
 });

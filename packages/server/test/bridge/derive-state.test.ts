@@ -20,6 +20,7 @@ const QUIET: BridgeStateInput = {
   activitySeen: false,
   callPhase: "idle",
   callMedia: null,
+  phoneHandover: null,
   placement: null,
   tokenGeneration: 0,
   muted: false,
@@ -61,6 +62,18 @@ describe("deriveBridgeState", () => {
   it("maps a phone-owned live call", () => {
     const state = deriveBridgeState({ ...QUIET, callPhase: "live", callMedia: "phone" });
     expect(state.call).toEqual({ phase: "live", media: "phone", placement: null, tokenGeneration: 0 });
+  });
+
+  it("reports a phone handover only while the laptop still holds the call, live or closing for the move", () => {
+    const at = (callPhase: BridgeStateInput["callPhase"], callMedia: BridgeStateInput["callMedia"]) =>
+      deriveBridgeState({ ...QUIET, callPhase, callMedia, phoneHandover: "pending" }).call.phoneHandover;
+    expect(at("live", "laptop")).toBe("pending");
+    expect(at("ending", "laptop")).toBe("pending");
+    expect(at("live", "phone")).toBeUndefined();
+    expect(at("connecting", "phone")).toBeUndefined();
+    expect(at("connecting", "laptop")).toBeUndefined();
+    expect(at("idle", null)).toBeUndefined();
+    expect(deriveBridgeState({ ...QUIET, callPhase: "live", callMedia: "laptop" }).call).not.toHaveProperty("phoneHandover");
   });
 
   it("maps a bound session with its platform, reachability and activity", () => {

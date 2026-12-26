@@ -5,8 +5,8 @@
  *
  * `remote-media` (the phone) never sees `remoteLink`: a link's fragment is its key, and the phone
  * is not where a person asks for a new link. The state extensions (`call.dropped`, the call's
- * `tokenGeneration`, standby, and the awaiting-rejoin phase with its deadline and signing limit) require
- * individual opt-ins. Older clients validate strict schemas and see a retained call as live on
+ * `tokenGeneration`, standby, a pending phone handover, and the awaiting-rejoin phase with its
+ * deadline and signing limit) require individual opt-ins. Older clients validate strict schemas and see a retained call as live on
  * the phone.
  *
  * It decides role visibility and compatible state projection only; it does not read, store or send state.
@@ -25,11 +25,13 @@ export interface StateExtensions {
   readonly rejoin?: boolean;
   /** Standby status shown by an audio page that understands the field. */
   readonly standby?: boolean;
+  /** A move of the laptop's call to a phone that has not finished (`call.phoneHandover`). */
+  readonly phoneHandover?: boolean;
 }
 
 /** The state a role may see, with only the extensions the client opted in to, so strict older clients keep their shape. */
 export function visibleState(state: BridgeState, role: SurfaceRole, extensions: StateExtensions = {}): BridgeState {
-  const { dropped, tokenGeneration, rejoinUntil, rejoinLimited, standby, ...base } = state.call;
+  const { dropped, tokenGeneration, rejoinUntil, rejoinLimited, standby, phoneHandover, ...base } = state.call;
   const call = {
     ...base,
     phase: base.phase === "awaiting-rejoin" && extensions.rejoin !== true ? "live" as const : base.phase,
@@ -44,6 +46,7 @@ export function visibleState(state: BridgeState, role: SurfaceRole, extensions: 
     ...(extensions.rejoin === true && rejoinUntil !== undefined ? { rejoinUntil } : {}),
     ...(extensions.rejoin === true && rejoinLimited !== undefined ? { rejoinLimited } : {}),
     ...(extensions.standby === true && standby !== undefined ? { standby } : {}),
+    ...(extensions.phoneHandover === true && phoneHandover !== undefined ? { phoneHandover } : {}),
   };
   state = { ...state, call };
   if (role === "control" || role === "launcher") return state;
