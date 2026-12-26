@@ -2,8 +2,9 @@
  * Turns hook arrivals into `hooks.received` events, so the log tells "no hooks at all" apart from
  * "hooks only from the wrong session". Every hook from the bound session is one event. Hooks from
  * any other session (with a user-scope install, every other session the user runs) would drown
- * the log, so each such session is reported at most once per {@link UNBOUND_HOOK_REPORT_INTERVAL_MS},
- * and its next event counts the hooks skipped in between.
+ * the log, so a retained unbound window reports at most once per {@link UNBOUND_HOOK_REPORT_INTERVAL_MS}
+ * and counts the hooks skipped between reports. Only the {@link MAX_UNBOUND_HOOK_WINDOWS} most
+ * recently active windows are retained. An evicted sender starts a fresh window on its next hook.
  *
  * It only reports: it decides nothing about a hook and keeps no state beyond the per-session
  * windows. It never throws, so it is safe to call from the hook path.
@@ -11,11 +12,14 @@
  * @see ../../../../docs/superpowers/specs/2026-11-02-observability-design.md (§3.4, hooks at hop 6)
  */
 import { optional } from "../util/optional.js";
-import type { HookName } from "../claude/hooks-receiver.js";
+import type { HookName } from "./event-types.js";
 import type { EventSink } from "./events.js";
 
 /** The shortest gap between two `hooks.received` events for one session that is not bound. */
 export const UNBOUND_HOOK_REPORT_INTERVAL_MS = 60_000;
+
+/** Maximum diagnostic windows retained for unbound senders, including the unnamed sender. */
+const MAX_UNBOUND_HOOK_WINDOWS = 256;
 
 /** Collaborators of {@link HookArrivals}. */
 export interface HookArrivalsOptions {
@@ -38,6 +42,7 @@ const NO_SESSION = Symbol("no session");
 export class HookArrivals {
   readonly #emit: EventSink;
   readonly #now: () => number;
+  /** Least to most recently active, including hooks suppressed within a reporting window. */
   readonly #windows = new Map<string | typeof NO_SESSION, Window>();
 
   constructor(opts: HookArrivalsOptions) {
@@ -55,12 +60,20 @@ export class HookArrivals {
       const key = sessionId ?? NO_SESSION;
       const now = this.#now();
       const window = this.#windows.get(key);
+      this.#windows.delete(key);
       if (window !== undefined && now - window.reportedAt < UNBOUND_HOOK_REPORT_INTERVAL_MS) {
         window.suppressed += 1;
+        this.#windows.set(key, window);
         return;
       }
       suppressed = window?.suppressed ?? 0;
       this.#windows.set(key, { reportedAt: now, suppressed: 0 });
+      if (this.#windows.size > MAX_UNBOUND_HOOK_WINDOWS) {
+        const oldest = this.#windows.keys().next();
+        if (!oldest.done) {
+          this.#windows.delete(oldest.value);
+        }
+      }
     }
     const from = sessionId === null ? "a payload naming no session" : bound ? "the bound session" : `session ${sessionId}`;
     this.#emit({

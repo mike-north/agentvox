@@ -8,9 +8,8 @@
  *  - `muted` is reported only while a call is up (connecting or live): a mute pressed before the
  *    session opened counts, a mute left over from a finished call does not;
  *  - `call.placement` and `features.voice` carry ids, a status and setting names, never a value;
- *  - `call.inference` is reported only while the call is live, `active` until the voice session
- *    reports a pause, so an ended or replaced call never leaves a surface showing standby;
- *  - `call.phoneHandover` is reported only while the laptop holds a live call;
+ *  - `call.phoneHandover` is reported only while the laptop still holds the call being moved, live
+ *    or closing for the move;
  *  - `remoteLink` carries the pending link's id and expiry and nothing else, whatever the caller's
  *    record holds, since the link's fragment is its key. Hiding it from roles that may not see it
  *    is the transports' job.
@@ -20,14 +19,14 @@
 import type {
   BridgeState,
   CallDropReason,
-  CallInference,
   CallMedia,
   CallPhase,
+  CallStandby,
   CallPlacement,
   DeliveryState,
-  PhoneHandover,
   EndedDelivery,
   MovedFrom,
+  PhoneHandover,
   VoiceSetting,
 } from "@agtvox/contracts";
 
@@ -43,19 +42,18 @@ export interface BridgeStateInput {
   readonly activitySeen: boolean;
   readonly callPhase: CallPhase;
   readonly callMedia: CallMedia | null;
+  /** A move of the laptop's call to a phone that has started and not finished; null otherwise. */
+  readonly phoneHandover: PhoneHandover | null;
+  /** Effective deadline of the dropped phone call and whether its routes shorten the window. */
+  readonly rejoin?: { readonly until: number; readonly limited: boolean };
   /** A call placed from the bound session that no page has started; null when none. */
   readonly placement: CallPlacement | null;
   /** Last unexpected call end, retained until an explicit call action. */
   readonly dropped?: CallDropReason;
+  /** Standby preference and any current or completed standby accounting. */
+  readonly standby?: CallStandby;
   /** How many reply tokens this run has minted: the live call's token's public number. */
   readonly tokenGeneration: number;
-  /**
-   * The voice session's last reported inference state; null before it reports one. Published only
-   * while the call is live, so a value left from an ended call never reaches a surface.
-   */
-  readonly inference: CallInference | null;
-  /** A move of the laptop's call to a phone that has started and not finished; null otherwise. */
-  readonly phoneHandover: PhoneHandover | null;
   /** The bridge's record of the call's mute, which may outlive the call. */
   readonly muted: boolean;
   readonly requests: readonly { readonly id: string; readonly delivery: DeliveryState }[];
@@ -73,19 +71,22 @@ export interface BridgeStateInput {
 /** The bridge state every surface renders from, derived from `input`. */
 export function deriveBridgeState(input: BridgeStateInput): BridgeState {
   const { bound, pendingPermission, pendingLink } = input;
-  const callUp = input.callPhase === "connecting" || input.callPhase === "live";
+  const callUp = input.callPhase === "connecting" || input.callPhase === "live" || input.callPhase === "awaiting-rejoin";
+  const laptopHoldsCall = input.callMedia === "laptop" && (input.callPhase === "live" || input.callPhase === "ending");
   return {
     tcp: input.tcp,
     call: {
       ...(input.dropped === undefined ? {} : { dropped: input.dropped }),
+      ...(input.standby === undefined ? {} : { standby: input.standby }),
       tokenGeneration: input.tokenGeneration,
-      ...(input.callPhase === "live" ? { inference: input.inference ?? "active" } : {}),
-      ...(input.callPhase === "live" && input.callMedia === "laptop" && input.phoneHandover !== null
-        ? { phoneHandover: input.phoneHandover }
-        : {}),
       phase: input.callPhase,
       media: input.callMedia,
-      placement: input.placement === null ? null : { id: input.placement.id, status: input.placement.status },
+      ...(input.rejoin === undefined ? {} : {
+        rejoinUntil: input.rejoin.until,
+        ...(input.rejoin.limited ? { rejoinLimited: true as const } : {}),
+      }),
+      placement: input.placement,
+      ...(laptopHoldsCall && input.phoneHandover !== null ? { phoneHandover: input.phoneHandover } : {}),
     },
     muted: callUp && input.muted,
     session:

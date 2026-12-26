@@ -1,7 +1,7 @@
 {
   "schemaVersion": "0.1.0",
   "name": "agentvox",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Voice front door for a running Claude Code session",
   "author": {
     "name": "Mike North"

@@ -8,7 +8,12 @@
  * @see https://developers.openai.com/api/docs/guides/live-prompting
  * @see https://developers.openai.com/api/docs/guides/live-conversations
  * @see ../../../../docs/superpowers/specs/2026-10-30-voice-claude-design.md
+ * @see ../../../../docs/superpowers/specs/2026-11-09-say-consent-controls.md
+ * @see ../../../../docs/superpowers/specs/2026-11-12-settled-exchange-delivery.md
  */
+import { DEFAULT_BUSY_SILENCE_MS } from "../../src/claude/delivery-policy.js";
+import { DEFAULT_DELIVERY_CONFIRM_MS } from "../../src/bridge/agent-adapter.js";
+import { adapterDelivery, unboundAgent } from "../support/adapter-delivery.js";
 import type {
   DelegationCreatedEvent,
   InputTranscriptDeltaEvent,
@@ -22,8 +27,6 @@ import { EventLog } from "../../src/observability/event-log.js";
 import { SAY_RESULT_TEXT, type CorrelationIds } from "@agtvox/contracts";
 import type { EmitInput, EventKind, EventSink } from "../../src/observability/events.js";
 import {
-  DEFAULT_BUSY_SILENCE_MS,
-  DEFAULT_DELIVERY_CONFIRM_MS,
   DelegationRouter,
   HANG_UP_MAX_SPEECH_WAIT_MS,
   HANG_UP_PLAYOUT_TAIL_MS,
@@ -34,11 +37,11 @@ import {
 } from "../../src/core/delegation-router.js";
 import { approvalPhrase, HANG_UP_PHRASE, STOP_PHRASE, TRIGGER_PHRASE_NAMES } from "../../src/openai/trigger-phrases.js";
 import { containsTriggerPhrase } from "../../src/core/triggers.js";
-import { HANDOVER_NOTE_PHRASES } from "../../src/core/handover-notes.js";
-import { MICROPHONE_LOST_NOTE } from "../../src/core/microphone-notes.js";
+import { HANDOVER_NOTE_PHRASES } from "../../src/claude/handover-notes.js";
 import type { AgentEvent, DelegatedRequest, PermissionDecision, SurfaceEventBody, VoiceCommand } from "@agtvox/contracts";
 import type { AgentAdapter } from "../../src/bridge/agent-adapter.js";
 import { ShellAgentAdapter } from "../../src/shell/adapter.js";
+import { DEFAULT_HISTORY_LIMIT } from "../../src/bridge/request-ledger.js";
 import { attributeUtteranceDelays, attributeUtteranceLog } from "../../src/observability/utterance-attribution.js";
 import type { ScheduleTimer } from "../../src/util/timers.js";
 
@@ -141,6 +144,7 @@ function description(reachable: boolean): Extract<AgentEvent, { kind: "agent.cha
 
 /** An agent that accepts every request and message and holds nothing, for routers built by hand. */
 const quietAgent: AgentAdapter = {
+  ...adapterDelivery(),
   post: () => Promise.resolve(),
   postMessage: () => Promise.resolve(),
   withdraw: () => false,
@@ -163,7 +167,7 @@ function inFlightIds(h: Harness): string[] {
 }
 
 function harness(
-  opts: { correlateAppends?: boolean; logTranscript?: boolean; sink?: EventSink; pickCodeword?: (avoid: ReadonlySet<string>) => string; onSendVoice?: (h: Harness) => void; setTimer?: ScheduleTimer } = {},
+  opts: { correlateAppends?: boolean; onStandbyNote?: () => void; onStatusChanged?: () => void; now?: (current: number) => number; useFakeClock?: boolean; logTranscript?: boolean; sink?: EventSink; pickCodeword?: (avoid: ReadonlySet<string>) => string; onSendVoice?: (h: Harness) => void; setTimer?: ScheduleTimer } = {},
 ): Harness {
   heldDecisions.clear();
   const h: Harness = {
@@ -191,6 +195,7 @@ function harness(
     router: undefined as unknown as DelegationRouter,
   };
   const agent: AgentAdapter = {
+    ...adapterDelivery((id) => h.agent.withdraw(id)),
     post: (request) => {
       if (h.postShouldFail) return Promise.reject(new Error("socket refused"));
       const words = { id: request.id, text: userWordsOf(request) };
@@ -222,8 +227,9 @@ function harness(
     close: () => undefined,
   };
   h.agent = agent;
-  h.router = new DelegationRouter({
+  h.router = new DelegationRouter({ ...unboundAgent,
     agent: () => (h.agentBound ? h.agent : null),
+    onStandbyNote: () => { opts.onStandbyNote?.(); },
     sendVoice: (command) => {
       if (!h.voiceUp) return false;
       h.voice.push(command);
@@ -240,6 +246,7 @@ function harness(
     },
     onStatusChanged: () => {
       h.statusChanges += 1;
+      opts.onStatusChanged?.();
     },
     replyKept: (text) => {
       h.kept.push(text);
@@ -248,8 +255,12 @@ function harness(
       h.events.push(event);
       opts.sink?.(event);
     },
-    now: () => h.nowMs,
+    now: () => opts.useFakeClock === true ? Date.now() : (opts.now?.(h.nowMs) ?? h.nowMs),
     setTimer: opts.setTimer ?? ((fn, ms) => {
+      if (opts.useFakeClock === true) {
+        const timer = setTimeout(fn, ms);
+        return () => { clearTimeout(timer); };
+      }
       const entry = { fn, ms, cancelled: false };
       h.timers.push(entry);
       return () => {
@@ -341,6 +352,7 @@ async function flushMicrotasks(): Promise<void> {
 
 describe("router timer registration", () => {
   const deps = {
+    ...unboundAgent,
     agent: () => null,
     sendVoice: () => false,
     hangUp: () => Promise.resolve(),
@@ -412,7 +424,7 @@ describe("router timer registration", () => {
 describe("DelegationRouter", () => {
   it("attributes a slow context-only utterance to bridge delay without waiting for a request", async () => {
     const h = harness();
-    Object.assign(h.agent, { postContext: () => Promise.resolve(true) });
+    Object.assign(h.agent, { context: () => Promise.resolve(true) });
     h.nowMs += 500;
     h.router.onInputTranscript(inputDelta("Synthetic remark.", 100, 500));
     h.nowMs += 8_000;
@@ -426,7 +438,7 @@ describe("DelegationRouter", () => {
       const dir = mkdtempSync(join(tmpdir(), "vox-timing-"));
       const log = new EventLog({ dir, run: "r_timing", now: () => new Date("2026-11-06T00:00:00Z") });
       const h = harness({ logTranscript: false, sink: log.emit });
-      Object.assign(h.agent, { postContext: () => Promise.resolve(cause !== "fallback") });
+      Object.assign(h.agent, { context: () => Promise.resolve(cause !== "fallback") });
       h.nowMs += 500;
       h.router.onInputTranscript(inputDelta("Synthetic request.", 100, 500));
       h.nowMs += cause === "bridge" ? 8_000 : 1_000;
@@ -449,7 +461,7 @@ describe("DelegationRouter", () => {
 
   it("attributes a request behind queued work to the queue wait", async () => {
     const h = harness();
-    Object.assign(h.agent, { postContext: () => Promise.resolve(true) });
+    Object.assign(h.agent, { context: () => Promise.resolve(true) });
     h.router.onInputTranscript(inputDelta("First request.", 100, 500));
     await h.router.onDelegation(delegation("d_waiting", 600));
     h.router.onInputTranscript(inputDelta("Second request.", 3_000, 3_400));
@@ -467,7 +479,7 @@ describe("DelegationRouter", () => {
   it("does not hand over old words when a context receipt arrives after the conversation ends", async () => {
     const h = harness();
     let finish: (stored: boolean) => void = () => undefined;
-    Object.assign(h.agent, { postContext: () => new Promise<boolean>((resolve) => { finish = resolve; }) });
+    Object.assign(h.agent, { context: () => new Promise<boolean>((resolve) => { finish = resolve; }) });
     h.router.onInputTranscript(inputDelta("Old words.", 100, 500));
     const pending = h.router.onDelegation(delegation("d_old_end", 600));
     await flushMicrotasks();
@@ -481,7 +493,7 @@ describe("DelegationRouter", () => {
     const h = harness();
     let finish: (stored: boolean) => void = () => undefined;
     const sequences: number[] = [];
-    Object.assign(h.agent, { postContext: (sequence: number) => {
+    Object.assign(h.agent, { context: (sequence: number) => {
       sequences.push(sequence);
       return sequences.length === 1 ? new Promise<boolean>((resolve) => { finish = resolve; }) : Promise.resolve(true);
     } });
@@ -502,7 +514,7 @@ describe("DelegationRouter", () => {
     const h = harness();
     const sequences: number[] = [];
     let finish: (stored: boolean) => void = () => undefined;
-    Object.assign(h.agent, { postContext: (sequence: number) => {
+    Object.assign(h.agent, { context: (sequence: number) => {
       sequences.push(sequence);
       return new Promise<boolean>((resolve) => { finish = resolve; });
     } });
@@ -522,7 +534,7 @@ describe("DelegationRouter", () => {
   it("does not hand over a request when its context receipt arrives after close", async () => {
     const h = harness();
     let finish: (stored: boolean) => void = () => undefined;
-    Object.assign(h.agent, { postContext: () => new Promise<boolean>((resolve) => { finish = resolve; }) });
+    Object.assign(h.agent, { context: () => new Promise<boolean>((resolve) => { finish = resolve; }) });
     h.router.onInputTranscript(inputDelta("Request.", 100, 500));
     const pending = h.router.onDelegation(delegation("d_closing", 600));
     await flushMicrotasks();
@@ -537,7 +549,7 @@ describe("DelegationRouter", () => {
   it("offers settled speech before any delegation", async () => {
     const h = harness();
     const postContext = vi.fn(() => Promise.resolve(true));
-    Object.assign(h.agent, { postContext });
+    Object.assign(h.agent, { context: postContext });
     h.router.onInputTranscript(inputDelta("A remark.", 100, 500));
     const timer = h.timers.find((entry) => entry.ms === 900 && !entry.cancelled);
     expect(timer).toBeDefined();
@@ -549,7 +561,7 @@ describe("DelegationRouter", () => {
   it("sends settled words as context and uses their acknowledged sequence for the request", async () => {
     const h = harness();
     const rows: { sequence: number; words: string }[] = [];
-    Object.assign(h.agent, { postContext: (sequence: number, exchange: readonly { text: string }[]) => {
+    Object.assign(h.agent, { context: (sequence: number, exchange: readonly { text: string }[]) => {
       rows.push({ sequence, words: exchange.map((line) => line.text).join(" ") });
       return Promise.resolve(true);
     } });
@@ -562,7 +574,7 @@ describe("DelegationRouter", () => {
 
   it("signals the latest request rather than earlier request-like conversation", async () => {
     const h = harness();
-    Object.assign(h.agent, { postContext: () => Promise.resolve(true) });
+    Object.assign(h.agent, { context: () => Promise.resolve(true) });
     h.router.onInputTranscript(inputDelta("Create the unrelated file.", 100, 500));
     h.timers.find((entry) => entry.ms === 900 && !entry.cancelled)?.fn();
     await flushMicrotasks();
@@ -574,7 +586,7 @@ describe("DelegationRouter", () => {
   it("keeps distinct user turns independently addressable when they settle together", async () => {
     const h = harness();
     const rows: string[] = [];
-    Object.assign(h.agent, { postContext: (_sequence: number, lines: readonly { text: string }[]) => {
+    Object.assign(h.agent, { context: (_sequence: number, lines: readonly { text: string }[]) => {
       rows.push(lines.map((line) => line.text).join(" "));
       return Promise.resolve(true);
     } });
@@ -588,7 +600,7 @@ describe("DelegationRouter", () => {
   it("keeps the words in a request when context delivery fails", async () => {
     const h = harness();
     const postContext = vi.fn(() => Promise.resolve(false));
-    Object.assign(h.agent, { postContext });
+    Object.assign(h.agent, { context: postContext });
     h.router.onInputTranscript(inputDelta("Run the tests.", 100, 500));
     await h.router.onDelegation(delegation("d_fallback", 600));
     expect(postContext).toHaveBeenCalledOnce();
@@ -600,7 +612,7 @@ describe("DelegationRouter", () => {
 
   it("keeps the full request when a word is split across acknowledged context rows", async () => {
     const h = harness();
-    Object.assign(h.agent, { postContext: () => Promise.resolve(true) });
+    Object.assign(h.agent, { context: () => Promise.resolve(true) });
     h.router.onInputTranscript(inputDelta("Re", 100, 200));
     h.timers.find((entry) => entry.ms === 900 && !entry.cancelled)?.fn();
     h.router.onInputTranscript(inputDelta("lease branch", 200, 400));
@@ -614,7 +626,7 @@ describe("DelegationRouter", () => {
   it("does not hand over a request after its context receipt crosses a rebind", async () => {
     const h = harness();
     let finish: (stored: boolean) => void = () => undefined;
-    Object.assign(h.agent, { postContext: () => new Promise<boolean>((resolve) => { finish = resolve; }) });
+    Object.assign(h.agent, { context: () => new Promise<boolean>((resolve) => { finish = resolve; }) });
     h.router.onInputTranscript(inputDelta("Old words.", 100, 500));
     const pending = h.router.onDelegation(delegation("d_old", 600));
     await flushMicrotasks();
@@ -627,7 +639,7 @@ describe("DelegationRouter", () => {
   it("drops a late fragment from the old binding before delivering new context", async () => {
     const h = harness();
     const rows: string[] = [];
-    Object.assign(h.agent, { postContext: (_sequence: number, lines: readonly { text: string }[]) => {
+    Object.assign(h.agent, { context: (_sequence: number, lines: readonly { text: string }[]) => {
       rows.push(lines.map((line) => line.text).join(" "));
       return Promise.resolve(true);
     } });
@@ -676,7 +688,7 @@ describe("DelegationRouter", () => {
   it("keeps request order when an earlier context receipt is slower than a later one", async () => {
     const h = harness();
     let finish: (stored: boolean) => void = () => undefined;
-    Object.assign(h.agent, { postContext: (sequence: number) => sequence === 1
+    Object.assign(h.agent, { context: (sequence: number) => sequence === 1
       ? new Promise<boolean>((resolve) => { finish = resolve; })
       : Promise.resolve(true) });
     h.router.onInputTranscript(inputDelta("First request.", 100, 500));
@@ -693,7 +705,7 @@ describe("DelegationRouter", () => {
 
   it("retains an older in-flight request's words for reply attribution when many newer requests arrive", async () => {
     const h = harness();
-    Object.assign(h.agent, { postContext: () => Promise.resolve(true) });
+    Object.assign(h.agent, { context: () => Promise.resolve(true) });
     for (let i = 0; i < 17; i += 1) {
       const start = i * 3_000 + 100;
       h.router.onInputTranscript(inputDelta(i === 0 ? "Merge." : `Unrelated task ${String(i)}.`, start, start + 400));
@@ -710,7 +722,7 @@ describe("DelegationRouter", () => {
 
   it("attributes identical requests, a repeated question, and stale and later replies by request id", async () => {
     const h = harness();
-    Object.assign(h.agent, { postContext: () => Promise.resolve(true) });
+    Object.assign(h.agent, { context: () => Promise.resolve(true) });
     h.router.onInputTranscript(inputDelta("Merge the PR.", 100, 500));
     await h.router.onDelegation(delegation("d_first", 600));
     h.router.onInputTranscript(inputDelta("Merge the PR.", 3_000, 3_400));
@@ -1159,6 +1171,35 @@ describe("DelegationRouter", () => {
     expect(h.timers.filter((t) => t.ms === DEFAULT_DELIVERY_CONFIRM_MS && !t.cancelled)).toHaveLength(0);
   });
 
+  it("releases failed requests' utterance metadata even when failures exceed ledger history", async () => {
+    const h = harness();
+    Object.assign(h.agent, { context: () => Promise.resolve(true) });
+    h.postShouldFail = true;
+    const requestIds = Array.from({ length: DEFAULT_HISTORY_LIMIT + 1 }, (_, index) => `d_failed_${String(index)}`);
+    // Capture the private map through the first request's utterance insertion so the test can check retention directly.
+    const mapSet = vi.spyOn(Map.prototype, "set");
+    let utterancesByRequest: unknown;
+    try {
+      h.router.onInputTranscript(inputDelta("Synthetic request.", 100, 500));
+      await h.router.onDelegation(delegation("d_failed_0", 600));
+      const insertion = mapSet.mock.calls.findIndex(([key, value]) => key === "d_failed_0" && Array.isArray(value) && value.length > 0);
+      utterancesByRequest = mapSet.mock.contexts[insertion];
+    } finally {
+      mapSet.mockRestore();
+    }
+    if (!(utterancesByRequest instanceof Map)) throw new Error("expected utterance metadata for the first request");
+
+    for (const [index, id] of requestIds.entries()) {
+      if (index === 0) continue;
+      const start = index * 2_000 + 100;
+      h.router.onInputTranscript(inputDelta("Synthetic request.", start, start + 400));
+      await h.router.onDelegation(delegation(id, start + 500));
+    }
+
+    expect(h.events.filter((event) => event.kind === "request.undelivered").map((event) => event.ids?.request)).toEqual(requestIds);
+    expect([...utterancesByRequest.keys()]).toEqual([]);
+  });
+
   /**
    * Delivery confirmation. Handing a request to the session proves nothing about it being taken
    * up: an idle session hosted by the desktop app silently drops an inbox-socket message, so the
@@ -1177,11 +1218,90 @@ describe("DelegationRouter", () => {
       await h.router.onDelegation(delegation(id, 700));
     }
 
+    it("arms the full ordinary extension after emitting the event, even when it differs from the initial window", async () => {
+      vi.useFakeTimers();
+      try {
+        const h = harness({
+          useFakeClock: true,
+          sink: (event) => {
+            if (event.kind === "request.confirm-extended") vi.setSystemTime(Date.now() + 200);
+          },
+        });
+        const policy = h.agent.deliveryPolicy;
+        const lapse = vi.spyOn(policy, "onConfirmLapsed").mockReturnValueOnce({
+          kind: "extend", windowMs: 300, why: "adapter-selected extension",
+        });
+        vi.spyOn(policy, "confirmWindowMs").mockReturnValue(1_000);
+
+        await delegate(h);
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(lapse).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(299);
+        expect(lapse).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(lapse).toHaveBeenCalledTimes(2);
+        expect(lapse).toHaveBeenLastCalledWith("d_1", expect.objectContaining({
+          attemptElapsedMs: 1_500, windowMs: 300,
+        }));
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("bug: adopting claim-based delivery in the extension sink leaves an uncapped timer", async () => {
+      const h = harness({
+        sink: (event) => {
+          if (event.kind === "request.confirm-extended") {
+            Object.assign(h.agent, adapterDelivery((id) => h.agent.withdraw(id), true));
+          }
+        },
+      });
+      await delegate(h);
+      h.nowMs += 595_000;
+      h.router.onAgentEvent(toolUsed("fixture activity"));
+      confirmTimer(h)?.fn();
+
+      expect(h.events.find((event) => event.kind === "request.confirm-extended")).toMatchObject({
+        data: { windowMs: 10_000 },
+      });
+      expect(h.timers.filter((timer) => !timer.cancelled).map((timer) => timer.ms)).toEqual([5_000]);
+    });
+
+    it("bug: a slow withdrawal event leaves the undelivered message with stale elapsed time", async () => {
+      const h = harness();
+      Object.assign(h.agent, adapterDelivery(() => {
+        h.nowMs += 200;
+        return true;
+      }, true));
+      await delegate(h);
+      h.nowMs += 10_000;
+      confirmTimer(h)?.fn();
+
+      expect(h.events.find((event) => event.kind === "request.undelivered")).toMatchObject({
+        msg: "not confirmed 10200 ms after handover; withdrawn before submission",
+        data: { sinceHandoverMs: 10_200 },
+      });
+    });
+
+    it("extends the window after foreground tool activity without a turn-start report", async () => {
+      const h = harness();
+      await delegate(h);
+      h.nowMs += 9_000;
+      h.router.onAgentEvent(toolUsed("read source"));
+      h.nowMs += 1_000;
+      confirmTimer(h)?.fn();
+      expect(inFlightIds(h)).toEqual(["d_1"]);
+      expect(h.events).toContainEqual(expect.objectContaining({
+        kind: "request.confirm-extended", ids: { request: "d_1" },
+        data: { sinceHandoverMs: 10_000, windowMs: 10_000 },
+      }));
+    });
+
     describe("claimed requests awaiting a start", () => {
       /** The host owns this prompt; the bridge can observe it but cannot cancel it. */
-      async function claimed(): Promise<Harness> {
-        const h = harness();
-        Object.assign(h.agent, { deliveryRequiresTimelyClaim: true });
+      async function claimed(sink?: EventSink): Promise<Harness> {
+        const h = harness(sink === undefined ? {} : { sink });
+        Object.assign(h.agent, adapterDelivery((id) => h.agent.withdraw(id), true));
         h.canWithdraw = false;
         await delegate(h);
         return h;
@@ -1194,6 +1314,41 @@ describe("DelegationRouter", () => {
         expect(timer).toBeDefined();
         timer?.fn();
       }
+
+      it("bug: confirmation samples unrelated busy silence before checking the claimed-start deadline", async () => {
+        let clockStep = 0;
+        const h = harness({ now: (current) => {
+          h.nowMs += clockStep;
+          return current;
+        } });
+        Object.assign(h.agent, adapterDelivery((id) => h.agent.withdraw(id), true));
+        h.canWithdraw = false;
+        await delegate(h);
+        h.router.onAgentEvent(toolUsed("fixture activity"));
+        clockStep = 1;
+        advance(h, 599_999);
+
+        expect(inFlightIds(h)).toEqual(["d_1"]);
+        expect(h.events.find((event) => event.kind === "request.confirm-extended")).toMatchObject({
+          data: { windowMs: 0 },
+        });
+      });
+
+      it("bug: a slow status callback leaves the claimed-start timeout duration stale", async () => {
+        let delay = 0;
+        const h = harness({ onStatusChanged: () => { h.nowMs += delay; } });
+        Object.assign(h.agent, adapterDelivery((id) => h.agent.withdraw(id), true));
+        h.canWithdraw = false;
+        await delegate(h);
+        delay = 200;
+        advance(h, 600_000);
+
+        expect(inFlightIds(h)).toEqual([]);
+        expect(h.events.find((event) => event.kind === "request.stopped-following")).toMatchObject({
+          data: { reason: "start-timeout", sinceHandoverMs: 600_200 },
+          durMs: 600_200,
+        });
+      });
 
       it("records every extension and ends after ten minutes despite session activity", async () => {
         const h = await claimed();
@@ -1208,6 +1363,38 @@ describe("DelegationRouter", () => {
         expect(outcomes).toHaveLength(1);
         expect(outcomes[0]?.content).toMatch(/never started/i);
         expect(outcomes[0]?.content).not.toMatch(/not received/i);
+      });
+
+      it.each([
+        { sinkDelay: 585_000, remaining: 5_000 },
+        { sinkDelay: 600_000, remaining: 0 },
+      ])("stops following on the next timer turn with $remaining ms left after the extension event sink", async ({ sinkDelay, remaining }) => {
+        const h = await claimed((event) => {
+          if (event.kind === "request.confirm-extended") h.nowMs += sinkDelay;
+        });
+        advance(h);
+
+        expect(inFlightIds(h)).toEqual(["d_1"]);
+        const nextTurn = h.timers.find((timer) => !timer.cancelled && timer.ms === remaining);
+        expect(nextTurn).toBeDefined();
+        advance(h, remaining);
+        expect(inFlightIds(h)).toEqual([]);
+        expect(h.events.find((e) => e.kind === "request.stopped-following")).toMatchObject({
+          data: { reason: "start-timeout" },
+        });
+      });
+
+      it("bug: a backward clock correction in the extension sink leaves a shortened timer", async () => {
+        const h = await claimed((event) => {
+          if (event.kind === "request.confirm-extended") h.nowMs -= 60_000;
+        });
+        advance(h, 595_000);
+
+        expect(inFlightIds(h)).toEqual(["d_1"]);
+        expect(h.events.find((event) => event.kind === "request.confirm-extended")).toMatchObject({
+          data: { windowMs: 5_000 },
+        });
+        expect(h.timers.filter((timer) => !timer.cancelled).map((timer) => timer.ms)).toEqual([10_000]);
       });
 
       it.each(["gone", "refused"])("tells one never-started outcome immediately when %s", async (signal) => {
@@ -1474,7 +1661,7 @@ describe("DelegationRouter", () => {
     it("honours a configured window", async () => {
       const h = harness();
       let armed: number | null = null;
-      const router = new DelegationRouter({
+      const router = new DelegationRouter({ ...unboundAgent,
         agent: () => quietAgent,
         sendVoice: () => true,
         hangUp: () => Promise.resolve(),
@@ -2710,7 +2897,7 @@ describe("DelegationRouter", () => {
 
       it("ends the call when the playout tail elapses and not a millisecond sooner", async () => {
         let hangUps = 0;
-        const router = new DelegationRouter({
+        const router = new DelegationRouter({ ...unboundAgent,
           agent: () => quietAgent,
           sendVoice: () => true,
           hangUp: () => {
@@ -2754,7 +2941,7 @@ describe("DelegationRouter", () => {
 
     it("does not declare an irrevocably queued reported-session request unreceived while the host is busy", async () => {
       const h = harness();
-      Object.assign(h.agent, { deliveryRequiresTimelyClaim: true });
+      Object.assign(h.agent, adapterDelivery((id) => h.agent.withdraw(id), true));
       h.canWithdraw = false;
       h.router.onAgentEvent({ kind: "turn.started", requestId: null });
       await say(h, "fixture queued request", "d_reported_busy", 100);
@@ -3373,11 +3560,12 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
     expect(h.events.filter((e) => e.kind === "permission.held").at(-1)?.ids).toEqual({ permission: "perm2", request: "d_b" });
   });
 
-  it("keeps a held permission on its own request when the hold expires after another request was taken up", async () => {
+  it("keeps a held reply attributed to A when B enters before the permission expires", async () => {
     const h = harness();
     await speak(h, "d_a");
     h.router.onAgentEvent(takenUp("d_a"));
     h.router.onAgentEvent(permissionEvent("perm1", []));
+    expect(h.router.acceptSay("The parser is fixed.")).toBe("held-for-permission");
     await speak(h, "d_b");
     h.router.onAgentEvent(takenUp("d_b")); // folded into A's turn
     h.voice.length = 0;
@@ -3385,7 +3573,35 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
     h.timers.find((t) => t.ms === 20_000)?.fn();
 
     expect(h.events.find((e) => e.kind === "permission.expired")?.ids).toEqual({ permission: "perm1", request: "d_a" });
-    expect(h.voice).toEqual([expect.objectContaining({ kind: "instructions", delegationId: "d_a" })]);
+    expect(h.voice).toEqual([
+      expect.objectContaining({ kind: "instructions", delegationId: "d_a" }),
+      { kind: "commentary", delegationId: "d_a", content: "The parser is fixed." },
+    ]);
+
+    h.router.onOutputTranscript(outputDelta("You asked me to fix the parser. ", 10_000, 11_000));
+    h.timers.findLast((entry) => entry.ms === DEFAULT_QUIET_FLUSH_MS && !entry.cancelled)?.fn();
+    expect(h.events.filter((event) => event.kind === "request.reply-voiced")).toEqual([]);
+  });
+
+  it("does not count a held reply from an ended turn as the next turn's summary", async () => {
+    const h = harness();
+    await speak(h, "d_a");
+    h.router.onAgentEvent(takenUp("d_a"));
+    h.router.onAgentEvent(permissionEvent("perm1", []));
+    expect(h.router.acceptSay("The parser is fixed.")).toBe("held-for-permission");
+    h.router.onAgentEvent(stop());
+
+    await speak(h, "d_b");
+    h.router.onAgentEvent(takenUp("d_b"));
+    h.timers.find((t) => t.ms === 20_000)?.fn();
+    expect(h.voice.at(-1)).toEqual({ kind: "commentary", delegationId: "d_a", content: "The parser is fixed." });
+
+    h.router.onAgentEvent(stop("I updated the docs."));
+    expect(h.events.find((event) => event.kind === "request.turn-ended" && event.ids?.request === "d_b")?.data)
+      .toEqual({ summary: "silent" });
+    const turnEnd = h.voice.at(-1);
+    expect(turnEnd).toMatchObject({ kind: "thinking", delegationId: "d_b" });
+    expect(turnEnd?.content).toContain("without a spoken summary");
   });
 
   it("attributes a say to the later of two requests folded into one turn; its Stop answers both, once each", async () => {
@@ -3481,6 +3697,58 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
     ]);
     // The user asked for the stop, so the voice hears only that Claude was interrupted.
     expect(h.voice.map((v) => v.kind)).toEqual(["thinking"]);
+  });
+
+  it.each([true, false])("does not let a pending stop affect the replacement binding when interrupt returns %s", async (interrupted) => {
+    const h = harness();
+    const firstAdapter = h.agent;
+    let interruptCalls = 0;
+    let finishInterrupt: ((value: boolean) => void) | undefined;
+    const interrupt = new Promise<boolean>((resolve) => {
+      finishInterrupt = resolve;
+    });
+    Object.assign(firstAdapter, {
+      interrupt: () => {
+        interruptCalls += 1;
+        return interrupt;
+      },
+    });
+    await speak(h, "d_a");
+    h.router.onAgentEvent(takenUp("d_a"));
+
+    h.router.onOutputTranscript(outputDelta(`${STOP_PHRASE}. `, 20_000, 20_500));
+    expect(interruptCalls).toBe(1);
+
+    const replacementMessages: string[] = [];
+    const replacementWithdrawals: string[] = [];
+    const replacementAdapter: AgentAdapter = {
+      ...quietAgent,
+      post: () => Promise.resolve(),
+      postMessage: (text) => {
+        replacementMessages.push(text);
+        return Promise.resolve();
+      },
+      withdraw: (id) => {
+        replacementWithdrawals.push(id);
+        return true;
+      },
+    };
+    h.agent = replacementAdapter;
+    h.router.onSessionBound({ sameSession: false, previous: { label: "first", adapter: firstAdapter } });
+    await speak(h, "d_b");
+    await speak(h, "d_c");
+    h.router.onAgentEvent(takenUp("d_b"));
+
+    finishInterrupt?.(interrupted);
+    await flushMicrotasks();
+
+    expect(replacementMessages).toEqual([]);
+    expect(replacementWithdrawals).toEqual([]);
+    expect(h.router.lastEndedRequest()).toBeNull();
+    expect(h.router.requestsInFlight()).toEqual([
+      { id: "d_b", delivery: "taken-up" },
+      { id: "d_c", delivery: "delivered" },
+    ]);
   });
 
   it("an idle notice ends a turn that sent no Stop, answering its request without a summary note", async () => {
@@ -3724,6 +3992,14 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
       last.fn();
     }
 
+    /** Completes the current output transcript before a provisional match may settle. */
+    function finishOutput(h: Harness): void {
+      const flush = h.timers.findLast((timer) => timer.ms === DEFAULT_QUIET_FLUSH_MS && !timer.cancelled);
+      if (flush === undefined) throw new Error("no output quiet timer armed");
+      flush.cancelled = true;
+      flush.fn();
+    }
+
     function kinds(h: Harness, kind: string): EmitInput<EventKind>[] {
       return h.events.filter((e) => e.kind === kind);
     }
@@ -3742,13 +4018,16 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
       h.router.onVoiceStandby(true);
       h.router.onAgentEvent(permissionEvent("p-standby", decisions));
       expect(decisions).toEqual([{ behavior: "passthrough" }]);
-      expect(h.voice).toEqual([]);
+      expect(h.voice).toEqual([{
+        kind: "commentary", delegationId: null, content: "Claude is waiting for a permission answer in the terminal.",
+      }]);
       expect(kinds(h, "permission.fell-through").map((event) => event.data)).toEqual([{ reason: "voice-standby" }]);
       expect(kinds(h, "voice.append-while-paused")).toMatchObject([
         { ids: { permission: "p-standby" }, data: { purpose: "permission-question", sent: false } },
+        { data: { purpose: "permission-notice", sent: true } },
       ]);
       h.router.onVoiceStandby(false);
-      expect(h.voice).toEqual([]);
+      expect(h.voice).toHaveLength(1);
     });
 
     it.each(["immediate", "asked after deferral", "still deferred"])(
@@ -3911,7 +4190,8 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
     });
 
     it("holds an acknowledged reply across pause despite the previous sentence's tail", () => {
-      const h = harness({ correlateAppends: true });
+      const cue = vi.fn();
+      const h = harness({ correlateAppends: true, onStandbyNote: cue });
       h.router.onOutputTranscript(outputDelta("The earlier sentence", 100, 300));
       h.router.acceptSay(REPLY);
       h.router.onVoiceAppendSettled("vc_1");
@@ -3920,6 +4200,7 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
       h.nowMs += 1_999;
       h.router.onVoiceStandby(true);
       expect(heardWindow?.cancelled).toBe(true);
+      expect(cue).toHaveBeenCalledTimes(1);
       expect(kinds(h, "voice.append-crossed-pause")).toMatchObject([
         { level: "debug", data: { clientEventId: "vc_1", purpose: "say" } },
       ]);
@@ -3943,20 +4224,43 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
       expect(h.voice).toHaveLength(1);
     });
 
-    it("keeps the original heard window when an older append loses its acknowledgement", () => {
+    it("holds an older unacknowledged reply until wake even after the pause race window", () => {
       const h = harness({ correlateAppends: true });
       h.router.acceptSay(REPLY);
       const original = h.timers.find((timer) => timer.ms === REPLY_WINDOW_MS);
       h.nowMs += 2_001;
       h.router.onVoiceStandby(true);
-      expect(original?.cancelled).toBe(false);
-      expect(kinds(h, "voice.append-crossed-pause")).toEqual([]);
-      expect(kinds(h, "voice.append-ack-missing-at-pause").map((event) => event.data)).toEqual([
-        { clientEventId: "vc_1", purpose: "say", ageMs: 2_001 },
+      expect(original?.cancelled).toBe(true);
+      expect(kinds(h, "voice.append-crossed-pause")).toMatchObject([
+        { data: { clientEventId: "vc_1", purpose: "say" } },
       ]);
-      h.nowMs += REPLY_WINDOW_MS - 2_001;
+      expect(kinds(h, "request.reply-reoffered")).toHaveLength(0);
+    });
+
+    it("keeps a rejected append in the default call's usual reoffer path", () => {
+      const h = harness({ correlateAppends: true });
+      h.router.acceptSay(REPLY);
+      h.router.onVoiceAppendSettled("vc_1", { code: "invalid_event" });
+      expect(kinds(h, "request.reply-unheard")).toEqual([]);
       replyWindowRunsOut(h);
       expect(kinds(h, "request.reply-reoffered")).toHaveLength(1);
+    });
+
+    it("does not recover a rejected standby reply after a newer correction was voiced", () => {
+      const h = harness({ correlateAppends: true });
+      h.router.onVoiceStandby(true);
+      h.router.acceptSay("The build failed.");
+      h.router.onVoiceAppendSettled("vc_1", { code: "invalid_event" });
+      h.router.onVoiceStandby(false);
+      h.nowMs += 1;
+      h.router.acceptSay("The build passed.");
+      h.router.onOutputTranscript(outputDelta("The build passed. ", 1000, 2000));
+      finishOutput(h);
+      expect(kinds(h, "request.reply-voiced")).toHaveLength(1);
+      h.router.onVoiceEnded({ dropped: true });
+      h.router.onVoiceStarted(h.nowMs + 30_000, null);
+      h.router.onVoiceReady();
+      expect(kinds(h, "request.reply-kept")).toHaveLength(0);
     });
 
     it("keeps a standby reply tracked across a same-session rebind", () => {
@@ -3966,7 +4270,27 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
       h.router.onSessionBound(sameSession(h));
       h.router.onVoiceStandby(false);
       h.router.onOutputTranscript(outputDelta(REPLY + " ", 1000, 2000));
+      finishOutput(h);
       expect(kinds(h, "request.reply-voiced")).toHaveLength(1);
+    });
+
+    it("drops a permission-held reply when the same session is rebound with standby off", () => {
+      const h = harness();
+      h.router.onAgentEvent(permissionEvent("rebind", []));
+      expect(h.router.acceptSay(REPLY)).toBe("held-for-permission");
+      h.router.onSessionBound(sameSession(h));
+      expect(h.voice.some((command) => command.content === REPLY)).toBe(false);
+    });
+
+    it("cues a request failure notice caught by the pause before it could be spoken", async () => {
+      const cue = vi.fn();
+      const h = harness({ correlateAppends: true, onStandbyNote: cue });
+      await speak(h, "d_a");
+      h.router.onAgentEvent({ kind: "request.dropped", requestId: "d_a", reason: "the request expired" });
+      expect(h.voice.at(-1)?.content).toContain("never started");
+      h.nowMs += 3_000;
+      h.router.onVoiceStandby(true);
+      expect(cue).toHaveBeenCalledTimes(1);
     });
 
     it("records the disposition of a standby reply discarded at a different binding", () => {
@@ -3994,6 +4318,7 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
       expect(h.timers.filter((t) => t.ms === REPLY_WINDOW_MS && !t.cancelled)).toHaveLength(1);
       h.router.onInputTranscript(inputDelta("Are you there?", 14_000, 14_500));
       h.router.onOutputTranscript(outputDelta(REPLY + " ", 15_000, 16_000));
+      finishOutput(h);
       expect(kinds(h, "request.reply-voiced")).toHaveLength(1);
       expect(kinds(h, "request.reply-unheard")).toEqual([]);
       expect(h.voice).toHaveLength(1);
@@ -4106,6 +4431,7 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
       h.router.acceptSay("Looking into the parser now, it will take a minute.");
       h.router.acceptSay("The parser is fixed and its tests pass.");
       h.router.onOutputTranscript(outputDelta("The parser is fixed, and its tests pass. ", 6_000, 8_000));
+      finishOutput(h);
       expect(h.timers.filter((t) => t.ms === REPLY_WINDOW_MS && !t.cancelled)).toEqual([]);
       expect(kinds(h, "request.reply-superseded").map((e) => [e.ids?.request, e.data])).toEqual([["d_a", { reoffer: false }]]);
       expect(kinds(h, "request.reply-voiced")).toHaveLength(1);
@@ -4170,6 +4496,7 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
       const ASKS = "The parser is fixed and its tests pass on main. Want me to commit it?";
 
       function heardWhole(h: Harness): void {
+        finishOutput(h);
         expect(kinds(h, "request.reply-voiced")).toHaveLength(1);
         expect(h.timers.filter((t) => t.ms === REPLY_WINDOW_MS && !t.cancelled)).toEqual([]);
         expect(kinds(h, "request.reply-reoffered")).toEqual([]);
@@ -4299,8 +4626,10 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
         expect(questionSent(h)).toBe(false);
         // The reply is heard to its end; its last second of audio plays, the model goes quiet, and
         // the question goes.
-        h.nowMs += 1_700;
-        fire(h, 1_700);
+        h.nowMs += 700;
+        finishOutput(h);
+        h.nowMs += 1_000;
+        fire(h, 1_000);
         expect(h.voice.map((c) => c.kind)).toEqual(["commentary", "instructions", "instructions"]);
         expect(h.voice[0]?.content).toBe("Claude wants to run 'pnpm test'. Ask the user whether to allow it.");
         expect(h.voice[2]?.content).toContain("maple");
@@ -4384,8 +4713,10 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
         h.router.onAgentEvent(permissionEvent("abcde", []));
         expect(h.router.acceptSay("All done, the tests pass.")).toBe("held-for-permission");
         modelSays(h, "six, seven, eight, nine, ten. ");
-        h.nowMs += 1_700;
-        fire(h, 1_700);
+        h.nowMs += 700;
+        finishOutput(h);
+        h.nowMs += 1_000;
+        fire(h, 1_000);
         expect(questionSent(h)).toBe(true);
         expect(h.voice.some((c) => c.content === "All done, the tests pass.")).toBe(false);
         h.router.onAgentEvent({ kind: "permission.withdrawn", id: "abcde" });
@@ -4773,13 +5104,15 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
         await replyBeingSpoken(h);
         const at = h.nowMs - 1_000_000;
         h.router.onOutputTranscript(outputDelta("six, seven, eight, nine, ten. ", at, at + 2_500));
-        expect(kinds(h, "request.reply-voiced")).toHaveLength(1);
         h.nowMs += 300;
         h.router.onAgentEvent(permissionEvent("abcde", []));
         expect(questionSent(h)).toBe(false);
         expect(kinds(h, "permission.question-deferred")).toHaveLength(1);
-        h.nowMs += 2_900;
-        fire(h, 2_900); // the audio's end, then the pause after a heard reply
+        h.nowMs += 400;
+        finishOutput(h);
+        expect(kinds(h, "request.reply-voiced")).toHaveLength(1);
+        h.nowMs += 2_500;
+        fire(h, 2_500); // the audio's end, then the pause after a heard reply
         expect(questionSent(h)).toBe(true);
       });
 
@@ -4791,8 +5124,10 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
         userSays(h, "yes, go ahead");
         h.nowMs += 500;
         modelSays(h, "six, seven, eight, nine, ten. ");
-        h.nowMs += 1_700;
-        fire(h, 1_700);
+        h.nowMs += 700;
+        finishOutput(h);
+        h.nowMs += 1_000;
+        fire(h, 1_000);
         expect(questionSent(h)).toBe(true);
         h.nowMs += 1_000;
         modelSays(h, `${approvalPhrase("maple")}. `);
@@ -4917,8 +5252,70 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
       h.router.acceptSay(REPLY);
       h.nowMs += 1_200;
       h.router.onOutputTranscript(outputDelta("Good news: the parser is fixed and the tests pass. ", 6_000, 8_000));
+      expect(kinds(h, "request.reply-voiced")).toEqual([]);
+      h.nowMs += DEFAULT_QUIET_FLUSH_MS;
+      finishOutput(h);
       expect(kinds(h, "request.reply-voiced").map((e) => [e.ids?.request, e.data])).toEqual([["d_a", { afterMs: 1_200, reoffer: false }]]);
       expect(h.timers.filter((t) => t.ms === REPLY_WINDOW_MS && !t.cancelled)).toEqual([]);
+    });
+
+    it("checks a buffered contradicted sentence before confirming a complete reply", async () => {
+      const h = harness();
+      await aTakenUp(h);
+      h.router.acceptSay("The staging dashboard build is ready.");
+      h.router.onOutputTranscript(outputDelta("The staging dashboard build is ready. The staging dashboard build is not ready.", 6_000, 8_000));
+      expect(kinds(h, "request.reply-voiced")).toEqual([]);
+      finishOutput(h);
+      expect(kinds(h, "request.reply-voiced")).toEqual([]);
+      expect(kinds(h, "request.reply-reoffered")).toHaveLength(1);
+    });
+
+    it.each([".", ""])("checks a buffered contradiction at call end with terminator %j", async (terminator) => {
+      const h = harness();
+      await aTakenUp(h);
+      h.router.acceptSay("The staging dashboard build is ready.");
+      h.router.onOutputTranscript(outputDelta(`The staging dashboard build is ready. The staging dashboard build is not ready${terminator}`, 6_000, 8_000));
+      h.router.onVoiceEnded({ dropped: true });
+      expect(kinds(h, "request.reply-voiced")).toEqual([]);
+      expect(kinds(h, "request.reply-unheard").map((event) => event.data)).toMatchObject([{ why: "call-ended" }]);
+      expect(kinds(h, "request.reply-kept")).toHaveLength(1);
+    });
+
+    it.each([
+      ["The staging dashboard build is not ready for production", "."],
+      ["The staging dashboard build is not ready", " for production."],
+    ])("ignores a contradiction that started before the offer and ended with %j + %j", async (oldSentence, completion) => {
+      const h = harness();
+      await aTakenUp(h);
+      const reply = "The staging dashboard build is ready for production.";
+      h.router.onOutputTranscript(outputDelta(oldSentence, 4_000, 6_000));
+      h.nowMs += 1_000;
+      h.router.acceptSay(reply);
+      h.nowMs += 200;
+      h.router.onOutputTranscript(outputDelta(`${completion} ${reply}`, 6_000, 8_000));
+      finishOutput(h);
+      expect(kinds(h, "request.reply-voiced")).toHaveLength(1);
+      expect(kinds(h, "request.reply-reoffered")).toEqual([]);
+    });
+
+    it("reoffers the reply to a request preserved across a session clear when the model only restates the question", async () => {
+      const h = harness();
+      h.router.onInputTranscript(inputDelta("Check whether the parser tests passed.", 100, 500));
+      await h.router.onDelegation(delegation("d_tests", 600));
+      h.nowMs += 1_000;
+      h.router.onSessionCleared();
+      h.router.onAgentEvent({ kind: "request.taken-up", requestId: "d_tests" });
+
+      const reply = "The parser tests passed.";
+      h.nowMs += 2_000;
+      expect(h.router.acceptSay(reply)).toBe("sent");
+      expect(h.voice.at(-1)).toEqual({ kind: "commentary", delegationId: "d_tests", content: reply });
+      h.nowMs += 2_000;
+      h.router.onOutputTranscript(outputDelta("You asked whether the parser tests passed. ", 3_500, 5_000));
+      expect(kinds(h, "request.reply-voiced")).toEqual([]);
+
+      replyWindowRunsOut(h);
+      expect(kinds(h, "request.reply-reoffered").map((e) => e.ids?.request)).toEqual(["d_tests"]);
     });
 
     // The model began "Okay, so" before the reply arrived and carried on into it with no full stop:
@@ -4932,6 +5329,7 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
       h.router.acceptSay(REPLY);
       h.nowMs += 500;
       h.router.onOutputTranscript(outputDelta("Claude says the parser is fixed and the tests pass. ", offeredAt + 100, offeredAt + 2_500));
+      finishOutput(h);
       expect(kinds(h, "request.reply-voiced").map((e) => e.ids?.request)).toEqual(["d_a"]);
     });
 
@@ -4944,6 +5342,7 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
       h.router.acceptSay(REPLY);
       h.nowMs += 900;
       h.router.onOutputTranscript(outputDelta("Good news: the parser is fixed and the tests pass. ", offeredAt - 300, offeredAt + 1_800));
+      finishOutput(h);
       expect(kinds(h, "request.reply-voiced").map((e) => e.ids?.request)).toEqual(["d_a"]);
     });
 
@@ -4960,6 +5359,7 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
       h.router.onOutputTranscript(outputDelta(" ", offeredAt + 200, offeredAt + 250));
       expect(kinds(h, "request.reply-voiced")).toEqual([]);
       h.router.onOutputTranscript(outputDelta("It is: the parser is fixed and the tests pass. ", offeredAt + 400, offeredAt + 2_500));
+      finishOutput(h);
       expect(kinds(h, "request.reply-voiced").map((e) => e.ids?.request)).toEqual(["d_a"]);
     });
 
@@ -5052,6 +5452,7 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
         h.router.acceptSay(REPLY);
         dropThenCallAgain(h);
         h.router.onOutputTranscript(outputDelta("The parser is fixed, and its tests pass. ", 70_000, 72_000));
+        finishOutput(h);
         expect(kinds(h, "request.reply-voiced").map((e) => e.data)).toEqual([{ afterMs: 0, reoffer: true }]);
         dropThenCallAgain(h);
         expect(commentary(h)).toEqual([]);
@@ -6101,6 +6502,43 @@ describe("spoken consent the bridge enforces itself", () => {
       }
     });
 
+    it("does not let an out-of-order later output make an objection approve permission", () => {
+      // Consent follows the phrase fragment's session timestamp even when a later sentence arrives
+      // first: speech at 6200 ms began after this approval phrase ended at 5600 ms.
+      for (const completion of ["whitespace-completed", "quiet-flushed"] as const) {
+        const h = harness();
+        const decisions: PermissionDecision[] = [];
+        h.router.onAgentEvent(permissionEvent("abcde", decisions));
+        h.router.onOutputTranscript(outputDelta("I've let it run, it should take a moment. ", 5600, 8000));
+        h.router.onInputTranscript(inputDelta("no wait", 6200, 6600));
+        const trailingSpace = completion === "whitespace-completed" ? " " : "";
+        h.router.onOutputTranscript(outputDelta(`${approvalPhrase("maple")}.${trailingSpace}`, 5000, 5600));
+        if (completion === "quiet-flushed") {
+          for (const timer of h.timers.filter((x) => !x.cancelled && x.ms !== UNHEARD_TRIGGER_GRACE_MS && x.ms < 1000)) timer.fn();
+        }
+        expect(decisions, completion).toEqual([]);
+        expect(h.router.pendingPermission()?.requestId, completion).toBe("abcde");
+        expect(h.events.filter((e) => e.kind === "voice.trigger-ignored").map((e) => e.data), completion).toEqual([
+          { trigger: "approve", why: "spoke-after" },
+        ]);
+      }
+    });
+
+    it("does not extend a quiet-flushed verdict's spoken duration with whitespace", () => {
+      const h = harness();
+      const decisions: PermissionDecision[] = [];
+      h.router.onAgentEvent(permissionEvent("abcde", decisions));
+      h.router.onOutputTranscript(outputDelta(approvalPhrase("maple"), 5000, 5600));
+      h.router.onInputTranscript(inputDelta("no wait", 6200, 6600));
+      h.router.onOutputTranscript(outputDelta(" ", 6600, 8000));
+      for (const timer of h.timers.filter((x) => !x.cancelled && x.ms === DEFAULT_QUIET_FLUSH_MS)) timer.fn();
+      expect(decisions).toEqual([]);
+      expect(h.router.pendingPermission()?.requestId).toBe("abcde");
+      expect(h.events.filter((e) => e.kind === "voice.trigger-ignored").map((e) => e.data)).toEqual([
+        { trigger: "approve", why: "spoke-after" },
+      ]);
+    });
+
     it("still counts an answer begun before the phrase ended when the model keeps talking past it", () => {
       const h = harness();
       const decisions: PermissionDecision[] = [];
@@ -6261,6 +6699,27 @@ describe("spoken consent the bridge enforces itself", () => {
       expect(h.events.filter((e) => e.kind === "voice.trigger-ignored").map((e) => e.data)).toEqual([
         { trigger: "stop", why: "re-bound" },
       ]);
+    });
+
+    it("clears a buffered stop phrase and prior speech evidence with the session", async () => {
+      const h = harness();
+      const interrupt = vi.spyOn(h.agent, "interrupt");
+      h.interruptResult = true;
+      userSpeaks(h, 1_500, "stop that");
+      h.router.onOutputTranscript(outputDelta(`${STOP_PHRASE}.`, 2_000, 2_500));
+      h.router.onSessionCleared();
+
+      h.nowMs += DEFAULT_QUIET_FLUSH_MS;
+      const quietTimer = h.timers.find((timer) => timer.ms === DEFAULT_QUIET_FLUSH_MS);
+      if (quietTimer !== undefined && !quietTimer.cancelled) quietTimer.fn();
+      await flushMicrotasks();
+
+      h.router.onOutputTranscript(outputDelta(`${STOP_PHRASE}. `, 3_000, 3_500));
+      for (const timer of graceTimers(h)) timer.fn();
+      await flushMicrotasks();
+
+      expect(interrupt).not.toHaveBeenCalled();
+      expect(h.events.map((event) => event.kind)).not.toContain("interrupt.requested");
     });
 
     it("drops a stop phrase waiting for a transcript when a new call starts", async () => {
@@ -6473,186 +6932,6 @@ describe("spoken consent the bridge enforces itself", () => {
         expect(content).not.toContain("y".repeat(201));
       }
     });
-  });
-});
-
-// The call's microphone holder reports a lost microphone so the user, who may not be looking at
-// the screen, hears it once. Decision: one spoken line per loss, again only after a microphone
-// came back, and afresh in each call.
-describe("a lost microphone", () => {
-  const lossNotes = (h: Harness): VoiceCommand[] => h.voice.filter((v) => v.content === MICROPHONE_LOST_NOTE);
-
-  it("tells the voice model once, as spoken commentary about no request", () => {
-    const h = harness();
-    h.router.onMicrophoneReport(true);
-    expect(lossNotes(h)).toEqual([{ kind: "commentary", delegationId: null, content: MICROPHONE_LOST_NOTE }]);
-  });
-
-  it("logs the loss once in standby, since a lost microphone cannot wake the model", () => {
-    const h = harness();
-    h.router.onVoiceStandby(true);
-    h.router.onMicrophoneReport(true);
-    h.router.onMicrophoneReport(true);
-    expect(lossNotes(h)).toEqual([]);
-    expect(h.events.filter((e) => e.kind === "voice.append-while-paused").map((e) => e.data)).toEqual([
-      { purpose: "microphone-lost", chars: MICROPHONE_LOST_NOTE.length, sent: false },
-    ]);
-    h.router.onVoiceStandby(false);
-    expect(lossNotes(h)).toEqual([]);
-    expect(h.events.filter((event) => event.kind === "voice.microphone-warning-discarded")).toHaveLength(1);
-  });
-
-  it.each([true, false])("does not announce a stale microphone warning when recovery precedes wake: %s", (recoveredFirst) => {
-    const h = harness();
-    h.router.onVoiceStandby(true);
-    h.router.onMicrophoneReport(true);
-    if (recoveredFirst) h.router.onMicrophoneReport(false);
-    h.router.onVoiceStandby(false);
-    if (!recoveredFirst) h.router.onMicrophoneReport(false);
-    expect(lossNotes(h)).toEqual([]);
-    expect(h.events.filter((event) => event.kind === "voice.microphone-warning-discarded").map((event) => event.data)).toEqual([
-      { reason: recoveredFirst ? "microphone-recovered" : "call-resumed" },
-    ]);
-    h.router.onMicrophoneReport(true);
-    expect(lossNotes(h)).toHaveLength(1);
-  });
-
-  it.each([true, false])("corrects an unspoken microphone warning across standby when recovery is first: %s", (recoveredFirst) => {
-    const h = harness({ correlateAppends: true });
-    h.router.onMicrophoneReport(true);
-    expect(lossNotes(h)).toHaveLength(1);
-    h.router.onVoiceAppendSettled("vc_1");
-    h.router.onVoiceStandby(true);
-    if (recoveredFirst) h.router.onMicrophoneReport(false);
-    expect(h.voice.slice(1)).toHaveLength(recoveredFirst ? 1 : 0);
-    h.router.onVoiceStandby(false);
-    expect(h.voice.slice(1)).toHaveLength(1);
-    if (!recoveredFirst) h.router.onMicrophoneReport(false);
-    expect(h.voice.slice(1)).toEqual([{
-      kind: "instructions",
-      delegationId: null,
-      content: "The microphone is back. Do not mention the microphone loss or give the earlier warning.",
-    }]);
-  });
-
-  it("corrects at pause when the microphone has already recovered and the warning was unspoken", () => {
-    const h = harness();
-    h.router.onMicrophoneReport(true);
-    h.router.onMicrophoneReport(false);
-    expect(h.voice).toHaveLength(1);
-    h.router.onVoiceStandby(true);
-    expect(h.voice.slice(1)).toEqual([{
-      kind: "instructions",
-      delegationId: null,
-      content: "The microphone is back. Do not mention the microphone loss or give the earlier warning.",
-    }]);
-    h.router.onVoiceStandby(false);
-    expect(h.voice).toHaveLength(2);
-  });
-
-  it("does not correct a microphone warning already confirmed spoken before standby", () => {
-    const h = harness();
-    h.router.onMicrophoneReport(true);
-    h.router.onOutputTranscript(outputDelta("I’ve lost your microphone. ", 100, 900));
-    h.router.onVoiceStandby(true);
-    h.router.onMicrophoneReport(false);
-    h.router.onVoiceStandby(false);
-    expect(h.voice).toEqual(lossNotes(h));
-  });
-
-  it("says nothing more while the microphone stays lost", () => {
-    const h = harness();
-    h.router.onMicrophoneReport(true);
-    h.router.onMicrophoneReport(true);
-    h.router.onMicrophoneReport(true);
-    expect(lossNotes(h)).toHaveLength(1);
-  });
-
-  it("says nothing when a microphone comes back", () => {
-    const h = harness();
-    h.router.onMicrophoneReport(false);
-    h.router.onMicrophoneReport(true);
-    const before = h.voice.length;
-    h.router.onMicrophoneReport(false);
-    expect(h.voice).toHaveLength(before);
-  });
-
-  it("tells a second loss after a recovery", () => {
-    const h = harness();
-    h.router.onMicrophoneReport(true);
-    h.router.onMicrophoneReport(false);
-    h.router.onMicrophoneReport(true);
-    expect(lossNotes(h)).toHaveLength(2);
-  });
-
-  it("tells a loss in the next call even if the last call ended with its microphone lost", () => {
-    const h = harness();
-    h.router.onMicrophoneReport(true);
-    h.router.onVoiceEnded();
-    h.router.onVoiceStarted(h.nowMs, null);
-    h.router.onMicrophoneReport(true);
-    expect(lossNotes(h)).toHaveLength(2);
-  });
-
-  // Regression: a loss reported before the voice session could take appends (the
-  // page goes live on its data channel, the sideband may open later) was never spoken, since the
-  // page reports each loss once.
-  it("is told once the voice session is ready", () => {
-    const h = harness();
-    h.voiceUp = false;
-    h.router.onMicrophoneReport(true);
-    h.voiceUp = true;
-    h.router.onVoiceReady();
-    expect(lossNotes(h)).toHaveLength(1);
-  });
-
-  it("is told once in all when the voice session drops and comes back while the mic stays lost", () => {
-    const h = harness();
-    h.voiceUp = false;
-    h.router.onMicrophoneReport(true);
-    // Ready, but the append still does not land: not yet told.
-    h.router.onVoiceReady();
-    expect(lossNotes(h)).toHaveLength(0);
-    h.voiceUp = true;
-    h.router.onVoiceReady();
-    expect(lossNotes(h)).toHaveLength(1);
-    h.voiceUp = false;
-    h.router.onVoiceReady();
-    h.voiceUp = true;
-    h.router.onVoiceReady();
-    expect(lossNotes(h)).toHaveLength(1);
-  });
-
-  it("tells nothing when the voice session is ready and the microphone is fine or back", () => {
-    const h = harness();
-    h.router.onVoiceReady();
-    h.voiceUp = false;
-    h.router.onMicrophoneReport(true);
-    h.router.onMicrophoneReport(false);
-    h.voiceUp = true;
-    h.router.onVoiceReady();
-    expect(lossNotes(h)).toHaveLength(0);
-  });
-
-  it("does not carry an untold loss into the next call", () => {
-    const h = harness();
-    h.voiceUp = false;
-    h.router.onMicrophoneReport(true);
-    h.router.onVoiceEnded();
-    h.voiceUp = true;
-    h.router.onVoiceStarted(h.nowMs, null);
-    h.router.onVoiceReady();
-    expect(lossNotes(h)).toHaveLength(0);
-  });
-
-  it("does not count a note the voice session refused as told", () => {
-    const h = harness();
-    h.voiceUp = false;
-    h.router.onMicrophoneReport(true);
-    expect(lossNotes(h)).toHaveLength(0);
-    h.voiceUp = true;
-    h.router.onMicrophoneReport(true);
-    expect(lossNotes(h)).toHaveLength(1);
   });
 });
 

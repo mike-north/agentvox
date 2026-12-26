@@ -17,6 +17,7 @@
  * @see ../../../contracts/src/bridge-stop.ts
  */
 import { stopBridgeRequestSchema, BRIDGE_STOP_PATH, type StopBridgeResponse } from "@agtvox/contracts";
+import { BRIDGE_PROCESS_START_HEADER, readProcess } from "../util/process-liveness.js";
 import { parseBody } from "./api.js";
 import { sendJson, sendText, type Router } from "./router.js";
 
@@ -68,6 +69,8 @@ export function registerBridgeRoutes(router: Router, deps: BridgeApiDeps): void 
         };
       }
     }
+    const identity = answer.pid === undefined ? undefined : readProcess(answer.pid)?.identity;
+    if (identity !== undefined) res.setHeader(BRIDGE_PROCESS_START_HEADER, identity);
     sendJson(res, 200, answer);
   });
 }

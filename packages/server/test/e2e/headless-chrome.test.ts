@@ -1,10 +1,15 @@
 /**
- * The shared Chrome launcher's guarantees. Chrome is never started here (a test must not open a
- * browser or make a sound); the command line the launcher would run is what is asserted.
+ * The shared Chrome launcher's command line and startup failure guarantees. A non-executable
+ * scratch file exercises the OS spawn error without opening a browser or making a sound.
  *
  * @see https://peter.sh/experiments/chromium-command-line-switches/#mute-audio
+ * @see https://nodejs.org/api/child_process.html#event-spawn
  */
-import { describe, expect, it } from "vitest";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { describe, expect, it, vi } from "vitest";
 import { chromeArgs, MUTE_AUDIO } from "../../e2e/harness/headless-chrome.js";
 
 describe("chromeArgs", () => {
@@ -51,5 +56,24 @@ describe("chromeArgs", () => {
 
   it("passes a caller's fake capture file through", () => {
     expect(chromeArgs({ profileDir: "/p", args: ["--use-file-for-fake-audio-capture=/run/request.wav"] })).toContain("--use-file-for-fake-audio-capture=/run/request.wav");
+  });
+});
+
+describe("launchChrome", () => {
+  it("regression: reports a non-executable Chrome path as an EACCES launch rejection", async () => {
+    const profileDir = mkdtempSync(join(tmpdir(), "chrome-launch-"));
+    const executable = join(profileDir, "non-executable");
+    writeFileSync(executable, "", { mode: 0o600 });
+    const onSpawn = vi.fn();
+
+    vi.stubEnv("VOX_E2E_CHROME", executable);
+    vi.resetModules();
+    try {
+      const { launchChrome } = await import("../../e2e/harness/headless-chrome.js");
+      await expect(launchChrome({ profileDir, onSpawn })).rejects.toMatchObject({ code: "EACCES", path: executable });
+      expect(onSpawn).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });

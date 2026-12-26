@@ -4,7 +4,10 @@
  * @see https://developers.openai.com/api/docs/guides/live-conversations
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CALL_START_TAG, SAY_RESULT_TEXT } from "@agtvox/contracts";
 import type { LoggedEvent } from "../../src/observability/events.js";
+import { socketFetch } from "../../src/socket-http.js";
+import { TEST_REPLY_TOKEN } from "../http/helpers.js";
 import type { ScenarioContext } from "../../e2e/harness/scenario.js";
 import * as standbyProbe from "../../e2e/harness/standby-probe.js";
 import { exec } from "../../e2e/harness/system.js";
@@ -14,6 +17,7 @@ import keepaliveScenario from "../../e2e/scenarios/standby-probe-keepalive.js";
 import replyScenario from "../../e2e/scenarios/standby-probe-reply.js";
 
 vi.mock("../../e2e/harness/system.js", () => ({ exec: vi.fn() }));
+vi.mock("../../src/socket-http.js", () => ({ socketFetch: vi.fn() }));
 
 vi.mock("../../e2e/harness/standby-probe.js", async (original) => ({
   ...await original<typeof standbyProbe>(),
@@ -39,7 +43,7 @@ function context(probe: StandbySideband, events: LoggedEvent[], startMicrophoneC
         .mockResolvedValueOnce({ trackId: "mic", packets: 150, energy: 0.1 })
         .mockResolvedValueOnce({ trackId: "mic", packets: 500, energy: 0.2 }),
     },
-    session: { bridgeHome: "/scratch-bridge-home" },
+    session: { bridgeHome: "/scratch-bridge-home", sessionId: "scratch-session" },
     checkout: "/scratch-checkout",
     sessionCwd: "/scratch-session",
     signal: new AbortController().signal,
@@ -141,21 +145,31 @@ describe("standby probe verdicts", () => {
     expect(run.noVerdict).toHaveBeenCalledWith("the thinking cadence was accepted during silence", "confounded", expect.any(String));
   });
 
-  it.each([true, false])("measures a separate terminal say after the first delegation ends (append rejected: %s)", async (rejected) => {
+  it.each([
+    { rejected: false, spoken: true },
+    { rejected: false, spoken: false },
+    { rejected: true, spoken: false },
+  ])("requires post-wake transcript evidence for an authenticated terminal note ($rejected, $spoken)", async ({ rejected, spoken }) => {
     const probe = new StandbySideband();
     const handover = bridgeEvent(1, 0, "request.handed-over", { request: "d_1" });
     const turnEnded = bridgeEvent(2, 500, "request.turn-ended", { request: "d_1" });
     const pause = bridgeEvent(3, 10_000, "voice.paused");
     const events = [handover, turnEnded, pause];
     vi.setSystemTime(10_050);
+    vi.mocked(socketFetch).mockReturnValue((url, init) => {
+      expect(url).toBe("http://127.0.0.1/api/reply-token");
+      expect(init?.body).toBe(JSON.stringify({ sessionId: "scratch-session" }));
+      return Promise.resolve(Response.json({ token: TEST_REPLY_TOKEN, handoff: `${CALL_START_TAG} ${TEST_REPLY_TOKEN}` }));
+    });
     vi.mocked(exec).mockImplementation((_file, args, opts) => {
-      expect(args).toEqual(["say", "The terminal probe is a cobalt lighthouse."]);
+      const text = "The terminal probe is a cobalt lighthouse.";
+      expect(args).toEqual(["say", "--reply-token", TEST_REPLY_TOKEN, "--", text]);
       expect(opts?.env).toMatchObject({ VOX_PORT: "47999", HOME: "/scratch-bridge-home", CLAUDE_CODE_SESSION_ID: "" });
       events.push(bridgeEvent(4, Date.now(), "voice.command.sent", {
         data: { kind: "commentary", clientEventId: "vc_1" },
-      }));
+      }), bridgeEvent(5, Date.now(), "voice.append-while-paused"));
       probe.commentary.push({ at: Date.now(), event: {
-        type: "session.commentary.append", event_id: "vc_1", content: args[1] ?? "", delegation_id: null,
+        type: "session.commentary.append", event_id: "vc_1", content: text, delegation_id: null,
       } });
       probe.received.push(rejected ? { at: Date.now() + 100, event: {
         type: "error", event_id: "err", client_event_id: "vc_1",
@@ -163,26 +177,27 @@ describe("standby probe verdicts", () => {
       } } : { at: Date.now() + 100, event: {
         type: "session.commentary.appended", event_id: "ack", client_event_id: "vc_1", start_ms: 0, end_ms: 0,
       } });
-      return Promise.resolve("");
+      return Promise.resolve(SAY_RESULT_TEXT.sent);
     });
     vi.mocked(standbyProbe.beginProbe).mockResolvedValue({ probe, handover, request: "d_1", branch: "topic" });
     const play = vi.fn(() => {
       const startedAt = Date.now();
       expect(startedAt).toBeGreaterThanOrEqual(40_050);
+      events.push(bridgeEvent(6, startedAt + 100, "voice.resumed"));
       probe.received.push({ at: startedAt + 100, event: {
         type: "session.input_transcript.delta", event_id: "followup", start_ms: startedAt, end_ms: startedAt + 500, delta: "Are you there?",
+      } });
+      probe.received.push({ at: startedAt + 700, event: {
+        type: "session.output_transcript.delta", event_id: "answer", start_ms: 600, end_ms: 1400,
+        delta: spoken ? "The terminal probe is a cobalt lighthouse." : "Yes, I'm here.",
       } });
       return Promise.resolve({ startedAt, seconds: 1 });
     });
     const run = context(probe, events, play);
     await replyScenario.run(run.ctx);
     expect(play).toHaveBeenCalledTimes(1);
-    if (rejected) {
-      expect(run.check).not.toHaveBeenCalled();
-      expect(run.noVerdict).toHaveBeenCalledWith("the standby observation completed", "confounded", expect.stringContaining("append accepted: false"));
-    } else {
-      expect(run.noVerdict).not.toHaveBeenCalled();
-      expect(run.check).toHaveBeenCalledWith("measured a terminal reply append in standby with silence and follow-up speech", true, expect.any(String));
-    }
+    expect(run.noVerdict).not.toHaveBeenCalled();
+    expect(run.check).toHaveBeenCalledWith("the provider did not reject the terminal append", !rejected, expect.any(String));
+    expect(run.check).toHaveBeenCalledWith("the post-wake transcript contains the terminal note", spoken, expect.any(String));
   });
 });

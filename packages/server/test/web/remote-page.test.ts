@@ -49,6 +49,12 @@ function build(): string {
 }
 
 describe("build-remote.mjs", () => {
+  it("keeps a live status and an End call control available during reconnection", () => {
+    const companion = readFileSync(join(import.meta.dirname, "../../public/index.html"), "utf8");
+    expect(companion).toMatch(/<p id="status"[^>]+role="status"/u);
+    expect(companion).toMatch(/<button id="end"[^>]*>[\s\S]*?<span>End call<\/span>\s*<\/button>/u);
+  });
+
   it("references no external stylesheet or script", () => {
     const html = build();
     expect(html).not.toContain('<link rel="stylesheet"');

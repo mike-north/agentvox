@@ -1,6 +1,5 @@
 /**
- * Tells the bridge when the call's microphone is lost and when one is back, so the bridge can have
- * the voice model say it aloud once per loss: the user may not be looking at the screen.
+ * Records loss and recovery with the bridge so call diagnostics can explain missing input.
  *
  * It turns the microphone follower's problems (`default-microphone.ts`) into
  * `call.reportMicrophone` statements, sent only when the call moves into `lost` or out of it. A
@@ -8,9 +7,8 @@
  * consulted: a muted user still needs to learn that the microphone is gone. One report exists per
  * call; the page makes it when the call goes live and drops it when the call ends.
  *
- * It decides what to tell the bridge, not what is said: the bridge's router sends the one note per
- * loss, and the wording lives in `core/microphone-notes.ts`. DOM-free, with its sender and timer
- * injected, so its rules are unit tested.
+ * The page signals a loss locally as soon as it observes it. A delayed report cannot delay
+ * that alert.
  */
 import type { MicrophoneSwitchProblem } from "./microphone-problem.js";
 

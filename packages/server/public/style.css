@@ -192,6 +192,24 @@ button:disabled {
   gap: 24px;
 }
 
+/* While the details are open the page scrolls rather than squeezing the stage, whose lines would
+   otherwise spill over the pipeline. Closed, the call fits the window so its controls stay in view. */
+body:not(.sheet-open) .call:has(> .call-details[open]) {
+  height: auto;
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+body:not(.sheet-open) .call:has(> .call-details[open]) .stage {
+  flex-shrink: 0;
+}
+
+/* A secondary line after another sits close to it, which leaves room for the details toggle. The
+   first keeps its distance, clear of the status line's pointer. */
+body:not(.sheet-open) .request-status:not([hidden]) ~ .request-status {
+  margin-top: -14px;
+}
+
 body.sheet-open .stage {
   flex: 0 0 auto;
   gap: 12px;
@@ -432,6 +450,14 @@ body.sheet-open .start {
   line-height: 18px;
 }
 
+/* Session labels keep their original case and wrap within the call controls. */
+.call-destination {
+  margin: 0;
+  max-width: min(100%, 320px);
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+
 .hint {
   margin: 0;
   max-width: 320px;
@@ -537,7 +563,7 @@ body.sheet-open .status {
   color: var(--danger);
 }
 
-body.sheet-open .request-status {
+body.sheet-open .request-status:not(#microphone-alert, #standby-not-delivered) {
   display: none;
 }
 
@@ -941,6 +967,11 @@ body.sheet-open .request-status {
   place-items: center;
 }
 
+/* An expired ring leaves Start call available for a new call. */
+.ring-expired {
+  color: var(--danger);
+}
+
 .notice:not(.duplicate) #notice-icon-duplicate,
 .notice.duplicate #notice-icon-ended {
   display: none;
@@ -1003,6 +1034,11 @@ body.sheet-open .request-status {
   color: var(--ink-3);
 }
 
+/* Closed, the toggle sits in the page's bottom margin, so it takes little height from the stage. */
+.call-details:not([open]) {
+  margin-block: -14px -20px;
+}
+
 .call-details > summary {
   cursor: pointer;
   width: max-content;
@@ -1022,6 +1058,16 @@ body.sheet-open .request-status {
   gap: 2px 12px;
   margin: 8px 0 0;
   color: var(--ink-2);
+}
+
+/* The open transcript keeps most of the height; the list scrolls inside its own share. */
+body.sheet-open .call-details {
+  flex: none;
+}
+
+body.sheet-open .call-details-list {
+  max-height: 25vh;
+  overflow-y: auto;
 }
 
 .call-details-list dt {

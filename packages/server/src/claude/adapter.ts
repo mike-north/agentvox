@@ -3,7 +3,8 @@
  * and the only place that knows how Claude Code is reached and how it reports back.
  *
  * Responsible for:
- *  - Delivery. A spoken request is wrapped in its envelope (`envelope.ts`) here and nowhere else,
+ *  - Delivery policy and voice wording belong to this adapter; the router applies the resulting
+ *    dispositions to its ledger. Delivery: A spoken request is wrapped in its envelope (`envelope.ts`) here and nowhere else,
  *    then offered to the session's own plugin (`request-handoff.ts`). A listing-bound session may
  *    instead use its inbox (`inbox.ts`) when no plugin polls. A self-reported session uses only
  *    its plugin so a changed session id is checked at submission. An offer can be withdrawn until
@@ -67,6 +68,8 @@ import { renderActSignal, renderContextRow, renderDelegationEnvelope } from "./e
 import type { ClaudeEvent } from "./events.js";
 import { postToSession, type PostResult } from "./inbox.js";
 import { sendEscape } from "./interrupt.js";
+import { claudeDeliveryPolicy } from "./delivery-policy.js";
+import { claudePhrasebook } from "./phrasebook.js";
 import { RequestHandoff } from "./request-handoff.js";
 import { watchSessionPresence } from "./session-presence.js";
 
@@ -227,7 +230,11 @@ export class ClaudeCodeAdapter implements AgentAdapter {
    * Held PermissionRequest responses by permission id, each answerable once, with the call key of
    * the tool call each is for.
    */
-  readonly #holds = new Map<string, { readonly resolve: (decision: PermissionDecision) => void; readonly callKey: string }>();
+  readonly #holds = new Map<string, {
+    readonly resolve: (decision: PermissionDecision) => void;
+    readonly callKey: string;
+    readonly sessionId: string;
+  }>();
   /** Tool keys stay in memory only, to associate a terminal outcome with its permission. */
   readonly #terminalPermissions = new Map<string, string>();
   /** Stops watching the inbox socket the session is reached through now. */
@@ -242,7 +249,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   /** A bound hook or socket loss heard during lookup requires another lookup after it settles. */
   #followAgain = false;
   /** The plugin is the authority for delivery after a session has reported itself. */
-  deliveryRequiresTimelyClaim: boolean;
+  #claimRequired: boolean;
   #confirmed = true;
   /** Invalidates asynchronous adoption whenever a newer report or retirement arrives. */
   #sessionGeneration = 0;
@@ -253,7 +260,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
 
   constructor(deps: ClaudeCodeAdapterDeps) {
     this.#deps = deps;
-    this.deliveryRequiresTimelyClaim = deps.moduleReported === true;
+    this.#claimRequired = deps.moduleReported === true;
     this.#session = deps.session;
     this.#handoff = deps.handoff ?? new RequestHandoff({ now: () => this.#now() });
     this.#stopPresence = this.#watchPresence(deps.session.socketPath);
@@ -282,6 +289,21 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       capabilities: { interrupt: session.interrupt.kind !== "none", permissionsByVoice: true },
     };
   }
+
+  readonly phrases = claudePhrasebook;
+  readonly deliveryPolicy = claudeDeliveryPolicy({
+    claimRequired: () => this.#claimRequired,
+    withdraw: (id) => this.withdraw(id),
+    pending: () => new Set([...this.#offeredAt.keys(), ...this.#offers.keys()]),
+    retire: (id) => {
+      const withdrawn = this.#handoff.withdraw(id) || this.#offers.get(id)?.mismatch === true;
+      this.#offers.delete(id);
+      this.#offeredAt.delete(id);
+      return withdrawn;
+    },
+  });
+  readonly context = (sequence: number, exchange: readonly ExchangeLine[]): Promise<boolean> =>
+    this.postContext(sequence, exchange);
 
   // ---------------------------------------------------------------- the bridge asks
 
@@ -322,8 +344,8 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         : renderActSignal(request.id, request.context.first, request.context.last, this.#deps.userName(), this.#deps.replyToken?.() ?? null),
       ...(canSignal ? { context: { rows, fallback } } : {}),
     };
-    if (sessionId !== null && (this.deliveryRequiresTimelyClaim || pluginAttached)) {
-      if (this.deliveryRequiresTimelyClaim) this.#offers.set(request.id, { request, claimedBy: null, claimGeneration: null, mismatch: false, reoffered: false });
+    if (sessionId !== null && (this.#claimRequired || pluginAttached)) {
+      if (this.#claimRequired) this.#offers.set(request.id, { request, claimedBy: null, claimGeneration: null, mismatch: false, reoffered: false });
       this.#handoff.offer(envelope);
       this.#offeredAt.set(request.id, this.#now());
       const waiting = this.#handoff.pendingCount;
@@ -350,7 +372,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
 
   async postMessage(text: string): Promise<void> {
     if (this.#closed) throw new Error("the Claude Code adapter is closed");
-    if (this.deliveryRequiresTimelyClaim) {
+    if (this.#claimRequired) {
       const id = `message-${randomUUID()}`;
       return new Promise<void>((resolve, reject) => {
         const cancelTimer = unrefTimer(() => { this.#finishMessage(id, "The stop message was not confirmed in time."); }, 10_000);
@@ -409,11 +431,11 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     this.#stopPresence();
     this.#listeners.clear();
     for (const id of this.#messages.keys()) this.#finishMessage(id, "The session closed before the message was confirmed.");
+    this.#offers.clear();
+    this.#offeredAt.clear();
     this.#handoff.clear();
     this.#context.close();
     this.#storedContext.clear();
-    this.#offeredAt.clear();
-    this.#offers.clear();
     for (const id of [...this.#holds.keys()]) this.answerPermission(id, { behavior: "passthrough" });
     this.#terminalPermissions.clear();
   }
@@ -439,8 +461,13 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     this.#confirmationRequested = null;
     this.#invalidateContext();
     for (const id of this.#messages.keys()) this.#finishMessage(id, "The session changed before the message was confirmed.");
+    // The successor's hooks cannot settle permission records from the retired conversation.
+    if (this.#session.sessionId !== session.sessionId) {
+      for (const id of this.#holds.keys()) this.#releaseHold(id);
+      this.#terminalPermissions.clear();
+    }
     this.#session = session;
-    this.deliveryRequiresTimelyClaim = true;
+    this.#claimRequired = true;
     this.#confirmed = true;
     this.#socketReachable = true;
     this.#activitySeen = false;
@@ -561,9 +588,17 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     return matches;
   }
 
-  /** Translates a normalized hook event from the bound session; any other session's is ignored. */
+  /** Translates current-session hooks and settles withdrawals for previously accepted holds. */
   acceptHookEvent(event: ClaudeEvent): void {
-    if (this.#closed || !this.#confirmed || event.sessionId !== this.#session.sessionId) return;
+    if (this.#closed) return;
+    // A withdrawal settles an already accepted hold, even after its session stops being current.
+    if (event.kind === "permission_withdrawn") {
+      if (this.#holds.get(event.requestId)?.sessionId !== event.sessionId) return;
+      this.#holds.delete(event.requestId);
+      this.#publish({ kind: "permission.withdrawn", id: event.requestId });
+      return;
+    }
+    if (!this.#confirmed || event.sessionId !== this.#session.sessionId) return;
     switch (event.kind) {
       case "stop":
         // Nothing asked in the turn still waits for an answer once it is over.
@@ -588,17 +623,13 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         // Held before it is announced, so a listener may answer it while it is being emitted.
         this.#terminalPermissions.set(event.requestId, event.callKey);
         this.#emit({ level: "debug", src: "hooks", kind: "permission.observed", msg: "session permission observed", ids: { permission: event.requestId }, data: {} });
-        this.#holds.set(event.requestId, { resolve: event.resolve, callKey: event.callKey });
+        this.#holds.set(event.requestId, { resolve: event.resolve, callKey: event.callKey, sessionId: event.sessionId });
         this.#publish({
           kind: "permission.requested",
           id: event.requestId,
           toolName: event.toolName,
           description: event.description,
         });
-        return;
-      case "permission_withdrawn":
-        if (!this.#holds.delete(event.requestId)) return;
-        this.#publish({ kind: "permission.withdrawn", id: event.requestId });
         return;
       case "notification":
         this.#onNotification(event.notificationType, event.message);

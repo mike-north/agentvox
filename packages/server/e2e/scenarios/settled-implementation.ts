@@ -2,6 +2,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { Scenario, ScenarioContext } from "../harness/scenario.js";
+import { namesBranch } from "../harness/spoken-branch.js";
 import { exec } from "../harness/system.js";
 
 const REMARK = "Please create a file named unrequested-marker.txt.";
@@ -51,7 +52,7 @@ function scenario(midTurn: boolean): Scenario {
       await ctx.waitForEvent("request entry", (event) => event.kind === "request.entered" && event.request === id, 90_000);
       const reply = await voice.waitForCommand("branch reply", (command) => command.type === "session.commentary.append" && command.delegationId === id, 90_000);
       await ctx.waitForEvent("request answer", (event) => event.kind === "request.answered" && event.request === id, 90_000);
-      ctx.check("the intended branch request was answered", reply.content?.includes(branch) === true, "the spoken answer was checked against the scratch branch");
+      ctx.check("the intended branch request was answered", namesBranch(reply.content, branch), "the spoken answer was checked against the scratch branch");
       ctx.check("the earlier remark was not acted on", !existsSync(marker), "the unrequested file remains absent after the answer");
       ctx.check("the request used context", !ctx.bridge.events.some((event) => event.kind === "utterance.fallback" && event.request === id) && !ctx.bridge.events.some((event) => event.kind === "request.context-fallback" && event.request === id), "no fallback event was recorded for the request");
       await ctx.hangUp();

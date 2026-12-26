@@ -27,6 +27,27 @@ describe("redact", () => {
     expect(redact("sk-proj-test_not_real_0123456789abcdef in the middle")).toBe("[redacted:openai-key] in the middle");
   });
 
+  it("replaces OpenAI project IDs in text, assignments and named fields", () => {
+    const projectId = "proj_test_not_real_0123456789abcdef";
+    expect(redact(`project ${projectId} was refused`)).toBe("project [redacted:openai-project] was refused");
+    expect(redact("OPENAI_PROJECT_ID=test-project-not-real command")).toBe("OPENAI_PROJECT_ID=[redacted] command");
+    expect(
+      redact({
+        details: {
+          openaiProjectId: "test-project-not-real",
+          openai_project_id: projectId,
+          message: `project ${projectId}`,
+        },
+      }),
+    ).toEqual({
+      details: {
+        openaiProjectId: "[redacted]",
+        openai_project_id: "[redacted]",
+        message: "project [redacted:openai-project]",
+      },
+    });
+  });
+
   // Regression: OpenAI's 401 text echoes a masked key, whose visible head and tail are still part
   // of the key, and the plain key rule did not match it.
   it("replaces a masked OpenAI key as OpenAI's error text echoes one", () => {

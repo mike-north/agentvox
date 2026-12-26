@@ -34,13 +34,13 @@ it("bug: generic failed link error hides expired credentials, and signing recove
     const diagnostic = async () => (await socketFetch(port, home)("http://127.0.0.1/api/phone-link-readiness")).json();
     expect(await diagnostic()).toEqual({ credentials: "credentials", lastMintFailure: null });
     const failed = await send("first");
-    expect(failed.body).toMatchObject({ type: "rejected", reason: "failed", message: "Phone links need AWS credentials, and the bridge's have expired or are missing. Sign in to AWS again, then try the link." });
+    expect(failed.body).toMatchObject({ type: "rejected", reason: "failed", message: "The bridge's storage credentials are missing, invalid or expired. Check the credentials configured for phone links, then try again." });
     expect(events.find((event) => event.kind === "surface.rejected")?.data).toMatchObject({ cause: "credentials" });
     expect(await diagnostic()).toEqual({ credentials: "credentials", lastMintFailure: "credentials" });
     expired = false;
     expect(await diagnostic()).toEqual({ credentials: null, lastMintFailure: "credentials" });
     expiry = new Date("2000-01-01T00:00:00Z");
-    expect((await send("expired-date")).body).toMatchObject({ type: "rejected", message: "Phone links need AWS credentials, and the bridge's have expired or are missing. Sign in to AWS again, then try the link." });
+    expect((await send("expired-date")).body).toMatchObject({ type: "rejected", message: "The bridge's storage credentials are missing, invalid or expired. Check the credentials configured for phone links, then try again." });
     expiry = null;
     expect((await send("second")).body).toMatchObject({ type: "ack" });
     expect(JSON.stringify(events)).not.toContain("sensitive upstream detail");

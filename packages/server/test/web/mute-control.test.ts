@@ -102,6 +102,7 @@ describe("muteSyncFailureKind", () => {
     "invalid-args": "refused",
     "not-allowed": "refused",
     "not-allowed-now": "refused",
+    superseded: "refused",
     unavailable: "refused",
     failed: "undelivered",
     "bridge-restarted": "undelivered",

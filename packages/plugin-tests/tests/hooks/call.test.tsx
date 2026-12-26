@@ -64,11 +64,38 @@ async function voxVoice($: Parameters<Parameters<typeof test>[1]>[0]): Promise<s
   const { text } = await $.command.run({
     command: "agentvox:vox",
     args: "",
-    origin: "user",
+    origin: { kind: "composer" },
     presentation: "full",
   } as never);
   return text;
 }
+
+test("a model invocation rings once through the hook and never runs the replacement flow", async ($, on) => {
+  const clock = mock.clock(on, { now: 1_700_000_000_000 });
+  const engine = standIn(on, HERE, idleState(null));
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const result = await $.command.run({
+    command: "agentvox:vox", args: "", origin: { kind: "model" }, presentation: "full",
+  } as never);
+  expect(result.text).toBe("Ringing. Press Start call.");
+  expect(engine.bridge.hits.filter((hit) => hit.path === "/api/tools/ring").map((hit) => hit.body)).toEqual([{ sessionId: HERE }]);
+  expect(places(engine)).toEqual([]);
+});
+
+test("an unbound band reports its expired ring to the originating session", async ($, on) => {
+  const clock = mock.clock(on, { now: 1_700_000_000_000 });
+  const idle = idleState(null);
+  const engine = standIn(on, HERE, {
+    ...idle, call: { ...idle.call, placement: { id: "ended-ring", status: "lapsed", sessionId: HERE } },
+  });
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  expect(status(engine)).toMatchObject({ boundHere: false, call: "lapsed" });
+  const ui = await $.ui.mount({ ...BAND, surface: "terminal" });
+  expect((await ui.findAll({ type: "Text" })).map((node) => node.text)).toContain("The ring expired. Press Call to start a new call.");
+  await ui.unmount();
+});
 
 test("never opens a page when the socket's bridge reports its TCP port is occupied", async ($, on) => {
   const clock = mock.clock(on, { now: 1_700_000_000_000 });
@@ -92,7 +119,7 @@ test("registers the global /vox command and places a call without a model turn",
   });
   await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
   expect(registered).toContain("vox");
-  await $.command.run({ command: "vox", args: "", origin: "user", presentation: "full" } as never);
+  await $.command.run({ command: "vox", args: "", origin: { kind: "composer" }, presentation: "full" } as never);
   expect(places(engine)).toHaveLength(1);
 });
 
@@ -101,7 +128,7 @@ test("a refused /vox registration leaves the other command alone and the qualifi
   const engine = standIn(on, HERE, idleState(null));
   on("command.register", () => ({ deny: "name already in use" }));
   await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
-  await $.command.run({ command: "vox", args: "", origin: "user", presentation: "full" } as never);
+  await $.command.run({ command: "vox", args: "", origin: { kind: "composer" }, presentation: "full" } as never);
   expect(places(engine)).toHaveLength(0);
   await voxVoice($);
   expect(places(engine)).toHaveLength(1);
@@ -150,7 +177,7 @@ for (const surface of SURFACES) {
     await clock.settle();
     answers(engine, { outcome: "placing", call: "call-1" });
     const text = await voxVoice($);
-    expect(text).toBe("Calling from this session: the page starts the call.");
+    expect(text).toBe("Starting the call from this session.");
     expect(engine.bridge.commands().map((c) => c.command.name)).toEqual([
       "call.place",
       "page.focus",
@@ -324,7 +351,7 @@ for (const surface of SURFACES) {
     expect(engine.processEnvs[0]).toEqual({ VOX_PORT: "7331" });
     expect(places(engine).length).toBe(1);
     expect(opened).toEqual(["open", PAGE]);
-    expect(text).toBe("Calling from this session: the page starts the call.");
+    expect(text).toBe("Starting the call from this session.");
   });
 
   test(`with no Agent Vox running, pressing the band's Begin voice call starts it, places the call and opens the page (${surface})`, async ($, on) => {
@@ -547,7 +574,7 @@ test("Call continues without a report when inbox ownership checking is unsupport
   await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
   await clock.settle();
   answers(engine, { outcome: "placing", call: "call-1" });
-  expect(await voxVoice($)).toMatch(/Calling from this session/);
+  expect(await voxVoice($)).toMatch(/Starting the call from this session/);
   expect(places(engine)).toHaveLength(1);
 });
 

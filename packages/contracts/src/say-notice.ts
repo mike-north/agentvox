@@ -14,21 +14,29 @@ import { z } from "zod";
  * offer on the user's next call (it can still be let go first, by a newer reply, a bind to another
  * session or the user ending the conversation, so the notice only says it may be offered);
  * `reply-token-refused` means a call was live but the say did not carry its reply token, so
- * something in the session tried to speak and was stopped.
+ * something in the session tried to speak and was stopped. `append-rejected` corrects an earlier
+ * handoff when the voice transport later reports that it refused a waiting standby note.
+ * `not-heard` means the bridge could not confirm that a cued reply was spoken.
+ *
+ * @public
  */
-export const SAY_NOTICE_OUTCOMES = ["sent", "no-live-call", "kept-for-next-call", "reply-token-refused"] as const;
+export const SAY_NOTICE_OUTCOMES = ["sent", "no-live-call", "kept-for-next-call", "reply-token-refused", "append-rejected", "not-heard"] as const;
+/** One of {@link SAY_NOTICE_OUTCOMES}: what the bridge did with an attributable `say` call. @public */
 export type SayNoticeOutcome = (typeof SAY_NOTICE_OUTCOMES)[number];
 
-/** One hand-off: the text the bridge held for the attempt, the outcome, and whose it is. */
+/** One hand-off: the text the bridge held for the attempt, the outcome, and whose it is. @public */
 export const sayNoticeSchema = z.strictObject({
   sessionId: z.string().min(1),
   text: z.string(),
   outcome: z.enum(SAY_NOTICE_OUTCOMES),
 });
+/** One transient display hand-off for the session that spoke ({@link sayNoticeSchema}). @public */
 export type SayNotice = z.infer<typeof sayNoticeSchema>;
 
 /**
  * The poll answer's `notices` part: transient display hand-offs for the caller's own session,
  * oldest first. Present only on the bound session's plugin poll and only when non-empty.
+ *
+ * @public
  */
 export const sayNoticesSchema = z.array(sayNoticeSchema);

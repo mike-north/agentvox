@@ -11,7 +11,8 @@
  *
  * The directory and its files are owner-only (`0700` / `0600`): the log holds spoken text and
  * working directories. Real directories and files left by an earlier run are narrowed at start-up;
- * symlinked event paths retain the target's existing permissions.
+ * each append rejects a final symlink, a non-regular file, a file owned by another account when
+ * ownership is available, or a file granting group or other access.
  *
  * Invariant: the log never blocks or breaks its callers. `emit` is synchronous and never throws;
  * file writes are queued in memory and drained in the background; a write that fails is counted
@@ -25,8 +26,8 @@
  * @see https://jsonlines.org/
  */
 import { randomBytes } from "node:crypto";
-import { lstatSync, readdirSync, statSync, unlinkSync } from "node:fs";
-import { appendFile } from "node:fs/promises";
+import { constants, lstatSync, readdirSync, statSync, unlinkSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { join } from "node:path";
 import type { CorrelationIds } from "@agtvox/contracts";
 import type { EmitInput, EventKind, EventLevel, EventSink, LoggedEvent } from "./events.js";
@@ -54,6 +55,15 @@ const EVENT_FILE = /^bridge-(\d{4}-\d{2}-\d{2})(?:-(\d+))?\.jsonl$/;
 const SUMMARY_FILE = /^[0-9a-f]{64}\.json(?:\.(?:[0-9a-f]{16}\.)?tmp)?$/;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Permission bits that allow any access by the file's group or other accounts. */
+const GROUP_AND_OTHER = 0o077;
+
+/**
+ * Opens a destination for validation without following a final symlink or waiting on a FIFO.
+ * Non-regular files are rejected before anything is written.
+ */
+const PRIVATE_APPEND_FLAGS = constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 
 /**
  * The order the human line names ids in: the narrowest first (the request or permission a line is
@@ -145,6 +155,25 @@ interface PendingWrite {
   readonly path: string;
   text: string;
   count: number;
+}
+
+/**
+ * Appends through a descriptor only after it proves the destination is a private regular file.
+ * Descriptor validation keeps a path replacement from redirecting transcripts between the open
+ * and the write.
+ */
+async function appendPrivateFile(path: string, text: string): Promise<void> {
+  const file = await open(path, PRIVATE_APPEND_FLAGS, PRIVATE_FILE_MODE);
+  try {
+    const info = await file.stat();
+    const uid = process.getuid?.();
+    if (!info.isFile() || (uid !== undefined && info.uid !== uid) || (info.mode & GROUP_AND_OTHER) !== 0) {
+      throw new Error("Event log destination is not a private file");
+    }
+    await file.writeFile(text, "utf8");
+  } finally {
+    await file.close();
+  }
 }
 
 /** The bridge's event log. See the module comment for its contract. */
@@ -347,7 +376,7 @@ export class EventLog {
             ensurePrivateDir(this.#dir, { narrowExisting: this.#narrowDir });
             this.#dirReady = true;
           }
-          await appendFile(batch.path, batch.text, { encoding: "utf8", mode: PRIVATE_FILE_MODE });
+          await appendPrivateFile(batch.path, batch.text);
         } catch {
           this.#writeErrors += batch.count;
         }

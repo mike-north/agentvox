@@ -3,6 +3,7 @@
  * claims, reoffers, finalization and late receipts use production state machines.
  * @see https://github.com/mike-north/agentvox/issues/128
  */
+import { unboundAgent } from "../support/adapter-delivery.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { VoiceCommand } from "@agtvox/contracts";
 import { ClaudeCodeAdapter } from "../../src/claude/adapter.js";
@@ -24,7 +25,7 @@ async function harness(options: { withoutDiscovery?: boolean } = {}) {
     ...(options.withoutDiscovery === true ? {} : { relocate: () => Promise.resolve(null) }),
     emit: (event) => { events.push(event); },
   });
-  const router = new DelegationRouter({ agent: () => adapter,
+  const router = new DelegationRouter({ ...unboundAgent, agent: () => adapter,
     sendVoice: (command) => { voice.push(command); return true; },
     hangUp: () => Promise.resolve(), ui: () => undefined,
     speechSettle: { quietMs: 0, capMs: 0 }, logTranscript: false,

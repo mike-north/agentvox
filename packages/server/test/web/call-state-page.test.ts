@@ -94,6 +94,11 @@ describe("debug details", () => {
     expect(markup).toMatch(/<dl id="call-details-list"[^>]*><\/dl>/);
   });
 
+  it("lets the page scroll instead of squeezing the stage over the pipeline when the list is open", () => {
+    expect(bodiesFor("body:not(.sheet-open) .call:has(> .call-details[open])").join(";")).toMatch(/min-height\s*:\s*100dvh/);
+    expect(bodiesFor("body:not(.sheet-open) .call:has(> .call-details[open]) .stage").join(";")).toMatch(/flex-shrink\s*:\s*0/);
+  });
+
   it("sits inside the call view, so the ended and duplicate notices hide it with the call", () => {
     const call = html.slice(html.indexOf('<main id="call"'), html.indexOf("</main>"));
     expect(call).toContain('id="call-details"');

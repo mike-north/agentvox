@@ -19,9 +19,10 @@
  * not reported.
  *
  * Only PermissionRequest holds its HTTP response open (to wait for a spoken verdict); every other
- * hook is acknowledged immediately. When Claude Code closes a held request before it was answered
- * (the hook timed out or the session ended), that is reported as `permission_withdrawn`, so the
- * adapter forgets the hold and the router stops waiting for a verdict nobody needs. Answering the
+ * hook is acknowledged immediately. When this receiver's deadline settles a held request with no
+ * decision, or the client closes it before it was answered, that is reported as
+ * `permission_withdrawn`. The adapter forgets the hold and the router stops waiting for a verdict
+ * nobody needs. Answering the
  * terminal dialog first did not close the held request when it was recorded with `http` hooks on
  * Claude Code 2.1.317 (the hook stayed open until this receiver's own hold ran out); it has not
  * been re-recorded with the command hooks that run now. The adapter is correct in both orders: if
@@ -39,6 +40,7 @@ import { basename, dirname } from "node:path";
 import { sendJson, type Handler, type RouteOptions, type Router } from "../http/router.js";
 import { delegationIdOfPrompt } from "./envelope.js";
 import type { ClaudeEvent } from "./events.js";
+import type { HookName } from "../observability/event-types.js";
 import type { EventSink } from "../observability/events.js";
 import { maskReplyTokens, type PermissionDecision } from "@agtvox/contracts";
 
@@ -54,13 +56,6 @@ const SUMMARY_MAX_CHARS = 60;
  */
 const REQUEST_ID_ALPHABET = "abcdefghijkmnopqrstuvwxyz";
 const REQUEST_ID_LENGTH = 5;
-
-/**
- * The hook endpoints, by the path segment each is served under (`/hooks/<name>`): how a hook is
- * named in events and diagnostics.
- */
-export const HOOK_NAMES = ["user-prompt-submit", "stop", "post-tool-use", "notification", "permission-request"] as const;
-export type HookName = (typeof HOOK_NAMES)[number];
 
 /** Collaborators the hook endpoints need; supplied by the server wiring (and fakes in tests). */
 export interface HookRouteDeps {
@@ -112,6 +107,13 @@ function shortPath(raw: string): string {
  * server chooses its own, so a name is bounded like any other text from outside the bridge.
  */
 const TOOL_NAME_MAX_CHARS = 64;
+
+/**
+ * Deepest container nesting accepted when deriving a tool call key. Hook bodies are byte-bounded,
+ * but nesting depth is an independent limit needed to keep normalization within the JavaScript
+ * stack; legitimate tool inputs are far shallower than this boundary.
+ */
+const TOOL_CALL_KEY_MAX_DEPTH = 100;
 
 /**
  * `text` as one line of at most `max` characters, without control or format characters, and with
@@ -210,14 +212,22 @@ export function toolCallKey(toolName: string, toolInput: unknown): string {
   return JSON.stringify([toolName, canonical(toolInput)]);
 }
 
-/** `value` with every object's keys in sorted order, so equal inputs serialize equally. */
-function canonical(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(canonical);
+/**
+ * `value` with every object's keys in sorted order, so equal inputs serialize equally. Throws
+ * when nested containers exceed {@link TOOL_CALL_KEY_MAX_DEPTH}, making untrusted input unusable
+ * before it can exhaust the JavaScript stack.
+ */
+function canonical(value: unknown, depth = 0): unknown {
+  if (Array.isArray(value)) {
+    if (depth >= TOOL_CALL_KEY_MAX_DEPTH) throw new RangeError("tool input exceeds maximum nesting depth");
+    return value.map((item) => canonical(item, depth + 1));
+  }
   if (!isRecord(value)) return value;
+  if (depth >= TOOL_CALL_KEY_MAX_DEPTH) throw new RangeError("tool input exceeds maximum nesting depth");
   return Object.fromEntries(
     Object.keys(value)
       .sort()
-      .map((key) => [key, canonical(value[key])]),
+      .map((key) => [key, canonical(value[key], depth + 1)]),
   );
 }
 
@@ -283,7 +293,11 @@ function containedEmit(deps: HookRouteDeps, event: ClaudeEvent): void {
   }
 }
 
-/** Builds a handler for hooks that are observed and acknowledged immediately. */
+/**
+ * Builds a handler for hooks that are observed and acknowledged immediately. Acknowledgment and
+ * arrival reporting precede event conversion, because input unusable as an event is still a
+ * successfully delivered hook.
+ */
 function observeHandler(
   hook: HookName,
   deps: HookRouteDeps,
@@ -292,10 +306,14 @@ function observeHandler(
   return async (_req, res, ctx) => {
     const bound = await readBoundPayload(hook, ctx, res, deps);
     if (bound === null) return;
-    const event = toEvent(bound.payload, bound.sessionId);
     sendJson(res, 200, {});
     reportArrival(deps, hook, bound.sessionId, true);
-    if (event) containedEmit(deps, event);
+    try {
+      const event = toEvent(bound.payload, bound.sessionId);
+      if (event) containedEmit(deps, event);
+    } catch {
+      return;
+    }
   };
 }
 
@@ -313,18 +331,21 @@ function permissionHandler(deps: HookRouteDeps): Handler {
     // The response is held for a verdict, so the arrival is reported as the hold starts.
     reportArrival(deps, "permission-request", bound.sessionId, true);
 
+    const requestId = generateRequestId();
     let answered = false;
     const timer = setTimeout(() => {
-      answer({ behavior: "passthrough" });
+      if (answer({ behavior: "passthrough" })) {
+        containedEmit(deps, { kind: "permission_withdrawn", sessionId: bound.sessionId, requestId });
+      }
     }, holdMs);
-    /** Answers the held response exactly once; later calls (e.g. after timeout) are no-ops. */
-    function answer(decision: PermissionDecision): void {
-      if (answered) return;
+    /** Answers the held response exactly once and reports whether this call settled it. */
+    function answer(decision: PermissionDecision): boolean {
+      if (answered) return false;
       answered = true;
       clearTimeout(timer);
       sendJson(res, 200, permissionResponseBody(decision));
+      return true;
     }
-    const requestId = generateRequestId();
     // The client went away before an answer (hook timeout or session exit): nothing left to
     // answer, and the router must stop waiting for a verdict.
     res.on("close", () => {

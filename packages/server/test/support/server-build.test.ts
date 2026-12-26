@@ -1,6 +1,8 @@
 /**
- * Pins how the subprocess tests start the server's entry points: from the run's bundle
- * (`server-build-global.ts`), never from the TypeScript sources through tsx.
+ * Pins how the subprocess tests start the server's entry points and how their shared build script
+ * treats custom output directories. Test entry points come from the run's bundle
+ * (`server-build-global.ts`), never from the TypeScript sources through tsx; custom build output
+ * is replaceable only after the build has claimed it.
  *
  * Regression: the CLI subprocess suites (doctor-lenient, doctor-parity, voice-tools, say-notices,
  * vox) timed out whenever other work loaded the machine, and passed alone. Each child they started
@@ -10,7 +12,8 @@
  * code deterministically; the first case here fails on it instead, by naming the cause.
  */
 import { execFile } from "node:child_process";
-import { readdirSync, readFileSync, realpathSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -19,6 +22,7 @@ import { CLI_BUNDLE, MCP_BUNDLE } from "./server-build.js";
 
 const run = promisify(execFile);
 const PACKAGE_DIR = fileURLToPath(new URL("../..", import.meta.url));
+const BUILD_SCRIPT = join(PACKAGE_DIR, "scripts", "build-server.mjs");
 const TEST_DIR = join(PACKAGE_DIR, "test");
 
 /** Every TypeScript file under `test/`. */
@@ -82,5 +86,29 @@ describe("the subprocess tests' entry points", () => {
     // The bridge serves the page from its package root's public/ and reads the manifest there.
     expect(realpathSync(join(root, "public"))).toBe(realpathSync(join(PACKAGE_DIR, "public")));
     expect(realpathSync(join(root, "package.json"))).toBe(realpathSync(join(PACKAGE_DIR, "package.json")));
+  });
+});
+
+describe("the server build's custom output directory", () => {
+  it("refuses to erase a populated directory the build does not own", async () => {
+    const outdir = join(tmpdir(), "populated-custom-server-build");
+    const sentinel = join(outdir, "source.txt");
+    const original = "source content must survive a refused build\n";
+    mkdirSync(outdir);
+    writeFileSync(sentinel, original);
+
+    await expect(run(process.execPath, [BUILD_SCRIPT, "--outdir", outdir])).rejects.toMatchObject({ code: 1 });
+    expect(readFileSync(sentinel, "utf8")).toBe(original);
+  });
+
+  it("builds into an empty custom directory and rebuilds its own output", async () => {
+    const outdir = join(tmpdir(), "empty-custom-server-build");
+    mkdirSync(outdir);
+
+    await run(process.execPath, [BUILD_SCRIPT, "--outdir", outdir]);
+    await run(process.execPath, [BUILD_SCRIPT, "--outdir", outdir]);
+
+    expect(readdirSync(outdir)).toContain("cli.js");
+    expect(readdirSync(join(outdir, "mcp"))).toContain("voice-tools.js");
   });
 });

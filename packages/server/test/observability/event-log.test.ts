@@ -11,6 +11,7 @@
  */
 import {
   chmodSync,
+  constants,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -20,11 +21,14 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import * as files from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_EVENTS_DIR, EventLog, eventsDirFromEnv, humanLine, newRunId, terminalStream, transcriptLoggingFromEnv } from "../../src/observability/event-log.js";
 import type { EmitInput, LoggedEvent } from "../../src/observability/events.js";
+
+vi.mock("node:fs/promises", { spy: true });
 
 /** The fixed instant every test's clock reports. */
 const NOW = new Date("2026-11-02T19:06:13.412Z");
@@ -164,6 +168,39 @@ describe("EventLog", () => {
     expect(received).toHaveLength(1);
     expect(received[0]?.msg).toBe("key [redacted:openai-key]");
     expect(received[0]?.data).toEqual({ version: "https://b.example/p#m=[redacted]", port: 7444, socket: null, pid: 4242 });
+  });
+
+  it("keeps an OpenAI project ID out of the event file and terminal line", async () => {
+    const projectId = "proj_test_not_real_0123456789abcdef";
+    const received: LoggedEvent[] = [];
+    const log = openLog({ sinks: [(event) => received.push(event)] });
+    log.emit({
+      level: "error",
+      src: "voice",
+      kind: "voice.error",
+      msg: `voice: project ${projectId} was refused`,
+      data: {
+        source: "server",
+        code: "invalid_request_error",
+        message: `OpenAI project ${projectId} was refused`,
+        clientEventId: null,
+      },
+    });
+    await log.close();
+
+    const fileText = readFileSync(join(dir, TODAY_FILE), "utf8");
+    expect(fileText).not.toContain(projectId);
+    expect(readLines(TODAY_FILE)[0]).toMatchObject({
+      msg: "voice: project [redacted:openai-project] was refused",
+      data: { message: "OpenAI project [redacted:openai-project] was refused" },
+    });
+    expect(received).toHaveLength(1);
+    const [event] = received;
+    if (event === undefined) throw new Error("event sink did not receive the emitted event");
+    expect(humanLine(event)).toBe(
+      "2026-11-02T19:06:13.412Z error voice voice.error voice: project [redacted:openai-project] was refused",
+    );
+    expect(humanLine(event)).not.toContain(projectId);
   });
 
   it("never throws when the directory cannot be written, and counts the lost write", async () => {
@@ -318,6 +355,17 @@ describe("EventLog permissions", () => {
     expect(mode(other)).toBe(0o644);
   });
 
+  it("opens an event destination in nonblocking mode so a special file cannot stall log shutdown", async () => {
+    const openFile = vi.mocked(files.open);
+    openFile.mockClear();
+    const log = openLog();
+    log.emit(started());
+    await log.close();
+    const flags = openFile.mock.calls.find(([path]) => path === join(dir, TODAY_FILE))?.[1];
+    expect(typeof flags === "number" && (flags & constants.O_NONBLOCK) !== 0).toBe(true);
+    expect(log.writeErrors).toBe(0);
+  });
+
   it("leaves a symlinked events directory and its existing log files unchanged", async () => {
     const target = join(dir, "target");
     mkdirSync(target, { mode: 0o755 });
@@ -334,13 +382,19 @@ describe("EventLog permissions", () => {
     expect(mode(file)).toBe(0o644);
   });
 
-  it("does not narrow the target of a symlinked event file", () => {
+  // Regression: appending by pathname followed a dated symlink and exposed event contents through
+  // a target that another account could read.
+  it("does not append events through a symlink to a readable file", async () => {
     const target = join(dir, "target");
-    writeFileSync(target, "", { mode: 0o644 });
+    writeFileSync(target, "sentinel\n", { mode: 0o644 });
     chmodSync(target, 0o644);
     symlinkSync(target, join(dir, TODAY_FILE));
-    openLog({ dir, narrowDir: true });
+    const log = openLog({ dir, narrowDir: true });
+    log.emit(started());
+    await log.close();
+    expect(readFileSync(target, "utf8")).toBe("sentinel\n");
     expect(mode(target)).toBe(0o644);
+    expect(log.writeErrors).toBe(1);
   });
 
   // Regression: a VOX_EVENTS_DIR naming an existing directory (a home or a shared folder) had the

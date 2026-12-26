@@ -72,6 +72,12 @@ describe("a test file's temp scope", () => {
     expect(run.remaining).toEqual([]);
   });
 
+  it("removes the scope root when mkdtemp returns Buffers, and the file passes", () => {
+    const run = runFixture("buffer-paths.fixture.ts");
+    expect(run.status, run.output).toBe(0);
+    expect(run.remaining).toEqual([]);
+  });
+
   // Negative: a directory outside the root is not reaped by it, so leaving one is a failure.
   it("fails a file that leaves a directory outside its root, and removes that directory", () => {
     const run = runFixture("leaves-outside.fixture.ts");

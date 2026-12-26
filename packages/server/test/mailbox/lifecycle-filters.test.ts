@@ -9,6 +9,7 @@
  * @see https://docs.aws.amazon.com/AmazonS3/latest/API/API_LifecycleRuleFilter.html
  * @see https://docs.aws.amazon.com/AmazonS3/latest/API/API_LifecycleRule.html (legacy Prefix)
  */
+import { readFileSync } from "node:fs";
 import { S3Client } from "@aws-sdk/client-s3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { missingLifecycleRules } from "../../src/mailbox/bucket-report.js";
@@ -34,6 +35,7 @@ async function read(rulesXml: string) {
     region: "us-east-1",
     endpoint: s3.endpoint,
     forcePathStyle: true,
+    requestHandler: { httpsAgent: { ca: readFileSync(s3.certificatePath) } },
     credentials: { accessKeyId: "not-real", secretAccessKey: "not-real" },
   });
   try {

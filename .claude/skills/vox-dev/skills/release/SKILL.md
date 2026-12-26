@@ -7,8 +7,8 @@ metadata:
 
 # Release
 
-Releases are automated. Merging changesets into `main` makes the release workflow
-(`.github/workflows/release.yml`, built on `changesets/action`) open or update a **Version
+Releases are automated. Once CI passes on `main`, the release workflow
+(`.github/workflows/release.yml`, built on `changesets/action`) opens or updates a **Version
 Packages** pull request; merging that pull request publishes `agentvox` to npm. Nobody runs
 `npm publish` or bumps versions by hand. `RELEASING.md` has the full process and the one-time
 npm and GitHub setup.

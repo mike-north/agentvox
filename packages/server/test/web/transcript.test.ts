@@ -10,10 +10,10 @@ import { MAX_TURNS, TURN_GAP_MS, TranscriptLog } from "../../src/web/transcript.
 describe("TranscriptLog", () => {
   it("appends contiguous fragments to one turn and starts a new turn after a gap", () => {
     const log = new TranscriptLog();
-    expect(log.addDelta("user", "Fix the", 1000, 1400).created).toBe(true);
-    expect(log.addDelta("user", " parser", 1500, 1900).created).toBe(false);
-    expect(log.addDelta("user", " please", 1900 + TURN_GAP_MS, 4000).created).toBe(false);
-    expect(log.addDelta("user", "Now tests", 4000 + TURN_GAP_MS + 1, 7000).created).toBe(true);
+    expect(log.addDelta("user", "Fix the", 1000, 1400)?.created).toBe(true);
+    expect(log.addDelta("user", " parser", 1500, 1900)?.created).toBe(false);
+    expect(log.addDelta("user", " please", 1900 + TURN_GAP_MS, 4000)?.created).toBe(false);
+    expect(log.addDelta("user", "Now tests", 4000 + TURN_GAP_MS + 1, 7000)?.created).toBe(true);
     expect(log.turns().map((t) => t.text)).toEqual(["Fix the parser please", "Now tests"]);
   });
 
@@ -33,8 +33,24 @@ describe("TranscriptLog", () => {
     log.addDelta("assistant", "Did you want tests too?", 50_000, 52_000);
     log.endSession();
     const next = log.addDelta("assistant", "Hi again", 100, 600);
-    expect(next.created).toBe(true);
+    expect(next?.created).toBe(true);
     expect(log.turns()).toHaveLength(2);
+  });
+
+  it("keeps late deltas and captions from restoring a forgotten conversation during teardown", () => {
+    const log = new TranscriptLog();
+    log.addDelta("assistant", "Did you want", 1000, 1500);
+
+    log.forgetCurrentSession();
+    expect(log.turns()).toEqual([]);
+    expect(log.addDelta("assistant", " tests too?", 1550, 2100)).toBeNull();
+    expect(log.addText("assistant", " tests too?")).toBeNull();
+    expect(log.turns()).toEqual([]);
+
+    log.endSession();
+    expect(log.turns()).toEqual([]);
+    expect(log.addDelta("assistant", "Hi again", 100, 600)?.created).toBe(true);
+    expect(log.turns().map((turn) => turn.text)).toEqual(["Hi again"]);
   });
 
   it("applies untimed server text to the latest turn only when that speaker spoke last", () => {
@@ -61,6 +77,6 @@ describe("TranscriptLog", () => {
 
   it("trims leading whitespace at the start of a turn", () => {
     const log = new TranscriptLog();
-    expect(log.addDelta("user", "  hello", 0, 500).turn.text).toBe("hello");
+    expect(log.addDelta("user", "  hello", 0, 500)?.turn.text).toBe("hello");
   });
 });

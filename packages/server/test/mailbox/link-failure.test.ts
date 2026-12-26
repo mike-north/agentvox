@@ -1,4 +1,7 @@
-/** Phone-link failures identify their cause without exposing upstream error text. */
+/**
+ * Phone-link failures identify their cause without exposing upstream error text.
+ * @see https://developers.cloudflare.com/r2/api/error-codes/#authentication-and-authorization-errors
+ */
 import { classifyMailboxFailure, describeLinkFailure, describeMailboxFailure } from "../../src/mailbox/link-failure.js";
 import { describe, expect, it } from "vitest";
 
@@ -36,6 +39,19 @@ it("retries an injected credential provider after it fails, without replacing th
 
 
 describe("mailbox failure classification", () => {
+  it.each(["name", "code"])("reports SignatureDoesNotMatch by %s without provider text", (field) => {
+    const error = { [field]: "SignatureDoesNotMatch", message: "fake-provider-internal-value" };
+    expect(classifyMailboxFailure(error)).toBe("credentials");
+    expect(describeMailboxFailure(error)).toEqual({
+      cause: "credentials",
+      message: "storage rejected the request signature. Check the secret key",
+    });
+    expect(describeLinkFailure(error)).toEqual({
+      cause: "credentials",
+      message: "The storage rejected the request signature. Check the secret key.",
+    });
+  });
+
   it.each([
     ["CredentialsProviderError", "credentials"], ["AccessDenied", "access-denied"],
     ["ECONNREFUSED", "unreachable"], ["NoSuchBucket", "not-found"], ["Other", "unknown"],

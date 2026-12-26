@@ -12,6 +12,8 @@
 #        test-sandboxed.sh --print-profile           print the profile and exit
 # VOX_TEST_NO_SANDBOX=1 runs unguarded by the kernel, with a loud warning (nested sandboxes that
 # refuse sandbox-exec). Without it, a refused sandbox is a failure, never a silent skip.
+# A nested invocation checks the inherited canary and requires every extra port it requests to
+# be covered by the outer wrapper's profile and denied by the kernel.
 #
 # VOX_TEST_GUARD_AGENT_SESSION=1 adds what an agent session run under the rule (the call loop's
 # scratch Claude Code session) needs on top: such a session can ask a program outside the sandbox
@@ -71,24 +73,27 @@ deny_socket_dir() {
   printf '(deny network-outbound (remote unix-socket (subpath "%s")))' "$path"
 }
 
+# The same decimal port names drive profile generation and inherited coverage checks.
+requested_extra_ports() (
+  local IFS=',' port
+  set -f
+  for port in ${VOX_TEST_GUARD_EXTRA_PORTS:-}; do
+    port=${port// /}
+    case "$port" in ''|*[!0-9]*) continue ;; esac
+    port=${port#"${port%%[!0]*}"}
+    # The baseline profile always denies these. Only the canary is safe to probe for that profile.
+    case "$port" in 9|7331) continue ;; esac
+    printf '%s ' "${port:-0}"
+  done
+)
+
 profile() {
-  local ports="7331"
-  local extra="${VOX_TEST_GUARD_EXTRA_PORTS:-}"
-  local p
-  if [ -n "$extra" ]; then
-    local IFS=','
-    local list=($extra)
-    IFS=' '
-    for p in "${list[@]}"; do
-      p="${p// /}"
-      case "$p" in ''|*[!0-9]*) ;; *) ports="$ports $p" ;; esac
-    done
-  fi
+  local port
   printf '(version 1)(allow default)'
   # Port 9 (discard) is a canary: a run that claims to be sandboxed must find it denied (EPERM).
   printf '(deny network-outbound (remote ip "localhost:9"))'
-  for p in $ports; do
-    printf '(deny network-outbound (remote ip "localhost:%s"))' "$p"
+  for port in 7331 $EXTRA_PORTS; do
+    printf '(deny network-outbound (remote ip "localhost:%s"))' "$port"
   done
   deny_socket_dir "${ACCOUNT_HOME}/.agentvox/run"
   if [ -n "$ENV_HOME" ] && [ "$ENV_HOME" != "$ACCOUNT_HOME" ]; then deny_socket_dir "${ENV_HOME}/.agentvox/run"; fi
@@ -125,12 +130,28 @@ agent_session_rules() {
 # True when the profile can be applied here: false inside another sandbox, where sandbox-exec cannot nest.
 can_apply() { sandbox-exec -p "$(profile)" /usr/bin/true 2>/dev/null; }
 
-# True when this process really runs under the rule: the canary port is denied by the sandbox
-# ("Operation not permitted"), not merely closed ("Connection refused").
-under_rule() {
-  local out
-  out="$(bash -c 'exec 3<>/dev/tcp/127.0.0.1/9' 2>&1 || true)"
+# A kernel denial proves coverage. A closed listener only produces "Connection refused".
+port_denied() {
+  local port="$1" out
+  [ "${#port}" -le 5 ] && [ "$port" -le 65535 ] || return 1
+  out="$(LC_ALL=C /bin/bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$1"' bash "$port" 2>&1 || true)"
   case "$out" in *"not permitted"*) return 0 ;; *) return 1 ;; esac
+}
+
+# The canary backs the inherited marker. Extra ports need their own evidence of coverage.
+under_rule() {
+  local port
+  if ! port_denied 9; then
+    echo "test-sandboxed: REFUSING to run: VOX_TEST_SANDBOXED=1 is set but this process is not under the sandbox rule (the canary port 9 is not denied). Unset it." >&2
+    return 1
+  fi
+  for port in $EXTRA_PORTS; do
+    # Probing a port missing from the outer profile could itself reach a listener.
+    if [[ " ${VOX_TEST_SANDBOXED_EXTRA_PORTS:-} " != *" $port "* ]] || ! port_denied "$port"; then
+      echo "test-sandboxed: REFUSING to run: the inherited sandbox does not cover requested extra port $port." >&2
+      return 1
+    fi
+  done
 }
 
 [ "$#" -gt 0 ] || { echo "usage: test-sandboxed.sh <command> [args...]" >&2; exit 2; }
@@ -148,6 +169,7 @@ if [ "$(uname -s)" != "Darwin" ]; then
   exec "$@"
 fi
 resolve_homes || exit 78
+EXTRA_PORTS=$(requested_extra_ports)
 if [ "${VOX_TEST_GUARD_AGENT_SESSION:-}" = "1" ] && [ "${HOME:-}" = "" ]; then
   echo "test-sandboxed: REFUSING to run: VOX_TEST_GUARD_AGENT_SESSION=1 needs HOME to name the user's Herdr and bridge sockets." >&2
   exit 78
@@ -162,10 +184,8 @@ if [ "${1:-}" = "--can-apply" ]; then
   exit $?
 fi
 if [ "${VOX_TEST_SANDBOXED:-}" = "1" ]; then
-  # The variable is a claim, not proof: verify it, or anyone could switch the rule off by setting it.
-  if under_rule; then exec "$@"; fi
-  echo "test-sandboxed: REFUSING to run: VOX_TEST_SANDBOXED=1 is set but this process is not under the sandbox rule (the canary port 9 is not denied). Unset it." >&2
-  exit 78
+  under_rule || exit 78
+  exec "$@"
 fi
 
 if ! can_apply; then
@@ -178,4 +198,5 @@ if ! can_apply; then
 fi
 
 export VOX_TEST_SANDBOXED=1
+export VOX_TEST_SANDBOXED_EXTRA_PORTS="$EXTRA_PORTS"
 exec sandbox-exec -p "$(profile)" "$@"

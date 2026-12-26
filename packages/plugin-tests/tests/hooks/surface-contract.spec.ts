@@ -173,8 +173,10 @@ describe("the band's surface mirror", () => {
     expect(MOVED_REQUEST_STATUSES).toEqual(CANONICAL_MOVED_REQUEST_STATUSES);
   });
 
-  it("describes every bridge state field and enum value the canonical schema has", () => {
-    expect(BRIDGE_STATE_SHAPE).toEqual(shapeOf(bridgeStateSchema));
+  it("describes every canonical bridge field available to the terminal band", () => {
+    // Standby status and a pending phone handover are explicit capabilities of the audio page.
+    const terminalState = bridgeStateSchema.extend({ call: bridgeStateSchema.shape.call.omit({ standby: true, phoneHandover: true }) });
+    expect(BRIDGE_STATE_SHAPE).toEqual(shapeOf(terminalState));
   });
 
   it("describes the canonical ack and rejected envelopes", () => {
@@ -322,5 +324,30 @@ describe("the band's surface mirror", () => {
       ],
     };
     expect(parseSnapshot(JSON.stringify(snapshot))).toEqual(snapshot);
+  });
+
+  // Revisions must distinguish consecutive state changes, starting at zero.
+  describe.each([
+    { rev: 0, accepted: true },
+    { rev: -1, accepted: false },
+    { rev: 0.5, accepted: false },
+    { rev: Number.MAX_SAFE_INTEGER + 1, accepted: false },
+  ])("revision $rev", ({ rev, accepted }) => {
+    const ack = { type: "ack", commandId: "c-1", rev };
+    const snapshot = { run: "run-1", rev: 4, answers: [] };
+
+    it("requires a non-negative safe integer in a direct acknowledgement", () => {
+      expect(parseAnswer(JSON.stringify(ack))).toEqual(accepted ? ack : null);
+    });
+
+    it("requires a non-negative safe integer at the snapshot root", () => {
+      const sample = { ...snapshot, rev };
+      expect(parseSnapshot(JSON.stringify(sample))).toEqual(accepted ? sample : null);
+    });
+
+    it("requires a non-negative safe integer in an acknowledgement inside a snapshot", () => {
+      const sample = { ...snapshot, answers: [{ seq: 1, envelope: ack }] };
+      expect(parseSnapshot(JSON.stringify(sample))).toEqual(accepted ? sample : null);
+    });
   });
 });

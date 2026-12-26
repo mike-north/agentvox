@@ -34,6 +34,22 @@ describe("ShellAgentAdapter", () => {
     adapter.close();
   });
 
+  it("settles a held reply's request so the queue moves on, and answers retries with its fate after the session ends", async () => {
+    const adapter = new ShellAgentAdapter("session-a");
+    await adapter.post(request("first"));
+    await adapter.post(request("second"));
+    expect(adapter.settle("first", "held-for-call")).toBe(false);
+    validate(adapter, await adapter.listen("session-a", 10), "first");
+    expect(adapter.reply("first", () => "reply-unavailable")).toBe("reply-unavailable");
+    expect(adapter.settle("first", "held-for-call")).toBe(true);
+    validate(adapter, await adapter.listen("session-a", 10), "second");
+    expect(adapter.reply("first", () => "sent")).toBe("held-for-call");
+    adapter.heldReplySpoken("first");
+    adapter.close();
+    expect(adapter.completion("first")).toBe("sent");
+    expect(adapter.completion("second")).toBeUndefined();
+  });
+
   it("invokes a callback registered twice only once", async () => {
     const adapter = new ShellAgentAdapter("session-a");
     const listener = vi.fn();
@@ -72,18 +88,18 @@ describe("ShellAgentAdapter", () => {
 
   it("waits without consuming a request on timeout or a wrong session", async () => {
     const adapter = new ShellAgentAdapter("session-a");
-    expect(adapter.readyForRequest).toBe(false);
+    expect(adapter.deliveryPolicy.canReceiveNow()).toBe(false);
     expect(await adapter.listen("session-b", 10)).toEqual({ outcome: "wrong-session" });
     const waiting = adapter.listen("session-a", 100);
     expect(adapter.waiting).toBe(true);
-    expect(adapter.readyForRequest).toBe(true);
+    expect(adapter.deliveryPolicy.canReceiveNow()).toBe(true);
     await adapter.post(request("first"));
     validate(adapter, await waiting, "first");
-    expect(adapter.readyForRequest).toBe(false);
+    expect(adapter.deliveryPolicy.canReceiveNow()).toBe(false);
     adapter.reply("first", () => "sent");
     expect(await adapter.listen("session-a", 1)).toEqual({ outcome: "timeout" });
     expect(adapter.waiting).toBe(false);
-    expect(adapter.readyForRequest).toBe(false);
+    expect(adapter.deliveryPolicy.canReceiveNow()).toBe(false);
     adapter.close();
   });
 
@@ -184,4 +200,117 @@ describe("ShellAgentAdapter", () => {
     validate(adapter, await adapter.listen("session-a", 10), "second");
     adapter.close();
   });
+  it("ignores a notice receipt that arrives after expiry before any retry clears the lease", async () => {
+    vi.useFakeTimers();
+    const adapter = new ShellAgentAdapter("session-a");
+    const listenForNotice = () => adapter.listen("session-a", 0, undefined, undefined, true);
+    try {
+      await adapter.post(request("completed"));
+      validate(adapter, await adapter.listen("session-a", 0), "completed");
+      expect(adapter.reply("completed", () => "sent")).toBe("sent");
+      adapter.replyNotHeard("completed");
+      await adapter.post(request("next"));
+
+      const first = await listenForNotice();
+      if (first.outcome !== "reply-not-heard") throw new Error("missing notice");
+      expect(adapter.validateDelivery(first.deliveryId)).toBe(true);
+      expect(adapter.beginOutput(first.deliveryId)).toBe(true);
+      expect(await adapter.listen("session-a", 0)).toEqual({ outcome: "already-listening" });
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      // This receipt is the first operation to observe expiry.
+      adapter.confirmOutput(first.deliveryId);
+      const replay = await listenForNotice();
+      if (replay.outcome !== "reply-not-heard") throw new Error("missing replay");
+      expect(replay.requestId).toBe("completed");
+      expect(replay.deliveryId).not.toBe(first.deliveryId);
+      adapter.confirmOutput(first.deliveryId);
+      expect(adapter.validateDelivery(replay.deliveryId)).toBe(true);
+      expect(adapter.beginOutput(replay.deliveryId)).toBe(true);
+      adapter.confirmOutput(replay.deliveryId);
+      validate(adapter, await adapter.listen("session-a", 0), "next");
+    } finally {
+      adapter.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["uncertain", "handed-off"] as const)("can publish a fresh lease for an already %s request without validating again", async (state) => {
+    const adapter = new ShellAgentAdapter("session-a");
+    const claim = "same-listener";
+    const connection = new AbortController();
+    try {
+      await adapter.post(request("first"));
+      const first = await adapter.listen("session-a", 0, connection.signal, claim);
+      if (first.outcome !== "request") throw new Error("missing first offer");
+      expect(adapter.beginOutput(first.deliveryId)).toBe(false);
+      expect(adapter.validateDelivery(first.deliveryId)).toBe(true);
+      if (state === "handed-off") {
+        expect(adapter.beginOutput(first.deliveryId)).toBe(true);
+        adapter.confirmOutput(first.deliveryId);
+      }
+      connection.abort();
+      expect(adapter.deliveryStatus("first")).toBe(state);
+      const retry = await adapter.listen("session-a", 0);
+      if (retry.outcome !== "request") throw new Error("missing retry offer");
+      expect(adapter.beginOutput(retry.deliveryId)).toBe(true);
+      adapter.confirmOutput(retry.deliveryId);
+      expect(adapter.deliveryStatus("first")).toBe("handed-off");
+    } finally {
+      adapter.close();
+    }
+  });
+
+  it.each(["uncertain", "handed-off"] as const)("settles %s receipt, queued work and unfinished capture for their issuing calls", async (kind) => {
+    const adapter = new ShellAgentAdapter("session-a");
+    const oldCall = Symbol("old call");
+    const currentCall = Symbol("current call");
+    const issued = adapter.capture("first", oldCall);
+    await adapter.post(request("first"), issued.consume());
+    const waiting = adapter.capture("next", currentCall);
+    await adapter.post(request("next"), waiting.consume());
+    const capturing = adapter.capture("unfinished", currentCall);
+    const listen = await adapter.listen("session-a", 0);
+    if (listen.outcome !== "request") throw new Error("missing reservation");
+    expect(adapter.validateDelivery(listen.deliveryId)).toBe(true);
+    if (kind === "handed-off") {
+      expect(adapter.beginOutput(listen.deliveryId)).toBe(true);
+      adapter.confirmOutput(listen.deliveryId);
+    }
+    const settlement = adapter.deliveryPolicy.settle("session-ended");
+    expect(settlement.reason).toBe("shell-session-ended");
+    expect([...settlement.captures]).toMatchObject([
+      { id: "unfinished", call: currentCall, notice: { kind: "dropped", text: "A spoken request that was still being captured was dropped." } },
+    ]);
+    expect(settlement.delivery("first", "first")).toMatchObject({
+      call: oldCall, notice: { kind, text: kind === "uncertain"
+        ? "The request about “first” may have reached the shell agent, but receipt was unconfirmed and no further reply will be spoken."
+        : "The request about “first” was handed to the host transport, but no further reply will be spoken." },
+    });
+    expect(settlement.delivery("next", "next")).toMatchObject({
+      call: currentCall, notice: { kind: "dropped", text: "The request about “next” was dropped from the queue." },
+    });
+    expect(capturing.consume()).toBeUndefined();
+    adapter.close();
+  });
+
+  it("describes waiting, offering, handoff and completion without promising take-up", async () => {
+    const adapter = new ShellAgentAdapter("session-a");
+    const { phrases } = adapter;
+    const facts = { id: "first", received: false, first: true, behind: false, readyAtPost: false };
+    expect(phrases.name).toBe("the shell agent");
+    expect(phrases.handover(facts)).toEqual({ queued: true, text: "The request is queued until the shell agent listens. Tell the user it is still waiting." });
+    expect(phrases.handover({ ...facts, first: false }).text).toBe("The request is queued behind an earlier request awaiting its shell reply.");
+    expect(phrases.handover({ ...facts, readyAtPost: true }).text).toBe("A shell listener was waiting. Receipt is unconfirmed.");
+    await adapter.post(request("first"));
+    const listen = await adapter.listen("session-a", 0);
+    if (listen.outcome !== "request") throw new Error("missing reservation");
+    expect(adapter.validateDelivery(listen.deliveryId)).toBe(true);
+    expect(phrases.handover(facts).text).toBe("The request is being offered to the shell agent. Receipt is unconfirmed.");
+    expect(phrases.handover({ ...facts, received: true })).toEqual({ queued: false, text: "The request was handed to the host transport. A reply is pending." });
+    expect(phrases.started).toBe("Background only, nothing to say now. The request was handed to the host transport. A reply is pending. Mention this only if asked.");
+    expect(phrases.finished(false, "Sam", null)).toBe("The shell agent replied and its turn ended. No further result is pending for this request.");
+    adapter.close();
+  });
+
 });

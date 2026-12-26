@@ -14,6 +14,7 @@ import { describe, expect, it } from "vitest";
 import { renderDelegationEnvelope } from "../../src/claude/envelope.js";
 import { queuedStopMessage } from "../../src/core/delegation-router.js";
 import { addressee, nameForModels, userNameFromSearch, voiceAddressee } from "../../src/core/user-name.js";
+import { claudePhrasebook } from "../../src/claude/phrasebook.js";
 import { buildInstructions } from "../../src/openai/prompt.js";
 import { companionPageUrl } from "../../src/page-url.js";
 
@@ -78,7 +79,7 @@ describe("the name in text a model reads", () => {
   });
 
   it("reaches the voice model's instructions and Claude's texts as Ada", () => {
-    const instructions = buildInstructions({ userName: hidden, sessionLabel: "proj", cwd: "/x/proj" });
+    const instructions = buildInstructions({ userName: hidden, sessionLabel: "proj", cwd: "/x/proj" }, claudePhrasebook);
     const envelope = renderDelegationEnvelope("d-1", [{ speaker: "user", text: "Run the tests." }], hidden);
     const stop = queuedStopMessage(hidden);
     for (const text of [instructions, envelope, stop, voiceAddressee(hidden).name, addressee(hidden).possessive]) {

@@ -292,7 +292,7 @@ describe("CommandDispatcher", () => {
     expect(calls["remoteLink.mint"]).toBe(0);
     const start = await dispatcher.dispatch(
       PAGE,
-      { id: "c2", name: "call.start", args: { sdpOffer: "v=0\r\n" } },
+      { id: "c2", name: "call.start", args: { bindingGeneration: null, sdpOffer: "v=0\r\n" } },
       "stored",
     );
     expect(start).toMatchObject({ type: "rejected", reason: "not-allowed" });
@@ -364,10 +364,10 @@ describe("CommandDispatcher", () => {
     const dispatcher = new CommandDispatcher({ handlers, currentRev: () => 0 });
     await dispatcher.dispatch(
       PAGE,
-      { id: "c1", name: "call.start", args: { sdpOffer: "v=0\r\n", user: " Ada " } },
+      { id: "c1", name: "call.start", args: { bindingGeneration: null, sdpOffer: "v=0\r\n", user: " Ada " } },
       "connection",
     );
-    expect(seen).toEqual([PAGE, { sdpOffer: "v=0\r\n", user: "Ada" }]);
+    expect(seen).toEqual([PAGE, { bindingGeneration: null, sdpOffer: "v=0\r\n", user: "Ada" }]);
   });
 
   it("runs a repeated (surface, command id) once, even while the first is running, and answers both alike", async () => {
@@ -413,6 +413,52 @@ describe("CommandDispatcher", () => {
     expect(calls["call.setMuted"]).toBe(4);
     await dispatcher.dispatch({ ...PAGE, id: "s1" }, mute("c1"), "connection");
     expect(calls["call.setMuted"]).toBe(5);
+  });
+
+  it("does not run a pending call.start twice when completed commands fill the cache", async () => {
+    const gate = deferred<{ sdpAnswer: string }>();
+    const { handlers, calls } = fakeHandlers({ "call.start": () => gate.promise });
+    const dispatcher = new CommandDispatcher({ handlers, currentRev: () => 3, rememberCommands: 2 });
+    const start = { id: "start", name: "call.start", args: { bindingGeneration: null, sdpOffer: "v=0\r\n" } };
+    const first = dispatcher.dispatch(PAGE, start, "connection");
+    for (const id of ["m1", "m2", "m3"]) {
+      const answer = await dispatcher.dispatch(PAGE, { id, name: "call.setMuted", args: { muted: true } }, "connection");
+      expect(answer).toEqual({ type: "ack", commandId: id, rev: 3 });
+    }
+
+    const retry = dispatcher.dispatch(PAGE, start, "connection");
+    gate.resolve({ sdpAnswer: "v=0 answer" });
+    const [original, replay] = await Promise.all([first, retry]);
+    expect(original).toEqual({ type: "ack", commandId: "start", rev: 3, result: { sdpAnswer: "v=0 answer" } });
+    expect(replay).toEqual(original);
+    expect(calls["call.start"]).toBe(1);
+  });
+
+  it("logs and declines new work when every slot is pending, then admits the same id once a slot settles", async () => {
+    const gate = deferred<undefined>();
+    const { handlers, calls } = fakeHandlers({ "call.setMuted": () => gate.promise });
+    const { emit, events } = recordingSink();
+    const dispatcher = new CommandDispatcher({ handlers, currentRev: () => 3, emit, rememberCommands: 1 });
+    const mute = { id: "mute", name: "call.setMuted", args: { muted: true } };
+    const focus = { id: "focus", name: "page.focus", args: {} };
+    const first = dispatcher.dispatch(PAGE, mute, "connection");
+    const answer = await dispatcher.dispatch(PAGE, focus, "connection");
+
+    expect(answer).toMatchObject({ type: "rejected", commandId: "focus", reason: "unavailable" });
+    expect(calls["page.focus"]).toBe(0);
+    expect(events.filter((event) => event.ids?.command === "focus")).toMatchObject([
+      { kind: "surface.rejected", ids: { surface: "p1", command: "focus" }, data: { name: "page.focus", reason: "unavailable" } },
+    ]);
+
+    const retry = dispatcher.dispatch(PAGE, mute, "connection");
+    gate.resolve(undefined);
+    expect(await first).toEqual({ type: "ack", commandId: "mute", rev: 3 });
+    expect(await retry).toEqual({ type: "ack", commandId: "mute", rev: 3 });
+    expect(calls["call.setMuted"]).toBe(1);
+    expect(await dispatcher.dispatch(PAGE, focus, "connection")).toEqual({
+      type: "ack", commandId: "focus", rev: 3, result: { focused: true },
+    });
+    expect(calls["page.focus"]).toBe(1);
   });
 
   it("does not confuse surface and command ids that join to the same text", async () => {
@@ -465,7 +511,7 @@ describe("CommandDispatcher", () => {
     const dispatcher = new CommandDispatcher({ handlers, currentRev: () => 1, emit });
     const start = await dispatcher.dispatch(
       PAGE,
-      { id: "c1", name: "call.start", args: { sdpOffer: "v=0\r\nsecret-sdp" } },
+      { id: "c1", name: "call.start", args: { bindingGeneration: null, sdpOffer: "v=0\r\nsecret-sdp" } },
       "connection",
     );
     const mint = await dispatcher.dispatch(PAGE, { id: "c2", name: "remoteLink.mint", args: {} }, "connection");
@@ -485,7 +531,7 @@ describe("CommandDispatcher", () => {
     const dispatcher = new CommandDispatcher({ handlers, currentRev: () => 1, emit });
     await dispatcher.dispatch(
       PAGE,
-      { id: "c1", name: "call.start", args: { sdpOffer: "v=0\r\nsecret-sdp", extra: "secret-extra" } },
+      { id: "c1", name: "call.start", args: { bindingGeneration: null, sdpOffer: "v=0\r\nsecret-sdp", extra: "secret-extra" } },
       "connection",
     );
     const serialized = JSON.stringify(events);

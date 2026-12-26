@@ -195,7 +195,7 @@ describe("the bridge logs the hops that were silent", () => {
     expect(claim).toMatchObject({ ids: { request: "item_2", session: BOUND_SESSION } });
     expect((claim?.data as { waitedMs: number }).waitedMs).toBeGreaterThanOrEqual(0);
 
-    await postJson(`${baseUrl}/api/requests/delivered`, { sessionId: BOUND_SESSION, requestId: "item_2" });
+    await postSocketJson(requireSocket(server.socketPath), "/api/requests/delivered", { sessionId: BOUND_SESSION, requestId: "item_2" });
     expect(ofKind("request.entered")).toEqual([
       expect.objectContaining({
         src: "router",

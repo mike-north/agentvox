@@ -24,7 +24,7 @@
  */
 import { spawnSync, type ChildProcess } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { isRunning } from "../../e2e/harness/process-liveness.js";
+import { isRunning } from "../../src/util/process-liveness.js";
 
 /** How long a child gets to exit after SIGTERM, between tests, before it is killed. */
 const TERM_GRACE_MS = 3_000;

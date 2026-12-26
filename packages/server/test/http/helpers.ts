@@ -4,8 +4,10 @@
  */
 import { request, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { bridgeStateSchema } from "@agtvox/contracts";
 import { SURFACE_COMMANDS_PATH } from "../../src/http/commands-api.js";
 import type { Router } from "../../src/http/router.js";
+import { SURFACE_SNAPSHOT_PATH } from "../../src/http/surface-polling.js";
 import { listenPrivately as bindPrivately, preparePrivateSocket } from "../../src/private-socket.js";
 
 export interface RunningServer {
@@ -71,7 +73,7 @@ export async function postJson(
 ): Promise<{ status: number; body: unknown }> {
   const res = await fetch(url, {
     method: "POST",
-    headers: { "content-type": "application/json", ...headers },
+    headers: { "content-type": "application/json", origin: new URL(url).origin, ...headers },
     body: typeof body === "string" ? body : JSON.stringify(body),
   });
   return { status: res.status, body: (await res.json()) };
@@ -108,11 +110,12 @@ let startCallCount = 0;
  * the page's media surface, posted to the surface command route. Resolves the HTTP status and the
  * bridge's answer (an `ack` whose `result` holds the SDP answer, or a `rejected`).
  */
-export function startCall(
+export async function startCall(
   baseUrl: string,
   call: { readonly clientId: string; readonly sdpOffer?: string; readonly user?: string },
 ): Promise<{ status: number; body: unknown }> {
   const sdpOffer = call.sdpOffer ?? "v=0 offer";
+  const bindingGeneration = await pageBindingGeneration(baseUrl, call.clientId);
   startCallCount += 1;
   return postJson(`${baseUrl}${SURFACE_COMMANDS_PATH}`, {
     surface: { host: "page", role: "media", id: call.clientId },
@@ -120,9 +123,17 @@ export function startCall(
       type: "command",
       id: `start-${String(startCallCount)}`,
       name: "call.start",
-      args: call.user === undefined ? { sdpOffer } : { sdpOffer, user: call.user },
+      args: { sdpOffer, bindingGeneration, ...(call.user === undefined ? {} : { user: call.user }) },
     },
   });
+}
+
+/** Reads the binding that a page would see before issuing a Call command. */
+export async function pageBindingGeneration(baseUrl: string, clientId: string): Promise<number | null> {
+  const query = new URLSearchParams({ host: "page", role: "media", surfaceId: clientId });
+  const snapshot = await fetch(`${baseUrl}${SURFACE_SNAPSHOT_PATH}?${query.toString()}`);
+  const body = (await snapshot.json()) as { readonly state?: unknown };
+  return bridgeStateSchema.parse(body.state).session?.bindingGeneration ?? null;
 }
 
 /**

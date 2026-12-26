@@ -3,15 +3,13 @@
  * event log and the user's `.env` hold spoken text, working directories and API keys, so no other
  * account on the machine may read them.
  *
- * Responsibilities: creating a directory so that only its owner can enter it (`0700`), and
- * narrowing a file or directory that already exists with looser permissions. It decides nothing
- * about what is stored or when; callers say which paths are private.
+ * Creates owner-only directories (`0700`), narrows paths with looser permissions, and reports the
+ * permission outcome for opened files. Callers decide which paths hold private data.
  *
- * Invariant: nothing here throws. A path that cannot be tightened (not ours, read-only volume) is
- * reported as such so the caller can warn, but never stops the bridge, which must keep serving a
- * call.
+ * Permission changes are best-effort. A read-only volume or a file owned by another account can
+ * prevent narrowing, and the bridge must be able to continue serving a call.
  */
-import { chmodSync, lstatSync, mkdirSync, statSync } from "node:fs";
+import { chmodSync, fchmodSync, lstatSync, mkdirSync, statSync, type Stats } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -57,6 +55,28 @@ export function makePrivate(path: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** Whether the opened file was already private, was narrowed, or still grants others access. */
+export type FilePermissions = "private" | "tightened" | "exposed";
+
+/**
+ * Reports the permissions of the regular file opened at `path`. Reading through a symlink leaves
+ * its target's mode intact. Narrow only when the path still names the opened file directly, and
+ * use the descriptor so a replacement cannot redirect the change.
+ */
+export function makeOpenedFilePrivate(path: string, descriptor: number, opened: Stats): FilePermissions {
+  if (process.platform === "win32" || (opened.mode & GROUP_AND_OTHER) === 0) return "private";
+  try {
+    const entry = lstatSync(path);
+    if (entry.isFile() && entry.dev === opened.dev && entry.ino === opened.ino) {
+      fchmodSync(descriptor, entry.mode & 0o700);
+      return "tightened";
+    }
+  } catch {
+    // Loading settings is best-effort even on a read-only volume.
+  }
+  return "exposed";
 }
 
 /** Options for {@link ensurePrivateDir}. */

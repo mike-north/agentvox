@@ -23,7 +23,7 @@ vi.mock(import("../../src/mailbox/mailbox.js"), async (importOriginal) => {
       constructor(options: MailboxServiceOptions) {
         super({ ...options, reserveCall: (call, mailboxId) => {
           const reservation = options.reserveCall(call, mailboxId);
-          observed.reservations.push(reservation);
+          if (reservation !== null) observed.reservations.push(reservation);
           return reservation;
         } });
         observed.options.push(options);
@@ -41,23 +41,23 @@ afterEach(async () => {
 });
 
 /** A real bridge and fake phone exchanges, optionally holding the first accepted answer upload. */
-async function fixture(holdAnswer = false) {
+async function fixture(holdAnswer?: "deliver" | "fail") {
   const fake = fakeStore();
   let enter: () => void = () => undefined;
   let release: () => void = () => undefined;
   const entered = new Promise<void>((resolve) => { enter = resolve; });
   const held = new Promise<void>((resolve) => { release = resolve; });
   let firstAnswer = true;
-  let failedUpload: () => void = () => undefined;
-  const failed = new Promise<void>((resolve) => { failedUpload = resolve; });
+  let failedSetup: () => void = () => undefined;
+  const failed = new Promise<void>((resolve) => { failedSetup = resolve; });
   const { server, port } = await startBridge(0, {
-    emit: (event) => { if (event.kind === "mailbox.answer-upload-failed") failedUpload(); },
+    emit: (event) => { if (event.kind === "mailbox.answer-failed") failedSetup(); },
     mailbox: { store: { ...fake.store, async putObject(key, body, contentType) {
       if (holdAnswer && firstAnswer && key.endsWith("/answer")) {
         firstAnswer = false;
         enter();
         await held;
-        throw new Error("synthetic old answer upload failure");
+        if (holdAnswer === "fail") throw new Error("synthetic old answer upload failure");
       }
       return fake.store.putObject(key, body, contentType);
     } }, timings: FAST_MAILBOX_TIMINGS },
@@ -86,12 +86,15 @@ it("bug: release after a successful start is a no-op on the reservation and live
   const h = await fixture();
   const options = observed.options.at(-1);
   if (options === undefined) throw new Error("mailbox collaborator unavailable");
-  const reservation = options.reserveCall({ sdpOffer: "v=0 synthetic", clientId: "reservation-phone", userName: null }, "reservation-mailbox");
-  expect(await reservation.answerOffer()).toBe(FAKE_SDP_ANSWER);
+  const reservation = options.reserveCall({ sdpOffer: "v=0 synthetic", clientId: "reservation-phone", userName: null, standbyCues: false }, "reservation-mailbox");
+  if (reservation === null) throw new Error("phone was refused");
+  expect(await reservation.answerOffer(() => undefined, () => Promise.resolve())).toBe(FAKE_SDP_ANSWER);
   expect(reservation.cancellation.aborted).toBe(false);
   reservation.release();
   reservation.release();
   expect(reservation.cancellation.aborted).toBe(false);
+  expect(h.server.stateStore.state.call).toMatchObject({ phase: "connecting", media: "phone" });
+  reservation.answerWritten();
   expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "phone" });
 });
 
@@ -102,11 +105,26 @@ it("bug: the mailbox finally path cannot cancel a successfully started phone", a
   const reservation = observed.reservations[0];
   if (reservation === undefined) throw new Error("phone never reserved its call");
   expect(reservation.cancellation.aborted).toBe(false);
-  expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "phone" });
+  await vi.waitFor(() => { expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "phone" }); });
+});
+
+it("keeps the phone connecting until its sealed SDP answer upload finishes", async () => {
+  const h = await fixture("deliver");
+  const phone = await h.phone();
+  const exchange = phone.exchange("v=0 synthetic", "reservation-phone");
+  try {
+    await h.entered;
+    expect(h.server.stateStore.state.call).toMatchObject({ phase: "connecting", media: "phone" });
+  } finally {
+    h.release();
+    await expect(exchange).resolves.toBe(FAKE_SDP_ANSWER);
+  }
+  // The phone's media confirmation and the bridge's commit follow the delivered answer.
+  await vi.waitFor(() => { expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "phone" }); });
 });
 
 it("bug: an old answer-upload failure cannot cancel a completed reservation or a later live phone", async () => {
-  const h = await fixture(true);
+  const h = await fixture("fail");
   const first = await h.phone();
   const oldExchange = first.exchange("v=0 first phone", "first-phone");
   void oldExchange.catch(() => undefined);
@@ -119,6 +137,6 @@ it("bug: an old answer-upload failure cannot cancel a completed reservation or a
   await first.elapseAnswerWait();
   await oldExchange.catch(() => undefined);
   expect(observed.reservations).toHaveLength(2);
-  for (const reservation of observed.reservations) expect.soft(reservation.cancellation.aborted).toBe(false);
-  expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "phone" });
+  expect(observed.reservations.map((reservation) => reservation.cancellation.aborted)).toEqual([true, false]);
+  await vi.waitFor(() => { expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "phone" }); });
 });

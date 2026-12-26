@@ -13,6 +13,8 @@
  * - **Stopped by pid.** It is ended by the pid this module spawned (the process group that pid
  *   leads), never by name or port.
  *
+ * A launch rejected by the OS carries the original spawn error so callers can report it.
+ *
  * It does not drive the page: callers speak the DevTools protocol themselves, from the page
  * WebSocket URL a launch returns. It has no dependencies and uses erasable TypeScript only, so
  * Node runs it as is from plain-JS check runners as well as from the loop.
@@ -22,6 +24,7 @@
  * @see https://peter.sh/experiments/chromium-command-line-switches/#mute-audio
  */
 import { spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -48,6 +51,8 @@ const CALLER_FLAG = /^--[A-Za-z0-9][A-Za-z0-9-]*(?:=.*)?$/s;
 export interface ChromeLaunchOptions {
   /** A scratch directory for this Chrome's profile; never the user's own. */
   readonly profileDir: string;
+  /** The child environment when the caller needs to isolate Chrome from its own process. */
+  readonly env?: NodeJS.ProcessEnv;
   /** Flags beyond the launcher's (fake capture file, feature switches). Launcher-owned flags are refused. */
   readonly args?: readonly string[];
   /** The first page; `about:blank` unless given. */
@@ -95,13 +100,14 @@ export function chromeArgs(opts: Pick<ChromeLaunchOptions, "profileDir" | "args"
 }
 
 /**
- * Starts Chrome and waits until its first page is ready to be driven. Throws if Chrome is not
- * installed, never opens its DevTools port, or opens no page; once the process has spawned,
- * `onSpawn` has already learned its pid.
+ * Starts Chrome and waits until its first page is ready to be driven. Rejects if Chrome is missing,
+ * the OS refuses to start it, the DevTools port never opens, or Chrome opens no page. On a
+ * successful spawn, `onSpawn` learns the pid before the launcher waits for DevTools.
  */
 export async function launchChrome(opts: ChromeLaunchOptions): Promise<LaunchedChrome> {
   if (!existsSync(CHROME_PATH)) throw new Error(`chrome: not found at ${CHROME_PATH} (set VOX_E2E_CHROME)`);
-  const child = spawn(CHROME_PATH, chromeArgs(opts), { detached: true, stdio: "ignore" });
+  const child = spawn(CHROME_PATH, chromeArgs(opts), { detached: true, stdio: "ignore", env: opts.env });
+  await once(child, "spawn");
   if (child.pid === undefined) throw new Error("chrome: no pid");
   opts.onSpawn?.(child.pid);
   const portFile = join(opts.profileDir, "DevToolsActivePort");

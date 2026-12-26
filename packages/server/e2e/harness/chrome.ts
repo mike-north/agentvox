@@ -11,6 +11,7 @@
  */
 import type { ChildProcess } from "node:child_process";
 import WebSocket from "ws";
+import { childEnv } from "./child-env.js";
 import { launchChrome, stopProcessGroup } from "./headless-chrome.js";
 import { OUTBOUND_MICROPHONE_STATS, PLAY_INTO_MICROPHONE, SILENT_MICROPHONE_SCRIPT } from "./silent-microphone.js";
 
@@ -128,6 +129,18 @@ export class PageSession {
     return result.result?.value;
   }
 
+  /** Presses a visible control with trusted browser input, as pickup requires. */
+  async click(id: string): Promise<void> {
+    const point = await this.evaluate(`(() => {
+      const rect = document.getElementById(${JSON.stringify(id)})?.getBoundingClientRect();
+      return rect && { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+    })()`);
+    if (typeof point !== "object" || point === null || !("x" in point) || typeof point.x !== "number" ||
+        !("y" in point) || typeof point.y !== "number") throw new Error(`page: missing control ${id}`);
+    await this.send("Input.dispatchMouseEvent", { type: "mousePressed", x: point.x, y: point.y, button: "left", clickCount: 1 });
+    await this.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: point.x, y: point.y, button: "left", clickCount: 1 });
+  }
+
   close(): void {
     this.#ws.close();
   }
@@ -153,6 +166,7 @@ export class HeadlessChrome {
    */
   static async launch(opts: { profileDir: string; wav: string; url: string; onSpawn: (pid: number) => void }): Promise<HeadlessChrome> {
     const launched = await launchChrome({
+      env: childEnv(),
       profileDir: opts.profileDir,
       args: [
         `--use-file-for-fake-audio-capture=${opts.wav}`,

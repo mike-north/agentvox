@@ -17,15 +17,25 @@ import { z } from "zod";
 import { deliveryStateSchema, type DeliveryState } from "./agent.js";
 
 /**
- * A call a person placed from the bound session (`call.place`) that no page has started:
- *  - `waiting`: the bridge waits for a page to start it, and a page that sees it does;
+ * A call requested from a session that no page has started:
+ *  - `waiting`: the companion page offers pickup until the bridge's deadline;
  *  - `lapsed`: no page started it in time, so the call did not start. It stays until the next
  *    call, placement, hang-up or bind, so a surface can say so rather than go quiet.
  * Its id is the one a `busy` answer names. Holds nothing secret.
+ *
+ * @public
  */
 export interface CallPlacement {
   readonly id: string;
   readonly status: "waiting" | "lapsed";
+  /** Bridge deadline in Unix milliseconds, included on snapshots for the companion page. */
+  readonly expiresAt?: number;
+  /** A direct Call action already authorized the page to start this placement. */
+  readonly startOnArrival?: boolean;
+  /** Session that requested pickup, when different from the current binding or after expiry. */
+  readonly sessionId?: string;
+  /** Display name of a deferred destination when it differs from the current binding. */
+  readonly sessionLabel?: string;
 }
 
 /** Why a call ended unexpectedly, without service payloads or transcript text. @public */
@@ -51,36 +61,22 @@ export function callDropDetail(reason: CallDropReason, recovery: CallDropRecover
   return `${explanation} ${action}`;
 }
 
-/** Where a call is: none, being set up, carrying audio, or being torn down. */
-export type CallPhase = "idle" | "connecting" | "live" | "ending";
+/** Where a call is: none, being set up, carrying audio, or being torn down. @public */
+export type CallPhase = "idle" | "connecting" | "live" | "awaiting-rejoin" | "ending";
 
-/** Which device holds the call's microphone: the laptop page or a phone through the mailbox. */
+/** Which device holds the call's microphone: the laptop page or a phone through the mailbox. @public */
 export type CallMedia = "laptop" | "phone";
-
-/**
- * Whether the live voice session is running inference: `active` while the voice model listens and
- * answers, `standby` while GPT-Live has paused it after a quiet spell. The call and its audio stay
- * up in standby; the user's speech wakes it. Only a live call has one.
- */
-export const CALL_INFERENCE_STATES = ["active", "standby"] as const;
-export type CallInference = (typeof CALL_INFERENCE_STATES)[number];
-
-/**
- * A move of the laptop's call to a phone that has started and not finished: `pending` from the
- * moment a phone reserves the call until the phone confirms its own voice session is ready, or
- * the set-up deadline passes. The laptop's call stays live throughout, so for that span both
- * devices may briefly hold a session.
- */
-export const PHONE_HANDOVER_STATES = ["pending"] as const;
-export type PhoneHandover = (typeof PHONE_HANDOVER_STATES)[number];
 
 /**
  * How a spoken request ended: the agent replied (`answered`), it never reached the session
  * (`undelivered`), or the session took it up and then went away before its turn ended, so it may
  * not have finished (`unfinished`). Only `lastEnded` reports these; a request in flight is never
  * in one.
+ *
+ * @public
  */
 export const ENDED_DELIVERIES = ["answered", "undelivered", "unfinished"] as const;
+/** One of {@link ENDED_DELIVERIES}: how a spoken request ended. @public */
 export type EndedDelivery = (typeof ENDED_DELIVERIES)[number];
 
 /**
@@ -89,8 +85,11 @@ export type EndedDelivery = (typeof ENDED_DELIVERIES)[number];
  * there; or `handed-over`, already with the session (claimed by its plugin, or posted to its
  * inbox), so Claude there picks it up after its current work and only that session's terminal
  * shows the result.
+ *
+ * @public
  */
 export const MOVED_REQUEST_STATUSES = ["withdrawn", "handed-over"] as const;
+/** One of {@link MOVED_REQUEST_STATUSES}: what a move to another session did with the previous session's last unstarted request. @public */
 export type MovedRequestStatus = (typeof MOVED_REQUEST_STATUSES)[number];
 
 /**
@@ -98,6 +97,8 @@ export type MovedRequestStatus = (typeof MOVED_REQUEST_STATUSES)[number];
  * there: the session's label, as surfaces name it, the request's id, and what the move did with it
  * ({@link MovedRequestStatus}). This is the one sign of that request on the new session; a request
  * Claude there had already started is not reported, since its session has it and shows it.
+ *
+ * @public
  */
 export interface MovedFrom {
   readonly label: string;
@@ -105,7 +106,7 @@ export interface MovedFrom {
   readonly status: MovedRequestStatus;
 }
 
-/** The agent session the bridge is bound to, as surfaces show it. */
+/** The agent session the bridge is bound to, as surfaces show it. @public */
 export interface BridgeSessionState {
   /** The bound adapter's platform id, `"claude-code"` today. */
   readonly agent: string;
@@ -121,7 +122,7 @@ export interface BridgeSessionState {
   readonly activitySeen: boolean;
 }
 
-/** A spoken request and how far its delivery has got. */
+/** A spoken request and how far its delivery has got. @public */
 export interface RequestInFlight {
   readonly id: string;
   readonly delivery: DeliveryState;
@@ -130,6 +131,8 @@ export interface RequestInFlight {
 /**
  * The optional features this bridge has configured, so a surface offers only what can work.
  * Grouped so each later capability has one home. Holds no secret, so every role sees it.
+ *
+ * @public
  */
 export interface BridgeFeatures {
   /** Whether remote links (a phone joining through the mailbox) are configured. */
@@ -141,11 +144,43 @@ export interface BridgeFeatures {
   readonly voice: { readonly missing: readonly VoiceSetting[] };
 }
 
-/** The `.env` settings a call needs; a person fixes a missing one by its name. */
+/** The `.env` settings a call needs; a person fixes a missing one by its name. @public */
 export const VOICE_SETTINGS = ["OPENAI_API_KEY", "OPENAI_PROJECT_ID"] as const;
+/** One of {@link VOICE_SETTINGS}: the name of a `.env` setting a call needs. @public */
 export type VoiceSetting = (typeof VOICE_SETTINGS)[number];
 
-/** The full state of a bridge, as every surface receives it. */
+/** The idle portion of a call and its value at the published voice rates. @public */
+export const callStandbySavingsSchema = z.strictObject({
+  mode: z.enum(["measured", "estimated"]),
+  milliseconds: z.number().nonnegative(),
+  usd: z.number().nonnegative(),
+});
+/** The idle portion of a call and its value at the published voice rates ({@link callStandbySavingsSchema}). @public */
+export type CallStandbySavings = z.infer<typeof callStandbySavingsSchema>;
+
+/** What the call's audio page needs to show about standby and waiting notes. @public */
+export const callStandbySchema = z.strictObject({
+  enabled: z.boolean(),
+  paused: z.boolean(),
+  /** Number of cued notes still waiting for wake or for a delivery disposition after wake. */
+  waitingNotes: z.number().int().nonnegative(),
+  /** Number of cued notes the bridge could not confirm from the call transcript. */
+  undeliveredNotes: z.number().int().positive().exactOptional(),
+  savings: callStandbySavingsSchema.nullable(),
+});
+/** What the call's audio page shows about standby and waiting notes. @public */
+export type CallStandby = z.infer<typeof callStandbySchema>;
+
+/**
+ * How far a move of the laptop's call to a phone has got, while it is under way: `pending` from the
+ * moment the phone's offer reserves the call until the phone owns it. The laptop carries the call
+ * throughout, and keeps it if the phone's set-up fails. @public
+ */
+export const PHONE_HANDOVER_STATES = ["pending"] as const;
+/** One of {@link PHONE_HANDOVER_STATES}: a phone taking the laptop's call over. @public */
+export type PhoneHandover = (typeof PHONE_HANDOVER_STATES)[number];
+
+/** The full state of a bridge, as every surface receives it. @public */
 export interface BridgeState {
   /** TCP listener state, visible only to terminal control and launcher surfaces. */
   readonly tcp?: "listening" | "port-in-use";
@@ -156,6 +191,8 @@ export interface BridgeState {
     readonly placement: CallPlacement | null;
     /** Last unexpected end, until the next call, placement, hang-up or bind. Absent on older bridges. */
     readonly dropped?: CallDropReason;
+    /** Speech-wake state and cost information, sent only to pages that support it. */
+    readonly standby?: CallStandby;
     /**
      * Which reply token the call holds, by number: how many tokens this bridge run has minted,
      * never the token itself. It changes exactly when the token does (a new or replacing call, a
@@ -164,16 +201,14 @@ export interface BridgeState {
      * older clients validate a strict state; absent from older bridges.
      */
     readonly tokenGeneration?: number;
+    /** Wall-clock deadline for the phone to return with its continuation proof. */
+    readonly rejoinUntil?: number;
+    /** The phone's last confirmed signed routes shorten its configured window. */
+    readonly rejoinLimited?: boolean;
     /**
-     * Whether the live call's voice model is running or in standby ({@link CallInference}); absent
-     * when no call is live. A live call reads `active` until its voice session reports a pause, so
-     * `active` is the default, not a confirmation from the session. Sent only to a client that asks for it, since older clients validate a
-     * strict state; absent from older bridges.
-     */
-    readonly inference?: CallInference;
-    /**
-     * Set while the laptop's call is being moved to a phone ({@link PhoneHandover}); absent
-     * otherwise. Sent only to a client that asks for it; absent from older bridges.
+     * Set while a phone is taking the laptop's call over ({@link PhoneHandover}); absent otherwise
+     * and from older bridges. Sent only to a client that asks for it, since older clients validate
+     * a strict state.
      */
     readonly phoneHandover?: PhoneHandover;
   };
@@ -207,16 +242,25 @@ export interface BridgeState {
   readonly features: BridgeFeatures;
 }
 
-/** Runtime schema of a {@link BridgeState}; strict at every level. */
+/** Runtime schema of a {@link BridgeState}; strict at every level. @public */
 export const bridgeStateSchema = z.strictObject({
   tcp: z.enum(["listening", "port-in-use"]).exactOptional(),
   call: z.strictObject({
-    phase: z.enum(["idle", "connecting", "live", "ending"]),
+    phase: z.enum(["idle", "connecting", "live", "awaiting-rejoin", "ending"]),
     media: z.enum(["laptop", "phone"]).nullable(),
-    placement: z.strictObject({ id: z.string(), status: z.enum(["waiting", "lapsed"]) }).nullable(),
+    placement: z.strictObject({
+      id: z.string(),
+      status: z.enum(["waiting", "lapsed"]),
+      expiresAt: z.number().int().positive().exactOptional(),
+      startOnArrival: z.boolean().exactOptional(),
+      sessionId: z.string().exactOptional(),
+      sessionLabel: z.string().exactOptional(),
+    }).nullable(),
     dropped: z.enum(["connection-lost", "expired", "unknown"]).exactOptional(),
+    standby: callStandbySchema.exactOptional(),
     tokenGeneration: z.number().int().min(0).exactOptional(),
-    inference: z.enum(CALL_INFERENCE_STATES).exactOptional(),
+    rejoinUntil: z.number().int().positive().exactOptional(),
+    rejoinLimited: z.boolean().exactOptional(),
     phoneHandover: z.enum(PHONE_HANDOVER_STATES).exactOptional(),
   }),
   muted: z.boolean(),

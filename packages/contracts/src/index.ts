@@ -18,14 +18,25 @@
  * published `agentvox` package, is the only package that imports everything and wires it
  * together. While the bridge, adapters and engine still live inside `agentvox`, the rule binds
  * `contracts` and the root's use of it.
+ *
+ * @packageDocumentation
  */
 export { estimateSayTokens, SAY_TOKEN_BUDGET, SAY_TOKEN_LIMIT, SAY_TOKEN_WEIGHTS, sayTooManyTokensMessage } from "./say-tokens.js";
 export {
   doctorInputSchema,
+  ringInputSchema,
+  ringRequestSchema,
+  ringResultSchema,
   DEFAULT_LISTEN_TIMEOUT,
   shellSessionIdSchema,
   listenInputSchema,
   listenResultSchema,
+  listenOfferResultSchema,
+  LISTEN_RECEIPTS_HEADER,
+  LISTEN_REPLY_NOTICE_RECEIPT,
+  SHELL_END_CALLER_NOTICES,
+  shellEndResultSchema,
+  type ShellEndCallerNotice,
   SAY_EMPTY_MESSAGE,
   SAY_MAX_CHARS,
   REPLY_TOKEN_FIELD_MAX_CHARS,
@@ -38,6 +49,10 @@ export {
   sayReplyUnavailableSchema,
   sayTooLongMessage,
   type SayOutcome,
+  readyInputSchema,
+  readyRequestSchema,
+  readyResultSchema,
+  type ReadyResult,
 } from "./tools.js";
 export {
   containsReplyToken,
@@ -86,9 +101,11 @@ export {
   STOP_BLOCKING_PHASES,
   stopBridgeRequestSchema,
   stopBridgeResponseSchema,
+  stopUnconfirmedSpeechSchema,
   type StopBlockingPhase,
   type StopBridgeRequest,
   type StopBridgeResponse,
+  type StopUnconfirmedSpeech,
 } from "./bridge-stop.js";
 export { voiceCommandSchema, type VoiceCommand } from "./voice.js";
 export {
@@ -109,15 +126,16 @@ export {
   type CallDropRecovery,
   VOICE_SETTINGS,
   bridgeStateSchema,
+  callStandbySavingsSchema,
+  type CallStandby,
+  type CallStandbySavings,
+  PHONE_HANDOVER_STATES,
+  type PhoneHandover,
   type BridgeFeatures,
   type BridgeSessionState,
   type BridgeState,
-  CALL_INFERENCE_STATES,
-  type CallInference,
   type CallMedia,
   type CallPhase,
-  PHONE_HANDOVER_STATES,
-  type PhoneHandover,
   type CallPlacement,
   type EndedDelivery,
   type MovedFrom,

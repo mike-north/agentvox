@@ -11,6 +11,7 @@ import type { BridgeConnection, LinkState } from "./bridge-connection.js";
  * structural slice of {@link BridgeConnection}, so a test can stand in for it.
  */
 export type BridgeLink = Pick<BridgeConnection, "start" | "stop" | "send">;
+export type LocalBridgeLink = BridgeLink & Pick<BridgeConnection, "canSend">;
 
 /** A call-scoped follower can reconcile a media ending before it abandons its final state. */
 export type CallBridgeLink = BridgeLink & {
@@ -18,12 +19,34 @@ export type CallBridgeLink = BridgeLink & {
   readonly finish: () => Promise<BridgeState | null>;
 };
 
+/** The local page's selection at the start of an attempt. The run scopes the binding generation. */
+export interface CallSelection {
+  readonly run: string | null;
+  readonly bindingGeneration: number | null;
+  /** The waiting placement the person picked up or previously authorized. */
+  readonly ring?: string;
+}
+
 /**
  * Trades this page's SDP offer for the answer that opens the WebRTC call. `clientId` names the
  * page so the bridge can tell which page owns the call. Aborting `signal` abandons the exchange:
- * it stops any network work and rejects with the signal's reason.
+ * it stops any network work and rejects with the signal's reason. A local call carries its
+ * selection from before microphone permission and negotiation.
  */
-export type SdpExchange = (sdp: string, clientId: string, signal: AbortSignal) => Promise<{ sdp: string }>;
+export type SdpExchange = (sdp: string, clientId: string, signal: AbortSignal, selection?: CallSelection) => Promise<SdpExchangeAnswer>;
+
+/**
+ * An exchange's answer. `claimCall` is present when the call is the page's only once the bridge
+ * commits it (a phone through the mailbox): the voice client calls it once its media is up, keeps
+ * the microphone silent until it resolves, and treats a rejection as a failed start. It calls
+ * `acknowledging` as soon as the bridge may learn the page's media is up, with how long the page
+ * must then wait: from then the bridge decides whether the call moves, so the page's own start
+ * deadline gives way to that wait.
+ */
+export interface SdpExchangeAnswer {
+  readonly sdp: string;
+  readonly claimCall?: (acknowledging: (waitMs: number) => void) => Promise<void>;
+}
 
 /** Everything about this page load that depends on how the page was served. */
 export interface Transport {
@@ -47,7 +70,7 @@ export interface Transport {
    * The page's connection to the bridge, which carries its state, events and commands; null when
    * the page has no bridge to reach (a remote link's page). Not started until the page starts it.
    */
-  readonly bridge: BridgeLink | null;
+  readonly bridge: LocalBridgeLink | null;
   /**
    * Makes a connection to the bridge for one call, for a page that reaches the bridge only while
    * it holds a call (a remote link's page, through the mailbox): the same {@link BridgeLink}

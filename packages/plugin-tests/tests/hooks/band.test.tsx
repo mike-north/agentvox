@@ -67,7 +67,7 @@ for (const surface of ["terminal", "desktop"] as const) {
   });
 
   for (const [call, caption] of [
-    ["placing", "Starting the call…"],
+    ["placing", "Waiting for the companion page…"],
     ["connecting", "Connecting…"],
   ] as const) {
     test(`a ${call} call has a dim spinner, voice page and Hang up (${surface})`, async ($, on) => {
@@ -157,7 +157,7 @@ for (const surface of ["terminal", "desktop"] as const) {
     expect(errors.map((el) => el.text)).toEqual([
       "Can't call: denied",
       "Your call dropped: the connection was lost. Press Call to start again.",
-      "The call didn't start: check the page",
+      "The ring expired. Press Call to start a new call.",
       "Can't call: OPENAI_API_KEY isn't set in ~/.agentvox/.env or your shell. Add it, then press Call again.",
     ]);
     expect((await ui.find({ key: "call" }))?.props["label"]).toBe("📞 Begin voice call");

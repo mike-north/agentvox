@@ -23,9 +23,11 @@ export interface VoiceStatus {
   /**
    * Where the bridge's call is: `none`; `placing`, placed from the bound session and waiting for
    * a page to start it; `lapsed`, placed but no page started it in time; `connecting`, being set
-   * up; `live`, up (or being hung up).
+   * up; `live`, up (or being hung up); `reconnecting`, retained for the disconnected phone.
    */
-  call: "none" | "placing" | "lapsed" | "connecting" | "live";
+  call: "none" | "placing" | "lapsed" | "connecting" | "live" | "reconnecting";
+  /** Remaining phone continuity when signing credentials shorten the configured window. */
+  readonly rejoinLimitedUntil?: number;
   /** Whether the bridge has the call's microphone muted. */
   muted: boolean;
   /** Whether a mute press of this band waits for its ack and the state that reflects it. */

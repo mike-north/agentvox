@@ -1,6 +1,6 @@
 /**
- * Bridge-origin notices use a real loopback listener, the real poll route and both actual agent
- * entry points.
+ * Bridge-origin notices use the real loopback and private listeners, the real poll route and both
+ * actual agent entry points.
  * Expected records derive from the spoken-reply notice specification, not captured output.
  * @see ../../../../docs/superpowers/specs/2026-11-09-spoken-reply-notices.md
  */
@@ -19,6 +19,7 @@ import { DEFAULT_CONFIG } from "../../src/config.js";
 import type { SidebandEvents, SidebandLike } from "../../src/openai/live-session.js";
 import { bridgeNotRunningMessage } from "../../src/bridge-port.js";
 import { AgentVoxServer } from "../../src/server.js";
+import { socketFetch } from "../../src/socket-http.js";
 import { PUNCTUATION_AT_CAP } from "../say-texts.js";
 import { ALLOW_PLUGIN_TEST_ENV } from "../support/no-real-claude.js";
 import { getWithHost, postJson, startCall, TEST_REPLY_TOKEN } from "./helpers.js";
@@ -61,13 +62,20 @@ function bind(sessionId: string | null = CALLER): void {
 }
 
 /**
- * One snapshot poll as a surface makes it. A control surface naming its session collects that
- * session's notices; `session: null` sends no header, as an older plugin would.
+ * One snapshot poll as a surface makes it. A control surface naming its session over the private
+ * listener collects that session's notices; `session: null` sends no header, as an older plugin
+ * would. `listener: "tcp"` exercises the public loopback listener without changing the request.
  */
-async function poll(session: string | null = CALLER, role = "control"): Promise<{ notices?: unknown; raw: Record<string, unknown> }> {
+async function poll(
+  session: string | null = CALLER,
+  role = "control",
+  listener: "socket" | "tcp" = "socket",
+): Promise<{ notices?: unknown; raw: Record<string, unknown> }> {
   const query = new URLSearchParams({ host: "claude-code", role, surfaceId: "notice-band" });
-  const response = await fetch(`${base}/api/surface/snapshot?${query.toString()}`,
-    session === null ? {} : { headers: { "x-agentvox-session-id": session } });
+  const path = `/api/surface/snapshot?${query.toString()}`;
+  const sessionHeader = session === null ? {} : { "x-agentvox-session-id": session };
+  const get = listener === "tcp" ? fetch : socketFetch(Number(new URL(base).port), home);
+  const response = await get(`${base}${path}`, { headers: sessionHeader });
   expect(response.status).toBe(200);
   const raw = await response.json() as Record<string, unknown>;
   return { notices: raw["notices"], raw };
@@ -230,6 +238,12 @@ it("leaves the notice for the bound session's own poll when another caller polls
   expect((await poll("")).notices).toBeUndefined();
   for (const role of ["media", "remote-media", "launcher"]) expect((await poll(CALLER, role)).notices).toBeUndefined();
   expect((await poll()).notices).toEqual([refused("Mine.")]);
+});
+it("does not let a TCP control poll drain the bound session's notices", async () => {
+  await postJson(`${base}/api/tools/say`, { replyToken: TEST_REPLY_TOKEN, sessionId: CALLER, text: "Private handoff." });
+  expect((await poll(CALLER, "control", "tcp")).notices).toBeUndefined();
+  expect((await poll()).notices).toEqual([refused("Private handoff.")]);
+  expect((await poll()).notices).toBeUndefined();
 });
 it("does not replay a notice to a poll that comes after it was collected, or hold one nobody asked for", async () => {
   await postJson(`${base}/api/tools/say`, { replyToken: TEST_REPLY_TOKEN, sessionId: CALLER, text: "Once." });

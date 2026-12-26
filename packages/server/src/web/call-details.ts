@@ -3,8 +3,8 @@
  * "details" toggle, for a person working out why the call behaves as it does. It restates what the
  * page already knows, in plain words, and adds nothing the page does not already receive.
  *
- * Holds no secret by construction: it reads only the call's phase and media, the voice model's
- * inference state, the ids and delivery states of spoken requests, whether a permission question
+ * Holds no secret by construction: it reads only the call's phase and media, whether the voice
+ * model is paused and may pause, the ids and delivery states of spoken requests, whether a permission question
  * is pending (never its tool or command), the mute, the bound session's label and the names of
  * the bridge features that are missing. Never reply tokens, the remote link or its key, a `.env`
  * value or transcript text.
@@ -12,8 +12,8 @@
  * DOM-free so the wording is unit tested; `main.ts` renders the rows and remembers whether the
  * toggle is open.
  */
-import type { BridgeFeatures, BridgeSessionState, CallInference, CallPhase, RequestInFlight } from "@agtvox/contracts";
-import type { CallFacts } from "./call-view.js";
+import type { BridgeFeatures, BridgeSessionState, CallPhase, CallStandby, RequestInFlight } from "@agtvox/contracts";
+import type { CallFacts, CallInference } from "./call-view.js";
 
 /** One row of the details list: what it is, and its value in words. */
 export interface DetailRow {
@@ -64,7 +64,8 @@ export function callDetails(f: CallFacts, clock: InferenceClock | null, nowMs: n
   rows.push(
     { label: "Call", value: call.phase + stale },
     { label: "Media", value: (call.media ?? "none") + stale },
-    { label: "Inference", value: inferenceValue(call.phase, call.inference, clock, nowMs) + stale },
+    { label: "Voice model", value: inferenceValue(call.phase, call.standby, clock, nowMs) + stale },
+    { label: "Standby", value: (call.standby === undefined ? "not reported by this bridge" : call.standby.enabled ? "on" : "off") + stale },
   );
   if (call.phoneHandover !== undefined) rows.push({ label: "Phone handover", value: call.phoneHandover + stale });
   rows.push(
@@ -77,9 +78,10 @@ export function callDetails(f: CallFacts, clock: InferenceClock | null, nowMs: n
   return rows;
 }
 
-function inferenceValue(phase: CallPhase, inference: CallInference | undefined, clock: InferenceClock | null, nowMs: number): string {
+function inferenceValue(phase: CallPhase, standby: CallStandby | undefined, clock: InferenceClock | null, nowMs: number): string {
   if (phase !== "live") return "none (no live call)";
-  if (inference === undefined) return "not reported by this bridge";
+  if (standby === undefined) return "not reported by this bridge";
+  const inference: CallInference = standby.paused ? "standby" : "active";
   if (clock?.inference !== inference) return inference;
   const seconds = Math.max(0, Math.floor((nowMs - clock.sinceMs) / 1000));
   return `${inference} for ${clock.seenChange ? "" : "at least "}${String(seconds)} s`;

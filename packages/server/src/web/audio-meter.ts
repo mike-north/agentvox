@@ -2,13 +2,14 @@
  * Level meter for the call's two audio streams (the microphone and the model's voice), feeding
  * the page's visualiser and its "who is speaking" judgement.
  *
- * It only listens: the analysers are not connected to the audio output, so metering never changes
- * what is played (the model's voice is played by the page's `<audio>` element). The
+ * The analysers have no path to audio output, so metering never plays captured sound. Local
+ * call cues use the same audio context as the analysers. The
  * `AudioContext` is created on first use and resumed from user gestures, since browsers start it
  * suspended until one happens.
  */
 
 import { waveFromSamples } from "./wave-ring.js";
+import { scheduleCallCue } from "./call-cues.js";
 
 /** Bars the visualiser draws; the frequency spectrum is folded onto them symmetrically. */
 export const BAR_COUNT = 27;
@@ -38,7 +39,16 @@ export class AudioMeter {
 
   /** Resumes the audio context; call from a user gesture. */
   resume(): void {
-    void this.#context?.resume().catch(() => undefined);
+    this.#context ??= new AudioContext();
+    void this.#context.resume().catch(() => undefined);
+  }
+
+  /** Plays a local cue when audio is allowed and the condition it signals still applies. */
+  cue(kind: Parameters<typeof scheduleCallCue>[1], stillRelevant: () => boolean): void {
+    const context = this.#context ??= new AudioContext();
+    void context.resume().then(() => {
+      if (stillRelevant()) scheduleCallCue(context, kind);
+    }).catch(() => undefined);
   }
 
   /** Points the meter at the call's current streams; null detaches. */

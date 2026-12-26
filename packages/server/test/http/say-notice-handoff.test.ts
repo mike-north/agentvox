@@ -9,12 +9,7 @@ import { fileURLToPath } from "node:url";
 import type { BridgeState } from "@agtvox/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BridgeStateStore } from "../../src/bridge/state-store.js";
-import {
-  SAY_NOTICE_HANDOFF_LIMIT,
-  SAY_NOTICE_HANDOFF_MS,
-  SAY_NOTICE_TEXT_LIMIT,
-  SayNoticeHandoff,
-} from "../../src/http/say-notice-handoff.js";
+import { SAY_NOTICE_HANDOFF_MS, SayNoticeHandoff } from "../../src/http/say-notice-handoff.js";
 
 const IDLE: BridgeState = {
   call: { phase: "idle", media: null, placement: null },
@@ -65,25 +60,24 @@ describe("SayNoticeHandoff", () => {
     expect(timer.hasRef()).toBe(false);
     timers.mockRestore();
   });
-  it("drops an uncollected notice once the window passes, and not a moment before", () => {
+  it("keeps a notice at 5,999 ms and drops an uncollected notice at 6,000 ms", () => {
     handoff.publish({ sessionId: "me", text: "Late." }, "no-live-call");
-    vi.advanceTimersByTime(SAY_NOTICE_HANDOFF_MS - 1);
+    vi.advanceTimersByTime(5999);
     expect(handoff.take("me")).toHaveLength(1);
     handoff.publish({ sessionId: "me", text: "Later." }, "sent");
-    vi.advanceTimersByTime(SAY_NOTICE_HANDOFF_MS);
+    vi.advanceTimersByTime(6000);
     expect(handoff.take("me")).toEqual([]);
   });
-  it("keeps notices in order and drops the oldest past the count limit", () => {
-    for (let i = 0; i < SAY_NOTICE_HANDOFF_LIMIT + 2; i += 1) handoff.publish({ sessionId: "me", text: `n${String(i)}` }, "sent");
+  it("keeps exactly the newest eight of ten notices in order", () => {
+    for (let i = 0; i < 10; i += 1) handoff.publish({ sessionId: "me", text: `n${String(i)}` }, "sent");
     const texts = handoff.take("me").map((n) => n.text);
-    expect(texts).toHaveLength(SAY_NOTICE_HANDOFF_LIMIT);
-    expect(texts[0]).toBe("n2");
-    expect(texts.at(-1)).toBe(`n${String(SAY_NOTICE_HANDOFF_LIMIT + 1)}`);
+    expect(texts).toEqual(["n2", "n3", "n4", "n5", "n6", "n7", "n8", "n9"]);
   });
-  it("cuts oversized text to a bound that covers the 240-point line", () => {
-    expect(SAY_NOTICE_TEXT_LIMIT).toBeGreaterThanOrEqual(240 * 2);
-    handoff.publish({ sessionId: "me", text: "x".repeat(SAY_NOTICE_TEXT_LIMIT + 500) }, "sent");
-    expect(handoff.take("me")[0]?.text).toHaveLength(SAY_NOTICE_TEXT_LIMIT);
+  it("keeps only the first 4,096 UTF-16 units of oversized text", () => {
+    // The emoji uses two UTF-16 units, so a code-point limit would also keep the trailing character.
+    const prefix = "x".repeat(4094) + "🙂";
+    handoff.publish({ sessionId: "me", text: prefix + "y" }, "sent");
+    expect(handoff.take("me")[0]?.text).toBe(prefix);
   });
   it.each([["another session", "other"], ["no session", null], ["an empty id", ""]])("never holds a notice from %s", (_label, sessionId) => {
     handoff.publish({ sessionId, text: "Not mine." }, "sent");

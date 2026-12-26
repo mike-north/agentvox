@@ -8,12 +8,13 @@ import { createHash, randomBytes } from "node:crypto";
 import { constants } from "node:fs";
 import { open, rename, unlink } from "node:fs/promises";
 import { join } from "node:path";
+import { callStandbySavingsSchema } from "@agtvox/contracts";
 import { ensurePrivateDir, PRIVATE_FILE_MODE } from "../private-files.js";
-import { summarizeCall } from "./call-summary.js";
+import { endsCall, startsCall, summarizeCall } from "./call-summary.js";
 import type { EventKind, LoggedEvent } from "./events.js";
 
 /** Only these event facts contribute to a summary; event messages never enter the sink. */
-const KINDS = new Set<EventKind>(["voice.started", "voice.ended", "call.summary-coverage", "call.ended", "call.replaced", "call.moved-to-phone", "bridge.stopped", "request.queued", "request.handed-over", "request.post-failed", "request.reply-voiced", "request.notice-issued", "request.turn-ended", "request.stopped-following", "request.repeated", "session.prompt-submitted", "hooks.received", "interrupt.sent", "permission.resolved", "permission.observed", "permission.terminal-outcome"]);
+const KINDS = new Set<EventKind>(["voice.started", "voice.ended", "call.standby-savings", "call.summary-coverage", "call.ended", "call.replaced", "call.moved-to-phone", "bridge.stopped", "request.queued", "request.handed-over", "request.post-failed", "request.reply-voiced", "request.notice-issued", "request.turn-ended", "request.stopped-following", "request.repeated", "session.prompt-submitted", "hooks.received", "interrupt.sent", "permission.resolved", "permission.observed", "permission.terminal-outcome"]);
 /** Outcomes that can arrive after the call, joined to the call that claimed the request. */
 const REQUEST_OUTCOMES = new Set<EventKind>(["request.handed-over", "request.post-failed", "request.reply-voiced", "request.notice-issued", "request.turn-ended", "request.stopped-following"]);
 
@@ -21,10 +22,14 @@ const REQUEST_OUTCOMES = new Set<EventKind>(["request.handed-over", "request.pos
 function facts(event: LoggedEvent): LoggedEvent | null {
   if (!KINDS.has(event.kind)) return null;
   const data: Record<string, unknown> = {};
+  if (event.kind === "call.standby-savings") {
+    const parsed = callStandbySavingsSchema.safeParse(event.data);
+    if (parsed.success) Object.assign(data, parsed.data);
+  }
   if (typeof event.data === "object" && event.data !== null) {
-    for (const key of ["by", "behavior", "summary", "spoken", "outcome", "reason", "bound"] as const) {
+    for (const key of ["by", "behavior", "summary", "spoken", "outcome", "reason", "bound", "rejoined", "continuing", "endsRetainedCall"] as const) {
       const value: unknown = Reflect.get(event.data, key);
-      if (typeof value === "boolean" || (typeof value === "string" && ["page", "phone", "terminal", "agent", "page-lost", "phone-link-failed", "allow", "deny", "silent", "spoken", "approved", "not-run", "disconnected", "expired", "connection_lost"].includes(value))) data[key] = value;
+      if (typeof value === "boolean" || (typeof value === "string" && ["page", "phone", "terminal", "agent", "ended-from-laptop", "page-lost", "phone-link-failed", "phone-rejoin-expired", "allow", "deny", "silent", "spoken", "approved", "not-run", "disconnected", "expired", "connection_lost"].includes(value))) data[key] = value;
     }
   }
   return { v: 1, ts: event.ts, seq: event.seq, run: event.run, level: event.level, src: event.src, kind: event.kind, msg: "", data,
@@ -69,7 +74,7 @@ export class CallSummarySink {
     const safe = facts(event);
     if (safe === null) return;
     const key = safe.call === undefined ? null : `${safe.run}\0${safe.call}`;
-    if (key !== null && safe.call !== undefined && safe.kind === "voice.started") {
+    if (key !== null && safe.call !== undefined && startsCall(safe)) {
       this.#calls.set(key, { run: safe.run, call: safe.call, events: [], requests: new Set(), ended: false, boundHookSeen: false });
     }
     const targets = new Set<TrackedCall>();
@@ -87,7 +92,7 @@ export class CallSummarySink {
       }
       call.events.push(safe);
       if (safe.request !== undefined && safe.call === call.call && (safe.kind === "request.queued" || safe.kind === "request.handed-over")) call.requests.add(safe.request);
-      if (safe.kind === "voice.ended" && safe.call === call.call) call.ended = true;
+      if (safe.call === call.call && endsCall(safe)) call.ended = true;
       if (!call.ended) continue;
       const summary = summarizeCall(call.events, call.run, call.call);
       this.#write(summary);

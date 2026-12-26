@@ -38,8 +38,9 @@ type FollowedTrack = Pick<MediaStreamTrack, "readyState" | "addEventListener" | 
 export interface MicrophoneHost {
   /**
    * Puts `stream`'s audio track into the call in place of the current one, carrying the mute
-   * state over and releasing the old capture. Rejects when it could not, in which case the
-   * follower releases `stream` itself and the call keeps what it had.
+   * state over and releasing the old capture. Calling this transfers ownership of `stream` to
+   * the host while the promise is pending. A rejection returns ownership to the follower, which
+   * releases `stream` itself while the call keeps what it had.
    */
   readonly swap: (stream: MediaStream) => Promise<void>;
   /** A problem the page should state, or null once the call's microphone is fine again. */

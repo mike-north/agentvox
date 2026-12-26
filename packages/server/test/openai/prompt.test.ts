@@ -10,7 +10,8 @@ import { estimateSayTokens, SAY_TOKEN_BUDGET, SAY_TOKEN_LIMIT } from "@agtvox/co
 import { containsTriggerPhrase } from "../../src/core/triggers.js";
 import { voiceAddressee, type Addressee } from "../../src/core/user-name.js";
 import {
-  buildInstructions,
+  buildInstructions as buildAgentInstructions,
+  type InstructionContext,
   MAX_ACTION_DESCRIPTION_CHARS,
   MAX_QUOTED_USER_CHARS,
   MAX_TOOL_NAME_CHARS,
@@ -28,9 +29,16 @@ import {
   untrustedText,
 } from "../../src/openai/prompt.js";
 import { HANG_UP_PHRASE, SPOKEN_TRIGGER_PHRASE_NAMES, STOP_PHRASE, TRIGGER_PHRASE_NAMES, approvalPhrase, denialPhrase } from "../../src/openai/trigger-phrases.js";
-import { HANDOVER_NOTE_PHRASES } from "../../src/core/handover-notes.js";
+import { claudePhrasebook } from "../../src/claude/phrasebook.js";
+import { ShellAgentAdapter } from "../../src/shell/adapter.js";
+import { HANDOVER_NOTE_PHRASES } from "../../src/claude/handover-notes.js";
 import { MICROPHONE_NOTE_PHRASES } from "../../src/core/microphone-notes.js";
 import { FORMER_BUILT_IN_USER_NAME } from "../support/former-user-name.js";
+
+const shellPhrases = new ShellAgentAdapter("prompt-test").phrases;
+function buildInstructions(ctx: InstructionContext, phrases = claudePhrasebook): string {
+  return buildAgentInstructions(ctx, phrases);
+}
 
 const CTX = {
   userName: "Ada",
@@ -112,7 +120,7 @@ describe("buildInstructions", () => {
   const text = buildInstructions(CTX);
 
   it("bug: shell permission approvals are delegated and a caller named Claude is rewritten", () => {
-    const instructions = buildInstructions({ userName: "Claude", sessionLabel: "Claude's project", cwd: null, platform: "shell" });
+    const instructions = buildInstructions({ userName: "Claude", sessionLabel: "Claude's project", cwd: null }, shellPhrases);
     expect(instructions).toContain('speaking with "Claude" out loud');
     expect(instructions).toContain("answering a permission prompt");
     expect(instructions).not.toContain("once I've finished what I'm on");
@@ -121,14 +129,20 @@ describe("buildInstructions", () => {
   });
 
   it("bug: shell instructions assume a phone caller can see and type in the terminal", () => {
-    const instructions = buildInstructions({ userName: "Robin", sessionLabel: "Shell agent", cwd: null, platform: "shell" });
+    const instructions = buildInstructions({ userName: "Robin", sessionLabel: "Shell agent", cwd: null }, shellPhrases);
     expect(instructions).toContain("only point to the terminal when the caller can access it");
     expect(instructions).not.toContain("can also see and type into");
     expect(instructions).not.toContain("say the detail is on screen");
   });
 
+  it("bug: a shell agent has no context channel, so its prompt keeps self-answered words for the next request", () => {
+    const instructions = buildInstructions({ userName: null, sessionLabel: "Shell agent", cwd: null }, shellPhrases);
+    expect(instructions).toContain("it goes along only with the next request you hand over");
+    expect(instructions).not.toContain("Settled conversation can reach the terminal as context");
+  });
+
   it("bug: the shell prompt acknowledges unconfirmed handoff with On it", () => {
-    const instructions = buildInstructions({ userName: null, sessionLabel: "Shell agent", cwd: null, platform: "shell" });
+    const instructions = buildInstructions({ userName: null, sessionLabel: "Shell agent", cwd: null }, shellPhrases);
     expect(instructions).toContain("Wait for a queue or transport note before acknowledging the hand-over.");
     expect(instructions).toContain("A transport handoff does not prove that the agent received the request or started work.");
     expect(instructions).not.toContain("On it.");
@@ -136,7 +150,7 @@ describe("buildInstructions", () => {
   });
 
   it("describes a shell session without claiming host interrupt support", () => {
-    const instructions = buildInstructions({ userName: null, sessionLabel: "Shell agent", cwd: null, platform: "shell" });
+    const instructions = buildInstructions({ userName: null, sessionLabel: "Shell agent", cwd: null }, shellPhrases);
     expect(instructions).toContain("the shell agent");
     expect(instructions).toContain("cannot be interrupted through this call");
     expect(instructions).toContain("permission prompts cannot be answered through this call");
@@ -575,9 +589,10 @@ describe("buildInstructions", () => {
       expect(section).toMatch(/Once a note says it has started, say you are on it now\./);
     });
 
-    it("never says it has words it answered itself and has not handed over", () => {
-      expect(section).toMatch(/without generating <\|SpawnThinking\|>, does not reach the terminal then/);
-      expect(section).toMatch(/goes along only with the next request you hand over\. Never say you have it in hand before then\./);
+    it("allows settled conversation to reach the terminal before a hand-over without requesting work", () => {
+      expect(section).not.toContain("only with the next request");
+      expect(section).toContain("Settled conversation can reach the terminal as context even without a hand-over.");
+      expect(section).toContain("Only a hand-over signals a request for work, and its note confirms the request's status.");
     });
 
     it("says it does not know, and never describes how it probably works", () => {

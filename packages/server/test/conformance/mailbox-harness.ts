@@ -22,6 +22,7 @@ import {
   type SurfaceEnvelope,
   type SurfaceIdentity,
 } from "@agtvox/contracts";
+import { expect, vi } from "vitest";
 import { SURFACE_COMMANDS_PATH } from "../../src/http/commands-api.js";
 import { SURFACE_SOCKET_PATH } from "../../src/http/surface-socket.js";
 import type { MailboxStore } from "../../src/mailbox/s3-store.js";
@@ -197,6 +198,9 @@ export async function makeMailboxHarness(): Promise<MailboxHarness> {
       const link = await mint();
       const phone = await openOnPhone(fake, link);
       await phone.exchange("v=0 offer\r\n", PHONE_CLIENT_ID);
+      await vi.waitFor(() => {
+        expect(bridge.server.stateStore.state.call).toMatchObject({ phase: "live", media: "phone" });
+      });
       current = { phone, link };
     },
     restartBridge: async () => {

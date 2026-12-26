@@ -49,8 +49,8 @@ export interface SurfaceIdentity {
   readonly id: string;
 }
 
-/** Where a call is: none, being set up, carrying audio, or being torn down. */
-export const CALL_PHASES = ["idle", "connecting", "live", "ending"] as const;
+/** Where a call is, including the retained call of a disconnected phone. */
+export const CALL_PHASES = ["idle", "connecting", "live", "awaiting-rejoin", "ending"] as const;
 export type CallPhase = (typeof CALL_PHASES)[number];
 
 /** Which device holds the call's microphone. */
@@ -81,13 +81,14 @@ export type EndedDelivery = (typeof ENDED_DELIVERIES)[number];
 export const MOVED_REQUEST_STATUSES = ["withdrawn", "handed-over"] as const;
 export type MovedRequestStatus = (typeof MOVED_REQUEST_STATUSES)[number];
 
-/** Why the bridge did not apply a command. */
+/** Why a command did not receive an acknowledgement. */
 export const REJECT_REASONS = [
   "unknown-command",
   "invalid-args",
   "not-allowed",
   "not-allowed-now",
   "unavailable",
+  "superseded",
   "failed",
 ] as const;
 export type RejectReason = (typeof REJECT_REASONS)[number];
@@ -106,19 +107,12 @@ export interface BridgeState {
      * that do not send it.
      */
     readonly tokenGeneration?: number;
-    /**
-     * Whether the live call's voice model is running or in standby; sent only to clients that ask,
-     * so the band never receives it today.
-     */
-    readonly inference?: "active" | "standby";
-    /**
-     * Set while the laptop's call is being moved to a phone; sent only to clients that ask, so the
-     * band never receives it today.
-     */
-    readonly phoneHandover?: "pending";
+    /** Deadline confirmed by the bridge and whether signing shortens it. */
+    readonly rejoinUntil?: number;
+    readonly rejoinLimited?: boolean;
     readonly media: CallMedia | null;
     /** A call placed from the bound session that no page has started; null when none. */
-    readonly placement: { readonly id: string; readonly status: PlacementStatus } | null;
+    readonly placement: { readonly id: string; readonly status: PlacementStatus; readonly expiresAt?: number; readonly startOnArrival?: boolean; readonly sessionId?: string; readonly sessionLabel?: string } | null;
   };
   /** Whether the call's microphone is muted; false whenever no call is up. */
   readonly muted: boolean;
@@ -383,14 +377,9 @@ export const BRIDGE_STATE_SHAPE: Shape = {
       object: {
         phase: { enum: CALL_PHASES },
         media: { nullable: { enum: CALL_MEDIA } },
-        placement: { nullable: { object: { id: "string", status: { enum: PLACEMENT_STATUSES } } } },
+        placement: { nullable: { object: { id: "string", status: { enum: PLACEMENT_STATUSES } }, optional: { expiresAt: "count", startOnArrival: "boolean", sessionId: "string", sessionLabel: "string" } } },
       },
-      optional: {
-        dropped: { enum: ["connection-lost", "expired", "unknown"] },
-        tokenGeneration: "count",
-        inference: { enum: ["active", "standby"] },
-        phoneHandover: { enum: ["pending"] },
-      },
+      optional: { dropped: { enum: ["connection-lost", "expired", "unknown"] }, tokenGeneration: "count", rejoinUntil: "count", rejoinLimited: "boolean" },
     },
     muted: "boolean",
     session: {
@@ -481,6 +470,7 @@ export function matches(shape: Shape, value: unknown): boolean {
   }
   for (const key of Object.keys(value)) {
     if (Object.hasOwn(shape.object, key)) continue;
+    if (!Object.hasOwn(optional, key)) return false;
     const field = optional[key];
     if (field === undefined || !matches(field, value[key])) return false;
   }
@@ -493,9 +483,8 @@ function isAnswerEnvelope(value: unknown): value is AckEnvelope | RejectedEnvelo
 }
 
 /**
- * The snapshot in a poll's response body, or null when the body is not JSON or anything in it
- * fails its shape: the band then treats the bridge as unreachable rather than draw from a
- * partly valid answer.
+ * Reads a poll response, returning null when its framing, state, or command answers are invalid.
+ * Display notices are validated individually so malformed items cannot affect the poll's health.
  */
 export function parseSnapshot(text: string): PollingSnapshot | null {
   let value: unknown;

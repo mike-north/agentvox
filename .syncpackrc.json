@@ -1,0 +1,37 @@
+{
+  "customTypes": {
+    "optional": {
+      "strategy": "versionsByName",
+      "path": "optionalDependencies"
+    }
+  },
+  "versionGroups": [
+    {
+      "label": "@agtvox/contracts is the bottom layer: every other package may build on it, so it depends on no workspace package (its only runtime dependency is zod; scripts/boundary.test.ts holds its source imports to the same rule)",
+      "packages": ["@agtvox/contracts"],
+      "dependencies": ["$LOCAL"],
+      "isBanned": true,
+      "dependencyTypes": ["!local"]
+    },
+    {
+      "label": "@agtvox/plugin is installed by copying its directory, with no node_modules beside it, so it depends on no workspace package",
+      "packages": ["@agtvox/plugin"],
+      "dependencies": ["$LOCAL"],
+      "isBanned": true,
+      "dependencyTypes": ["!local"]
+    },
+    {
+      "label": "@agtvox/plugin-tests holds tests and checks only; it sits above everything it tests, so nothing depends on it",
+      "dependencies": ["@agtvox/plugin-tests"],
+      "isBanned": true,
+      "dependencyTypes": ["!local"]
+    },
+    {
+      "label": "agentvox-workspace is the workspace root, not a library; no package depends on it",
+      "dependencies": ["agentvox-workspace"],
+      "isBanned": true,
+      "dependencyTypes": ["!local"]
+    }
+  ],
+  "semverGroups": []
+}

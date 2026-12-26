@@ -10,11 +10,12 @@
  * Local actions (`./...`) and `docker://` references are not fetched from a movable ref on
  * GitHub and are out of scope. Commented-out lines are ignored.
  *
- * The scan is line-based (the workspace has no direct YAML dependency). It recognises `uses:` as a
- * block key (`uses: x`, `- uses: x`) and inside a flow mapping (`- { name: n, uses: x }`), with
- * plain, single-quoted or double-quoted values. A value it cannot read as a plain reference (an
- * anchor `&a x`, an alias `*a`, or a folded or literal scalar `>`/`|`) is reported as written, so
- * such a line fails closed and must be rewritten as a plain reference.
+ * The scan is line-based (the workspace has no direct YAML dependency). It recognises `uses` as a
+ * block key (`uses: x`, `- uses: x`) and inside a flow mapping (`- { name: n, uses: x }`).
+ * Keys and values may be plain, single-quoted or double-quoted. Spaces and tabs may separate the
+ * key from its colon. A value it cannot read as a plain reference (an anchor `&a x`, an alias `*a`,
+ * or a folded or literal scalar `>`/`|`) is reported as written, so such a line fails closed and
+ * must be rewritten as a plain reference.
  *
  * Run it with Node's native type stripping: `node scripts/check-pinned-actions.ts [rootDir]`.
  */
@@ -34,7 +35,7 @@ export interface UnpinnedAction {
 const FULL_SHA = /^[0-9a-f]{40}$/;
 /** `uses` as a key at the start of a block entry or after `{` / `,` in a flow mapping, then its value. */
 const USES_KEY =
-  /(?:^\s*(?:-\s+)?|[{,]\s*)(?:uses|"uses"|'uses'):\s*(?:"([^"]*)"|'([^']*)'|([^\s#,}][^#,}]*?))\s*(?=$|[#,}])/g;
+  /(?:^\s*(?:-\s+)?|[{,]\s*)(?:uses|"uses"|'uses')[ \t]*:\s*(?:"([^"]*)"|'([^']*)'|([^\s#,}][^#,}]*?))\s*(?=$|[#,}])/g;
 
 /** Finds every non-local, non-docker `uses:` in one workflow's text whose ref is not a full SHA. */
 export function findUnpinnedActions(file: string, yaml: string): UnpinnedAction[] {

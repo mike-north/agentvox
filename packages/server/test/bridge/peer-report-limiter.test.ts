@@ -97,4 +97,16 @@ describe("PeerReportLimiter", () => {
     expect(limiter.admit("call-1", "p0", "a").outcome).toBe("logged");
     expect(limiter.admit("call-1", "p16", "a").outcome).toBe("repeat");
   });
+
+  it("keeps a surface that just repeated its report from being evicted", () => {
+    const limiter = new PeerReportLimiter(18);
+    for (let i = 0; i < PEER_REPORT_SURFACES_REMEMBERED; i += 1) {
+      limiter.admit("no call", `p${String(i)}`, "a");
+    }
+    expect(limiter.admit("no call", "p0", "a").outcome).toBe("repeat");
+    expect(limiter.admit("no call", "p16", "a").outcome).toBe("logged");
+    expect(limiter.admit("no call", "p0", "a").outcome).toBe("repeat");
+    // Only the 17 distinct surfaces' first reports spent the budget, leaving one slot.
+    expect(limiter.admit("no call", "p0", "b").outcome).toBe("logged");
+  });
 });

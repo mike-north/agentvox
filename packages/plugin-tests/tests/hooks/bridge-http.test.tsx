@@ -44,7 +44,7 @@ function via(engine: Engine): string[] {
 
 /** Runs `/agentvox:vox` as the person types it; resolves the line it printed. */
 async function voxVoice($: Parameters<Parameters<typeof test>[1]>[0]): Promise<string | undefined> {
-  const { text } = await $.command.run({ command: "agentvox:vox", args: "", origin: "user", presentation: "full" } as never);
+  const { text } = await $.command.run({ command: "agentvox:vox", args: "", origin: { kind: "composer" }, presentation: "full" } as never);
   return text;
 }
 
@@ -84,7 +84,7 @@ test("with nonessential traffic refused, /agentvox:vox places the call through c
   );
   expect(places.map((hit) => [hit.via, hit.method])).toEqual([["curl", "POST"]]);
   expect((places[0]?.body as { command: { args: unknown } }).command.args).toEqual({ sessionId: HERE });
-  expect(line).toMatch(/^Calling from this session/);
+  expect(line).toMatch(/^Starting the call from this session/);
   expect(line).not.toMatch(/didn't answer/);
 });
 

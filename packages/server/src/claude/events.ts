@@ -53,9 +53,10 @@ export type ClaudeEvent =
       readonly resolve: (decision: PermissionDecision) => void;
     }
   /**
-   * Claude Code closed a held `permission_request`'s hook before the bridge answered it: the hook
-   * timed out or the session ended. The request no longer awaits a spoken answer. (Answering the
-   * terminal dialog does not close the hook; the adapter learns of that from the call running.)
+   * A held `permission_request` no longer awaits a spoken answer: the receiver's deadline returned
+   * no decision, or the hook client closed because it timed out or the session ended.
+   * Answering the terminal dialog does not close the hook; the adapter learns of that from the
+   * call running.
    */
   | {
       readonly kind: "permission_withdrawn";

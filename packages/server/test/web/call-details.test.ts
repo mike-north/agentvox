@@ -4,15 +4,18 @@
  * inference and how long it has held, requests in flight with delivery state, permission pending
  * yes/no, muted, bound session label, missing bridge features; no secrets, reply tokens or link).
  */
-import type { BridgeState } from "@agtvox/contracts";
+import type { BridgeState, CallStandby } from "@agtvox/contracts";
 import { describe, expect, it } from "vitest";
 import { callDetails, nextInferenceClock, type DetailRow, type InferenceClock } from "../../src/web/call-details.js";
 import type { CallFacts } from "../../src/web/call-view.js";
 
 const SESSION = { agent: "claude-code", label: "agentvox", cwd: "/repo", id: "s-1", bindingGeneration: 3, reachable: true, activitySeen: true } as const;
 
+const AWAKE: CallStandby = { enabled: true, paused: false, waitingNotes: 0, savings: null };
+const PAUSED: CallStandby = { ...AWAKE, paused: true };
+
 const STATE: BridgeState = {
-  call: { phase: "live", media: "laptop", placement: null, inference: "active" },
+  call: { phase: "live", media: "laptop", placement: null, standby: AWAKE },
   muted: false,
   session: SESSION,
   agent: { requests: [], lastEnded: null },
@@ -58,7 +61,8 @@ describe("callDetails", () => {
       { label: "Laptop link", value: "open" },
       { label: "Call", value: "live" },
       { label: "Media", value: "laptop" },
-      { label: "Inference", value: "active for 12 s" },
+      { label: "Voice model", value: "active for 12 s" },
+      { label: "Standby", value: "on" },
       { label: "Requests", value: "none" },
       { label: "Permission pending", value: "no" },
       { label: "Muted", value: "no" },
@@ -69,21 +73,26 @@ describe("callDetails", () => {
 
   it("says the time is a lower bound when the page found the state already set", () => {
     const clock: InferenceClock = { inference: "standby", sinceMs: T0, seenChange: false };
-    expect(value(callDetails(withState({}, { inference: "standby" }), clock, T0 + 40_000), "Inference")).toBe("standby for at least 40 s");
+    expect(value(callDetails(withState({}, { standby: PAUSED }), clock, T0 + 40_000), "Voice model")).toBe("standby for at least 40 s");
   });
 
   it("shows the state without a time when the clock is for another state", () => {
     const clock: InferenceClock = { inference: "active", sinceMs: T0, seenChange: true };
-    expect(value(callDetails(withState({}, { inference: "standby" }), clock, T0 + 5_000), "Inference")).toBe("standby");
+    expect(value(callDetails(withState({}, { standby: PAUSED }), clock, T0 + 5_000), "Voice model")).toBe("standby");
   });
 
   it("says when there is no live call to have inference, and when the bridge does not report it", () => {
     const idle = { ...FACTS, bridge: { stream: "open", state: { ...STATE, call: { phase: "idle", media: null, placement: null } } } } as const;
-    expect(value(callDetails(idle, null, T0), "Inference")).toBe("none (no live call)");
-    const { inference: _inference, ...olderCall } = STATE.call;
-    expect(value(callDetails({ ...FACTS, bridge: { stream: "open", state: { ...STATE, call: olderCall } } }, null, T0), "Inference")).toBe(
+    expect(value(callDetails(idle, null, T0), "Voice model")).toBe("none (no live call)");
+    const { standby: _standby, ...olderCall } = STATE.call;
+    expect(value(callDetails({ ...FACTS, bridge: { stream: "open", state: { ...STATE, call: olderCall } } }, null, T0), "Voice model")).toBe(
       "not reported by this bridge",
     );
+  });
+
+  it("says whether the call may pause at all", () => {
+    expect(value(callDetails(withState({}, { standby: { ...AWAKE, enabled: false } }), null, T0), "Standby")).toBe("off");
+    expect(value(callDetails(withState({}, { standby: PAUSED }), null, T0), "Standby")).toBe("on");
   });
 
   it("lists requests in flight by id with their delivery state", () => {

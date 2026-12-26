@@ -2,9 +2,9 @@
  * Content words: the words of a sentence that carry what it says, reduced to crude stems, so two
  * wordings of one statement can be compared ("Claude says the tests passed" and "the tests pass").
  *
- * Responsible for which words count as content and how they are stemmed. Not responsible for what
- * a comparison means: `core/exchange.ts` uses it to drop the voice model's echoes of a `say`, and
- * `core/reply-tracker.ts` to see whether the model spoke a reply at all.
+ * Responsible for tokenizing words, deciding which words count as content, and stemming them.
+ * `core/exchange.ts` uses the words to drop the voice model's echoes of a `say`, and
+ * `core/reply-tracker.ts` uses them to see whether the model spoke a reply at all.
  */
 
 /**
@@ -40,8 +40,8 @@ function stem(word: string): string {
   return w;
 }
 
-/** The lower-cased words of a text, split at anything that is not a letter or digit. */
-function words(text: string): string[] {
+/** The ordered lower-cased words of a text, split at anything that is not a letter or digit. */
+export function wordTokens(text: string): string[] {
   return text
     .toLowerCase()
     .split(/[^\p{L}\p{N}]+/u)
@@ -50,7 +50,7 @@ function words(text: string): string[] {
 
 /** The distinct content-word stems of a text. */
 export function contentStems(text: string): Set<string> {
-  return new Set(words(text).filter((w) => !NON_CONTENT_WORDS.has(w)).map(stem));
+  return new Set(wordTokens(text).filter((w) => !NON_CONTENT_WORDS.has(w)).map(stem));
 }
 
 /**
@@ -58,5 +58,5 @@ export function contentStems(text: string): Set<string> {
  * when a text is too short for its content words alone to tell it from another ("Yes, all done.").
  */
 export function wordStems(text: string): Set<string> {
-  return new Set(words(text).map(stem));
+  return new Set(wordTokens(text).map(stem));
 }

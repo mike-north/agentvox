@@ -6,6 +6,7 @@
  * The guard fails on any `uses:` that does not name a 40-hex commit.
  *
  * @see https://docs.github.com/en/actions/security-for-github-actions/security-guides/security-hardening-for-github-actions#using-third-party-actions
+ * @see https://yaml.org/spec/1.2.2/#62-separation-spaces
  */
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -51,6 +52,22 @@ describe("findUnpinnedActions", () => {
     expect(findUnpinnedActions("ci.yml", yaml).map((v) => [v.line, v.uses])).toEqual([
       [1, "actions/checkout@v7"],
       [2, "actions/setup-node@v7"],
+    ]);
+  });
+
+  it("checks tags and full SHAs when block and flow uses keys have whitespace before the colon", () => {
+    const yaml = [
+      "      - uses : actions/checkout@v7",
+      `      - uses : actions/checkout@${SHA}`,
+      "      - {name: Setup, 'uses'\t: 'actions/setup-node@v7'}",
+      `      - {name: Setup, 'uses'\t: 'actions/setup-node@${SHA}'}`,
+      '      - {"uses"  : "actions/checkout@v7"}',
+      `      - {"uses"  : "actions/checkout@${SHA}"}`,
+    ].join("\n");
+    expect(findUnpinnedActions("ci.yml", yaml)).toEqual([
+      { file: "ci.yml", line: 1, uses: "actions/checkout@v7" },
+      { file: "ci.yml", line: 3, uses: "actions/setup-node@v7" },
+      { file: "ci.yml", line: 5, uses: "actions/checkout@v7" },
     ]);
   });
 
