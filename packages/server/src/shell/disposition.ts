@@ -1,5 +1,6 @@
 /**
- * Builds bounded notices for retired shell requests and observes their attributed speech.
+ * Builds bounded notices for retired shell requests and observes their attributed speech, along
+ * with that of the held replies a stop speaks before its notice.
  * Transcript evidence can confirm what the model said. Playback is estimated from the audio span.
  *
  * A notice is bounded twice: by the append's token limit and by how long it takes to say. The
@@ -9,9 +10,10 @@
  * for the call to take speech. Whatever is not confirmed when the
  * wait ends is reported, so a stop can say what the caller may not have heard.
  */
-import { SAY_TOKEN_LIMIT } from "@agtvox/contracts";
+import { SAY_TOKEN_LIMIT, type StopUnconfirmedSpeech } from "@agtvox/contracts";
 import type { SettlementNotice } from "../bridge/agent-adapter.js";
 import type { LiveSessionEvents, LiveVoiceSession } from "../openai/live-session.js";
+import { saysReply, type HeldReplyRecord } from "./held-reply-speech.js";
 
 /**
  * A conservative speaking rate for the voice model reading a notice aloud (about 150 words a
@@ -20,10 +22,10 @@ import type { LiveSessionEvents, LiveVoiceSession } from "../openai/live-session
 const WORDS_PER_SECOND = 2.5;
 /** The most expected speech an itemized notice may take; a longer list is summarized by count. */
 export const NOTICE_SPEECH_BUDGET_MS = 20_000;
-/** How long attributed speech of a newly appended notice or refusal may take to begin. */
+/** How long attributed speech of a newly appended notice, refusal or held reply may take to begin. */
 export const NOTICE_START_ALLOWANCE_MS = 12_000;
 /**
- * The longest a notice and its late refusals are waited for, from the first append. A graceful
+ * The longest a notice, its late refusals and a stop's held replies are waited for, from the first append. A graceful
  * stop counts it from when it began waiting for the call to take speech, so this is all a stop may
  * add to its latency for speech. A notice appended at once has room for a full
  * {@link NOTICE_SPEECH_BUDGET_MS} of speech that began late; one that first waited for a refusing
@@ -35,6 +37,10 @@ const SPEECH_SLACK = 1.5;
 const DELTA_GAP_MS = 2_000;
 /** Allowance after the last attributed audio for it to reach the listener. */
 const PLAYOUT_MS = 300;
+/** A timer can fire this much before the wall clock reaches the time it was set for. */
+const TIMER_EARLY_MS = 5;
+/** How much of an attempt's latest transcript is kept to match against. */
+const TRANSCRIPT_LIMIT = 2048;
 
 /** The expected time to say `text` aloud. */
 export function expectedSpeechMs(text: string): number {
@@ -43,13 +49,15 @@ export function expectedSpeechMs(text: string): number {
 }
 
 /**
- * What became of a notice and the refusals observed with it. `notice` is true when the notice
- * itself was not confirmed by attributed speech (including when it could not be appended);
- * `refusals` counts late requests whose refusal was not confirmed.
+ * What became of a notice and of the refusals and held replies observed with it. In
+ * `unconfirmed`, `notice` is true when the notice itself was not confirmed by attributed speech
+ * (including when it could not be appended); `refusals` counts late requests whose refusal was
+ * not confirmed; `replies`, present only above zero, counts held replies a stop could not confirm
+ * or never handed to the call.
  */
 export interface NoticeOutcome {
   readonly confirmed: boolean;
-  readonly unconfirmed: { readonly notice: boolean; readonly refusals: number };
+  readonly unconfirmed: Readonly<StopUnconfirmedSpeech>;
 }
 
 type Settlement = "end" | "stop";
@@ -110,38 +118,58 @@ function words(text: string): string {
 
 /**
  * Appends `notice` and waits for attributed speech of it, then for its estimated playout.
- * Returns null when the notice cannot be appended at all. While `stopping`, a client delegation
- * that arrives during the wait is refused aloud under the same wait: its refusal gets its own
- * start allowance and speaking time, but never extends the wait past the cap, and one not
- * confirmed by then is counted in the outcome. The cap runs from `waitStartedAt` when given, so
- * a caller that already waited for the call to take speech spends that time from the same budget;
- * otherwise it runs from the append.
+ * Returns null when the notice cannot be appended at all.
+ *
+ * While `stopping`, a client delegation that arrives during the wait is refused aloud under the
+ * same wait: its refusal gets its own start allowance and speaking time, but never extends the
+ * wait past the cap, and one not confirmed by then is counted in the outcome. The cap runs from
+ * `waitStartedAt` when given, so a caller that already waited for the call to take speech spends
+ * that time from the same budget; otherwise it runs from the append. `held` is what the stop has
+ * observed so far of the held replies it spoke: they are waited for with the notice, by
+ * {@link saysReply} rather than word for word, and never appended again. A stop whose notice
+ * cannot be appended does not wait, and reports what was observed by then.
  */
-export function reportShellNotice(session: LiveVoiceSession, notice: Notice, stopping = false, waitStartedAt?: number): Promise<NoticeOutcome> | null {
+export function reportShellNotice(session: LiveVoiceSession, notice: Notice): Promise<NoticeOutcome> | null;
+export function reportShellNotice(session: LiveVoiceSession, notice: Notice, stopping: true, waitStartedAt?: number, held?: HeldReplyRecord): Promise<NoticeOutcome>;
+export function reportShellNotice(session: LiveVoiceSession, notice: Notice, stopping = false, waitStartedAt?: number, held?: HeldReplyRecord): Promise<NoticeOutcome> | null {
   function append(message: Notice): string | null {
     return session.tryAppend({ kind: "commentary", delegationId: message.delegationId, content: appendContent(message.speech) });
   }
   const initial = append(notice);
-  if (initial === null) return null;
+  if (initial === null && !stopping) return null;
   const startedAt = Date.now();
   const cap = (waitStartedAt ?? startedAt) + NOTICE_WAIT_CAP_MS;
   return new Promise((resolve) => {
     interface Attempt {
-      readonly expected: string;
+      readonly kind: "notice" | "refusal" | "reply";
+      /** Whether attributed speech so far says it. */
+      readonly saidIn: (transcript: string) => boolean;
       readonly expectedWords: number;
-      readonly refusal: boolean;
+      /** Quiet needed after its last audio before it counts as heard. */
+      readonly quietMs: number;
       transcript: string;
       /** Wall-clock time at which this attempt's audio offset `anchorMs` was heard, once any was. */
       anchor: { readonly at: number; readonly ms: number } | null;
+      said: boolean;
+      /** When its audio so far, and the quiet after it, are estimated to be over. */
+      playedAt: number;
     }
-    const attempt = (message: Notice, refusal: boolean): Attempt => {
-      const expected = words(message.speech);
-      return { expected, expectedWords: expected.split(" ").length, refusal, transcript: "", anchor: null };
+    const attempt = (kind: Attempt["kind"], text: string, saidIn: Attempt["saidIn"], quietMs = PLAYOUT_MS): Attempt =>
+      ({ kind, saidIn, expectedWords: words(text).split(" ").length, quietMs, transcript: "", anchor: null, said: false, playedAt: 0 });
+    /** A notice or refusal the model was told to read as written: its dispositions, in order. */
+    const verbatim = (kind: "notice" | "refusal", { speech }: Notice): Attempt => {
+      const expected = ` ${words(speech)} `;
+      return attempt(kind, speech, (transcript) => ` ${words(transcript)} `.includes(expected));
     };
-    const pending = new Map([[initial, attempt(notice, false)]]);
-    /** Attempts whose words were all said, whose audio is still estimated to be playing. */
-    const playing: Attempt[] = [];
-    let unappended = 0;
+    const attempts = new Map<string, Attempt>();
+    let repliesUnsent = held?.unsent ?? 0;
+    for (const reply of held?.appended ?? []) {
+      // A paraphrase has no known last word, so a pause marks the end of the model's telling.
+      if (reply.appendId === null) repliesUnsent += 1;
+      else attempts.set(reply.appendId, attempt("reply", reply.text, (transcript) => saysReply(reply, transcript), DELTA_GAP_MS));
+    }
+    if (initial !== null) attempts.set(initial, verbatim("notice", notice));
+    let refusalsUnsent = 0;
     let playout: ReturnType<typeof setTimeout> | undefined;
     let audioUntil = 0;
     let deadlineAt = 0;
@@ -152,55 +180,64 @@ export function reportShellNotice(session: LiveVoiceSession, notice: Notice, sto
       if (next <= deadlineAt) return;
       deadlineAt = next;
       clearTimeout(deadline);
-      deadline = setTimeout(expired, Math.max(0, deadlineAt - Date.now()));
+      deadline = setTimeout(finish, Math.max(0, deadlineAt - Date.now()));
     }
     function finish(): void {
       clearTimeout(deadline);
       clearTimeout(playout);
       session.off("outputTranscript", output);
-      session.off("closed", expired);
-      session.off("disconnected", expired);
+      session.off("closed", finish);
+      session.off("disconnected", finish);
       if (stopping) session.off("delegation", late);
+      const now = Date.now() + TIMER_EARLY_MS;
       // Speech cut off before its estimated playout ended was not heard either.
-      const remaining = [...pending.values(), ...playing];
+      const unheard = [...attempts.values()].filter(({ said, playedAt }) => !said || playedAt > now);
+      const count = (kind: Attempt["kind"]): number => unheard.filter((each) => each.kind === kind).length;
+      const replies = repliesUnsent + count("reply");
       const unconfirmed = {
-        notice: remaining.some(({ refusal }) => !refusal),
-        refusals: unappended + remaining.filter(({ refusal }) => refusal).length,
+        notice: initial === null || count("notice") > 0,
+        refusals: refusalsUnsent + count("refusal"),
+        ...(replies > 0 ? { replies } : {}),
       };
-      resolve({ confirmed: !unconfirmed.notice && unconfirmed.refusals === 0, unconfirmed });
+      resolve({ confirmed: !unconfirmed.notice && unconfirmed.refusals === 0 && replies === 0, unconfirmed });
     }
-    function expired(): void { finish(); }
     function late(event: LiveSessionEvents["delegation"][0]): void {
       if (event.delegation.target !== "client") return;
       const refusal = shellRefusal(event.delegation.id, "stop");
       const id = append(refusal);
       if (id === null) {
-        unappended += 1;
+        refusalsUnsent += 1;
         return;
       }
       clearTimeout(playout);
-      pending.set(id, attempt(refusal, true));
+      attempts.set(id, verbatim("refusal", refusal));
       extend(Date.now() + NOTICE_START_ALLOWANCE_MS + expectedSpeechMs(refusal.speech) * SPEECH_SLACK);
     }
-    function output(event: LiveSessionEvents["outputTranscript"][0]): void {
+    function output(event: LiveSessionEvents["outputTranscript"][0]): void { observe(event, Date.now()); }
+    function observe(event: LiveSessionEvents["outputTranscript"][0], now: number): void {
       if (event.client_event_id === undefined || event.end_ms <= event.start_ms) return;
-      const current = pending.get(event.client_event_id);
-      if (current === undefined) return;
-      const now = Date.now();
+      const current = attempts.get(event.client_event_id);
+      // A notice is over once all its words are said. A reply can go on past the words that
+      // confirm it, and what follows can also take them back ("… is ready?").
+      if (current === undefined || (current.said && current.kind !== "reply")) return;
       // Deltas can arrive ahead of playback: place this audio on the wall clock relative to the
       // first audio heard for the same attempt, and never earlier than its own span from now.
       current.anchor ??= { at: now, ms: event.start_ms };
       audioUntil = Math.max(audioUntil, now + event.end_ms - event.start_ms,
         current.anchor.at + event.end_ms - current.anchor.ms);
-      current.transcript = (current.transcript + event.delta).slice(-2048);
-      // Match the dispositions themselves, in order, in attributed audio and across deltas.
-      if ((` ${words(current.transcript)} `).includes(` ${current.expected} `)) {
-        pending.delete(event.client_event_id);
-        playing.push(current);
-        if (pending.size === 0) {
-          playout = setTimeout(() => { playing.length = 0; finish(); }, Math.max(0, audioUntil - now) + PLAYOUT_MS);
+      current.playedAt = audioUntil + current.quietMs;
+      current.transcript = (current.transcript + event.delta).slice(-TRANSCRIPT_LIMIT);
+      current.said = current.saidIn(current.transcript);
+      clearTimeout(playout);
+      if (current.said) {
+        if ([...attempts.values()].every(({ said }) => said)) {
+          const playedAt = Math.max(...[...attempts.values()].map((each) => each.playedAt));
+          playout = setTimeout(finish, Math.max(0, playedAt - Date.now()));
           // Playout is part of the wait, so it is bounded by the cap too.
-          extend(audioUntil + PLAYOUT_MS);
+          extend(playedAt);
+        } else if (current.kind === "reply") {
+          // What was appended after a reply cannot begin until the model has finished it.
+          extend(audioUntil + NOTICE_START_ALLOWANCE_MS);
         }
         return;
       }
@@ -210,9 +247,14 @@ export function reportShellNotice(session: LiveVoiceSession, notice: Notice, sto
       extend(Math.max(audioUntil, now) + left + DELTA_GAP_MS + PLAYOUT_MS);
     }
     extend(startedAt + NOTICE_START_ALLOWANCE_MS);
+    for (const { event, at } of held?.heard ?? []) observe(event, at);
+    if (initial === null) {
+      finish();
+      return;
+    }
     session.on("outputTranscript", output);
-    session.on("closed", expired);
-    session.on("disconnected", expired);
+    session.on("closed", finish);
+    session.on("disconnected", finish);
     if (stopping) session.on("delegation", late);
   });
 }

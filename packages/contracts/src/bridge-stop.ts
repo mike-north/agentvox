@@ -36,14 +36,18 @@ export type StopBlockingPhase = (typeof STOP_BLOCKING_PHASES)[number];
 /**
  * What a shell call may not have heard before a stop hung it up: whether the closing notice
  * (what became of each of its requests) was not confirmed by the voice transcript, and how many
- * requests made during the notice had their refusal go unconfirmed. Confirmation is transcript
- * evidence of what the voice model said; the bridge has no receipt from the listener.
+ * requests made during the notice had their refusal go unconfirmed. `replies` counts the agent's
+ * replies the bridge was holding for the call and could not confirm it said; it is present only
+ * above zero, so a stop with none answers in the form that versions without the field accept.
+ * Confirmation is transcript evidence of what the voice model said; the bridge has no receipt
+ * from the listener.
  *
  * @public
  */
 export const stopUnconfirmedSpeechSchema = z.strictObject({
   notice: z.boolean(),
   refusals: z.number().int().nonnegative(),
+  replies: z.number().int().positive().exactOptional(),
 });
 
 /** What a shell call may not have heard before a stop hung it up, as {@link stopUnconfirmedSpeechSchema} parses it. @public */

@@ -5,7 +5,7 @@
  * A shell agent's call has two requests: the agent took A, and B is queued. Then the call's
  * connection to the voice model stops taking appends without closing (the stand-in's sideband
  * refuses them), and the agent replies to A with `vox say`, which is told the reply could not be
- * sent yet. Three variants follow:
+ * sent yet. Four variants follow:
  *
  *  - `-lease`: the refusal outlasts a delivery lease. The queue moves on, so the agent's next
  *    `vox listen` gets B; a retry of A's reply is told the bridge holds it for that call. When the
@@ -17,9 +17,13 @@
  *  - `-stop`: `vox stop --hang-up` while the call refuses. The bridge holds off the hang-up; once
  *    the call takes appends, it hears A's reply and then the closing notice, and the stop reports
  *    nothing unheard.
+ *  - `-stop-skipped`: the same stop, but the model skips A's reply and says only the closing
+ *    notice. The bridge does not offer the reply again; `vox stop` says on stderr that the caller
+ *    may not have heard one reply.
  *
- * The stand-in says each reply and notice it is given, attributed to its append, so the bridge has
- * no reason to offer anything again: a second copy of A's reply would be the bug.
+ * Except for that skipped reply, the stand-in says each reply and notice it is given, attributed to
+ * its append, so the bridge has no reason to offer anything again: a second copy of A's reply would
+ * be the bug, and in a stop it is one even when the reply was skipped.
  *
  * Tier A only: the real model's socket cannot be made to refuse on cue.
  *
@@ -45,7 +49,7 @@ import {
 import { SESSION_END_HELD_PREFIX } from "../harness/shell-agent.js";
 import type { CommandOutcome } from "../harness/system.js";
 
-type Ending = "lease" | "session-end" | "stop";
+type Ending = "lease" | "session-end" | "stop" | "stop-skipped";
 
 const REPLY_A = "The release build passed on the second try.";
 const REPLY_B = "There are three open pull requests.";
@@ -66,8 +70,8 @@ async function refuseAndReply(ctx: ScenarioContext, call: ShellCall): Promise<nu
   return appendsBefore;
 }
 
-/** The call takes appends again; the stand-in says A's reply when it arrives. */
-async function takeAgainAndHearReply(ctx: ScenarioContext, call: ShellCall): Promise<void> {
+/** The call takes appends again; the stand-in says A's reply when it arrives, or skips it. */
+async function takeAgainAndHearReply(ctx: ScenarioContext, call: ShellCall, skipped = false): Promise<void> {
   call.standIn.refuseAppends(false);
   const reply = await appendHolding(call.standIn, REPLY_A, 15_000).catch(() => null);
   ctx.check(
@@ -75,7 +79,7 @@ async function takeAgainAndHearReply(ctx: ScenarioContext, call: ShellCall): Pro
     reply !== null && reply.command.delegationId === call.a,
     reply === null ? "no append holding A's reply within 15 s" : `keyed to ${String(reply.command.delegationId)}; A is ${call.a}`,
   );
-  if (reply !== null) await speakAttributed(ctx, call.standIn, reply.command, REPLY_A, PACE);
+  if (reply !== null && !skipped) await speakAttributed(ctx, call.standIn, reply.command, REPLY_A, PACE);
 }
 
 /** Nothing the bridge sent while the call refused, and nothing reached it: every append waited. */
@@ -147,19 +151,39 @@ async function sessionEnd(ctx: ScenarioContext, call: ShellCall): Promise<void> 
   await ctx.hangUp();
 }
 
-async function stop(ctx: ScenarioContext, call: ShellCall): Promise<void> {
+async function stop(ctx: ScenarioContext, call: ShellCall, skipped: boolean): Promise<void> {
   const before = await refuseAndReply(ctx, call);
   const stopping = ctx.stopBridge(true);
   await pause(3000);
   const ended = ctx.bridge.events.some((e) => e.kind === "call.ended");
   ctx.check("while the call refused, the stop held off its hang-up", !ended, `call ${ended ? "ended" : "still up"} 3 s into the stop`);
   checkNothingLost(ctx, call, before);
-  await takeAgainAndHearReply(ctx, call);
+  await takeAgainAndHearReply(ctx, call, skipped);
   const notice = await appendHolding(call.standIn, STOP_OPENING, 15_000).catch(() => null);
   checkNotice(ctx, call, notice?.command.content ?? null, "stop");
   if (notice !== null) await speakAttributed(ctx, call.standIn, notice.command, spokenPart(notice.command), PACE);
   const stopped = await stopping;
-  ctx.check("vox stop succeeded, reported nothing unheard, and the bridge exited", stopped.code === 0 && stopped.stderr.trim() === "" && ctx.bridge.exitedOnStop, described(stopped));
+  ctx.check("vox stop succeeded and the bridge exited", stopped.code === 0 && ctx.bridge.exitedOnStop, described(stopped));
+  const unconfirmed = ctx.bridge.events.filter((e) => e.kind === "voice.shutdown-notice-unconfirmed").map((e) => JSON.stringify(e.data));
+  if (skipped) {
+    ctx.check(
+      "vox stop said on stderr that the caller may not have heard one reply, and nothing else",
+      stopped.stderr.trim() === "vox: the caller may not have heard 1 reply before the call was hung up.",
+      described(stopped),
+    );
+    ctx.check(
+      "the bridge logged one reply, and not the notice, as unconfirmed",
+      unconfirmed.length === 1 && ctx.bridge.events.some((e) => {
+        if (e.kind !== "voice.shutdown-notice-unconfirmed") return false;
+        const data = e.data as { notice?: unknown; replies?: unknown };
+        return data.notice === false && data.replies === 1;
+      }),
+      unconfirmed.join("; ") || "no voice.shutdown-notice-unconfirmed",
+    );
+  } else {
+    ctx.check("vox stop reported nothing unheard", stopped.stderr.trim() === "", described(stopped));
+    ctx.check("the bridge logged no unconfirmed speech: it confirmed A's reply and the notice", unconfirmed.length === 0, unconfirmed.join("; ") || "none");
+  }
   checkReplyOnce(ctx, call);
   await ctx.hangUp();
 }
@@ -196,7 +220,8 @@ function variant(ending: Ending, summary: string, play: (ctx: ScenarioContext, c
 const scenarios: Scenario[] = [
   variant("lease", "A shell reply the call keeps refusing is held for that call, the queue moves on, and the reply is spoken once when the call can take it.", heldReply),
   variant("session-end", "Ending a shell session while its call refuses holds the end notice, and the call hears the held reply and then the notice once it can.", sessionEnd),
-  variant("stop", "vox stop while a shell call refuses waits for the call to take the held reply and closing notice before hanging up.", stop),
+  variant("stop", "vox stop while a shell call refuses waits for the call to take the held reply and closing notice before hanging up, and reports nothing unheard.", (ctx, call) => stop(ctx, call, false)),
+  variant("stop-skipped", "vox stop says the caller may not have heard a held reply the model skipped, and never offers it again.", (ctx, call) => stop(ctx, call, true)),
 ];
 
 export default scenarios;

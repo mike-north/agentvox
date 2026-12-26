@@ -2098,6 +2098,7 @@ export const stopBridgeResponseSchema: z.ZodDiscriminatedUnion<[z.ZodObject<{
     unconfirmed: z.ZodExactOptional<z.ZodObject<{
         notice: z.ZodBoolean;
         refusals: z.ZodNumber;
+        replies: z.ZodExactOptional<z.ZodNumber>;
     }, z.core.$strict>>;
 }, z.core.$strict>, z.ZodObject<{
     ok: z.ZodLiteral<false>;
@@ -2119,6 +2120,7 @@ export type StopUnconfirmedSpeech = z.output<typeof stopUnconfirmedSpeechSchema>
 export const stopUnconfirmedSpeechSchema: z.ZodObject<{
     notice: z.ZodBoolean;
     refusals: z.ZodNumber;
+    replies: z.ZodExactOptional<z.ZodNumber>;
 }, z.core.$strict>;
 
 // @public
