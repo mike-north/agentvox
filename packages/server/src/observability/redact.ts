@@ -7,11 +7,16 @@
  * redaction.
  *
  * What it removes: OpenAI key and project-id shapes (including their named environment
- * assignments), AWS access key ids, the signing parameters of a presigned URL, a mailbox link's
- * `#m=` fragment (it carries the link's key), the messaging token, a call's reply token (`vrt_…`),
- * and anything under a secret-bearing field name (`token`, `link`, `key`, `secret`, …); an SDP
- * body becomes its byte length. What it keeps: everything else, including the user's name, which
- * is not a secret.
+ * assignments), AWS access key ids, GitHub tokens, the signing parameters of a presigned URL, a
+ * mailbox link's `#m=` fragment (it carries the link's key), the user and password in a URL,
+ * assignments to an upper-case name ending in `_TOKEN`, `_SECRET`, `_PASSWORD` or `_KEY`, a call's
+ * reply token (`vrt_…`), and anything under a secret-bearing field name (`token`, `link`, `key`,
+ * `secret`, …); an SDP body becomes its byte length. An authorization or cookie header takes the
+ * rest of its line and any folded lines with it, so other text on that line is lost. What it keeps:
+ * everything else, including the user's name, which is not a secret.
+ *
+ * A command the user is asked to approve must not lose text without a sign of it, so commands go
+ * through `redact-command.ts` instead, which shares the shapes defined here.
  *
  * It never modifies its input and never throws on a value it does not recognise.
  *
@@ -36,40 +41,68 @@ export function providerErrorRedactor(apiKey: string, projectId: string | null):
 }
 
 /** A string-level rewrite: every match of `pattern` is replaced by `replacement`. */
-interface StringRule {
+export interface StringRule {
   readonly pattern: RegExp;
   readonly replacement: string;
 }
 
+/** The start of a credential header, through its colon; what follows may be secret. */
+export const CREDENTIAL_HEADER_NAME = /\b(?:(?:Proxy-)?Authorization|(?:Set-)?Cookie)\\?["']?[ \t]*:/gi;
+
+/** What stands in for a credential header and its value. */
+export const CREDENTIAL_HEADER_MARKER = "[redacted:credential-header]";
+
+/** Names whose assigned value is a secret, by the ending such names conventionally carry. */
+export const SECRET_ASSIGNMENT_NAME = String.raw`\b(?:OPENAI_PROJECT_ID|[A-Z][A-Z0-9_]*_(?:TOKEN|SECRET|PASSWORD|KEY))\\?["']?`;
+
+/** A value an earlier pass already replaced, which must not be widened by a later one. */
+export const NOT_YET_REDACTED = String.raw`(?!\[redacted[\]:])`;
+
 /**
- * Secret shapes found inside free text (messages, URLs, error strings). Applied in order; the
- * presigned-URL rule runs before the bare key rule so a whole credential parameter is replaced.
+ * Rules for free text whose match may run past the secret: a credential header hides the rest of
+ * its line, and an assigned value runs to whitespace or its closing quote.
  */
-const STRING_RULES: readonly StringRule[] = [
+const GREEDY_RULES: readonly StringRule[] = [
   // Any parameter in a credential header may be secret. Quotes do not end the value, and a
-  // folded continuation is still part of the header. Omit the rest of the line in pasted commands.
-  { pattern: /\b(?:(?:Proxy-)?Authorization|(?:Set-)?Cookie)["']?[ \t]*:[^\r\n]*(?:\r?\n[ \t][^\r\n]*)*/gi, replacement: "[redacted:credential-header]" },
+  // folded continuation is still part of the header.
+  { pattern: new RegExp(String.raw`${CREDENTIAL_HEADER_NAME.source}[^\r\n]*(?:\r?\n[ \t][^\r\n]*)*`, "gi"), replacement: CREDENTIAL_HEADER_MARKER },
+  {
+    pattern: new RegExp(
+      String.raw`(${SECRET_ASSIGNMENT_NAME}[ \t]*[=:][ \t]*)${NOT_YET_REDACTED}(?:"[^"\r\n]*"|'[^'\r\n]*'|["'][^\r\n]*|[^\s"']+)`,
+      "g",
+    ),
+    replacement: "$1[redacted]",
+  },
+];
+
+/**
+ * Secret shapes found inside any text (messages, URLs, commands, error strings). Applied in order;
+ * the presigned-URL rule runs before the bare key rule so a whole credential parameter is replaced.
+ */
+export const SECRET_SHAPES: readonly StringRule[] = [
   // Presigned URL signing parameters (SigV4 query-string auth). The value runs to the next `&`,
   // fragment or delimiter; `X-Amz-Expires`, `X-Amz-Date` and the like are not secret and stay.
-  { pattern: /(X-Amz-(?:Signature|Credential|Security-Token))=[^&#\s"'<>]*/g, replacement: "$1=[redacted]" },
+  { pattern: /(X-Amz-(?:Signature|Credential|Security-Token))=[^&#\s"'<>;|()`$\\]*/g, replacement: "$1=[redacted]" },
   // A mailbox link's fragment is `#m=<version>.<id>.<key>`: the key opens the mailbox.
-  { pattern: /#m=[^\s"'&<>]+/g, replacement: "#m=[redacted]" },
+  { pattern: /#m=[^\s"'&<>;|()`$\\/]+/g, replacement: "#m=[redacted]" },
+  // The user and password in a URL. The last `@` before the path ends them, since an unescaped one
+  // may stand in the password.
+  { pattern: /:\/\/[^\s/?#"':@]*:[^\s/?#"']*@/g, replacement: "://[redacted]@" },
   // A masked OpenAI key, as OpenAI's own error text echoes one (`sk-proj-****…abcd`, `sk-...abcd`):
-  // its visible head and tail are still part of the key.
-  { pattern: /\bsk-[A-Za-z0-9_-]*(?:\*+|\.{2,}|…)[A-Za-z0-9_*.…-]*/g, replacement: "[redacted:openai-key]" },
+  // its visible head and tail are still part of the key. The head is bounded because `sk-` can
+  // repeat inside it, and an unbounded one would be rescanned from every repeat.
+  { pattern: /\bsk-[A-Za-z0-9_-]{0,200}(?:\*+|\.{2,}|…)[A-Za-z0-9_*.…-]*/g, replacement: "[redacted:openai-key]" },
   // OpenAI API keys (`sk-…`, `sk-proj-…`).
   { pattern: /\bsk-[A-Za-z0-9_-]{16,}/g, replacement: "[redacted:openai-key]" },
+  // GitHub tokens: classic, OAuth, user, server and refresh tokens, and fine-grained ones. A
+  // server token may hold a dotted JWT.
+  { pattern: /(?<![A-Za-z0-9])(?:gh[pousr]_|github_pat_)[A-Za-z0-9_.-]{16,}/g, replacement: "[redacted:github-token]" },
   // OpenAI project ids (`proj_…`). Provider errors may embed one inside another identifier.
   { pattern: /proj_[A-Za-z0-9_-]+/g, replacement: "[redacted:openai-project]" },
   // A call's reply token: whoever reads it can speak into that call.
   { pattern: REPLY_TOKEN_IN_TEXT, replacement: "[redacted:reply-token]" },
   // AWS access key ids (long-term `AKIA…`, temporary `ASIA…`).
   { pattern: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, replacement: "[redacted:aws-key]" },
-  // Environment assignments of the secrets the bridge knows by name.
-  {
-    pattern: /\b(CLAUDE_CODE_MESSAGING_TOKEN|OPENAI_API_KEY|OPENAI_PROJECT_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN)=\S+/g,
-    replacement: "$1=[redacted]",
-  },
 ];
 
 /**
@@ -130,7 +163,7 @@ function redactField(name: string, field: unknown, ancestors: Set<object>): unkn
 function redactString(text: string): string {
   if (SDP_BODY.test(text)) return sdpSummary(text);
   let out = text;
-  for (const rule of STRING_RULES) out = out.replace(rule.pattern, rule.replacement);
+  for (const rule of [...GREEDY_RULES, ...SECRET_SHAPES]) out = out.replace(rule.pattern, rule.replacement);
   return out;
 }
 

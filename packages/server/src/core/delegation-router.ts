@@ -2051,6 +2051,15 @@ export class DelegationRouter {
     else this.#supersedePendingWork();
   }
 
+  /**
+   * A command starts work of its own that the brief cannot describe. No topic is better than
+   * presenting the one before it as current, whatever the user lets the brief hold.
+   */
+  #observeUserCommand(): void {
+    this.#supersedePendingWork();
+    this.#workTask = null;
+  }
+
   // ---------------------------------------------------------------- agent → router
 
   onAgentEvent(event: AgentEvent): void {
@@ -2105,6 +2114,7 @@ export class DelegationRouter {
         this.#sessionBusy = true;
         this.#workIdleObserved = false;
         if (event.userPrompt !== undefined) this.#observeTypedPrompt(event.userPrompt);
+        if (event.userCommand === true) this.#observeUserCommand();
         this.#openTurnIfNone(event.requestId === null ? this.#recapActive : this.#recapRequests.has(event.requestId));
         this.#emit({
           level: "info",

@@ -138,7 +138,8 @@ export const agentDescriptionSchema = z.strictObject({
  * emits, so no event names a session. The agent's own event names stay inside its adapter.
  *
  *  - `turn.started`: the agent began a turn; `requestId` is the spoken request it was started
- *    for, or null for a prompt the user typed. `userPrompt` holds an observed excerpt of typed work.
+ *    for, or null for a prompt the user typed. `userPrompt` holds an observed excerpt of typed work;
+ *    `userCommand` marks a command the user ran, whose own work replaces what came before it.
  *  - `turn.finished`: the turn ended, with the agent's final text. Only this answers the requests
  *    assigned to the turn; a spoken reply never does.
  *  - `tool.used`: the agent used a tool, with a one-line summary. `bySubagent` is true when a
@@ -165,7 +166,7 @@ export const agentDescriptionSchema = z.strictObject({
  * @public
  */
 export type AgentEvent =
-  | { readonly kind: "turn.started"; readonly requestId: string | null; readonly userPrompt?: string | undefined }
+  | { readonly kind: "turn.started"; readonly requestId: string | null; readonly userPrompt?: string | undefined; readonly userCommand?: true | undefined }
   | { readonly kind: "turn.finished"; readonly finalText: string }
   | { readonly kind: "tool.used"; readonly toolName: string; readonly summary: string; readonly bySubagent: boolean }
   | { readonly kind: "permission.requested"; readonly id: string; readonly toolName: string; readonly description: string }
@@ -180,7 +181,7 @@ export type AgentEvent =
 
 /** Runtime schema of an {@link AgentEvent}; strict, so a stray callback or session id is refused. @public */
 export const agentEventSchema = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("turn.started"), requestId: z.string().nullable(), userPrompt: z.string().optional() }),
+  z.strictObject({ kind: z.literal("turn.started"), requestId: z.string().nullable(), userPrompt: z.string().optional(), userCommand: z.literal(true).optional() }),
   z.strictObject({ kind: z.literal("turn.finished"), finalText: z.string() }),
   z.strictObject({ kind: z.literal("tool.used"), toolName: z.string(), summary: z.string(), bySubagent: z.boolean() }),
   z.strictObject({ kind: z.literal("permission.requested"), id: z.string(), toolName: z.string(), description: z.string() }),

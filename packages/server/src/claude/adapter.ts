@@ -619,7 +619,8 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       case "prompt_submitted":
         if (event.requestId !== null) this.#offers.delete(event.requestId);
         this.#publish({ kind: "turn.started", requestId: event.requestId,
-          ...(event.userPrompt === undefined ? {} : { userPrompt: event.userPrompt }) });
+          ...(event.userPrompt === undefined ? {} : { userPrompt: event.userPrompt }),
+          ...(event.userCommand === undefined ? {} : { userCommand: event.userCommand }) });
         return;
       case "permission_request":
         // Held before it is announced, so a listener may answer it while it is being emitted.

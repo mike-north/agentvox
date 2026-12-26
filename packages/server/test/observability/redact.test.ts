@@ -70,6 +70,32 @@ describe("redact", () => {
     expect(redact("sk-…abcd")).toBe("[redacted:openai-key]");
   });
 
+  it("replaces GitHub tokens", () => {
+    for (const prefix of ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"]) {
+      expect(redact(`push with ${prefix}${"F4k3".repeat(9)} now`)).toBe("push with [redacted:github-token] now");
+    }
+    expect(redact("ghp_short stays")).toBe("ghp_short stays");
+  });
+
+  it("replaces the user and password in a URL and keeps its host", () => {
+    expect(redact("clone https://ada:fake-pass@git.example/r.git")).toBe("clone https://[redacted]@git.example/r.git");
+    expect(redact("postgres://ada:fake@pass@db.example/app")).toBe("postgres://[redacted]@db.example/app");
+    expect(redact("http://localhost:8080/@scope")).toBe("http://localhost:8080/@scope");
+  });
+
+  it("replaces values assigned to secret-bearing names", () => {
+    expect(redact("STRIPE_SECRET=fake;pass next")).toBe("STRIPE_SECRET=[redacted] next");
+    expect(redact('DB_PASSWORD: "fake pass phrase" next')).toBe("DB_PASSWORD: [redacted] next");
+    expect(redact('{"NPM_TOKEN":"fake"}')).toBe('{"NPM_TOKEN":[redacted]}');
+    expect(redact("OPENAI_API_KEY=sk-test-not-real-0123456789abcdef x")).toBe("OPENAI_API_KEY=[redacted] x");
+    expect(redact("MONKEY=1 KEYBOARD=us")).toBe("MONKEY=1 KEYBOARD=us");
+  });
+
+  // Regression: an unbounded head was rescanned from every `sk-`, which took minutes at this size.
+  it("bug: repeated key prefixes made the masked-key rule quadratic", { timeout: 5_000 }, () => {
+    expect(redact("sk-".repeat(300_000))).toBe("[redacted:openai-key]");
+  });
+
   it("leaves prose that merely starts with sk- alone", () => {
     expect(redact("ask-me later")).toBe("ask-me later");
     expect(redact("sk-learn")).toBe("sk-learn");

@@ -43,6 +43,7 @@ import type { ClaudeEvent } from "./events.js";
 import type { HookName } from "../observability/event-types.js";
 import type { EventSink } from "../observability/events.js";
 import { redact } from "../observability/redact.js";
+import { REDACTION_MARKER, redactCommand } from "../observability/redact-command.js";
 import { maskReplyTokens, type PermissionDecision } from "@agtvox/contracts";
 
 /** Default time a PermissionRequest response is held awaiting a voice verdict. */
@@ -100,7 +101,7 @@ export function generateRequestId(): string {
 
 /** Last directory plus file name, e.g. `/a/b/src/foo.ts` -> `src/foo.ts`. */
 function shortPath(raw: string): string {
-  const path = redact(maskReplyTokens(raw));
+  const path = redactCommand(maskReplyTokens(raw));
   const parent = basename(dirname(path));
   const name = basename(path);
   return parent === "" || parent === "." || parent === "/" || parent === name ? name : `${parent}/${name}`;
@@ -120,12 +121,45 @@ const TOOL_NAME_MAX_CHARS = 64;
 const TOOL_CALL_KEY_MAX_DEPTH = 100;
 
 /**
- * `text` as one line of at most `max` characters, without control or format characters, and with
- * credentials redacted before trimming. Cutting inside a credential can leave a prefix that
- * no longer matches its original shape.
+ * `text` from a tool call as one line of at most `max` characters, without control or format
+ * characters. It words the question the user approves, so credentials are hidden without silently
+ * losing the command around them, and the markers left in their place do not use up `max`: they
+ * lengthen the line, up to twice `max`. Redaction comes before trimming, since a cut inside a
+ * credential can leave a prefix that no longer matches its original shape.
  */
 function summaryLine(text: string, max = SUMMARY_MAX_CHARS): string {
-  return truncate(oneLine(redact(maskReplyTokens(text)), true), max);
+  const line = oneLine(redactCommand(maskReplyTokens(text)), true);
+  const markers = [...line.matchAll(REDACTION_MARKER)].reduce((total, [marker]) => total + marker.length, 0);
+  return truncate(line, max + Math.min(max, markers));
+}
+
+/** The start of a typed prompt as the work brief quotes it: background, so redaction may be greedy. */
+function promptExcerpt(prompt: string): string {
+  return truncate(oneLine(redact(maskReplyTokens(prompt)), true), WORK_PROMPT_MAX_CHARS);
+}
+
+/**
+ * A slash command as a prompt carries it, typed (`/name args`) or expanded. A command's name has
+ * no further slash or dot, so a prompt that opens with a path (`/src/login.ts crashes`) is not one.
+ */
+const COMMAND_PROMPT = /^\s*(?:\/(?<typed>[A-Za-z0-9][\w:-]*)(?=\s|$)|<command-(?:name|message)>\s*\/?(?<expanded>[\w:-]*))/u;
+
+/** Commands that place or move a call. They carry on the work under way instead of replacing it. */
+const CALL_COMMANDS: ReadonlySet<string> = new Set(["agentvox:vox", "agentvox:link"]);
+
+/** Prompts the session received from a program: task and system notices and peers. */
+const PROGRAM_PROMPT = /^\s*(?:<(?:task-notification|system-reminder)>|Another Claude session sent a message:)/u;
+
+/** A bridge row's tag opening any line, since another session's relay may wrap the row. */
+const BRIDGE_ROW = /^\s*\[agentvox · /mu;
+
+/** What a prompt says about the user's work: new words, a command in place of them, or nothing. */
+function workInPrompt(prompt: string, fromSystem: boolean): { readonly userPrompt?: string; readonly userCommand?: true } {
+  if (fromSystem || PROGRAM_PROMPT.test(prompt) || BRIDGE_ROW.test(prompt)) return {};
+  const command = COMMAND_PROMPT.exec(prompt)?.groups;
+  if (command !== undefined) return CALL_COMMANDS.has(command["typed"] ?? command["expanded"] ?? "") ? {} : { userCommand: true };
+  const userPrompt = promptExcerpt(prompt);
+  return userPrompt === "" ? {} : { userPrompt };
 }
 
 function urlHost(value: string): string {
@@ -414,14 +448,9 @@ export function registerHookRoutes(router: Router, deps: HookRouteDeps): void {
       const prompt = str(p, "prompt");
       if (prompt === null) return null;
       const requestId = delegationIdOfPrompt(prompt);
-      // Relayed requests get their original words from the request record. Slash commands can
-      // reach UserPromptSubmit before expansion; a command or a bridge row is not a work topic.
-      const controlInput = /^\s*(?:\/|<(?:command-(?:name|message)|task-notification|system-reminder)>|Another Claude session sent a message:)/u.test(prompt) ||
-        /^\s*\[agentvox · /mu.test(prompt) || p["source"] === "system";
-      const userPrompt = requestId === null && !controlInput
-        ? summaryLine(prompt, WORK_PROMPT_MAX_CHARS)
-        : "";
-      return { kind: "prompt_submitted", sessionId, requestId, ...(userPrompt === "" ? {} : { userPrompt }) };
+      // Relayed requests get their original words from the request record.
+      const work = requestId === null ? workInPrompt(prompt, p["source"] === "system") : {};
+      return { kind: "prompt_submitted", sessionId, requestId, ...work };
     }),
     policy,
   );

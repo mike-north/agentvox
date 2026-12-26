@@ -27,8 +27,9 @@ The phone link has its own threat model in [phone-link.md](phone-link.md).
   excerpt of a terminal reply used to answer a spoken request. A resumed call can also receive
   recent spoken user turns and call history as background.
 - **Work context at call setup.** While the bridge is bound to a session, it collects limited
-  work context in memory, including when no call is active, and sends it to OpenAI in the initial
-  instructions of the next call. By default this holds only an excerpt of the latest substantive
+  work context in memory, including after a hang-up, and sends it to OpenAI in the initial
+  instructions of the next call. **End conversation** discards that context, and the bridge collects
+  none until the next call starts. By default this holds only an excerpt of the latest substantive
   request made by voice, up to three recent accepted `say` reports, a possible question from the
   latest report, and whether a permission is waiting, without saying what it is for. Prompts typed
   in the terminal, tool steps and terminal replies are not collected for it.
@@ -41,7 +42,10 @@ The phone link has its own threat model in [phone-link.md](phone-link.md).
   call, a permission request is described to the voice model so you can answer it aloud, including
   one raised by a turn you typed.
 - **Limits of redaction.** The bridge redacts recognized credential formats before taking excerpts.
-  Other sensitive words in those excerpts can still reach OpenAI.
+  Other sensitive words in those excerpts can still reach OpenAI. When a command in a permission
+  question holds a credential, the question hides the credential and keeps the rest of the command.
+  If the bridge can't tell where the credential ends, it hides more and the question says that
+  command text was hidden, so check the terminal before you approve.
   A still-bound shell session carries its brief into a phone handover or same-caller recovery
   after a drop. After an ordinary hang-up the next shell call starts without a brief.
 - **The browser can only do a little.** Over its connection the page can end the call and mute its

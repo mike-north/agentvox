@@ -417,7 +417,9 @@ terminal, the latest observed tool step and a question from a terminal reply, an
 known busy or idle status. Without it none of that is kept for the brief. The choice covers every
 turn's steps and replies, spoken turns included, because a prompt typed during a spoken turn can
 join it. A typed prompt still retires an earlier question, step or terminal permission in the brief:
-that takes the fact of a newer prompt, not its words. A trailing question in a report or a terminal
+that takes the fact of a newer prompt, not its words. A slash command the user runs also retires
+the request, since its work replaces that one and the brief cannot describe it. The commands that
+place a call do not, and a prompt that opens with a file path is a request like any other. A trailing question in a report or a terminal
 reply is tentative because the user may have answered it elsewhere. The setting leaves live
 permission questions and progress notes alone.
 

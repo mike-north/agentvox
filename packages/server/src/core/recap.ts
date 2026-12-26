@@ -2,13 +2,16 @@
  * Pure work and conversation background for a new voice session, bounded by the character ceiling and
  * the voice service's shared append budget. The router owns provenance and lifecycle; this
  * formatter describes its observations without inferring task success or promising speech
- * delivery. Only accepted say inputs supply agent-result quotations.
+ * delivery. Only accepted say inputs are quoted as the agent's results. The work brief can also
+ * quote a request, a tool step and a possible question, each labelled as what it is; whether the
+ * terminal's own text may be among them is the router's to decide ({@link WorkBriefSource.scope}).
  *
  * The voice model may read background back, so nothing in it is a phrase the bridge acts on: the
- * user's turns are set in as every frame quotes them (`openai/prompt.ts` `quotedUserWords`, which
- * names a stop or hang-up phrase), and the say line, the agent's text set in as other outside text is
- * (`untrustedText`) and accepted whole by the `say` guard, is left out when its cut holds a phrase
- * or the pending codeword (`core/triggers.ts` `containsTriggerPhrase`).
+ * user's words are set in as every frame quotes them (`openai/prompt.ts` `quotedUserWords`, which
+ * names a stop or hang-up phrase), as are steps and questions (`reportedText`). A say line, the
+ * agent's text set in as other outside text is (`untrustedText`) and accepted whole by the `say`
+ * guard, is left out when its cut holds a phrase or the pending codeword (`core/triggers.ts`
+ * `containsTriggerPhrase`). The work brief leaves out any excerpt that holds the codeword.
  */
 import { estimateSayTokens, maskReplyTokens, SAY_TOKEN_BUDGET } from "@agtvox/contracts";
 import { redact } from "../observability/redact.js";
@@ -46,7 +49,7 @@ export interface WorkBriefSource {
    * terminal's own work.
    */
   readonly scope: "spoken" | "session";
-  /** Latest observed user request that entered the session, regardless of input surface. */
+  /** Latest observed user request that entered the session: a spoken one in `spoken` scope, either in `session`. */
   readonly task: string | null;
   /** State inferred from bound session events, as of setup. Null means there is no state evidence. */
   readonly activity: "busy" | "idle" | null;

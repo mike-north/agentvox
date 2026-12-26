@@ -61,6 +61,42 @@ async function fixture(extras: BridgeExtras = {}) {
   return { ...bridge, socket, command, post, bind, end, listen, call };
 }
 
+/** A bound shell session in a laptop call whose spoken request the agent has taken, recording each call's instructions. */
+async function briefedShellCall(extras: BridgeExtras = {}) {
+  const instructions: string[] = [];
+  const h = await fixture({ ...extras, createSession: (params) => {
+    instructions.push(params.session.instructions ?? "");
+    return Promise.resolve({ session: { id: `live_${String(instructions.length)}` }, transport: { type: "webrtc", sdp: FAKE_SDP_ANSWER } });
+  } });
+  const start = await h.bind();
+  expect(start.status).toBe(200);
+  await h.call();
+  await takeRequest(h);
+  return { h, instructions, link: (start.body as { link?: string }).link };
+}
+
+it("carries the work brief from a shell call on the laptop to the phone", async () => {
+  const fake = fakeStore();
+  const { instructions, link } = await briefedShellCall({ mailbox: { store: fake.store, timings: FAST_MAILBOX_TIMINGS } });
+  if (link === undefined) throw new Error("test invitation unavailable");
+  const phone = await openOnPhone(fake, link);
+  expect(await phone.exchange("v=0 handover", "phone")).toBe(FAKE_SDP_ANSWER);
+  expect(instructions).toHaveLength(2);
+  expect(instructions[1]).toMatch(/# Work at call setup[^]*Latest request made by voice: "/u);
+});
+
+it.each([
+  { caller: "laptop", carried: true },
+  { caller: "other-laptop", carried: false },
+])("after a dropped shell call, a call from $caller carries the work brief: $carried", async ({ caller, carried }) => {
+  const { h, instructions } = await briefedShellCall();
+  h.dropCall("connection lost");
+  expect((await h.call(caller)).body).toMatchObject({ type: "ack" });
+  expect(instructions).toHaveLength(2);
+  expect(instructions[1]?.includes("Latest request made by voice")).toBe(carried);
+  expect(instructions[1]?.includes("# Work at call setup")).toBe(carried);
+});
+
 it("starts an independent shell call with an empty work brief", async () => {
   const instructions: string[] = [];
   const h = await fixture({ createSession: (params) => {

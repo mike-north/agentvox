@@ -65,6 +65,7 @@ export type AgentEvent = {
     readonly kind: "turn.started";
     readonly requestId: string | null;
     readonly userPrompt?: string | undefined;
+    readonly userCommand?: true | undefined;
 } | {
     readonly kind: "turn.finished";
     readonly finalText: string;
@@ -112,6 +113,7 @@ export const agentEventSchema: z.ZodDiscriminatedUnion<[z.ZodObject<{
     kind: z.ZodLiteral<"turn.started">;
     requestId: z.ZodNullable<z.ZodString>;
     userPrompt: z.ZodOptional<z.ZodString>;
+    userCommand: z.ZodOptional<z.ZodLiteral<true>>;
 }, z.core.$strict>, z.ZodObject<{
     kind: z.ZodLiteral<"turn.finished">;
     finalText: z.ZodString;

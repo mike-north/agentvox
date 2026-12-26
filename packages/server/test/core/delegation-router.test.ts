@@ -6257,6 +6257,52 @@ describe("work brief lifecycle with terminal work included", () => {
   });
 });
 
+describe("work brief after a command the user runs", () => {
+  const command = { kind: "turn.started", requestId: null, userCommand: true } as const;
+
+  it.each([true, false])("bug: /deploy left the earlier task, question, step and permission as current (terminal work: %s)", async (briefTerminalWork) => {
+    const h = harness({ briefTerminalWork });
+    h.router.onInputTranscript(inputDelta("Investigate the heading parser.", 100, 200));
+    await h.router.onDelegation(delegation("before-command", 300));
+    h.router.onAgentEvent({ kind: "request.taken-up", requestId: "before-command" });
+    h.router.onAgentEvent({ kind: "tool.used", toolName: "Read", summary: "read the parser", bySubagent: false });
+    h.router.acceptSay("Should empty headings be allowed?");
+    h.router.onAgentEvent({ kind: "turn.finished", finalText: "" });
+    h.nowMs += 5_000;
+    h.router.onAgentEvent({ kind: "agent.notice", category: "permission", message: "Permission needed" });
+    expect(h.router.workBrief()).toMatch(/Investigate the heading parser[^]*Possible open question/u);
+    expect(h.router.workBrief()).toContain("permission answer in the terminal");
+    h.router.onAgentEvent(command);
+    const brief = h.router.workBrief();
+    expect(brief).toContain("Recent reported result");
+    expect(brief).not.toMatch(/Investigate|Possible open question|Last observed step|permission answer/u);
+  });
+
+  it("leaves the task alone for a turn that is neither typed work nor a command", () => {
+    const h = harness({ briefTerminalWork: true });
+    h.router.onAgentEvent({ kind: "turn.started", requestId: null, userPrompt: "Investigate the heading parser." });
+    h.router.onAgentEvent({ kind: "turn.started", requestId: null });
+    expect(h.router.workBrief()).toContain("Investigate the heading parser.");
+  });
+});
+
+describe("work brief across an ended conversation", () => {
+  it("takes nothing from a turn that began before the conversation ended", () => {
+    const h = harness({ briefTerminalWork: true });
+    h.router.onAgentEvent({ kind: "turn.started", requestId: null, userPrompt: "Draft the severance letter." });
+    h.router.endConversation();
+    h.router.onVoiceEnded();
+    h.router.onVoiceStarted(h.nowMs, null);
+    h.router.onAgentEvent({ kind: "tool.used", toolName: "Read", summary: "read letters/severance.md", bySubagent: false });
+    h.router.acceptSay("The severance letter is ready.");
+    h.router.onAgentEvent({ kind: "turn.finished", finalText: "Should the severance letter mention the bonus?" });
+    expect(h.router.workBrief()).not.toMatch(/severance|Last observed step|Possible open question|Recent reported/u);
+    h.router.onAgentEvent({ kind: "turn.started", requestId: null, userPrompt: "Fix the heading parser." });
+    h.router.onAgentEvent({ kind: "tool.used", toolName: "Read", summary: "read parser.ts", bySubagent: false });
+    expect(h.router.workBrief()).toContain("read parser.ts");
+  });
+});
+
 /** `VOX_BRIEF_TERMINAL_WORK` unset: the brief holds what was spoken, and nothing the terminal wrote. */
 describe("work brief without terminal work (the default)", () => {
   const spoken = "Investigate how the parser handles empty headings.";
