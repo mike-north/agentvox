@@ -39,6 +39,18 @@ is sent, it cannot be affected by the user answering the question. A newer reply
 request replaces one the model never began or is saying at that moment. A cut reply's re-offer is
 never replaced, so the user hears the rest of the cut reply before Claude's follow-up.
 
+The voice service can also refuse the append carrying a reply, after the bridge handed it over. The
+refusal settles that offer at once, unless the transcript already holds the whole reply. The model
+never received it, so outside standby it is offered once more straight away as a first offer would
+be: plain, or framed as possibly out of date when the user has spoken since it was written. It
+waits behind a permission question and gives way to a newer reply like any other second offer
+(`request.reply-reoffered` with the service's `rejectionCode`). If a reply with a refused append then
+ends unheard while the call is up, its caller is told, once: a Claude session by a notice
+(`append-rejected` when the last offer was refused too, else `not-heard`), a shell session through
+`listen` (`reply-not-heard`). A reply cued in standby is reported on its refusal instead, and not
+offered again in that call. A reply that was only never spoken, with no refusal, is still recorded
+and not drawn.
+
 A reply still held behind a permission question when a call drops is kept the same way: in the same
 slot, offered under the same rules and framing, and let go by the same events. It had not been
 offered to the voice model, so the next call's offer is its first. A held reply when a call ends on
@@ -63,7 +75,8 @@ saying the user may not have heard all of it (the call may have dropped part-way
 that it may be out of date, with what the user said since it was first offered, then the reply,
 asked for whole (`request.reply-reoffered` with `afterDrop: true`). That offer is its second, so it
 is followed like any re-offer and never offered again; a reply already offered twice before the
-drop is not kept, and no reply is offered more than twice across drops. Only the latest reply is
+drop is not kept, and no reply is offered more than twice across drops. A first offer the voice
+service refused does not count, since the model never received it. Only the latest reply is
 kept. A newer reply from Claude, whether sent during a call or while none is up, lets it go
 unoffered, as it does an offer held behind a permission at the next call's start; so do a bind to
 another session and the user ending the conversation (`request.reply-released`), and the bridge
@@ -76,7 +89,7 @@ in one place), the bridge publishes a further notice, `kept-for-next-call`, and 
 `🔇 Not spoken yet: the call dropped; it may be offered on your next call: <text>`. "May" is
 deliberate: the kept reply can still be let go before any next call (a newer reply, a bind to another
 session, the user ending the conversation), and the line is never corrected afterwards. A reply
-that was sent to the call has already shown its `📨` line; this one follows it. Nothing else
+that was sent to the call has already shown its `📨` line; this one follows it. Apart from these, and the standby and refusal reports above, nothing
 produces a notice: input refused by a tool or by the bridge's own validation (an empty reply, too
 long, over the voice model's token budget) shows no line on either surface, and the tool result
 carries the error as before; a call from another session shows nothing in the bound one.

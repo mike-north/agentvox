@@ -305,6 +305,37 @@ describe("the hops that were silent", () => {
     expect(sideband.sent.some((event) => event.type === "session.commentary.append" && event.content.includes("Standby reply."))).toBe(true);
   });
 
+  it("bug #247: tells the Claude session once when both offers of a reply are rejected outside standby", async () => {
+    bindFixture();
+    const url = await baseUrl();
+    await server.createVoiceSession({ sdpOffer: "v=0 offer", clientId: "tab-1", userName: null });
+    const text = "The build is ready.";
+    expect(await postJson(`${url}/api/tools/say`, { replyToken: TEST_REPLY_TOKEN, text, sessionId: SESSION_ID })).toBe(200);
+    const offers = () => sideband.sent.filter((event) => event.type === "session.commentary.append" && event.content === text);
+    const rejectLatest = () => {
+      sideband.emit({
+        type: "error",
+        event_id: "reject",
+        error: { client_event_id: offers().at(-1)?.event_id ?? "", type: "invalid_request_error", code: "invalid_event", message: "refused" },
+      });
+    };
+    expect(offers()).toHaveLength(1);
+    rejectLatest();
+    expect(offers()).toHaveLength(2);
+    rejectLatest();
+    rejectLatest();
+    expect(offers()).toHaveLength(2);
+    expect(await until("request.reply-unheard")).toMatchObject({ data: { why: "append-rejected", rejectionCode: "invalid_event", reoffered: true } });
+    const fetchPrivate = socketFetch(Number(new URL(url).port), home);
+    const response = await fetchPrivate(`${url}/api/surface/snapshot?host=claude-code&role=control&surfaceId=notice-band`, {
+      headers: { "x-agentvox-session-id": SESSION_ID },
+    });
+    expect((await response.json() as { notices: unknown }).notices).toEqual([
+      { outcome: "sent", sessionId: SESSION_ID, text },
+      { outcome: "append-rejected", sessionId: SESSION_ID, text },
+    ]);
+  });
+
   it("records the reason the voice model's session closed", async () => {
     bindFixture();
     await server.createVoiceSession({ sdpOffer: "v=0 offer", clientId: "tab-1", userName: null });

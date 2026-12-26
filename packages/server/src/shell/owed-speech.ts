@@ -88,9 +88,12 @@ export class OwedSpeech {
 
   /** Whether any reply is still owed to `call`. */
   owes(call: symbol | undefined): boolean {
-    if (call === undefined) return false;
-    for (const reply of this.#owed.values()) if (reply.call === call) return true;
-    return false;
+    return this.countOwed(call) > 0;
+  }
+
+  /** How many replies are still owed to `call`. */
+  countOwed(call: symbol | undefined): number {
+    return call === undefined ? 0 : [...this.#owed.values()].filter((reply) => reply.call === call).length;
   }
 
   /**

@@ -129,8 +129,9 @@ A real interactive `claude` in an hc terminal (a hidden probe, not an agent), wi
   the run's own. A checkout's allow rules (this repo's pre-approve `vox say` and `curl` to 7331)
   never reach the loop.
 - **The run's own settings** (`--settings <run dir>/settings.json`): the installed plugin switched
-  off by name (`agentvox@agentvox: false` and `vox@agentvox: false` (the former install)), exactly the allow rules the scenario names, and the port
-  guard.
+  off by name (`agentvox@agentvox: false` and `vox@agentvox: false` (the former install)), exactly the allow rules the scenario names, one deny rule, and the port
+  guard. The deny rule names `mcp__vox__listen`, which only shell sessions need: left to prompt, a
+  stray call held a permission nobody answered and kept the bridge's re-offers back for a minute.
 - **The port guard** (`harness/port-guard.ts`), a command hook on `SessionStart` and on every
   `PreToolUse`, the first of two layers. It refuses, with exit code 2 (a block whatever the
   permission rules say), any tool call whose input names port 7331 or the run's probe port, names a
@@ -567,7 +568,9 @@ from arriving leaves the situation check not applicable and the quote not exerci
 
 A check may give no verdict: `n/a` (what it asks about did not arise, for a reason the run
 accounts for) leaves the scenario's outcome alone, while `not exercised` and `confounded` make the
-scenario NOT EXERCISED or CONFOUNDED, never PASS, unless a check failed. The line the runner prints as each
+scenario NOT EXERCISED or CONFOUNDED, never PASS, unless a check failed. In `reply-overtaken`, an
+unmet wait for the re-offer is confounded when a permission was still held at its end, or
+had been until moments before (`harness/held-permission.ts`), since the bridge holds re-offers back until then. The line the runner prints as each
 scenario ends names that outcome. The run's exit code is read from the outcomes by meaning
 (`harness/run-exit.ts`): 0 when every scenario selected ran and passed; 1 when one failed; 3 when
 none failed but one gave no verdict, being not exercised, confounded or skipped for the budget. A
@@ -645,7 +648,9 @@ confirms a notice was said.
   aloud meanwhile, is waited for; with no speech the hang-up comes after the twelve-second start
   allowance; with speech that never finishes it comes at the thirty-second cap. The last two print
   the "may not have heard" note on stderr.
-- `shell-held-reply` (`-lease`, `-session-end`, `-stop`): the call refuses appends when the agent
+- `shell-held-reply` (`-lease`, `-session-end`, `-stop`, `-stop-skipped`): the call refuses appends when the agent
   replies. After a delivery lease the queue moves on and a retry is told `held-for-call`; ending
   the session says the caller has not been told yet; a stop holds off its hang-up. In each, once the
-  call takes appends, it hears the held reply once, keyed to its request, before any notice.
+  call takes appends, it hears the held reply once, keyed to its request, before any notice. In
+  `-stop-skipped` the model says only the closing notice: `vox stop` prints that the caller may not
+  have heard one reply, and the reply is not offered again.

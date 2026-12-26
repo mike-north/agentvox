@@ -93,7 +93,10 @@
  *    while a newer spoken request waited is sent framed with the user's words since; every reply
  *    is followed until the model speaks it (`core/reply-tracker.ts`), and one never spoken while
  *    the call is up is offered once more, framed as it was first sent (as possibly out of date,
- *    or with what the user said since), held like any reply while a permission waits. One the
+ *    or with what the user said since), held like any reply while a permission waits. One whose
+ *    append the provider refused is offered once more at once, since the model never received it;
+ *    a refused reply that then ends unheard while the call is up is reported to its caller, once
+ *    (one cued in standby is reported on its refusal instead, and not offered again). One the
  *    permission question cut into, sent while the model was still telling it short of its end,
  *    is offered once more framed as cut, unless the user had spoken over it. A reply replaced by
  *    a newer one for the same request is never offered again. A reply a dropped call ended on
@@ -102,9 +105,10 @@
  *    question, is kept, the latest only and in memory, and offered on the next call to the
  *    same session once it is ready, framed as left by the drop, perhaps heard only in part and
  *    possibly out of date; that offer counts as its second, so no reply is offered more than
- *    twice across drops. A newer reply (sent during a call or between calls), a bind to another
- *    session or the user ending the conversation lets it go. The verdicts are recorded at debug
- *    level, never shown or spoken.
+ *    twice across drops, not counting a first offer the provider refused. A newer reply (sent
+ *    during a call or between calls), a bind to another session or the user ending the
+ *    conversation lets it go. The verdicts are recorded at debug level, never spoken, and shown
+ *    only for a cued or refused reply.
  *  - Appends to the voice model are kept short (well under the 500-token cap).
  *  - Texts for the voice model and the agent name the user only by the name the current call
  *    carries (see `core/user-name.ts`), and say "the user" when it carries none.
@@ -194,6 +198,12 @@ export interface DelegationRouterDeps {
   readonly onStandbyNote?: (appendId?: string) => void;
   /** A cued note's call-visible outcome. Unconfirmed replies also belong in their session's terminal. */
   readonly onStandbyNoteSettled?: (appendId: string, outcome: "voiced" | "append-rejected" | "not-heard", reply?: TrackedReply) => void;
+  /**
+   * A reply with a refused append ended unheard while the call was up: `append-rejected` when its
+   * last offer was refused too, `not-heard` otherwise. Called at most once per reply, and never
+   * for one {@link onStandbyNoteSettled} reported.
+   */
+  readonly onRefusedReplyUnheard?: (reply: TrackedReply, outcome: "append-rejected" | "not-heard") => void;
   /**
    * Called with a reply's text when a dropped call leaves it to be offered on the next call, once
    * per drop and only for the reply actually kept: the router decides it in one place, so the
@@ -327,10 +337,11 @@ interface HeldSay {
 
 /**
  * Why an unheard reply is offered again, which decides how it is framed: never spoken while the
- * call was up (`unheard`), cut into by the permission question before its end (`cut`), or left
- * unspoken by the previous call dropping (`dropped`).
+ * call was up (`unheard`), cut into by the permission question before its end (`cut`), refused by
+ * the provider and so never received by the model (`refused`), or left unspoken by the previous
+ * call dropping (`dropped`).
  */
-type ReofferReason = "unheard" | "cut" | "dropped";
+type ReofferReason = "unheard" | "cut" | "refused" | "dropped";
 
 /** An unheard reply due to be offered again once the pending permission is settled. */
 interface HeldReoffer {
@@ -693,8 +704,9 @@ export class DelegationRouter {
   #heldReoffers: HeldReoffer[] = [];
   /**
    * The latest reply a dropped call ended on before the voice model had said it, offered once
-   * more when the next call on this session is ready ({@link onVoiceReady}). Only a reply offered
-   * once so far is kept, so that offer is its last. Memory only: it goes with the bridge.
+   * more when the next call on this session is ready ({@link onVoiceReady}). Only a reply the
+   * model was offered once so far is kept, so that offer is its last. Memory only: it goes with
+   * the bridge.
    */
   #leftByDrop: TrackedReply | null = null;
   /**
@@ -1480,15 +1492,14 @@ export class DelegationRouter {
     const append = this.#commentaryAtPause.get(clientEventId);
     if (rejection !== undefined) {
       this.#commentaryAtPause.delete(clientEventId);
-      const reply = this.#replies.replyForAppend(clientEventId);
-      const original = reply?.originalAppendId;
-      // Outside a cued standby reply, use the normal transcript/recovery path.
-      if (reply !== undefined && original !== undefined && this.#standbyNotes.has(original)) {
-        if (!reply.reoffer && original === this.#latestReplyAppendId) this.#rejectedStandbyReply = reply;
+      if (this.#replies.replyForAppend(clientEventId) !== undefined) {
+        this.#checkBufferedReplyContradiction();
         this.#replies.rejectAppend(clientEventId, rejection.code);
-      } else {
+      } else if (this.#standbyNotes.get(clientEventId) === "commentary") {
         this.#finishStandbyNote(clientEventId, "append-rejected");
       }
+      // Any other id is an append already settled, or a reply's first one after its re-offer went
+      // out: that reply's own verdict settles it, and a refusal that late is not reported apart.
       return;
     }
     if (append === undefined) return;
@@ -1652,15 +1663,17 @@ export class DelegationRouter {
   }
 
   /**
-   * Keeps, of the replies a dropped call ended on unheard, the one offered last, if it has been
-   * offered only once: one already offered again has had its two offers. Nothing ended unheard
+   * Keeps, of the replies a dropped call ended on unheard, the one first offered last, if the model has
+   * been offered it only once: one already offered again has had its two offers, unless the
+   * provider refused the first and the model never received that one. Nothing ended unheard
    * leaves a reply kept from an earlier drop, never offered since, as it was.
    */
   #keepLeftByDrop(ended: readonly TrackedReply[]): void {
-    const latest = ended.reduce<TrackedReply | null>((last, reply) => (last === null || reply.offeredAt >= last.offeredAt ? reply : last), null);
+    const latest = ended.reduce<TrackedReply | null>((last, reply) => (last === null || firstOffered(reply) >= firstOffered(last) ? reply : last), null);
     if (latest === null) return;
-    this.#leftByDrop = latest.reoffer ? null : latest;
-    if (latest.reoffer) return;
+    const spent = latest.reoffer && latest.replacesRefusedOffer !== true;
+    this.#leftByDrop = spent ? null : latest;
+    if (spent) return;
     this.#deps.replyKept?.(latest.text, latest.requestId);
     this.#emit({
       level: "debug",
@@ -1920,9 +1933,10 @@ export class DelegationRouter {
 
   /**
    * Stops following every reply offered so far, without a verdict, for a graceful stop of the
-   * call. While a stop waits for its closing notice the bridge reads none of the model's speech,
-   * so no reply could be judged heard; following them would only offer each a second time over
-   * the notice and then record it unheard at the hang-up.
+   * call. From the moment a stop begins the router is given none of the model's speech, so no
+   * reply could be judged heard; following them would only offer each a second time over the
+   * closing notice, or while the stop waits for the call to take it, and then record it unheard at
+   * the hang-up.
    */
   stopFollowingReplies(): void {
     if (this.#isClosed()) return;
@@ -2424,12 +2438,15 @@ export class DelegationRouter {
    * even after that request's turn ended and another began. The caller decides that this call is
    * the one the request came from. False when the voice transport refused it again, or when a
    * permission question is waiting (a reply beside it could steer the answer): it stays held.
+   * Otherwise the append's id (null when the transport gave none) and the user's words of the
+   * request, with which a stopping bridge recognises speech of the reply for itself.
    */
-  speakHeldShellReply(requestId: string, text: string, reportUnconfirmed?: () => void): boolean {
+  speakHeldShellReply(requestId: string, text: string, reportUnconfirmed?: () => void): { readonly appendId: string | null; readonly askedWith: string } | false {
     if (this.#isClosed() || this.#pending !== null) return false;
     this.#lastSessionActivityAt = this.#now();
     this.#newerReplySent();
-    return this.#speak(text, { requestId }, reportUnconfirmed);
+    if (!this.#speak(text, { requestId }, reportUnconfirmed)) return false;
+    return { appendId: this.#latestReplyAppendId, askedWith: this.#requestWords.get(requestId) ?? "" };
   }
 
   /** Records a reply refused unspoken; its words are not logged. */
@@ -2592,9 +2609,10 @@ export class DelegationRouter {
    * What became of a reply. Voiced or superseded by a newer reply for its request: recorded.
    * Unheard while the call is up: offered once more, framed as it was (as possibly out of date, or
    * with what the user said since), and held like any reply while a permission waits. A re-offer
-   * unheard too, or a reply the call ended on, is recorded unheard. Cued notes also receive a
-   * visible disposition; one a dropped call ended on may be offered on the next call
-   * ({@link #keepLeftByDrop}).
+   * unheard too, or a reply the call ended on, is recorded unheard. One whose append was refused
+   * is offered once more in the same way, except a cued one, which is reported at once. Cued notes
+   * and refused replies also receive a visible disposition; one a dropped call ended on may be
+   * offered on the next call ({@link #keepLeftByDrop}).
    */
   #onReplyVerdict(verdict: ReplyVerdict, transcriptMatched: boolean): void {
     const { reply } = verdict;
@@ -2617,6 +2635,7 @@ export class DelegationRouter {
       return;
     }
     if (verdict.kind === "cut-by-user") {
+      // The user chose to stop hearing it, so only a cued note needs its disposition.
       this.#finishStandbyNote(reply.originalAppendId, "not-heard", reply);
       this.#emit({
         level: "debug",
@@ -2632,15 +2651,24 @@ export class DelegationRouter {
       return;
     }
     if (verdict.why === "append-rejected") {
-      this.#finishStandbyNote(reply.originalAppendId, "append-rejected", reply);
-      this.#replyUnheard(reply, verdict.why, verdict.code);
+      const refused = { ...reply, rejectionCode: verdict.code };
+      const cued = this.#isCued(reply);
+      if (cued && !reply.reoffer && reply.originalAppendId === this.#latestReplyAppendId) {
+        this.#rejectedStandbyReply = { ...refused, failureReported: true };
+      }
+      if (cued || reply.reoffer) this.#replyUnheard(refused, verdict.why);
+      else this.#reofferWhenFree(refused, "refused");
       return;
     }
     if (reply.reoffer) {
       this.#replyUnheard(reply, verdict.why);
       return;
     }
-    const reason = verdict.why === "cut" ? "cut" : "unheard";
+    this.#reofferWhenFree(reply, verdict.why === "cut" ? "cut" : "unheard");
+  }
+
+  /** Offers `reply` again now, or once the pending permission is settled. */
+  #reofferWhenFree(reply: TrackedReply, reason: ReofferReason): void {
     if (this.#pending !== null) {
       this.#heldReoffers.push({ reply, reason });
       return;
@@ -2650,14 +2678,19 @@ export class DelegationRouter {
 
   /** A reply the call ended on unheard: recorded, and noted for keeping when the call dropped. */
   #replyEndedWithCall(reply: TrackedReply): void {
+    // Ending the call reports a cued reply, so the next call's offer of it must not do so again.
+    const reported = this.#isCued(reply);
     this.#replyUnheard(reply, "call-ended");
-    this.#endedByDrop?.push(reply);
+    this.#endedByDrop?.push(reported ? { ...reply, failureReported: true } : reply);
   }
 
   /**
    * Offers an unheard reply a second and last time, whole, framed as it was first sent; one the
    * model began and was cut off in (`cut`) is framed as heard only in part, and one the previous
    * call's drop left unheard (`dropped`) as answering the request it names, possibly out of date.
+   * One the provider refused (`refused`) never reached the model, so nothing is said of an earlier
+   * offer: it goes as a first offer would, plain, or as possibly out of date when the user has
+   * spoken since it was written.
    */
   #reoffer(reply: TrackedReply, reason: ReofferReason): void {
     const cut = reason === "cut";
@@ -2675,7 +2708,9 @@ export class DelegationRouter {
       ? droppedReplyCommentary(reply.text, reply.askedWith, saidSince, this.#user(), reply.agent)
       : cut
       ? cutReplyCommentary(reply.text, saidSince, this.#user(), reply.agent)
-      : stale
+      : reason === "refused" && !stale && saidSince === ""
+      ? reply.text
+      : stale || reason === "refused"
         ? staleReplyCommentary(reply.text, saidSince, this.#user(), reply.agent)
         : reofferedReplyCommentary(reply.text, saidSince, this.#user(), reply.agent);
     const append: { id: string | null } = { id: null };
@@ -2690,7 +2725,8 @@ export class DelegationRouter {
     const original = afterDrop ? append.id : (reply.originalAppendId ?? append.id);
     if (this.#voicePaused) this.#noteWaiting(original ?? undefined, "reply");
     this.#replies.offer({
-      ...reply, reoffer: true, quotedSince: sinceTurns.join(" "),
+      ...reply, reoffer: true, quotedSince: sinceTurns.join(" "), replacesRefusedOffer: reason === "refused",
+      firstOfferedAt: firstOffered(reply),
       ...(original === null ? {} : { originalAppendId: original }),
     }, { cut, clientEventId: append.id });
     this.#emit({
@@ -2698,25 +2734,41 @@ export class DelegationRouter {
       kind: "request.reply-reoffered",
       msg: afterDrop
         ? "the previous call dropped before the reply was spoken; offered it on this call, framed as left by the drop"
+        : reason === "refused"
+        ? "GPT-Live rejected the reply append; offered it again as a first offer"
         : `${cut ? "only the start of the reply was spoken" : "nothing like the reply was spoken"}; offered it again, framed ${cut ? "as cut off" : stale ? "as possibly out of date" : "with what the user said since"}`,
       ids,
-      data: { stale, cut, afterDrop },
+      data: { stale, cut, afterDrop, ...(reason === "refused" ? optional({ rejectionCode: reply.rejectionCode }) : {}) },
     });
   }
 
-  #replyUnheard(reply: TrackedReply, why: "quiet" | "cut" | "call-ended" | "re-bound" | "append-rejected", rejectionCode?: string): void {
-    if (why !== "append-rejected") this.#finishStandbyNote(reply.originalAppendId, "not-heard", why === "re-bound" ? undefined : reply);
+  /** Records that a reply ended unheard, and tells its caller when the reply calls for it. */
+  #replyUnheard(reply: TrackedReply, why: "quiet" | "cut" | "call-ended" | "re-bound" | "append-rejected"): void {
+    // The end of the call or the binding reports only cued notes.
+    if (why === "re-bound") this.#finishStandbyNote(reply.originalAppendId, "not-heard");
+    else if (why === "call-ended") this.#finishStandbyNote(reply.originalAppendId, "not-heard", reply.failureReported === true ? undefined : reply);
+    else this.#reportNotHeard(reply, why === "append-rejected" ? why : "not-heard");
     this.#emit({
       level: "debug",
       kind: "request.reply-unheard",
       msg: why === "append-rejected" ? "GPT-Live rejected the reply append" : why === "re-bound" ? "the binding changed before the reply was confirmed spoken" : why === "call-ended" ? "the call ended before the reply was spoken" : `the reply was ${why === "cut" ? "cut off before its end" : "never spoken"}${reply.reoffer ? ", even when offered again" : ""}`,
       ids: reply.requestId === null ? {} : { request: reply.requestId },
-      data: { why, reoffered: reply.reoffer, ...(rejectionCode === undefined ? {} : { rejectionCode }) },
+      data: { why, reoffered: reply.reoffer, ...(why === "append-rejected" ? optional({ rejectionCode: reply.rejectionCode }) : {}) },
     });
   }
 
+  /**
+   * Tells the caller, once, that a reply ended unheard in the call that is up: through its cue when
+   * it has one, else only when the provider refused an append of it. One merely never spoken is
+   * recorded, not reported.
+   */
+  #reportNotHeard(reply: TrackedReply, outcome: "append-rejected" | "not-heard"): void {
+    if (this.#isCued(reply)) this.#finishStandbyNote(reply.originalAppendId, outcome, reply.failureReported === true ? undefined : reply);
+    else if (reply.rejectionCode !== undefined && reply.failureReported !== true) this.#deps.onRefusedReplyUnheard?.(reply, outcome);
+  }
+
   #replySuperseded(reply: TrackedReply): void {
-    this.#finishStandbyNote(reply.originalAppendId, "not-heard", reply);
+    this.#reportNotHeard(reply, "not-heard");
     this.#emit({
       level: "debug",
       kind: "request.reply-superseded",
@@ -3525,6 +3577,11 @@ export class DelegationRouter {
     this.#deps.onStandbyNote?.(appendId);
   }
 
+  /** Whether a standby cue still waits for this reply's disposition. */
+  #isCued(reply: TrackedReply): boolean {
+    return reply.originalAppendId !== undefined && this.#standbyNotes.has(reply.originalAppendId);
+  }
+
   /** Publishes each cued note's disposition once. Acceptance alone leaves it waiting. */
   #finishStandbyNote(appendId: string | undefined, outcome: "voiced" | "append-rejected" | "not-heard", reply?: TrackedReply): void {
     if (appendId !== undefined && this.#standbyNotes.delete(appendId)) this.#deps.onStandbyNoteSettled?.(appendId, outcome, reply);
@@ -3617,6 +3674,11 @@ export class DelegationRouter {
     this.#timers.add(cancel);
     return cancel;
   }
+}
+
+/** When a reply was first offered: a re-offer is no newer than the reply it repeats. */
+function firstOffered(reply: TrackedReply): number {
+  return reply.firstOfferedAt ?? reply.offeredAt;
 }
 
 /**

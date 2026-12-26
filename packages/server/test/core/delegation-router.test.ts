@@ -106,6 +106,8 @@ interface Harness {
   agentBound: boolean;
   /** The texts of the replies the router reported kept for the next call, in order. */
   readonly kept: string[];
+  /** Replies whose caller was told they were not heard, and by which path. */
+  reported: { via: "cue" | "refusal"; outcome: string; text: string }[];
 }
 
 /**
@@ -191,6 +193,7 @@ function harness(
     statusChanges: 0,
     agentBound: true,
     kept: [],
+    reported: [],
     router: undefined as unknown as DelegationRouter,
   };
   const agent: AgentAdapter = {
@@ -249,6 +252,12 @@ function harness(
     },
     replyKept: (text) => {
       h.kept.push(text);
+    },
+    onStandbyNoteSettled: (_id, outcome, reply) => {
+      if (outcome !== "voiced" && reply !== undefined) h.reported.push({ via: "cue", outcome, text: reply.text });
+    },
+    onRefusedReplyUnheard: (reply, outcome) => {
+      h.reported.push({ via: "refusal", outcome, text: reply.text });
     },
     emit: (event) => {
       h.events.push(event);
@@ -4236,13 +4245,177 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
       expect(kinds(h, "request.reply-reoffered")).toHaveLength(0);
     });
 
-    it("keeps a rejected append in the default call's usual reoffer path", () => {
-      const h = harness({ correlateAppends: true });
-      h.router.acceptSay(REPLY);
-      h.router.onVoiceAppendSettled("vc_1", { code: "invalid_event" });
-      expect(kinds(h, "request.reply-unheard")).toEqual([]);
-      replyWindowRunsOut(h);
-      expect(kinds(h, "request.reply-reoffered")).toHaveLength(1);
+    describe("bug #247: a reply append rejected outside standby sat as if offered, and its failure was only logged", () => {
+      const REJECTED = { code: "invalid_event" };
+
+      /** A reply whose first append was refused and which was offered again as `vc_2`. */
+      function refusedOnce(): Harness {
+        const h = harness({ correlateAppends: true });
+        h.router.acceptSay(REPLY);
+        h.router.onVoiceAppendSettled("vc_1", REJECTED);
+        return h;
+      }
+
+      it("offers it again at once, as first sent, since the model never received it", () => {
+        const h = refusedOnce();
+        expect(h.voice.map((v) => v.content)).toEqual([REPLY, REPLY]);
+        expect(kinds(h, "request.reply-reoffered").map((e) => e.data)).toEqual([
+          { stale: false, cut: false, afterDrop: false, rejectionCode: "invalid_event" },
+        ]);
+        expect(h.timers.filter((t) => t.ms === REPLY_WINDOW_MS && !t.cancelled)).toHaveLength(1);
+        expect(h.reported).toEqual([]);
+      });
+
+      it("frames the second offer as possibly out of date when the user has spoken since", () => {
+        const h = harness({ correlateAppends: true });
+        h.router.onVoiceStarted(h.nowMs, null);
+        h.router.acceptSay(REPLY);
+        h.router.onInputTranscript(inputDelta("Never mind the docs", 100, 900));
+        h.router.onVoiceAppendSettled("vc_1", REJECTED);
+        const again = h.voice.at(-1)?.content;
+        expect(again).toContain("Never mind the docs");
+        expect(again).toContain("has spoken since Claude wrote this result");
+        expect(again).not.toContain("it reached you");
+      });
+
+      it("reports it once and does not loop when the second offer is rejected too", () => {
+        const h = refusedOnce();
+        h.router.onVoiceAppendSettled("vc_2", REJECTED);
+        h.router.onVoiceAppendSettled("vc_2", REJECTED);
+        h.router.onVoiceAppendSettled("vc_1", REJECTED);
+        expect(h.voice).toHaveLength(2);
+        expect(h.reported).toEqual([{ via: "refusal", outcome: "append-rejected", text: REPLY }]);
+        expect(kinds(h, "request.reply-unheard").map((e) => e.data)).toEqual([
+          { why: "append-rejected", reoffered: true, rejectionCode: "invalid_event" },
+        ]);
+        expect(h.timers.filter((t) => t.ms === REPLY_WINDOW_MS && !t.cancelled)).toEqual([]);
+      });
+
+      it("keeps the newer reply, not the refused older one offered again, when the call drops", () => {
+        const h = harness({ correlateAppends: true });
+        h.router.acceptSay("Tests are running now on staging.");
+        h.nowMs += 50;
+        h.router.acceptSay("The deployment finished without errors.");
+        h.nowMs += 50;
+        h.router.onVoiceAppendSettled("vc_1", REJECTED);
+        h.nowMs += 50;
+        h.router.onVoiceEnded({ dropped: true });
+        expect(h.kept).toEqual(["The deployment finished without errors."]);
+      });
+
+      it("reports it when the second offer is never spoken", () => {
+        const h = refusedOnce();
+        replyWindowRunsOut(h);
+        expect(h.voice).toHaveLength(2);
+        expect(h.reported).toEqual([{ via: "refusal", outcome: "not-heard", text: REPLY }]);
+      });
+
+      it("reports it when only the second offer was rejected", () => {
+        const h = harness({ correlateAppends: true });
+        h.router.acceptSay(REPLY);
+        replyWindowRunsOut(h);
+        h.router.onVoiceAppendSettled("vc_2", REJECTED);
+        expect(h.voice).toHaveLength(2);
+        expect(h.reported).toEqual([{ via: "refusal", outcome: "append-rejected", text: REPLY }]);
+      });
+
+      it("reports nothing when the second offer is spoken", () => {
+        const h = refusedOnce();
+        h.router.onOutputTranscript(outputDelta(REPLY + " ", 1_000, 2_000));
+        finishOutput(h);
+        h.router.onVoiceAppendSettled("vc_2", REJECTED);
+        expect(kinds(h, "request.reply-voiced")).toHaveLength(1);
+        expect(h.reported).toEqual([]);
+        expect(h.voice).toHaveLength(2);
+      });
+
+      it("leaves a reply merely never spoken unreported", () => {
+        const h = harness({ correlateAppends: true });
+        h.router.acceptSay(REPLY);
+        replyWindowRunsOut(h);
+        replyWindowRunsOut(h);
+        expect(kinds(h, "request.reply-unheard")).toHaveLength(1);
+        expect(h.reported).toEqual([]);
+      });
+
+      it.each([false, true])("takes a complete match already heard over a late rejection (standby: %s)", (standby) => {
+        const h = harness({ correlateAppends: true });
+        if (standby) h.router.onVoiceStandby(true);
+        h.router.acceptSay(REPLY);
+        if (standby) h.router.onVoiceStandby(false);
+        h.router.onOutputTranscript(outputDelta(REPLY + " ", 1_000, 2_000));
+        h.router.onVoiceAppendSettled("vc_1", REJECTED);
+        finishOutput(h);
+        expect(kinds(h, "request.reply-voiced")).toHaveLength(1);
+        expect(h.voice).toHaveLength(1);
+        expect(h.reported).toEqual([]);
+        h.router.onVoiceEnded({ dropped: true });
+        expect(h.kept).toEqual([]);
+      });
+
+      it("does not settle a cued reply on a late rejection of the append its second offer replaced", () => {
+        const h = harness({ correlateAppends: true });
+        h.router.onVoiceStandby(true);
+        h.router.acceptSay(REPLY);
+        h.router.onVoiceStandby(false);
+        replyWindowRunsOut(h);
+        h.router.onVoiceAppendSettled("vc_1", REJECTED);
+        expect(h.reported).toEqual([]);
+        replyWindowRunsOut(h);
+        expect(h.reported).toEqual([{ via: "cue", outcome: "not-heard", text: REPLY }]);
+      });
+
+      it("holds the second offer while a permission waits", () => {
+        const h = harness({ correlateAppends: true });
+        const decisions: PermissionDecision[] = [];
+        h.router.acceptSay(REPLY);
+        h.router.onAgentEvent(permissionEvent("p-refused", decisions));
+        const before = h.voice.length;
+        h.router.onVoiceAppendSettled("vc_1", REJECTED);
+        expect(h.voice).toHaveLength(before);
+        h.router.onAgentEvent({ kind: "permission.withdrawn", id: "p-refused" });
+        expect(h.voice.filter((v) => v.content === REPLY)).toHaveLength(2);
+      });
+
+      it("reports a refused reply once when a newer one for its request replaces it", async () => {
+        const h = harness({ correlateAppends: true });
+        await aTakenUp(h);
+        h.router.acceptSay(REPLY);
+        h.router.onVoiceAppendSettled("vc_1", REJECTED);
+        h.router.acceptSay("Correction: the build failed.");
+        h.router.onVoiceAppendSettled("vc_2", REJECTED);
+        expect(h.reported).toEqual([{ via: "refusal", outcome: "not-heard", text: REPLY }]);
+        expect(h.voice.filter((v) => v.content.includes(REPLY))).toHaveLength(2);
+      });
+
+      it("reports a cued reply on its rejection through the cue alone", () => {
+        const h = harness({ correlateAppends: true });
+        h.router.onVoiceStandby(true);
+        h.router.acceptSay(REPLY);
+        h.router.onVoiceAppendSettled("vc_1", REJECTED);
+        expect(h.voice).toHaveLength(1);
+        expect(h.reported).toEqual([{ via: "cue", outcome: "append-rejected", text: REPLY }]);
+        h.router.onVoiceEnded({ dropped: true });
+        expect(h.kept).toEqual([REPLY]);
+        h.router.onVoiceStarted(h.nowMs + 30_000, null);
+        h.router.onVoiceReady();
+        h.router.onVoiceAppendSettled(`vc_${String(h.voice.length)}`, REJECTED);
+        expect(h.reported).toHaveLength(1);
+      });
+
+      it("keeps it for the next call when the call drops on its second offer, then reports it once if that fails", () => {
+        const h = refusedOnce();
+        h.router.onVoiceEnded({ dropped: true });
+        expect(h.kept).toEqual([REPLY]);
+        expect(h.reported).toEqual([]);
+        h.router.onVoiceStarted(h.nowMs + 30_000, null);
+        h.router.onVoiceReady();
+        expect(h.voice.at(-1)?.content).toContain("Before the call dropped");
+        replyWindowRunsOut(h);
+        expect(h.reported).toEqual([{ via: "refusal", outcome: "not-heard", text: REPLY }]);
+        h.router.onVoiceEnded({ dropped: true });
+        expect(h.kept).toEqual([REPLY]);
+      });
     });
 
     it("does not recover a rejected standby reply after a newer correction was voiced", () => {
