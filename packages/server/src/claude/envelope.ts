@@ -12,7 +12,8 @@
  * never carries a line break.
  */
 import { oneLine } from "../util/text.js";
-import { CALL_START_TAG, type ExchangeLine } from "@agtvox/contracts";
+import { CALL_START_TAG, type ExchangeLine, type RequestContinuation } from "@agtvox/contracts";
+import { continuationNote } from "../core/continuation-note.js";
 import { addressee } from "../core/user-name.js";
 
 /** How the envelope labels the voice model's lines, telling them apart from the user's. */
@@ -90,10 +91,12 @@ export function renderActSignal(
   lastSequence: number,
   userName: string | null,
   replyToken: string | null = null,
+  continues?: RequestContinuation,
 ): string {
   return [
     `[agentvox · request ${delegationId}] Spoken request from ${addressee(userName).name}:`,
     `Act on the user's request in context ${String(firstSequence)} through ${String(lastSequence)}.`,
+    ...(continues === undefined ? [] : [continuationNote(continues)]),
     REPLY_LINE,
     ...(replyToken === null ? [] : [replyTokenLine(replyToken)]),
   ].join("\n");
@@ -115,16 +118,20 @@ export function renderActSignal(
  * One that carries the voice model's lines lists the exchange in order, a line per speaker turn,
  * each labelled (`Voice agent: "…"`, `Ada: "…"`), so Claude reads a follow-up question directly
  * before the user's answer to it and never takes the voice model's words for the user's.
+ *
+ * One that opens with the rest of an earlier request's utterance says so on the line after the
+ * exchange ({@link continuationNote}), so Claude never acts on those words alone.
  */
 export function renderDelegationEnvelope(
   delegationId: string,
   exchange: readonly ExchangeLine[],
   userName: string | null,
   replyToken: string | null = null,
+  continues?: RequestContinuation,
 ): string {
   const header = `[agentvox · request ${delegationId}] Spoken request from ${addressee(userName).name}:`;
   const body = quotedExchange(exchange, userName);
-  return [header, ...body, REPLY_LINE, ...(replyToken === null ? [] : [replyTokenLine(replyToken)])].join("\n");
+  return [header, ...body, ...(continues === undefined ? [] : [continuationNote(continues)]), REPLY_LINE, ...(replyToken === null ? [] : [replyTokenLine(replyToken)])].join("\n");
 }
 
 /**

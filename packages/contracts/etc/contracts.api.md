@@ -998,6 +998,7 @@ export interface DelegatedRequest {
         readonly last: number;
         readonly required: readonly number[];
     };
+    readonly continues?: RequestContinuation;
     // (undocumented)
     readonly exchange: readonly ExchangeLine[];
     // (undocumented)
@@ -1100,6 +1101,11 @@ export const listenOfferResultSchema: z.ZodDiscriminatedUnion<[z.ZodObject<{
             }>;
             text: z.ZodString;
         }, z.core.$strip>>;
+        continues: z.ZodOptional<z.ZodObject<{
+            requestId: z.ZodString;
+            earlierWords: z.ZodOptional<z.ZodString>;
+            words: z.ZodString;
+        }, z.core.$strip>>;
     }, z.core.$strip>;
     deliveryId: z.ZodUUID;
     expiresAt: z.ZodNumber;
@@ -1133,6 +1139,11 @@ export const listenResultSchema: z.ZodDiscriminatedUnion<[z.ZodObject<{
                 voice: "voice";
             }>;
             text: z.ZodString;
+        }, z.core.$strip>>;
+        continues: z.ZodOptional<z.ZodObject<{
+            requestId: z.ZodString;
+            earlierWords: z.ZodOptional<z.ZodString>;
+            words: z.ZodString;
         }, z.core.$strip>>;
     }, z.core.$strip>;
     deliveryId: z.ZodUUID;
@@ -1780,6 +1791,13 @@ export const requestClaimedSchema: z.ZodObject<{
 export const requestClaimSchema: z.ZodObject<{
     sessionId: z.ZodString;
 }, z.core.$strict>;
+
+// @public
+export interface RequestContinuation {
+    readonly earlierWords?: string | undefined;
+    readonly requestId: string;
+    readonly words: string;
+}
 
 // @public
 export interface RequestDelivered {

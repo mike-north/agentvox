@@ -6,7 +6,9 @@
  * and this module recognises that sentence in the model's own output transcript. Matching is
  * deliberately strict: the phrase must be the entire sentence, so negations and quotations
  * ("I'm not stopping Claude now") never fire, and approvals/denials must carry the codeword of
- * the permission request that is currently pending.
+ * the permission request that is currently pending. A phrase set in quotation marks is being
+ * mentioned, and one that ends in a question mark is being asked about, so neither is a decision:
+ * other punctuation and case are ignored, those two are not.
  *
  * Output transcript deltas arrive as arbitrary fragments, so {@link SentenceSplitter} turns them
  * into complete sentences first and the router calls {@link detectTrigger} once per sentence.
@@ -73,17 +75,58 @@ function isWholeSentence(sentence: string, phrase: string): boolean {
 }
 
 /**
+ * Quotation marks of any script, straight or curly, and the primes and backtick that pass for them.
+ * No trigger phrase or codeword is spelled with an apostrophe, so a single mark counts too.
+ */
+const QUOTATION_MARK = /[\p{Pi}\p{Pf}"'`＂＇„‚〝〞〟″′ʺʹ「」『』]/u;
+
+/** Question marks of any script, and the combined question and exclamation marks. */
+const QUESTION_MARK = /[?？¿؟⸮⁇⁈⁉‽]/u;
+
+/**
+ * How a sentence holds the phrase it matched: `stated` is the voice model acting; `quoted` (any
+ * quotation mark in the sentence, since the other may fall in the sentence next to it) and
+ * `questioned` are it talking about the phrase, which decides nothing.
+ */
+export type TriggerForm = "stated" | "quoted" | "questioned";
+
+/** A trigger phrase found as a whole sentence, and the form it was said in. */
+export interface TriggerMention {
+  readonly trigger: Trigger;
+  readonly form: TriggerForm;
+}
+
+/**
+ * The trigger phrase a completed sentence consists of, in whatever form it was said, or null when
+ * the sentence is not one. Only a `stated` one may be acted on ({@link detectTrigger}); the others
+ * are reported so a caller can record them and still keep a codeword they hold out of a log.
+ */
+export function findTriggerMention(assistantSentence: string, pending: PendingPermission | null): TriggerMention | null {
+  const trigger = wholeSentenceTrigger(assistantSentence, pending);
+  if (trigger === null) return null;
+  const form = QUOTATION_MARK.test(assistantSentence) ? "quoted" : QUESTION_MARK.test(assistantSentence) ? "questioned" : "stated";
+  return { trigger, form };
+}
+
+/**
  * Classifies one completed sentence of the voice model's speech.
  *
  * @param assistantSentence A single sentence from the model's output transcript.
  * @param pending The permission request awaiting a verdict, or null when none is pending (in
  *   which case approve/deny can never match).
- * @returns The requested action, or null when the sentence is not a trigger phrase.
+ * @returns The requested action, or null when the sentence is not a trigger phrase, or only quotes
+ *   one or asks about it.
  */
 export function detectTrigger(
   assistantSentence: string,
   pending: PendingPermission | null,
 ): Trigger | null {
+  const mention = findTriggerMention(assistantSentence, pending);
+  return mention?.form === "stated" ? mention.trigger : null;
+}
+
+/** The phrase `assistantSentence` consists of, whatever its punctuation. */
+function wholeSentenceTrigger(assistantSentence: string, pending: PendingPermission | null): Trigger | null {
   if (isWholeSentence(assistantSentence, STOP_PHRASE)) return { kind: "stop" };
   if (isWholeSentence(assistantSentence, HANG_UP_PHRASE)) return { kind: "hangUp" };
   if (pending === null) return null;

@@ -57,6 +57,22 @@ export interface ExchangeLine {
 }
 
 /**
+ * Says that a spoken request opens with the rest of an utterance an earlier request was cut from:
+ * the earlier one was handed over before those words were transcribed, or while the user was still
+ * talking. The two are one request, so an agent acts on them together.
+ *
+ * @public
+ */
+export interface RequestContinuation {
+  /** The earlier request's id. */
+  readonly requestId: string;
+  /** What the user said in the earlier request, shortened; absent when no longer known. */
+  readonly earlierWords?: string | undefined;
+  /** This request's first words, the ones that carry the earlier request on. */
+  readonly words: string;
+}
+
+/**
  * A spoken request as the bridge hands it to the bound agent's adapter, before any envelope: the
  * delegation id and the conversation it was spoken in, since the previous request, oldest first.
  * The user's lines are the request; the voice model's lines (its follow-up questions, kept short)
@@ -72,6 +88,8 @@ export interface DelegatedRequest {
   readonly exchange: readonly ExchangeLine[];
   /** The inclusive range containing the request when all its context rows were acknowledged. */
   readonly context?: { readonly first: number; readonly last: number; readonly required: readonly number[] };
+  /** Present when the request opens with words that carry on an earlier one. */
+  readonly continues?: RequestContinuation;
 }
 
 /**

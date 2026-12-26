@@ -17,7 +17,7 @@
  * Invariants:
  *  - The user's raw speech is never parsed for consent or cancellation. Only the voice model's own
  *    spoken trigger phrases (see `openai/prompt.ts` and `core/triggers.ts`) resolve a permission,
- *    stop the agent, or hang up the call.
+ *    stop the agent, or hang up the call. A phrase it quotes or says as a question resolves nothing.
  *  - A trigger phrase counts only when the user has spoken since the voice model could last have
  *    been steered without them: since the pending permission's question was put to it, or since
  *    the call began. The model's words alone are never enough, since text that reached the model
@@ -47,7 +47,10 @@
  *    the bridge no longer follows it. Nothing is superseded or forgotten, not even when the
  *    call ends.
  *  - Every word the user said reaches exactly one request: a fragment that arrives after its
- *    request was cut goes to the next one, never nowhere. A delegation that brings no words of its
+ *    request was cut goes to the next one, never nowhere, and that one tells the agent which
+ *    earlier request the words carry on, so they are not acted on alone. When words that belonged to
+ *    a request arrive after it was handed over, the voice model is told the agent lacks them. A
+ *    delegation that brings no words of its
  *    own, close to a turn whose words a request still in flight claimed, is that request delegated
  *    again: nothing new is handed over, and the voice model is told the request is already with
  *    the agent. One further from any turn waits for its words, which may still be in transit; if
@@ -56,6 +59,9 @@
  *    end when the bridge is re-bound is never handed to the session bound since, and the voice
  *    model is told it may not have run, as for a request in flight at the re-bind that the
  *    previous binding's adapter could still take back.
+ *  - A delegation belongs to the call it arrived in. If that call ends before its request is cut, the
+ *    request is still handed over, with that call's words only: speech from the next call is never
+ *    added to it, and nothing about it is said on the next call.
  *  - A re-bind withdraws through the adapter of the binding it ends, never the one bound since:
  *    only that adapter knows whether a request it holds can still be taken back, or was handed
  *    over and runs in that session anyway.
@@ -122,8 +128,8 @@ import { EarlyOutcomeWords } from "../observability/early-outcome-words.js";
 import { buildRecap, type GapFacts } from "./recap.js";
 import { composeExchange } from "./exchange.js";
 import { CODEWORDS, pickCodeword } from "./codewords.js";
-import { SentenceSplitter, codewordsHeard, containsCodeword, containsTriggerPhrase, detectTrigger, nameTriggerPhrases, type StampedSentence, type Trigger } from "./triggers.js";
-import { TranscriptAssembler, type RequestCut } from "./turns.js";
+import { SentenceSplitter, codewordsHeard, containsCodeword, containsTriggerPhrase, detectTrigger, findTriggerMention, nameTriggerPhrases, type StampedSentence, type Trigger } from "./triggers.js";
+import { TranscriptAssembler, type DelegationMark, type RequestCut } from "./turns.js";
 import { DEFAULT_REPLY_HEARD_WINDOW_MS, ReplyTracker, type ReplyVerdict, type TrackedReply } from "./reply-tracker.js";
 import { MICROPHONE_LOST_NOTE } from "./microphone-notes.js";
 import {
@@ -501,6 +507,29 @@ const SPEECH_AFTER_HANDOVER_MAX = 8;
  */
 export const DEFAULT_SPEECH_SETTLE: SpeechSettleTimings = { quietMs: 400, capMs: 1_500 };
 
+/** Most characters of an earlier request's words quoted to the agent beside the words that carry it on. */
+const MAX_EARLIER_WORDS_CHARS = 300;
+
+/** One conversation row offered to the session, and whether the session confirmed holding it. */
+interface ContextRow {
+  readonly sequence: number;
+  readonly stored: Promise<boolean>;
+  readonly userTurns: readonly string[];
+  readonly utterances: readonly string[];
+}
+
+/** A request cut from the transcript, with the conversation rows that hold its words. */
+interface PreparedRequest {
+  readonly cut: RequestCut;
+  readonly contextRows: readonly ContextRow[];
+  /** The rows that hold the user's latest turn, the one the delegation can ask to act on. */
+  readonly intendedRows: readonly ContextRow[];
+  /** Whether those rows hold every word of the request. */
+  readonly completeContext: boolean;
+  /** Whether the session confirmed holding each row, in order; empty unless complete. */
+  readonly stored: readonly boolean[];
+}
+
 /** What a settle wait saw: how long it waited, and the user fragments that arrived meanwhile. */
 interface SettleOutcome {
   /** What the wait was for: the user's turn to end, or the request's first words to arrive. */
@@ -511,6 +540,15 @@ interface SettleOutcome {
   readonly lastFragmentMs: number | null;
   /** Whether the cap ended the wait, rather than the quiet window. */
   readonly capped: boolean;
+}
+
+/**
+ * What the voice model is told, silently, when the last of the user's words for a request were
+ * transcribed only after it was handed over. The model heard the user, so it can judge whether the
+ * missing words matter; the bridge cannot, and hands nothing over that was not delegated.
+ */
+function lateWordsNote(user: string, agent: string): string {
+  return `Some of what ${user} said for this request was transcribed only after it was handed over, so ${agent} does not have those words. If they change what was asked, hand it over again now; the missing words go with it, marked as part of this request.`;
 }
 
 /**
@@ -649,11 +687,15 @@ export class DelegationRouter {
   readonly #cutChain = new SerialQueue();
   /** Settle waits listening for the user's next transcript fragment. */
   readonly #speechListeners = new Set<() => void>();
+  /** Moves on whenever a call starts or ends, so work begun in a call can tell it is over. */
+  #callGeneration = 0;
   /**
    * The most recent cut: its request, when its delegation arrived (router clock), and whether a
-   * late fragment of it has been recorded yet (once per request).
+   * late fragment of it has been recorded yet (once per request). `tellLate`
+   * says whether the voice model is still to be told if more of its words arrive: false once told,
+   * and for a cut that took no words of its own.
    */
-  #lastCut: { readonly id: string; readonly delegatedAt: number; lateReported: boolean } | null = null;
+  #lastCut: { readonly id: string; readonly delegatedAt: number; lateReported: boolean; tellLate: boolean } | null = null;
   /**
    * How many times the bridge has been bound to a session: asynchronous work that waited across
    * a change of binding belongs to the previous one and must not affect the one now current.
@@ -663,7 +705,7 @@ export class DelegationRouter {
   #conversation = 0;
   /** Each context sequence and its receipt belongs to the current binding alone. */
   #contextSequence = 0;
-  readonly #contextFragments = new Map<number, { readonly sequence: number; readonly stored: Promise<boolean>; readonly userTurns: readonly string[]; readonly utterances: readonly string[] }>();
+  readonly #contextFragments = new Map<number, ContextRow>();
   /** Identities are unique for this bridge run, even across binding changes. */
   #nextUtterance = 0;
   /** Utterance IDs for entry timing, needed only until the request is taken up or ends. */
@@ -963,6 +1005,10 @@ export class DelegationRouter {
         data: { sinceDelegationMs, chars: delta.delta.length },
       });
     }
+    if (arrival === "late" && this.#lastCut?.tellLate === true && SPOKEN_CHARS.test(delta.delta)) {
+      this.#lastCut.tellLate = false;
+      this.#voiceAbout(this.#lastCut.id, "thinking", lateWordsNote(this.#user().name, this.#phrases.name));
+    }
     this.#deps.ui({ kind: "caption", role: "user", text: delta.delta, final: false });
     if (!SPOKEN_CHARS.test(delta.delta)) return;
     const startMs = this.#assembler.absoluteMs(delta.start_ms);
@@ -1050,7 +1096,9 @@ export class DelegationRouter {
     if (event.delegation.target !== "client") return;
     const id = event.delegation.id;
     const delegatedAt = this.#now();
-    const offsetAbsMs = this.#assembler.absoluteMs(event.offset_ms);
+    const mark = this.#assembler.markAt(event.offset_ms);
+    const offsetAbsMs = mark.atMs;
+    const callGeneration = this.#callGeneration;
     const latestEnd = this.#assembler.latestInputEndMs();
     this.#emit({
       level: "debug",
@@ -1063,7 +1111,7 @@ export class DelegationRouter {
     const conversation = this.#conversation;
     const capture = beginCapture?.();
     const cutting = this.#cutChain.run(async () => {
-      const cut = await this.#cutRequest(id, event.offset_ms, delegatedAt, binding);
+      const cut = await this.#cutRequest(id, mark, delegatedAt, binding);
       if (cut === null) return null;
       this.#flushContext();
       const contextRows = cut.fragmentIds.flatMap((fragment) => {
@@ -1085,6 +1133,28 @@ export class DelegationRouter {
     const call = capture?.consume();
     if (capture !== undefined && call === undefined) return;
     if (this.#isClosed()) return;
+    // The call's end marked only requests already in the ledger; this one was not there yet.
+    if (callGeneration !== this.#callGeneration) this.#outlivedCall.add(id);
+    try {
+      await this.#handOver({ id, prepared, mark, delegatedAt, call, captured: capture !== undefined, conversation });
+    } finally {
+      if (this.#inFlight(id) === null) this.#outlivedCall.delete(id);
+    }
+  }
+
+  /**
+   * Hands a cut request to the agent, or tells the voice model why there is nothing to hand over.
+   * `prepared` is null when the bridge was re-bound before the cut.
+   */
+  async #handOver({ id, prepared, mark, delegatedAt, call, captured, conversation }: {
+    readonly id: string;
+    readonly prepared: PreparedRequest | null;
+    readonly mark: DelegationMark;
+    readonly delegatedAt: number;
+    readonly call: symbol | undefined;
+    readonly captured: boolean;
+    readonly conversation: number;
+  }): Promise<void> {
     if (prepared === null) {
       if (conversation !== this.#conversation) return;
       // Asked of the previous binding: handing it to the session bound since would run it there.
@@ -1095,12 +1165,15 @@ export class DelegationRouter {
         ids: { request: id },
         data: {},
       });
-      if (capture === undefined) this.#voiceAbout(id, "commentary", reboundTell(this.#user().name, this.#phrases.terminology));
+      if (!captured) this.#voiceAbout(id, "commentary", reboundTell(this.#user().name, this.#phrases.terminology));
       return;
     }
     const { cut, contextRows, intendedRows, completeContext, stored } = prepared;
-    const repeated = cut.repeats.filter((r) => this.#inFlight(r) !== null);
-    if (cut.repeats.length > 0) {
+    // A stray mark transcribed late adds nothing to the request it belongs with.
+    const wordless = cut.continues !== null && !cut.turns.some((turn) => turn.speaker === "user" && SPOKEN_CHARS.test(turn.text));
+    const repeats = wordless ? [cut.continues.requestId] : cut.repeats;
+    const repeated = repeats.filter((r) => this.#inFlight(r) !== null);
+    if (repeats.length > 0) {
       // The original requests still own these words, even if their agent has yet to receive them.
       const first = this.#ledger.inFlight()[0];
       const behind = first !== undefined && !repeated.includes(first.id);
@@ -1144,12 +1217,7 @@ export class DelegationRouter {
         ids: { request: id },
         data: {},
       });
-      this.#voice({
-        kind: "thinking",
-        delegationId: id,
-        content:
-          `No spoken request text was captured; ask ${this.#user().name} to repeat what they want ${this.#phrases.name} to do.`,
-      });
+      this.#voiceAbout(id, "thinking", `No spoken request text was captured; ask ${this.#user().name} to repeat what they want ${this.#phrases.name} to do.`);
       return;
     }
     // GPT-Live delegates each id once; a repeat is not tracked twice.
@@ -1169,11 +1237,17 @@ export class DelegationRouter {
     if (this.#recapActive) this.#recapRequests.add(id);
     this.#ledger.queue(id);
     this.#armWindow(id);
+    const earlierWords = cut.continues === null ? undefined : this.#requestWords.get(cut.continues.requestId);
+    const continues = cut.continues === null ? undefined : {
+      requestId: cut.continues.requestId,
+      ...optional({ earlierWords: earlierWords === undefined ? undefined : truncate(earlierWords, MAX_EARLIER_WORDS_CHARS) }),
+      words: cut.continues.text,
+    };
     const startedAt = this.#now();
     const agent = this.#deps.agent();
     try {
       if (agent === null) throw new Error(`no ${this.#deps.unboundPhrases.sessionName} session is bound`);
-      await agent.post({ id, exchange, ...optional({ context }) }, call);
+      await agent.post({ id, exchange, ...optional({ context, continues }) }, call);
       if (this.#isClosed()) return;
       const handoverMs = this.#now() - startedAt;
       // Quotes the user's words only, and only while the transcript is logged; the voice lines
@@ -1190,7 +1264,8 @@ export class DelegationRouter {
         },
         durMs: handoverMs,
       });
-      this.#afterHandover = { id, at: this.#now(), offsetMs: offsetAbsMs, reported: 0 };
+      // Speech of a later call says nothing about how long this request should have waited.
+      if (!this.#outlivedCall.has(id)) this.#afterHandover = { id, at: this.#now(), offsetMs: mark.atMs, reported: 0 };
       // False when the session already took it up during the hand-over, or it has ended.
       this.#ledger.delivered(id);
       const record = this.#inFlight(id);
@@ -1307,14 +1382,14 @@ export class DelegationRouter {
   }
 
   /**
-   * Cuts the request for delegation `id` at `offsetMs`, after waiting for the user's turn to settle
+   * Cuts the request for delegation `id` at `mark`, after waiting for the user's turn to settle
    * when the delegation fell inside it; `delegatedAt` is when the delegation arrived, and `binding`
    * the binding it arrived in. Null, with nothing cut, when the bridge has been re-bound since.
    */
-  async #cutRequest(id: string, offsetMs: number, delegatedAt: number, binding: number): Promise<RequestCut | null> {
+  async #cutRequest(id: string, mark: DelegationMark, delegatedAt: number, binding: number): Promise<RequestCut | null> {
     if (this.#isClosed()) return null;
     // A cut that would claim nothing may be a request whose words are still being transcribed.
-    const waitFor = this.#assembler.userTurnOpenAt(offsetMs) ? "turn-end" : this.#assembler.claimsAt(offsetMs) ? null : "words";
+    const waitFor = this.#assembler.userTurnOpenAt(mark) ? "turn-end" : this.#assembler.claimsAt(mark) ? null : "words";
     if (waitFor !== null) {
       const settled = await this.#settleSpeech(delegatedAt, waitFor);
       if (this.#isClosed()) return null;
@@ -1329,8 +1404,8 @@ export class DelegationRouter {
       }
     }
     if (binding !== this.#bindings) return null;
-    const cut = this.#assembler.takeRequest(offsetMs, id);
-    this.#lastCut = { id, delegatedAt, lateReported: false };
+    const cut = this.#assembler.takeRequest(mark, id);
+    this.#lastCut = { id, delegatedAt, lateReported: false, tellLate: cut.turns.length > 0 && cut.repeats.length === 0 };
     return cut;
   }
 
@@ -1397,6 +1472,7 @@ export class DelegationRouter {
    */
   onVoiceStarted(epochMs: number, userName: string | null, instructions = "", standbyEnabled = false): void {
     if (this.#isClosed()) return;
+    this.#callGeneration += 1;
     this.#earlyOutcomeWords.reset();
     this.#userName = userName;
     this.#assembler.beginSession(epochMs);
@@ -1603,6 +1679,7 @@ export class DelegationRouter {
    */
   onVoiceEnded(end: { readonly dropped: boolean } = { dropped: false }): void {
     if (this.#isClosed()) return;
+    this.#callGeneration += 1;
     // No later fragment can extend the tail after the call ends. It can veto earlier evidence
     // even if its last words arrived without a sentence terminator.
     const tail = this.#splitter.flushStamped();
@@ -3122,7 +3199,7 @@ export class DelegationRouter {
     let said = this.#pending === null ? sentence : maskWords(sentence, this.#pending.codeword, "[codeword]");
     for (const retired of this.#usedCodewords) {
       if (retired === this.#pending?.codeword) continue;
-      const late = detectTrigger(sentence, { codeword: retired });
+      const late = findTriggerMention(sentence, { codeword: retired })?.trigger;
       if (late?.kind === "approve" || late?.kind === "deny") said = maskWords(said, retired, "[codeword]");
     }
     this.#replies.voiceSaid({ ...stamped, startMs: span.startMs, endMs: span.endMs });
@@ -3133,11 +3210,14 @@ export class DelegationRouter {
       ids: this.#requestIds(),
       data: this.#logTranscript() ? { text: said } : { chars: sentence.length },
     });
-    const trigger = detectTrigger(
-      sentence,
-      this.#pending ? { codeword: this.#pending.codeword } : null,
-    );
     const pending = this.#pending;
+    const mention = findTriggerMention(sentence, pending === null ? null : { codeword: pending.codeword });
+    if (mention !== null && mention.form !== "stated") {
+      const about = mention.trigger.kind === "approve" || mention.trigger.kind === "deny" ? pending?.requestId ?? null : null;
+      this.#triggerIgnored(mention.trigger, about, mention.form);
+      return;
+    }
+    const trigger = mention?.trigger ?? null;
     if (trigger === null) {
       if (pending?.asked === true && pending.outputBeforeQuestionMs !== null
         && pending.questionAudioStartMs === null && Number.isFinite(span.startMs)
@@ -3265,6 +3345,8 @@ export class DelegationRouter {
       "no-speech": "no user speech was transcribed",
       "spoke-after": "the user's next speech began after it",
       settled: "its permission was settled meanwhile",
+      quoted: "it was said in quotation marks",
+      questioned: "it was said as a question",
       "call-ended": "the call ended",
       "re-bound": "the bridge was re-bound",
     }[why];
