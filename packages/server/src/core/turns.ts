@@ -140,7 +140,8 @@ export interface RequestCut {
   readonly repeats: readonly string[];
   /**
    * The earlier request this one's first words carry on from, or null when they open an utterance
-   * of their own. They carry it on when they start inside what it was cut from and were
+   * of their own. They carry it on when they start before the end of what it was cut from
+   * (inside it, or earlier in the same user turn) and were
    * transcribed too late for it, or when they follow its words with no more than a short pause
    * ({@link SAME_SENTENCE_GAP_MS}) and those had not ended a sentence.
    */
@@ -407,7 +408,9 @@ export class TranscriptAssembler {
   /**
    * Whether the first words in `taken`, just claimed for `requestId`, carry on an utterance an
    * earlier request was cut from, and which: the request that claimed the nearest words before them
-   * in the same user turn, unless a pause or a full stop came between, else the first whose cut they start inside. Only a request of the same
+   * in the same user turn, unless a longer pause than
+   * {@link SAME_SENTENCE_GAP_MS} or a full stop came between, else the first whose cut they start inside, or whose words they lead into
+   * in the same turn. Only a request of the same
    * session: nobody finishes a sentence in the next call.
    */
   #continuationOf(input: readonly UserFragment[], taken: readonly UserFragment[], requestId: string | null): Continuation | null {
