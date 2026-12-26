@@ -22,6 +22,8 @@ import { privateHome } from "../support/private-home.js";
 export interface BridgeExtras {
   readonly home?: string;
   readonly standbyEnabled?: boolean;
+  /** Lets the work brief quote terminal work, as `VOX_BRIEF_TERMINAL_WORK=on` does. */
+  readonly briefTerminalWork?: boolean;
   /** Allows tests to exercise unanswered pickup without waiting for the production deadline. */
   readonly placementWaitMs?: () => number;
   readonly mailbox?: { readonly store: MailboxStore; readonly timings?: Partial<MailboxTimings> };
@@ -168,6 +170,7 @@ export async function startBridge(port: number, extras: BridgeExtras = {}): Prom
       openaiProjectId: "test-project",
       ...(extras.phoneRejoinMinutes === undefined ? {} : { phoneRejoinMinutes: extras.phoneRejoinMinutes }),
       standbyEnabled: extras.standbyEnabled ?? DEFAULT_CONFIG.standbyEnabled,
+      briefTerminalWork: extras.briefTerminalWork ?? DEFAULT_CONFIG.briefTerminalWork,
       ...(mailbox === undefined ? {} : { mailbox: { bucket: "fake-bucket-not-real", region: "us-test-1" } }),
     },
     publicDir,

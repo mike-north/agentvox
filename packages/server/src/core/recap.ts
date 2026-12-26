@@ -40,6 +40,12 @@ export function possibleQuestion(text: string): string | null {
 
 /** Evidence held for the current binding, sampled before a call can receive audio. */
 export interface WorkBriefSource {
+  /**
+   * What the brief may draw on. `spoken` holds only requests made by voice, `say` reports and
+   * permission state, and says so, since newer work may have been typed; `session` adds the
+   * terminal's own work.
+   */
+  readonly scope: "spoken" | "session";
   /** Latest observed user request that entered the session, regardless of input surface. */
   readonly task: string | null;
   /** State inferred from bound session events, as of setup. Null means there is no state evidence. */
@@ -59,14 +65,17 @@ export interface WorkBriefSource {
 /** Builds silent work context within the same budget as the conversation recap. */
 export function buildWorkBrief(source: WorkBriefSource): string | null {
   const heading = "# Work at call setup";
+  const spokenOnly = source.scope === "spoken";
   const lines = [heading];
+  if (spokenOnly) lines.push("This covers only requests made by voice, spoken reports and permission state. Work typed in the terminal is not included, so check with the terminal about it.");
+  const factsFrom = lines.length;
   if (source.activity !== null) lines.push(`Last known session state at setup: ${source.activity}.`);
   if (source.permission === "terminal") lines.push("The session was waiting for a permission answer in the terminal at setup.");
   if (source.permission === "voice") lines.push("A permission prompt was pending at setup. Follow current permission instructions for where it can be answered.");
 
   // Bound each field before fitting the whole brief so one long excerpt leaves room for other facts.
   const excerpts = [
-    { label: "Latest user request in the session", raw: source.task, points: 128, format: quotedUserWords },
+    { label: spokenOnly ? "Latest request made by voice" : "Latest user request in the session", raw: source.task, points: 128, format: quotedUserWords },
     { label: "Possible open question", raw: source.question, points: 100, format: reportedText },
     ...source.reports.slice(-WORK_BRIEF_REPORTS).reverse().map((raw) => ({
       label: "Recent reported result", raw, points: 80, format: (text: string, max: number) => sayQuote(text, max, source.codeword),
@@ -86,10 +95,10 @@ export function buildWorkBrief(source: WorkBriefSource): string | null {
     });
     const brief = [...lines, ...observations].join("\n");
     if (brief.length <= RECAP_MAX_CHARS && estimateSayTokens(brief) <= SAY_TOKEN_BUDGET) {
-      return lines.length + observations.length === 1 ? null : brief;
+      return lines.length + observations.length === factsFrom ? null : brief;
     }
   }
-  return lines.length === 1 ? null : lines.join("\n");
+  return lines.length === factsFrom ? null : lines.join("\n");
 }
 
 /** Numeric observations during one call gap, not a task record or a store of missed speech. */

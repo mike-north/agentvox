@@ -404,11 +404,22 @@ Nothing is sent for a first session or after **End conversation**. Persisting a 
 ### Addendum (2026-12-08): work at call setup
 
 The initial instructions for a new call include a silent brief of work the bridge has observed in
-the bound session. This includes a phone taking over a laptop call. The brief can quote the latest
-request that reached the terminal, the latest observed tool step, up to three recent accepted
-`say` results, and a possible open question. It records any known permission prompt separately
-from the instructions that can authorize a spoken answer. A trailing question in a report or a
-terminal reply is tentative because the user may have answered it elsewhere.
+the bound session. This includes a phone taking over a laptop call. By default the brief draws only
+on what already belonged to the voice conversation: the latest request made by voice, up to three
+recent accepted `say` results and a possible open question from the latest one. It also records any
+known permission prompt, without its description and whichever turn raised it, separately from the
+instructions that can authorize a spoken answer. It says that typed work is left out, so the voice
+model checks with the terminal instead of presenting an old spoken request as the current work.
+
+Text the user typed was never addressed to the voice service, so including it is the user's choice.
+With `VOX_BRIEF_TERMINAL_WORK=on` the brief can also quote the latest request typed in the
+terminal, the latest observed tool step and a question from a terminal reply, and state the last
+known busy or idle status. Without it none of that is kept for the brief. The choice covers every
+turn's steps and replies, spoken turns included, because a prompt typed during a spoken turn can
+join it. A typed prompt still retires an earlier question, step or terminal permission in the brief:
+that takes the fact of a newer prompt, not its words. A trailing question in a report or a terminal
+reply is tentative because the user may have answered it elsewhere. The setting leaves live
+permission questions and progress notes alone.
 
 The work brief fits the same budget as the resumed conversation recap. Quoted text is reference
 material and cannot supply a spoken trigger phrase. A normal greeting still opens the call. The

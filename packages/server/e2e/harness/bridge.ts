@@ -101,6 +101,8 @@ export interface StartBridgeOptions {
   readonly standbyProbe?: { readonly idleTimeoutS: number };
   /** Enable speech-wake standby with the product timeout. */
   readonly standbyEnabled?: boolean;
+  /** Let the work brief quote terminal work. */
+  readonly briefTerminalWork?: boolean;
   /** Whether the run records transcript text; existing scenarios opt in by default. */
   readonly logTranscript?: boolean;
   /** Record the call's commentary and speech timings for a Tier B scenario. */
@@ -179,7 +181,7 @@ export async function startBridge(opts: StartBridgeOptions): Promise<RunningBrid
     : opts.liveSessionDeps;
   const options: AgentVoxServerOptions & { readonly home: string } = {
     home: opts.home,
-    config: { ...DEFAULT_CONFIG, port: opts.port, openBrowser: false, mailbox: opts.mailbox?.config ?? null, logTranscript: opts.logTranscript ?? true, standbyEnabled: opts.standbyEnabled ?? false, ...voice },
+    config: { ...DEFAULT_CONFIG, port: opts.port, openBrowser: false, mailbox: opts.mailbox?.config ?? null, logTranscript: opts.logTranscript ?? true, standbyEnabled: opts.standbyEnabled ?? false, briefTerminalWork: opts.briefTerminalWork ?? false, ...voice },
     publicDir: join(opts.checkout, "packages/server/public"),
     emit: events.emit,
     run,

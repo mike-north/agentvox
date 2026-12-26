@@ -167,7 +167,7 @@ function inFlightIds(h: Harness): string[] {
 }
 
 function harness(
-  opts: { correlateAppends?: boolean; onStandbyNote?: () => void; onStatusChanged?: () => void; now?: (current: number) => number; useFakeClock?: boolean; logTranscript?: boolean; sink?: EventSink; pickCodeword?: (avoid: ReadonlySet<string>) => string; onSendVoice?: (h: Harness) => void; setTimer?: ScheduleTimer } = {},
+  opts: { correlateAppends?: boolean; onStandbyNote?: () => void; onStatusChanged?: () => void; now?: (current: number) => number; useFakeClock?: boolean; logTranscript?: boolean; briefTerminalWork?: boolean; sink?: EventSink; pickCodeword?: (avoid: ReadonlySet<string>) => string; onSendVoice?: (h: Harness) => void; setTimer?: ScheduleTimer } = {},
 ): Harness {
   heldDecisions.clear();
   const h: Harness = {
@@ -278,6 +278,7 @@ function harness(
     permissionQuestionWaitMs: 9_000,
     replyPauseMs: 1_500,
     ...(opts.logTranscript === undefined ? {} : { logTranscript: opts.logTranscript }),
+    ...(opts.briefTerminalWork === undefined ? {} : { briefTerminalWork: opts.briefTerminalWork }),
   });
   // The voice is up from the start, so its session timeline starts now too: offsets in these
   // tests are milliseconds after the harness clock's start.
@@ -6142,7 +6143,7 @@ describe("early outcome word diagnostics", () => {
 });
 
 /** Rejoin uses only bridge observations, isolated by conversation and binding lifetimes. */
-describe("work brief lifecycle", () => {
+describe("work brief lifecycle with terminal work included", () => {
   /** A tool step observed in the bound session's own turn. */
   const step = { kind: "tool.used", toolName: "Read", summary: "read the heading parser", bySubagent: false } as const;
   const task = "Investigate how the parser handles empty headings.";
@@ -6152,7 +6153,7 @@ describe("work brief lifecycle", () => {
   };
 
   it.each(["yes", "Continue.", "Yes, please do that.", "Blue", "Option B", "👍"])("keeps the work topic after the short answer %s and drops the previous question and step", (answer) => {
-    const h = harness();
+    const h = harness({ briefTerminalWork: true });
     start(h, task);
     h.router.onAgentEvent(step);
     h.router.acceptSay(question);
@@ -6164,7 +6165,7 @@ describe("work brief lifecycle", () => {
   });
 
   it("updates the topic for a new task and treats a dated step as history once idle", () => {
-    const h = harness();
+    const h = harness({ briefTerminalWork: true });
     start(h, task);
     h.router.onAgentEvent(step);
     h.nowMs += 25_000;
@@ -6181,7 +6182,7 @@ describe("work brief lifecycle", () => {
   });
 
   it("keeps a say question at turn end and clears it on a later report without a question", () => {
-    const h = harness();
+    const h = harness({ briefTerminalWork: true });
     start(h, task);
     h.router.acceptSay(question);
     h.router.onAgentEvent({ kind: "turn.finished", finalText: "Done for now." });
@@ -6191,7 +6192,7 @@ describe("work brief lifecycle", () => {
   });
 
   it.each(["tool.used", "turn.finished", "agent.idle"] as const)("clears a terminal permission after %s", (kind) => {
-    const h = harness();
+    const h = harness({ briefTerminalWork: true });
     h.voiceUp = false;
     const decisions: PermissionDecision[] = [];
     h.router.onAgentEvent(permissionEvent("pass", decisions));
@@ -6203,7 +6204,7 @@ describe("work brief lifecycle", () => {
   });
 
   it("retains the terminal permission after a voice hold expires", () => {
-    const h = harness();
+    const h = harness({ briefTerminalWork: true });
     const decisions: PermissionDecision[] = [];
     h.router.onAgentEvent(permissionEvent("expiry", decisions));
     expect(h.router.workBrief()).toContain("permission prompt was pending");
@@ -6215,7 +6216,7 @@ describe("work brief lifecycle", () => {
   });
 
   it.each(["unreachable", "rebind"])("forgets work from a previous session after %s", (boundary) => {
-    const h = harness();
+    const h = harness({ briefTerminalWork: true });
     start(h, task);
     h.router.onAgentEvent(step);
     h.router.acceptSay(question);
@@ -6227,7 +6228,7 @@ describe("work brief lifecycle", () => {
   });
 
   it("retains the user's relayed words only after the request is taken up", async () => {
-    const h = harness();
+    const h = harness({ briefTerminalWork: true });
     h.router.onInputTranscript(inputDelta(task, 100, 200));
     await h.router.onDelegation(delegation("task-relay", 300));
     expect(h.router.workBrief() ?? "").not.toContain(task);
@@ -6236,7 +6237,7 @@ describe("work brief lifecycle", () => {
   });
 
   it("keeps the topic when a relayed answer resolves an open question", async () => {
-    const h = harness();
+    const h = harness({ briefTerminalWork: true });
     start(h, task);
     h.router.acceptSay(question);
     h.router.onAgentEvent({ kind: "turn.finished", finalText: "" });
@@ -6248,11 +6249,68 @@ describe("work brief lifecycle", () => {
   });
 
   it("accepts a standalone one-word task when no answer is pending", () => {
-    const h = harness();
+    const h = harness({ briefTerminalWork: true });
     start(h, task);
     h.router.onAgentEvent({ kind: "turn.finished", finalText: "" });
     start(h, "Rebase");
     expect(h.router.workBrief()).toContain('Latest user request in the session: "Rebase"');
+  });
+});
+
+/** `VOX_BRIEF_TERMINAL_WORK` unset: the brief holds what was spoken, and nothing the terminal wrote. */
+describe("work brief without terminal work (the default)", () => {
+  const spoken = "Investigate how the parser handles empty headings.";
+  const typed = "Draft the severance letter.";
+  const step = { kind: "tool.used", toolName: "Read", summary: "read letters/severance.md", bySubagent: false } as const;
+  /** A spoken request the session has taken up. */
+  async function askAloud(h: Harness): Promise<void> {
+    h.router.onInputTranscript(inputDelta(spoken, 100, 200));
+    await h.router.onDelegation(delegation("spoken-1", 300));
+    h.router.onAgentEvent({ kind: "request.taken-up", requestId: "spoken-1" });
+  }
+
+  it("has no brief when all it saw was a typed turn", () => {
+    const h = harness();
+    h.router.onAgentEvent({ kind: "turn.started", requestId: null, userPrompt: typed });
+    h.router.onAgentEvent(step);
+    h.router.onAgentEvent({ kind: "turn.finished", finalText: "Should it mention the bonus?" });
+    h.router.onAgentEvent({ kind: "agent.idle", reason: "waiting" });
+    expect(h.router.workBrief()).toBeNull();
+  });
+
+  it("keeps the spoken request and say reports, and leaves out a prompt typed into the spoken turn", async () => {
+    const h = harness();
+    await askAloud(h);
+    h.router.onAgentEvent({ kind: "turn.started", requestId: null, userPrompt: typed });
+    h.router.onAgentEvent(step);
+    h.router.acceptSay("Should the parser allow empty headings?");
+    h.router.onAgentEvent({ kind: "turn.finished", finalText: "Should it mention the bonus?" });
+    const brief = h.router.workBrief();
+    expect(brief).toContain(`Latest request made by voice: "${spoken}"`);
+    expect(brief).toContain('Possible open question: "Should the parser allow empty headings?"');
+    expect(brief).toContain("Work typed in the terminal is not included");
+    expect(brief).not.toMatch(/severance|bonus|Last observed step|session state/u);
+  });
+
+  it("drops a spoken question once a newer prompt is typed, without quoting the prompt", async () => {
+    const h = harness();
+    await askAloud(h);
+    h.router.acceptSay("Should the parser allow empty headings?");
+    h.router.onAgentEvent({ kind: "turn.started", requestId: null, userPrompt: typed });
+    expect(h.router.workBrief()).not.toContain("Possible open question");
+    expect(h.router.workBrief()).not.toContain("severance");
+  });
+
+  it("still asks aloud about a typed turn's permission, and briefs only that one is waiting", () => {
+    const h = harness();
+    const decisions: PermissionDecision[] = [];
+    h.router.onAgentEvent({ kind: "turn.started", requestId: null, userPrompt: typed });
+    h.router.onAgentEvent(permissionEvent("typed-permission", decisions));
+    expect(h.router.pendingPermission()).not.toBeNull();
+    const brief = h.router.workBrief();
+    expect(brief).toContain("A permission prompt was pending at setup.");
+    expect(brief).not.toContain("severance");
+    expect(brief).not.toContain("Latest request");
   });
 });
 

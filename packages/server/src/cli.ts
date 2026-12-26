@@ -52,7 +52,7 @@ import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
 import { sessionReportSchema } from "@agtvox/contracts";
 import { readPackageVersion, staleBuildNote } from "./package-version.js";
-import { DEFAULT_CONFIG, standbyEnabledFromEnv } from "./config.js";
+import { briefTerminalWorkFromEnv, DEFAULT_CONFIG, standbyEnabledFromEnv } from "./config.js";
 import {
   configuredUserName,
   readUserEnvFile,
@@ -429,6 +429,7 @@ async function runServer(cli: ParsedCli, readyStartup: boolean): Promise<void> {
       phoneRejoinMinutes: rejoinMinutes,
       logTranscript: transcriptLoggingFromEnv(settings),
       standbyEnabled: standbyEnabledFromEnv(settings),
+      briefTerminalWork: briefTerminalWorkFromEnv(settings),
     },
     publicDir: join(PACKAGE_ROOT, "public"),
     home: homedir(),

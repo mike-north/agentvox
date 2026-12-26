@@ -1,5 +1,5 @@
 /**
- * A returning call must receive the bound session's work in its creation request, before the
+ * With the user's opt-in to brief terminal work, a returning call must receive the bound session's work in its creation request, before the
  * caller speaks. The setup payload is observable independently of how a caller's question is answered.
  */
 import type { Scenario } from "../harness/scenario.js";
@@ -16,6 +16,7 @@ const scenario: Scenario = {
   caller: "companion-page",
   say: "mcp",
   allowedTools: [],
+  briefTerminalWork: true,
   timeoutMs: 150_000,
   async run(ctx) {
     const voice = ctx.standIn;

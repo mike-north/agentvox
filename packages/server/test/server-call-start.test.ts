@@ -56,6 +56,7 @@ const BOUND = "sess-call-start";
 const TOKEN = `vrt_${"G".repeat(32)}`;
 
 let dir: string;
+let socketPath: string;
 let inbox: NetServer;
 let server: AgentVoxServer;
 let baseUrl: string;
@@ -64,21 +65,11 @@ let created: LiveCreateParams[];
 /** The inbox's open connections, closed before the bridge so its shutdown never waits on one. */
 let inboxSockets: Socket[];
 
-beforeEach(async () => {
-  dir = await mkdtemp(join(tmpdir(), "agentvox-call-start-"));
-  const socketPath = join(dir, "4242.sock");
-  // An inbox that takes what it is sent and never answers.
-  inboxSockets = [];
-  inbox = createServer((socket) => {
-    inboxSockets.push(socket);
-    socket.on("error", () => undefined);
-  });
-  await new Promise<void>((ready) => inbox.listen(socketPath, ready));
-  sidebands = [];
-  created = [];
-  server = new AgentVoxServer({
+/** The bridge under test, with the user's choice about briefing terminal work. */
+function bridge(briefTerminalWork: boolean): AgentVoxServer {
+  return new AgentVoxServer({
     home: privateHome(),
-    config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "test-key-not-real", openaiProjectId: "p" },
+    config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, briefTerminalWork, openaiApiKey: "test-key-not-real", openaiProjectId: "p" },
     publicDir: dir,
     emit: () => undefined,
     mintReplyToken: () => TOKEN,
@@ -95,8 +86,35 @@ beforeEach(async () => {
       },
     },
   });
+}
+
+/** Binds the session under test and brings the bridge up. */
+async function bindAndListen(): Promise<void> {
   server.bindSession({ sessionId: BOUND, socketPath, token: null, label: "proj", cwd: "/x/proj", interrupt: { kind: "none" } });
   baseUrl = `http://127.0.0.1:${String(await server.listen())}`;
+}
+
+/** Replaces the default bridge with one whose user set `VOX_BRIEF_TERMINAL_WORK=on`. */
+async function optInToTerminalWork(): Promise<void> {
+  await server.close();
+  server = bridge(true);
+  await bindAndListen();
+}
+
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), "agentvox-call-start-"));
+  socketPath = join(dir, "4242.sock");
+  // An inbox that takes what it is sent and never answers.
+  inboxSockets = [];
+  inbox = createServer((socket) => {
+    inboxSockets.push(socket);
+    socket.on("error", () => undefined);
+  });
+  await new Promise<void>((ready) => inbox.listen(socketPath, ready));
+  sidebands = [];
+  created = [];
+  server = bridge(DEFAULT_CONFIG.briefTerminalWork);
+  await bindAndListen();
 });
 
 afterEach(async () => {
@@ -155,6 +173,7 @@ describe("the start of a call stays the voice model's", () => {
   });
 
   it("redacts every work-brief source before the session is created, including credentials crossing the tool-summary cut", async () => {
+    await optInToTerminalWork();
     const key = "sk-" + "a".repeat(32);
     const project = "proj_exampleworkspace";
     const mailbox = "1.fixture.mailbox-secret";
@@ -185,6 +204,7 @@ describe("the start of a call stays the voice model's", () => {
   });
 
   it("knows the bound terminal's task and outstanding permission in the initial instructions", async () => {
+    await optInToTerminalWork();
     await postJson(`${baseUrl}/hooks/user-prompt-submit`, { session_id: "another-session", prompt: "unrelated secret project" });
     await postJson(`${baseUrl}/hooks/user-prompt-submit`, { session_id: BOUND, prompt: "Repair the parser's handling of empty headings." });
     await postJson(`${baseUrl}/hooks/notification`, { session_id: BOUND, notification_type: "permission_prompt", message: "Permission needed" });
@@ -195,6 +215,25 @@ describe("the start of a call stays the voice model's", () => {
     expect(instructions).toContain("waiting for a permission answer in the terminal");
     expect(instructions).not.toContain("unrelated secret project");
     expect(onlySideband().sent).toEqual([]);
+  });
+
+  it("sends no typed text in the creation request by default, only what was spoken and that a permission waits", async () => {
+    await startCall(baseUrl, { clientId: "tab-1" });
+    expect((await postJson(`${baseUrl}/api/tools/say`, { sessionId: BOUND, text: "Found the parser fault.", replyToken: TOKEN })).body).toMatchObject({ outcome: "sent" });
+    await server.endVoice("tab-1");
+    await postJson(`${baseUrl}/hooks/user-prompt-submit`, { session_id: BOUND, prompt: "Draft the severance letter." });
+    await postJson(`${baseUrl}/hooks/post-tool-use`, { session_id: BOUND, tool_name: "Bash", tool_input: { command: "open payroll.csv" } });
+    await postJson(`${baseUrl}/hooks/stop`, { session_id: BOUND, last_assistant_message: "Should it mention the bonus?" });
+    await postJson(`${baseUrl}/hooks/user-prompt-submit`, { session_id: BOUND, prompt: "Also mail the redundancy notice." });
+    await postJson(`${baseUrl}/hooks/notification`, { session_id: BOUND, notification_type: "permission_prompt", message: "Permission needed for the envelope printer" });
+    await startCall(baseUrl, { clientId: "tab-1" });
+
+    expect(created).toHaveLength(2);
+    expect(JSON.stringify(created[1])).not.toMatch(/severance|payroll|bonus|redundancy|envelope/u);
+    const instructions = created[1]?.session.instructions;
+    expect(instructions).toContain('Recent reported result: "Found the parser fault."');
+    expect(instructions).toContain("waiting for a permission answer in the terminal");
+    expect(instructions).toContain("Work typed in the terminal is not included");
   });
 
   it("gives the next call the recent accepted reports without treating them as new speech", async () => {

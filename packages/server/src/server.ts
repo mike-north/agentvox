@@ -662,6 +662,7 @@ export class AgentVoxServer {
       },
       emit: this.#emit,
       logTranscript: opts.config.logTranscript,
+      briefTerminalWork: opts.config.briefTerminalWork,
       // The call dropped and the router kept this reply for the next one: the session's user is
       // told it is not lost. The binding is still the call's, since the call is only now ending.
       replyKept: (text, requestId) => {

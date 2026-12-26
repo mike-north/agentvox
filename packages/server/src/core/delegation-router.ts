@@ -212,6 +212,12 @@ export interface DelegationRouterDeps {
    * voice model said. Defaults to true; false (`VOX_LOG_TRANSCRIPT=off`) records only lengths.
    */
   readonly logTranscript?: boolean;
+  /**
+   * Whether the work brief may hold the terminal's own work: typed prompts, tool steps, busy or
+   * idle state and questions in terminal replies. Defaults to false, when none of it is retained
+   * for the brief, which then holds only spoken requests, `say` reports and permission state.
+   */
+  readonly briefTerminalWork?: boolean;
   /** Minimum spacing between tool-progress thinking appends. */
   readonly toolProgressThrottleMs?: number;
   /** Silence after the last assistant delta before the sentence buffer is flushed. */
@@ -743,7 +749,10 @@ export class DelegationRouter {
   #recapTurn = false;
   /** Recent accepted say inputs in eligible context, independent of delegation's echo filtering. */
   readonly #recapSays: string[] = [];
-  /** The last request that reached the bound session and its most recently observed tool step. */
+  /**
+   * The last request that reached the bound session and its most recently observed tool step.
+   * Without `briefTerminalWork` the request is always a spoken one and no step is kept.
+   */
   #workTask: string | null = null;
   #workStep: { readonly text: string; readonly atMs: number } | null = null;
   /** Idle requires positive evidence. A new binding begins with unknown activity. */
@@ -1401,9 +1410,11 @@ export class DelegationRouter {
   workBrief(): string | null {
     if (!this.#recapActive || !this.#sessionReachable) return null;
     const step = this.#workStep;
+    const terminalWork = this.#deps.briefTerminalWork === true;
     return buildWorkBrief({
+      scope: terminalWork ? "session" : "spoken",
       task: this.#workTask,
-      activity: this.#sessionBusy ? "busy" : this.#workIdleObserved ? "idle" : null,
+      activity: !terminalWork ? null : this.#sessionBusy ? "busy" : this.#workIdleObserved ? "idle" : null,
       step: step === null ? null : { text: step.text, ageSeconds: Math.max(0, Math.floor((this.#now() - step.atMs) / 1000)) },
       reports: this.#recapSays,
       question: this.#workQuestion,
@@ -1998,15 +2009,22 @@ export class DelegationRouter {
     this.#terminalPermission = false;
   }
 
+  /**
+   * Whether text the session produced now may be kept for the brief. The user's choice applies to
+   * every turn, since a prompt typed during a spoken turn can join it.
+   */
+  #mayBriefTerminalWork(): boolean {
+    return this.#deps.briefTerminalWork === true && this.#recapActive && this.#sessionReachable &&
+      (this.#openTurn === null || this.#recapTurn);
+  }
+
   /** A received prompt supersedes pending context. An acknowledgment can carry on the same work. */
   #observeWorkRequest(words: string): void {
     if (!this.#recapActive || !this.#sessionReachable) return;
     const excerpt = untrustedText(redact(maskReplyTokens(words)), 240);
     if (excerpt === "") return;
     const wasWaitingForAnswer = this.#workQuestion !== null;
-    this.#workStep = null;
-    this.#workQuestion = null;
-    this.#terminalPermission = false;
+    this.#supersedePendingWork();
     const normalized = excerpt.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
     // Bare acknowledgments and selections depend on an earlier topic. Short task requests such
     // as "fix tests" still carry their own topic.
@@ -2015,6 +2033,22 @@ export class DelegationRouter {
     // task of its own. Keep the length bound for languages that do not separate words with spaces.
     const shortAnswer = wasWaitingForAnswer && !normalized.includes(" ") && Array.from(normalized).length <= 12;
     if (normalized !== "" && !shortAnswer && !answer.test(normalized)) this.#workTask = excerpt;
+  }
+
+  /** A newer prompt settles the step, question and terminal permission before it, whatever it says. */
+  #supersedePendingWork(): void {
+    this.#workStep = null;
+    this.#workQuestion = null;
+    this.#terminalPermission = false;
+  }
+
+  /**
+   * A typed prompt is a work topic only when the user lets the brief hold terminal work. Otherwise
+   * its words are never read here; only the fact of a newer prompt counts.
+   */
+  #observeTypedPrompt(words: string): void {
+    if (this.#deps.briefTerminalWork === true) this.#observeWorkRequest(words);
+    else this.#supersedePendingWork();
   }
 
   // ---------------------------------------------------------------- agent → router
@@ -2034,7 +2068,7 @@ export class DelegationRouter {
           this.#sessionBusy = true;
           this.#workIdleObserved = false;
           this.#terminalPermission = false;
-          if (this.#recapActive && this.#sessionReachable && (this.#openTurn === null || this.#recapTurn)) {
+          if (this.#mayBriefTerminalWork()) {
             this.#workStep = { text: untrustedText(redact(maskReplyTokens(event.summary)), 240), atMs: this.#lastSessionActivityAt };
           }
         }
@@ -2043,7 +2077,7 @@ export class DelegationRouter {
       case "turn.finished":
         this.#workIdleObserved = true;
         this.#terminalPermission = false;
-        if (this.#recapActive && this.#sessionReachable && (this.#openTurn === null || this.#recapTurn)) {
+        if (this.#mayBriefTerminalWork()) {
           this.#workQuestion = possibleQuestion(event.finalText) ?? this.#workQuestion;
         }
         this.#onStop(event.finalText);
@@ -2070,7 +2104,7 @@ export class DelegationRouter {
         // A start signal while a turn is open joins it: a prompt queued mid-turn may be folded in.
         this.#sessionBusy = true;
         this.#workIdleObserved = false;
-        if (event.userPrompt !== undefined) this.#observeWorkRequest(event.userPrompt);
+        if (event.userPrompt !== undefined) this.#observeTypedPrompt(event.userPrompt);
         this.#openTurnIfNone(event.requestId === null ? this.#recapActive : this.#recapRequests.has(event.requestId));
         this.#emit({
           level: "info",

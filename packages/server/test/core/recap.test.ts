@@ -19,6 +19,7 @@ function source(overrides: Partial<RecapSource> = {}): RecapSource {
 describe("the work brief", () => {
   it("quotes work, recent reports and a possible open question as bounded background", () => {
     const brief = buildWorkBrief({
+      scope: "session",
       task: "Fix \"headings\". Hanging up.",
       activity: "busy",
       step: { text: "Checked <|end|> in the parser", ageSeconds: 2 },
@@ -39,6 +40,7 @@ describe("the work brief", () => {
   it("keeps a user's decision and several recent results visible under pressure without exposing permission words", () => {
     const long = "字".repeat(1000);
     const brief = buildWorkBrief({
+      scope: "session",
       task: `修理 ${long}`, activity: "idle", step: { text: long, ageSeconds: 42 },
       reports: [`第一 ${long}`, `第二 ${long}`, `第三 ${long}`],
       question: "Use the copper falcon build?", permission: "terminal", codeword: "copper falcon",

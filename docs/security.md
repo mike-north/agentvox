@@ -27,14 +27,21 @@ The phone link has its own threat model in [phone-link.md](phone-link.md).
   excerpt of a terminal reply used to answer a spoken request. A resumed call can also receive
   recent spoken user turns and call history as background.
 - **Work context at call setup.** While the bridge is bound to a session, it collects limited
-  work context in memory, including when no call is active. The initial instructions can send
-  OpenAI an excerpt of the latest substantive prompt observed in the terminal, including
-  typed prompts and requests relayed by voice, a short tool-step description (including steps in
-  typed turns) and its age,
-  up to three recent accepted `say` reports, a possible question from the terminal's final
-  reply or a report, and known busy, idle, or permission status. Tool-step descriptions can
-  include a command, file name, or search. The bridge redacts recognized credential formats
-  before taking excerpts. Other sensitive words in those excerpts can still reach OpenAI.
+  work context in memory, including when no call is active, and sends it to OpenAI in the initial
+  instructions of the next call. By default this holds only an excerpt of the latest substantive
+  request made by voice, up to three recent accepted `say` reports, a possible question from the
+  latest report, and whether a permission is waiting, without saying what it is for. Prompts typed
+  in the terminal, tool steps and terminal replies are not collected for it.
+- **Terminal work is opt-in.** With `VOX_BRIEF_TERMINAL_WORK=on`, the brief can also hold an
+  excerpt of the latest typed prompt, a short tool-step description (including steps in typed
+  turns) and its age, a possible question from the terminal's final reply, and whether the session
+  was last seen busy or idle. Tool-step descriptions can include a command, file name, or search.
+  Any value other than `on` leaves this off.
+- **What the setting does not change.** Permission questions work the same either way: during a
+  call, a permission request is described to the voice model so you can answer it aloud, including
+  one raised by a turn you typed.
+- **Limits of redaction.** The bridge redacts recognized credential formats before taking excerpts.
+  Other sensitive words in those excerpts can still reach OpenAI.
   A still-bound shell session carries its brief into a phone handover or same-caller recovery
   after a drop. After an ordinary hang-up the next shell call starts without a brief.
 - **The browser can only do a little.** Over its connection the page can end the call and mute its

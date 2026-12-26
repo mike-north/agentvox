@@ -9,7 +9,7 @@
 import { bridgeEnvelopeSchema, commandResultSchemas } from "@agtvox/contracts";
 import { afterEach, expect, it, vi } from "vitest";
 import type { MailboxServiceOptions, ReservedPhoneCall } from "../../src/mailbox/mailbox.js";
-import { FAKE_SDP_ANSWER, startBridge } from "../conformance/bridge-fixture.js";
+import { type BridgeExtras, FAKE_SDP_ANSWER, startBridge } from "../conformance/bridge-fixture.js";
 import { fakeStore } from "../mailbox/fake-store.js";
 import { FAST_MAILBOX_TIMINGS, openOnPhone } from "../mailbox/fake-phone.js";
 import { postJson, startCall } from "./helpers.js";
@@ -42,7 +42,7 @@ afterEach(async () => {
 });
 
 /** A real bridge and fake phone exchanges, optionally holding the first accepted answer upload. */
-async function fixture(holdAnswer?: "deliver" | "fail") {
+async function fixture(holdAnswer?: "deliver" | "fail", extras: Pick<BridgeExtras, "briefTerminalWork"> = {}) {
   const fake = fakeStore();
   let enter: () => void = () => undefined;
   let release: () => void = () => undefined;
@@ -54,6 +54,7 @@ async function fixture(holdAnswer?: "deliver" | "fail") {
   const failed = new Promise<void>((resolve) => { failedSetup = resolve; });
   const instructions: string[] = [];
   const bridge = await startBridge(0, {
+    ...extras,
     createSession: (params) => {
       instructions.push(params.session.instructions ?? "");
       return Promise.resolve({ session: { id: `live_${String(instructions.length)}` }, transport: { type: "webrtc", sdp: FAKE_SDP_ANSWER } });
@@ -94,7 +95,7 @@ async function fixture(holdAnswer?: "deliver" | "fail") {
 }
 
 it("starts the phone with work observed on the laptop and keeps the brief silent through readiness", async () => {
-  const h = await fixture();
+  const h = await fixture(undefined, { briefTerminalWork: true });
   const laptop = await startCall(h.baseUrl, { clientId: "work-brief-laptop" });
   expect(laptop.body).toMatchObject({ type: "ack" });
   await postJson(`${h.baseUrl}/hooks/user-prompt-submit`, { session_id: "reservation-session", prompt: "Repair the heading parser." });
@@ -112,6 +113,17 @@ it("starts the phone with work observed on the laptop and keeps the brief silent
   h.bridge.voiceEvent({ type: "session.started", event_id: "phone-ready", session: { id: "live_2" } }, 1);
   expect(h.voiceReady()).toBe(true);
   expect(h.bridge.voiceSends(1).filter((event) => event.type === "session.commentary.append")).toEqual([]);
+});
+
+it("starts the phone without work typed on the laptop unless the user opts in", async () => {
+  const h = await fixture();
+  await startCall(h.baseUrl, { clientId: "work-brief-laptop" });
+  await postJson(`${h.baseUrl}/hooks/user-prompt-submit`, { session_id: "reservation-session", prompt: "Repair the heading parser." });
+  await postJson(`${h.baseUrl}/hooks/stop`, { session_id: "reservation-session", last_assistant_message: "Should blank headings be accepted?" });
+  const phone = await h.phone();
+  expect(await phone.exchange("v=0 synthetic phone offer", "work-brief-phone")).toBe(FAKE_SDP_ANSWER);
+  expect(h.instructions).toHaveLength(2);
+  expect(h.instructions[1]).not.toMatch(/heading|# Work at call setup/u);
 });
 
 it("bug: release after a successful start is a no-op on the reservation and live phase", async () => {

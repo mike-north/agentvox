@@ -278,9 +278,11 @@ phone link, a private bucket you control.
 - **What OpenAI sees.** During calls, OpenAI receives audio, short progress and permission notes,
   and spoken replies. At the start of a call or phone handover, the bridge also sends a short
   work brief. The bridge collects this context while it is bound to a session, including between
-  calls. The brief can include an excerpt of a prompt typed in the terminal or a relayed voice
-  request, the last observed tool step, up to three recent accepted `say` reports, a possible
-  question from a terminal reply or report, and known activity and permission status. The bridge
+  calls. By default the brief holds only an excerpt of your latest spoken request, up to three
+  recent accepted `say` reports with a possible question from them, and whether a permission is
+  waiting. Set `VOX_BRIEF_TERMINAL_WORK=on` to also include excerpts of prompts you type in the
+  terminal, the last tool step, a question from a terminal reply, and whether the session was busy
+  or idle ([what this shares](docs/configuration.md#terminal-work-in-the-call-brief)). The bridge
   redacts recognized credentials from the brief. For shell sessions, the brief carries over on
   phone handover or when the same caller reconnects after a dropped call. After an ordinary
   hang-up, the next shell call starts without a work brief even if the shell is still bound.
