@@ -9,7 +9,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { CODEWORDS } from "../../src/core/codewords.js";
-import { SentenceSplitter, codewordsHeard, containsCodeword, containsTriggerPhrase, detectTrigger, nameTriggerPhrases } from "../../src/core/triggers.js";
+import { SentenceSplitter, codewordsHeard, containsCodeword, containsTriggerPhrase, detectTrigger, findTriggerMention, nameTriggerPhrases } from "../../src/core/triggers.js";
 
 const PENDING = { codeword: "walnut" };
 
@@ -104,6 +104,36 @@ describe("detectTrigger: approve and deny", () => {
     "Approving walnut and almond.",
   ])("rejects %j", (sentence) => {
     expect(detectTrigger(sentence, PENDING)).toBeNull();
+  });
+});
+
+// The model that explained the phrase, or asked whether to use it, was taken to have used it.
+describe("a phrase that is quoted or asked about decides nothing (bug: a quoted hang-up phrase ended the call)", () => {
+  const phrases: readonly [string, string][] = [["stop", "Stopping Claude now"], ["hangUp", "Hanging up"], ["approve", "Approving walnut"], ["deny", "Denying walnut"]];
+
+  it.each(phrases)("ignores a quoted %s phrase, whichever marks quote it", (kind, phrase) => {
+    for (const quoted of [`"${phrase}."`, `“${phrase}.”`, `'${phrase}.'`, `«${phrase}»`, `„${phrase}.“`, `「${phrase}」`, `\`${phrase}\``]) {
+      expect(detectTrigger(quoted, PENDING), quoted).toBeNull();
+      expect(findTriggerMention(quoted, PENDING), quoted).toEqual({ trigger: { kind }, form: "quoted" });
+    }
+  });
+
+  it.each(phrases)("ignores a %s phrase whose other quotation mark fell in the next or previous sentence", (_kind, phrase) => {
+    expect(detectTrigger(`"${phrase}.`, PENDING)).toBeNull();
+    expect(detectTrigger(`${phrase}."`, PENDING)).toBeNull();
+  });
+
+  it.each(phrases)("ignores a %s phrase said as a question", (kind, phrase) => {
+    for (const asked of [`${phrase}?`, `Okay, ${phrase}?`, `${phrase}?!`, `${phrase}？`]) {
+      expect(detectTrigger(asked, PENDING), asked).toBeNull();
+      expect(findTriggerMention(asked, PENDING), asked).toEqual({ trigger: { kind }, form: "questioned" });
+    }
+  });
+
+  it.each(phrases)("still acts on a plain %s phrase, with or without a lead-in", (kind, phrase) => {
+    for (const stated of [phrase, `${phrase}.`, `${phrase}!`, `Okay, ${phrase}.`, `${phrase}…`]) {
+      expect(detectTrigger(stated, PENDING), stated).toEqual({ kind });
+    }
   });
 });
 

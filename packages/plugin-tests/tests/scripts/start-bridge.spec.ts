@@ -1,7 +1,7 @@
 /**
  * Contract tests for `start-bridge.sh`, the script that starts the bridge when Call is pressed
  * with none running: which port it health-checks and starts the bridge on, which log paths it
- * accepts, and who can read the log it writes.
+ * accepts, which directories it trusts a health answer from, and who can read the log it writes.
  *
  * The script runs for real against a throwaway HOME. A stand-in `curl` records the health-check
  * URL and reports no bridge, and a stand-in server command (`VOX_BIN`) records its arguments and
@@ -18,6 +18,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -97,6 +98,11 @@ afterEach(() => {
 });
 
 describe("start-bridge.sh, reading VOX_PORT", () => {
+  // Health is only probed through a run directory that exists, as an earlier bridge leaves it.
+  beforeEach(() => {
+    mkdirSync(join(home, ".agentvox", "run"), { recursive: true, mode: 0o700 });
+  });
+
   it("does not treat a TCP-only listener as the bridge", async () => {
     let hits = 0;
     const tcp = createServer((_req, res) => { hits += 1; res.end('{"ok":true}'); });
@@ -367,5 +373,42 @@ describe("session handoff at startup", () => {
     expect(args).toContain("--session-id");
     expect(args).not.toContain("fake-token");
     expect(args).not.toContain("--token");
+  });
+});
+
+describe("start-bridge.sh, the run directory a health answer comes through", () => {
+  const REFUSAL = "vox: Agent Vox won't start: ~/.agentvox/run must belong to you and be private (chmod 700 ~/.agentvox/run).\n";
+
+  /** Runs the script where whatever answers on the socket claims to be healthy. */
+  function runHealthy(): { status: number | null; stdout: string; stderr: string; probed: boolean } {
+    const probed = join(work, "probed");
+    fakeExecutable("curl", `touch '${probed}'`);
+    const voxBin = fakeExecutable("fake-vox", "exit 0");
+    const { status, stdout, stderr } = spawnSync("bash", [SCRIPT, "session-1", work], {
+      env: { PATH: `${work}:/usr/bin:/bin`, HOME: home, VOX_PORT: "8080", VOX_BIN: voxBin }, encoding: "utf8",
+    });
+    return { status, stdout, stderr, probed: existsSync(probed) };
+  }
+
+  function makeRunDir(): string {
+    const dir = join(home, ".agentvox", "run");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    return dir;
+  }
+
+  it("believes a health answer from a private run directory", () => {
+    makeRunDir();
+    expect(runHealthy()).toEqual({ status: 0, stdout: "vox: Agent Vox is already running.\n", stderr: "", probed: true });
+  });
+
+  it.each<[string, (dir: string) => void]>([
+    ["one others can enter", (dir) => { chmodSync(dir, 0o755); }],
+    ["a symlink", (dir) => { renameSync(dir, `${dir}-real`); symlinkSync(`${dir}-real`, dir); }],
+    ["a dangling symlink", (dir) => { rmSync(dir, { recursive: true }); symlinkSync(`${dir}-gone`, dir); }],
+  ])("refuses %s before probing it, and repairs nothing", (_name, tamper) => {
+    const dir = makeRunDir();
+    tamper(dir);
+    expect(runHealthy()).toEqual({ status: 1, stdout: "", stderr: REFUSAL, probed: false });
+    expect(existsSync(join(home, ".agentvox", "server.log"))).toBe(false);
   });
 });

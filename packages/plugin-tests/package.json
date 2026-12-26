@@ -8,7 +8,7 @@
     "stage": "node scripts/stage.ts",
     "check": "concurrently --success all --names files,shell,lint --prefix \"[{name}]\" \"pnpm check:files\" \"pnpm check:shell\" \"pnpm check:lint\"",
     "check:files": "node scripts/validate.mjs",
-    "check:shell": "bash -n ../../agent-plugins/agentvox/scripts/start-bridge.sh && bash -n ../../agent-plugins/agentvox/scripts/bridge-hook.sh",
+    "check:shell": "bash -n ../../agent-plugins/agentvox/scripts/start-bridge.sh && bash -n ../../agent-plugins/agentvox/scripts/bridge-hook.sh && bash -n ../../agent-plugins/agentvox/scripts/private-socket.sh",
     "check:lint": "eslint . ../../agent-plugins/agentvox",
     "fix": "eslint . ../../agent-plugins/agentvox --fix",
     "test": "pnpm test:engine && pnpm test:contract",

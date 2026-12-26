@@ -12,6 +12,9 @@
  * | Fetch refused and the bridge is down               | The band treats the bridge as gone             |
  * | Fetch allowed                                      | No `curl` is ever run                          |
  *
+ * Whichever way a request goes, it is made only to a socket that the plugin's check finds private to
+ * the user. A passing check is reused between polls, never for the report of the session's inbox.
+ *
  * @see ./bridge-http.ts
  */
 import { expect, mock, test } from "claude-code/testing";
@@ -163,4 +166,45 @@ test("a different refusal containing the nonessential-traffic reason does not ru
 
   expect(engine.bridge.hits).toEqual([]);
   expect(status(engine)?.reachable).toBe(false);
+});
+
+test("a socket someone else could have planted gets no request, and the bridge reads as gone", async ($, on) => {
+  const clock = mock.clock(on, { now: 1_700_000_000_000 });
+  const engine = standIn(on, HERE, idleState(null));
+  engine.socketPrivate = false;
+  await $.session.start(START);
+  await clock.advance(5000);
+
+  expect(engine.socketChecks).toBeGreaterThanOrEqual(1);
+  expect(engine.fetchUrls).toEqual([]);
+  expect(engine.bridge.hits).toEqual([]);
+  expect(status(engine)?.reachable).toBe(false);
+});
+
+test("polls share one check of the socket, and only an inbox report adds another", async ($, on) => {
+  const clock = mock.clock(on, { now: 1_700_000_000_000 });
+  const engine = standIn(on, HERE, idleState(HERE));
+  await $.session.start(START);
+  for (let second = 0; second < 20; second += 1) await clock.advance(1000);
+
+  const reports = engine.bridge.hits.filter((hit) => hit.path === "/api/session-report").length;
+  expect(engine.bridge.polls().length).toBeGreaterThanOrEqual(10);
+  expect(reports).toBeGreaterThanOrEqual(1);
+  expect(engine.socketChecks).toBeLessThanOrEqual(1 + reports);
+});
+
+test("the inbox credential is withheld when the socket stops being private after a passing check", async ($, on) => {
+  const clock = mock.clock(on, { now: 1_700_000_000_000 });
+  const engine = standIn(on, HERE, idleState(HERE));
+  await $.session.start(START);
+  for (let second = 0; second < 3; second += 1) await clock.advance(1000);
+  const reports = () => engine.bridge.hits.filter((hit) => hit.path === "/api/session-report").length;
+  const before = reports();
+  expect(before).toBeGreaterThanOrEqual(1);
+
+  engine.socketPrivate = false;
+  engine.bridge.restart("run-2", idleState(HERE));
+  for (let second = 0; second < 5; second += 1) await clock.advance(1000);
+
+  expect(reports()).toBe(before);
 });
