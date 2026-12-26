@@ -87,7 +87,20 @@ if [ -e "${LOG_DIR}" ]; then
   fi
 fi
 
+# Nor can a run/ that others can enter or replace. The bridge refuses to bind there, so refuse
+# before a listener planted in it can pass for a running bridge. A missing run/ is the bridge's to
+# create.
+. "${PLUGIN_ROOT}/scripts/private-socket.sh"
+RUN_DIR="${LOG_DIR}/run"
+if [ -e "${RUN_DIR}" ] || [ -L "${RUN_DIR}" ]; then
+  if ! socket_dirs_are_private "${HOME}"; then
+    echo "vox: Agent Vox won't start: ~/.agentvox/run must belong to you and be private (chmod 700 ~/.agentvox/run)." >&2
+    exit 1
+  fi
+fi
+
 healthy() {
+  socket_is_private "${HOME}" "${PORT}" || return 1
   curl -q --noproxy '*' --unix-socket "${SOCKET}" -fsS --max-time 2 "${BASE}/api/health" >/dev/null 2>&1
 }
 

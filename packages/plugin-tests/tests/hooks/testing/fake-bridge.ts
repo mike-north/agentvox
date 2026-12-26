@@ -183,6 +183,10 @@ export interface Engine {
   refusedFetches: number;
   /** When true, `curl` cannot run (as on a host without processes); false by default. */
   curlMissing: boolean;
+  /** Whether the band's check finds the bridge's socket private to the user; true by default. */
+  socketPrivate: boolean;
+  /** How many times the band ran that check. These runs are not in {@link processes}. */
+  socketChecks: number;
   /** The plugin's stored values, by key. */
   stored(key: string): unknown;
 }
@@ -290,6 +294,8 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
     fetchRefusal: null,
     refusedFetches: 0,
     curlMissing: false,
+    socketPrivate: true,
+    socketChecks: 0,
     stored: (key) => kept.get(key)?.value ?? null,
   };
 
@@ -340,6 +346,10 @@ export function standIn(on: On, sessionId: string, state: BridgeState): Engine {
     if (e.argv[0] === "curl") {
       if (engine.curlMissing) throw new Error("spawn curl ENOENT");
       return { value: curl(e.argv, e.init?.stdin) };
+    }
+    if (e.argv[1]?.endsWith("/scripts/private-socket.sh") === true) {
+      engine.socketChecks += 1;
+      return { value: { exitCode: engine.socketPrivate ? 0 : 1, stdout: "", stderr: "", isStdoutTruncated: false, isStderrTruncated: false } };
     }
     engine.processes.push(e.argv);
     engine.processEnvs.push(e.init?.env);

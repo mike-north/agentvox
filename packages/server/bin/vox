@@ -256,6 +256,31 @@ check_say_token() {
   fi
 }
 
+# socket_is_private <home> <port>: whether whatever listens on that bridge's private socket can only
+# be this user's own bridge. The bridge's rules (src/private-socket.ts), read-only: ~/.agentvox and
+# run/ are real directories of this user's, the first writable by nobody else and the second closed
+# to everyone else, and a socket already there is this user's. Missing directories fail; a missing
+# socket does not, since curl then reports that nothing listens. The plugin's
+# scripts/private-socket.sh is the same check for its own scripts.
+socket_dirs_are_private() {
+  local state=$1/.agentvox run=$1/.agentvox/run exposed
+  [ -d "${state}" ] && [ ! -L "${state}" ] && [ -O "${state}" ] || return 1
+  [ -d "${run}" ] && [ ! -L "${run}" ] && [ -O "${run}" ] || return 1
+  # Prints a directory whose mode is too open: writable by others for either, and for run/ anything
+  # granted to others or missing for the owner. A find that fails has proved nothing.
+  exposed=$(find "${state}" "${run}" -prune \( -perm -020 -o -perm -002 -o -name run \( \
+    ! -perm -700 -o -perm -040 -o -perm -010 -o -perm -004 -o -perm -001 \) \) -print 2>/dev/null) || return 1
+  [ -z "${exposed}" ]
+}
+
+socket_is_private() {
+  local socket=$1/.agentvox/run/$2.sock
+  socket_dirs_are_private "$1" || return 1
+  if [ -e "${socket}" ] || [ -L "${socket}" ]; then
+    [ -S "${socket}" ] && [ ! -L "${socket}" ] && [ -O "${socket}" ] || return 1
+  fi
+}
+
 # post <tool> <curl --data-urlencode args...>: on a 200 answer, leaves its body in RESPONSE_BODY;
 # otherwise reports the failure and exits.
 RESPONSE_BODY=""
@@ -268,8 +293,8 @@ post() {
   elif [ -n "${SESSION_ID}" ]; then
     session_args=(--data-urlencode "sessionId=${SESSION_ID}")
   fi
-  # The endpoint is trusted only inside directories owned by this user.
-  if [ -z "${HOME:-}" ] || [ ! -O "${HOME}/.agentvox" ] || [ ! -O "${HOME}/.agentvox/run" ]; then
+  # Spoken text and the reply token go only to a socket nobody else could have put there.
+  if [ -z "${HOME:-}" ] || ! socket_is_private "${HOME}" "${PORT}"; then
     say_bridge_unavailable
   fi
   local out rc

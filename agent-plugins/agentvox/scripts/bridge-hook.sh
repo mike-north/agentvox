@@ -36,14 +36,16 @@
 # Exit status: always 0.
 
 ORIGIN="http://127.0.0.1:7331"
-SOCKET_DIR="${HOME}/.agentvox/run"
-SOCKET="${SOCKET_DIR}/7331.sock"
+SOCKET="${HOME:-}/.agentvox/run/7331.sock"
 
 hook="${1:-}"
 seconds="${2:-5}"
 [ -n "${hook}" ] || { cat >/dev/null 2>&1; exit 0; }
-# A socket outside this user's directories cannot establish the bridge's identity.
-[ -O "${HOME}/.agentvox" ] && [ -O "${SOCKET_DIR}" ] || { cat >/dev/null 2>&1; exit 0; }
+# The payload goes only to a socket nobody else could have put there, since the answer can decide a
+# permission. The port is the socket's own name.
+port="${SOCKET##*/}"
+[ -n "${HOME:-}" ] && . "${BASH_SOURCE[0]%/*}/private-socket.sh" 2>/dev/null &&
+  socket_is_private "${HOME}" "${port%.sock}" || { cat >/dev/null 2>&1; exit 0; }
 
 # The status follows the body on its own line, so the body can be passed through byte for byte.
 answer=$(curl -q -sS --noproxy '*' --unix-socket "${SOCKET}" --max-time "${seconds}" -X POST \
