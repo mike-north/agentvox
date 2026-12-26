@@ -14,14 +14,14 @@
 import { z } from "zod";
 import { contextRowSchema } from "./context-delivery.js";
 
-/** A decision the server returns to a pending `PermissionRequest` hook. */
+/** A decision the server returns to a pending `PermissionRequest` hook. @public */
 export type PermissionDecision =
   | { readonly behavior: "allow" }
   | { readonly behavior: "deny"; readonly message: string }
   /** No decision: Claude Code falls through to its normal terminal prompt. */
   | { readonly behavior: "passthrough" };
 
-/** Runtime schema of a {@link PermissionDecision}. */
+/** Runtime schema of a {@link PermissionDecision}. @public */
 export const permissionDecisionSchema = z.discriminatedUnion("behavior", [
   z.object({ behavior: z.literal("allow") }),
   z.object({ behavior: z.literal("deny"), message: z.string() }),
@@ -33,6 +33,8 @@ export const permissionDecisionSchema = z.discriminatedUnion("behavior", [
  * model gave it (the id in the envelope's tag) and the envelope text Claude reads. The id is how
  * the session's plugin claims and acknowledges the request, and how a hook that sees the
  * envelope enter the session is matched back to the delegation waiting for that confirmation.
+ *
+ * @public
  */
 export interface SpokenRequest {
   readonly id: string;
@@ -41,13 +43,13 @@ export interface SpokenRequest {
   readonly context?: { readonly rows: readonly { readonly id: string; readonly text: string }[]; readonly fallback: string } | undefined;
 }
 
-/** Runtime schema of a {@link SpokenRequest}. */
+/** Runtime schema of a {@link SpokenRequest}. @public */
 export const spokenRequestSchema = z.object({ id: z.string(), text: z.string(), context: z.strictObject({ rows: z.array(contextRowSchema).readonly(), fallback: z.string() }).optional() });
 
-/** Who spoke a line of the conversation behind a spoken request: the user, or the voice model. */
+/** Who spoke a line of the conversation behind a spoken request: the user, or the voice model. @public */
 export type ExchangeSpeaker = "user" | "voice";
 
-/** One speaker's consecutive words in the conversation behind a spoken request. */
+/** One speaker's consecutive words in the conversation behind a spoken request. @public */
 export interface ExchangeLine {
   readonly speaker: ExchangeSpeaker;
   /** What was said, on one line: transcript text with its whitespace collapsed. */
@@ -62,6 +64,8 @@ export interface ExchangeLine {
  * anything. There is always at least one user line, and the last line is the user's. The adapter
  * decides how the exchange is worded for its agent (for Claude Code, the envelope in
  * `claude/envelope.ts`, which becomes a {@link SpokenRequest}'s text).
+ *
+ * @public
  */
 export interface DelegatedRequest {
   readonly id: string;
@@ -77,11 +81,14 @@ export interface DelegatedRequest {
  * is ever superseded by a later one, so there is no state for that. A request that ends because
  * its session went away mid-turn is reported only as how it ended (`EndedDelivery`), never as a
  * request in flight.
+ *
+ * @public
  */
 export const DELIVERY_STATES = ["queued", "delivered", "taken-up", "answered", "undelivered"] as const;
+/** One of {@link DELIVERY_STATES}: where a spoken request is on its way to an answer. @public */
 export type DeliveryState = (typeof DELIVERY_STATES)[number];
 
-/** Runtime schema of a {@link DeliveryState}. */
+/** Runtime schema of a {@link DeliveryState}. @public */
 export const deliveryStateSchema = z.enum(DELIVERY_STATES);
 
 /**
@@ -93,6 +100,8 @@ export const deliveryStateSchema = z.enum(DELIVERY_STATES);
  * the bridge bound it (the proof a plugin or hook is attached). `capabilities` says what the
  * bridge may ask of this agent: `interrupt` to stop a running turn, `permissionsByVoice` to
  * answer its permission requests from the call.
+ *
+ * @public
  */
 export interface AgentDescription {
   /** The agent platform's name, such as `claude-code`. */
@@ -110,7 +119,7 @@ export interface AgentDescription {
   };
 }
 
-/** Runtime schema of an {@link AgentDescription}. */
+/** Runtime schema of an {@link AgentDescription}. @public */
 export const agentDescriptionSchema = z.strictObject({
   platform: z.string(),
   session: z.strictObject({
@@ -152,6 +161,8 @@ export const agentDescriptionSchema = z.strictObject({
  *
  * A spoken reply is not an event. It reaches the call only through the bridge's `say` route, which
  * checks the live call's reply token, so no adapter can make the call speak by emitting.
+ *
+ * @public
  */
 export type AgentEvent =
   | { readonly kind: "turn.started"; readonly requestId: string | null; readonly userPrompt?: string | undefined }
@@ -167,7 +178,7 @@ export type AgentEvent =
   | { readonly kind: "request.reoffered"; readonly requestId: string }
   | { readonly kind: "request.dropped"; readonly requestId: string; readonly reason: string };
 
-/** Runtime schema of an {@link AgentEvent}; strict, so a stray callback or session id is refused. */
+/** Runtime schema of an {@link AgentEvent}; strict, so a stray callback or session id is refused. @public */
 export const agentEventSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("turn.started"), requestId: z.string().nullable(), userPrompt: z.string().optional() }),
   z.strictObject({ kind: z.literal("turn.finished"), finalText: z.string() }),
