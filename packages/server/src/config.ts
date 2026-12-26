@@ -16,6 +16,15 @@ export function standbyEnabledFromEnv(settings: Readonly<Record<string, string |
   return settings["VOX_STANDBY"] === "on";
 }
 
+/**
+ * Whether a call's work brief may draw on the terminal's own work: typed prompts, tool steps and
+ * questions in terminal replies. An explicit opt-in because that text was never addressed to the
+ * voice service.
+ */
+export function briefTerminalWorkFromEnv(settings: Readonly<Record<string, string | undefined>>): boolean {
+  return settings["VOX_BRIEF_TERMINAL_WORK"] === "on";
+}
+
 /** Directory where Claude Code binds per-session inbox sockets on this machine. */
 export const CLAUDE_SOCKET_DIR = "/tmp/cc-socks";
 
@@ -34,6 +43,8 @@ export interface ServerConfig {
   readonly voice: string;
   /** Whether an idle call may enter speech-wake standby. */
   readonly standbyEnabled: boolean;
+  /** Whether the work brief a call starts with may quote work done in the terminal, beyond what was spoken. */
+  readonly briefTerminalWork: boolean;
   /** Open the companion page in the default browser on start. */
   readonly openBrowser: boolean;
   /**
@@ -72,6 +83,7 @@ export const DEFAULT_CONFIG: Omit<ServerConfig, "openaiApiKey" | "openaiProjectI
   liveModel: "gpt-live-1.1",
   voice: "marin",
   standbyEnabled: false,
+  briefTerminalWork: false,
   openBrowser: true,
   mailbox: null,
   logTranscript: true,

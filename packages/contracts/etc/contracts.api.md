@@ -64,6 +64,8 @@ export const agentDescriptionSchema: z.ZodObject<{
 export type AgentEvent = {
     readonly kind: "turn.started";
     readonly requestId: string | null;
+    readonly userPrompt?: string | undefined;
+    readonly userCommand?: true | undefined;
 } | {
     readonly kind: "turn.finished";
     readonly finalText: string;
@@ -80,6 +82,7 @@ export type AgentEvent = {
 } | {
     readonly kind: "permission.withdrawn";
     readonly id: string;
+    readonly terminalPrompt?: true | undefined;
 } | {
     readonly kind: "agent.idle";
     readonly reason: string;
@@ -109,6 +112,8 @@ export type AgentEvent = {
 export const agentEventSchema: z.ZodDiscriminatedUnion<[z.ZodObject<{
     kind: z.ZodLiteral<"turn.started">;
     requestId: z.ZodNullable<z.ZodString>;
+    userPrompt: z.ZodOptional<z.ZodString>;
+    userCommand: z.ZodOptional<z.ZodLiteral<true>>;
 }, z.core.$strict>, z.ZodObject<{
     kind: z.ZodLiteral<"turn.finished">;
     finalText: z.ZodString;
@@ -125,6 +130,7 @@ export const agentEventSchema: z.ZodDiscriminatedUnion<[z.ZodObject<{
 }, z.core.$strict>, z.ZodObject<{
     kind: z.ZodLiteral<"permission.withdrawn">;
     id: z.ZodString;
+    terminalPrompt: z.ZodOptional<z.ZodLiteral<true>>;
 }, z.core.$strict>, z.ZodObject<{
     kind: z.ZodLiteral<"agent.idle">;
     reason: z.ZodString;

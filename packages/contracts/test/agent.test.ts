@@ -104,11 +104,13 @@ describe("agentEventSchema", () => {
   const valid: readonly (readonly [string, unknown])[] = [
     ["turn.started", { kind: "turn.started", requestId: "r-1" }],
     ["turn.started (typed prompt)", { kind: "turn.started", requestId: null }],
+    ["turn.started (user command)", { kind: "turn.started", requestId: null, userCommand: true }],
     ["turn.finished", { kind: "turn.finished", finalText: "Done." }],
     ["tool.used", { kind: "tool.used", toolName: "Bash", summary: "ran the tests", bySubagent: false }],
     ["tool.used (by a subagent)", { kind: "tool.used", toolName: "Read", summary: "read src/a.ts", bySubagent: true }],
     ["permission.requested", { kind: "permission.requested", id: "p-1", toolName: "Bash", description: "rm -rf build" }],
     ["permission.withdrawn", { kind: "permission.withdrawn", id: "p-1" }],
+    ["permission.withdrawn falling back to the terminal", { kind: "permission.withdrawn", id: "p-1", terminalPrompt: true }],
     ["agent.idle", { kind: "agent.idle", reason: "idle_prompt" }],
     ["agent.notice (permission)", { kind: "agent.notice", category: "permission", message: "waiting in the terminal" }],
     ["agent.notice (other)", { kind: "agent.notice", category: "other", message: "heads up" }],

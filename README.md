@@ -276,9 +276,18 @@ phone link, a private bucket you control.
   See [what the phone link carries](docs/phone-link.md#security-model).
 - **Audio goes straight to OpenAI.** The browser (or phone) and OpenAI exchange audio directly over
   WebRTC. The bridge doesn't relay audio, and Agent Vox sends no telemetry anywhere.
-- **What OpenAI sees.** Your microphone audio, the model's speech, short descriptions of what the
-  agent is doing, pending permission questions, and the text the agent chooses to speak. The rest
-  of the agent's output stays in your terminal.
+- **What OpenAI sees.** During calls, OpenAI receives audio, short progress and permission notes,
+  and spoken replies. At the start of a call or phone handover, the bridge also sends a short
+  work brief. The bridge collects this context while it is bound to a session, including between
+  calls. **End conversation** discards it, and collection resumes with the next call. By default the brief holds only an excerpt of your latest spoken request, up to three
+  recent accepted `say` reports with a possible question from them, and whether a permission is
+  waiting. Set `VOX_BRIEF_TERMINAL_WORK=on` to also include excerpts of prompts you type in the
+  terminal, the last tool step, a question from a terminal reply, and whether the session was busy
+  or idle ([what this shares](docs/configuration.md#terminal-work-in-the-call-brief)). The bridge
+  redacts recognized credentials from the brief. For shell sessions, the brief carries over on
+  phone handover or when the same caller reconnects after a dropped call. After an ordinary
+  hang-up, the next shell call starts without a work brief even if the shell is still bound.
+  [Details on what leaves your machine](docs/security.md).
 - **Only a deliberate answer approves anything.** Your raw words are never parsed to approve a
   permission, stop the agent or hang up. The bridge acts only when the voice model speaks an exact
   phrase, and a permission needs a one-time codeword tied to that request. If nobody answers within

@@ -404,3 +404,32 @@ cap) from the recent user turns, the voice's last words, the current whiteboard,
 delegation still in flight, framed as silent background: the voice opens with a plain greeting
 and never summarizes the recap aloud; the context only shapes its replies once the user speaks.
 Nothing is sent for a first session or after **End conversation**. Persisting a rolling summary across days is a follow-up.
+
+### Addendum (2026-12-08): work at call setup
+
+The initial instructions for a new call include a silent brief of work the bridge has observed in
+the bound session. This includes a phone taking over a laptop call. By default the brief draws only
+on what already belonged to the voice conversation: the latest request made by voice, up to three
+recent accepted `say` results and a possible open question from the latest one. It also records any
+known permission prompt, without its description and whichever turn raised it, separately from the
+instructions that can authorize a spoken answer. It says that typed work is left out, so the voice
+model checks with the terminal instead of presenting an old spoken request as the current work.
+
+Text the user typed was never addressed to the voice service, so including it is the user's choice.
+With `VOX_BRIEF_TERMINAL_WORK=on` the brief can also quote the latest request typed in the
+terminal, the latest observed tool step and a question from a terminal reply, and state the last
+known busy or idle status. Without it none of that is kept for the brief. The choice covers every
+turn's steps and replies, spoken turns included, because a prompt typed during a spoken turn can
+join it. A typed prompt still retires an earlier question, step or terminal permission in the brief:
+that takes the fact of a newer prompt, not its words. A slash command the user runs also retires
+the request, since its work replaces that one and the brief cannot describe it. The commands that
+place a call do not, and a prompt that opens with a file path of more than one segment is a
+request like any other. A trailing question in a report or a terminal
+reply is tentative because the user may have answered it elsewhere. The setting leaves live
+permission questions and progress notes alone.
+
+The work brief fits the same budget as the resumed conversation recap. Quoted text is reference
+material and cannot supply a spoken trigger phrase. A normal greeting still opens the call. The
+brief can answer ordinary questions about the work, and questions that need a fresh check go to
+the terminal. The bridge samples the brief before creating the voice session. Work it missed,
+including activity before binding or during setup, may require a fresh check.

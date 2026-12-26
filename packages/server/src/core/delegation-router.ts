@@ -130,7 +130,8 @@ import type {
   OutputTranscriptDeltaEvent,
 } from "openai/resources/live/live";
 import { EarlyOutcomeWords } from "../observability/early-outcome-words.js";
-import { buildRecap, type GapFacts } from "./recap.js";
+import { redact } from "../observability/redact.js";
+import { buildRecap, buildWorkBrief, possibleQuestion, WORK_BRIEF_REPORTS, type GapFacts } from "./recap.js";
 import { composeExchange } from "./exchange.js";
 import { CODEWORDS, pickCodeword } from "./codewords.js";
 import { SentenceSplitter, codewordsHeard, containsCodeword, containsTriggerPhrase, detectTrigger, findTriggerMention, nameTriggerPhrases, type StampedSentence, type Trigger } from "./triggers.js";
@@ -228,6 +229,12 @@ export interface DelegationRouterDeps {
    * voice model said. Defaults to true; false (`VOX_LOG_TRANSCRIPT=off`) records only lengths.
    */
   readonly logTranscript?: boolean;
+  /**
+   * Whether the work brief may hold the terminal's own work: typed prompts, tool steps, busy or
+   * idle state and questions in terminal replies. Defaults to false, when none of it is retained
+   * for the brief, which then holds only spoken requests, `say` reports and permission state.
+   */
+  readonly briefTerminalWork?: boolean;
   /** Minimum spacing between tool-progress thinking appends. */
   readonly toolProgressThrottleMs?: number;
   /** Silence after the last assistant delta before the sentence buffer is flushed. */
@@ -801,8 +808,20 @@ export class DelegationRouter {
   #recapActive = true;
   /** An old turn cannot repopulate context after a conversation or binding boundary. */
   #recapTurn = false;
-  /** Latest accepted say in eligible context, independent of delegation's echo filtering. */
-  #recapSay: string | null = null;
+  /** Recent accepted say inputs in eligible context, independent of delegation's echo filtering. */
+  readonly #recapSays: string[] = [];
+  /**
+   * The last request that reached the bound session and its most recently observed tool step.
+   * Without `briefTerminalWork` the request is always a spoken one and no step is kept.
+   */
+  #workTask: string | null = null;
+  #workStep: { readonly text: string; readonly atMs: number } | null = null;
+  /** Idle requires positive evidence. A new binding begins with unknown activity. */
+  #workIdleObserved = false;
+  /** A terminal or spoken question with no newer observed user prompt. */
+  #workQuestion: string | null = null;
+  /** An observed permission prompt handled by the terminal. Further session activity supersedes it. */
+  #terminalPermission = false;
   /** Latest gap's numeric facts only; rejected say text is never retained here. */
   #gap: { -readonly [K in keyof GapFacts]: GapFacts[K] } | null = null;
   /** Each voice session is briefed once; only a failed nonempty handoff leaves facts unconsumed. */
@@ -1507,6 +1526,23 @@ export class DelegationRouter {
     });
   }
 
+  /** Samples work context for the initial instructions, before the caller can be heard. */
+  workBrief(): string | null {
+    if (!this.#recapActive || !this.#sessionReachable) return null;
+    const step = this.#workStep;
+    const terminalWork = this.#deps.briefTerminalWork === true;
+    return buildWorkBrief({
+      scope: terminalWork ? "session" : "spoken",
+      task: this.#workTask,
+      activity: !terminalWork ? null : this.#sessionBusy ? "busy" : this.#workIdleObserved ? "idle" : null,
+      step: step === null ? null : { text: step.text, ageSeconds: Math.max(0, Math.floor((this.#now() - step.atMs) / 1000)) },
+      reports: this.#recapSays,
+      question: this.#workQuestion,
+      permission: this.#pending !== null ? "voice" : this.#terminalPermission ? "terminal" : null,
+      codeword: this.#pending?.codeword ?? null,
+    });
+  }
+
   /**
    * A voice session started; `epochMs` is the wall-clock time of its 0 ms offset,
    * `userName` the name the call carries (null: none), used from now on wherever the router
@@ -1597,6 +1633,7 @@ export class DelegationRouter {
   #releasePermissionForStandby(why: string): void {
     const released = this.#releasePermissionToTerminal(why);
     if (released !== null) {
+      this.#terminalPermission = true;
       if (released.asked) this.#permissionNowInTerminal(released.delegationId);
       this.#playHeldSays();
     }
@@ -1670,7 +1707,7 @@ export class DelegationRouter {
     const recap = buildRecap({
       agentName: this.#phrases.terminology.name,
       turns: this.#assembler.turns(),
-      sayText: this.#recapSay,
+      sayText: this.#recapSays.at(-1) ?? null,
       openTurn: this.#openTurn !== null && this.#recapTurn,
       waiting: requests.filter((r) => r.state !== "taken-up").length,
       takenUp: requests.filter((r) => r.state === "taken-up").length,
@@ -1762,7 +1799,7 @@ export class DelegationRouter {
     this.#rejectedStandbyReply = null;
     try {
       this.#replies.callEnded();
-      this.#releasePermissionToTerminal("the call ended");
+      if (this.#releasePermissionToTerminal("the call ended") !== null) this.#terminalPermission = true;
       this.#dropHeldSays("call-ended");
       for (const id of this.#standbyNotes.keys()) this.#finishStandbyNote(id, "not-heard");
       this.#latestReplyAppendId = null;
@@ -2020,6 +2057,7 @@ export class DelegationRouter {
    */
   #onSessionUnreachable(): void {
     this.#sessionBusy = false;
+    this.#clearWorkBrief();
     this.#forgetTurn();
     for (const record of this.#ledger.inFlight()) {
       if (record.state === "taken-up") {
@@ -2081,12 +2119,73 @@ export class DelegationRouter {
     this.#recapActive = false;
   }
 
-  /** Forget recap provenance only; request tracking and transcript assembly have their own owners. */
+  /** Forget work and recap provenance; request tracking and transcript assembly have their own owners. */
   #clearRecap(): void {
     this.#recapRequests.clear();
     this.#recapTurn = false;
-    this.#recapSay = null;
+    this.#clearWorkBrief();
     this.#gap = null;
+  }
+
+  /** Discards excerpts and activity evidence when their session can no longer vouch for them. */
+  #clearWorkBrief(): void {
+    this.#recapSays.length = 0;
+    this.#workTask = null;
+    this.#workStep = null;
+    this.#workIdleObserved = false;
+    this.#workQuestion = null;
+    this.#terminalPermission = false;
+  }
+
+  /**
+   * Whether text the session produced now may be kept for the brief. The user's choice applies to
+   * every turn, since a prompt typed during a spoken turn can join it.
+   */
+  #mayBriefTerminalWork(): boolean {
+    return this.#deps.briefTerminalWork === true && this.#recapActive && this.#sessionReachable &&
+      (this.#openTurn === null || this.#recapTurn);
+  }
+
+  /** A received prompt supersedes pending context. An acknowledgment can carry on the same work. */
+  #observeWorkRequest(words: string): void {
+    if (!this.#recapActive || !this.#sessionReachable) return;
+    const excerpt = untrustedText(redact(maskReplyTokens(words)), 240);
+    if (excerpt === "") return;
+    const wasWaitingForAnswer = this.#workQuestion !== null;
+    this.#supersedePendingWork();
+    const normalized = excerpt.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+    // Bare acknowledgments and selections depend on an earlier topic. Short task requests such
+    // as "fix tests" still carry their own topic.
+    const answer = /^(?:(?:yes|no|yeah|yep|sure|ok|okay|please|thanks|thank you|continue|go ahead|go for it|proceed|do it|do that|sounds good)(?: |$))+$|^(?:option (?:[a-z]|\d+)|\d+)$/u;
+    // A bare value can answer an open question. Without that context, a one-word prompt can be a
+    // task of its own. Keep the length bound for languages that do not separate words with spaces.
+    const shortAnswer = wasWaitingForAnswer && !normalized.includes(" ") && Array.from(normalized).length <= 12;
+    if (normalized !== "" && !shortAnswer && !answer.test(normalized)) this.#workTask = excerpt;
+  }
+
+  /** A newer prompt settles the step, question and terminal permission before it, whatever it says. */
+  #supersedePendingWork(): void {
+    this.#workStep = null;
+    this.#workQuestion = null;
+    this.#terminalPermission = false;
+  }
+
+  /**
+   * A typed prompt is a work topic only when the user lets the brief hold terminal work. Otherwise
+   * its words are never read here; only the fact of a newer prompt counts.
+   */
+  #observeTypedPrompt(words: string): void {
+    if (this.#deps.briefTerminalWork === true) this.#observeWorkRequest(words);
+    else this.#supersedePendingWork();
+  }
+
+  /**
+   * A command starts work of its own that the brief cannot describe. No topic is better than
+   * presenting the one before it as current, whatever the user lets the brief hold.
+   */
+  #observeUserCommand(): void {
+    this.#supersedePendingWork();
+    this.#workTask = null;
   }
 
   // ---------------------------------------------------------------- agent → router
@@ -2102,22 +2201,36 @@ export class DelegationRouter {
     switch (event.kind) {
       case "tool.used":
         // A subagent's tool shows the subagent at work; a background one outlives the turn.
-        if (!event.bySubagent) this.#sessionBusy = true;
+        if (!event.bySubagent) {
+          this.#sessionBusy = true;
+          this.#workIdleObserved = false;
+          this.#terminalPermission = false;
+          if (this.#mayBriefTerminalWork()) {
+            this.#workStep = { text: untrustedText(redact(maskReplyTokens(event.summary)), 240), atMs: this.#lastSessionActivityAt };
+          }
+        }
         this.#onToolUsed(event.summary);
         return;
       case "turn.finished":
+        this.#workIdleObserved = true;
+        this.#terminalPermission = false;
+        if (this.#mayBriefTerminalWork()) {
+          this.#workQuestion = possibleQuestion(event.finalText) ?? this.#workQuestion;
+        }
         this.#onStop(event.finalText);
         return;
       case "permission.requested":
         this.#onPermissionRequest(event);
         return;
       case "permission.withdrawn":
-        this.#onPermissionWithdrawn(event.id);
+        this.#onPermissionWithdrawn(event.id, event.terminalPrompt === true);
         return;
       case "agent.idle":
         // The agent waits for the user's input: whatever turn was running is over, even one that
         // ended without a Stop (an interrupt in the terminal), so its requests are answered.
         this.#sessionBusy = false;
+        this.#workIdleObserved = true;
+        this.#terminalPermission = false;
         this.#closeTurn(null);
         this.#logNotice(event.reason);
         return;
@@ -2127,6 +2240,9 @@ export class DelegationRouter {
       case "turn.started":
         // A start signal while a turn is open joins it: a prompt queued mid-turn may be folded in.
         this.#sessionBusy = true;
+        this.#workIdleObserved = false;
+        if (event.userPrompt !== undefined) this.#observeTypedPrompt(event.userPrompt);
+        if (event.userCommand === true) this.#observeUserCommand();
         this.#openTurnIfNone(event.requestId === null ? this.#recapActive : this.#recapRequests.has(event.requestId));
         this.#emit({
           level: "info",
@@ -2145,6 +2261,7 @@ export class DelegationRouter {
       case "request.taken-up":
         // The adapter has evidence of delivery to its session.
         this.#sessionBusy = true;
+        this.#workIdleObserved = false;
         this.#openTurnIfNone(this.#recapRequests.has(event.requestId));
         this.#onRequestReceived(event.requestId, this.#phrases.entrySource);
         return;
@@ -2404,6 +2521,8 @@ export class DelegationRouter {
       return;
     }
     const sinceHandoverMs = this.#msSinceHandover(record);
+    const words = this.#requestWords.get(requestId);
+    if (words !== undefined && this.#recapRequests.has(requestId)) this.#observeWorkRequest(words);
     this.#ledger.clearWindow(requestId);
     this.#ledger.takenUp(requestId, this.#openTurnIfNone(this.#recapRequests.has(requestId)));
     if (this.#recapRequests.has(requestId)) this.#recapTurn = true;
@@ -2717,7 +2836,11 @@ export class DelegationRouter {
         data: { newerWaiting: newer.length },
       });
     }
-    if (this.#recapActive && (this.#openTurn === null || this.#recapTurn)) this.#recapSay = text;
+    if (this.#recapActive && this.#sessionReachable && (this.#openTurn === null || this.#recapTurn)) {
+      this.#recapSays.push(redact(maskReplyTokens(text)));
+      if (this.#recapSays.length > WORK_BRIEF_REPORTS) this.#recapSays.shift();
+      this.#workQuestion = possibleQuestion(text);
+    }
     this.#spokenSays.push(text);
     if (this.#spokenSays.length > REMEMBERED_SAYS) this.#spokenSays.shift();
     this.#deps.ui({ kind: "log", level: "info", message: `say: ${text}` });
@@ -2939,6 +3062,7 @@ export class DelegationRouter {
     if (!waitToAsk && !this.#announcePermission(event.id, event.description, delegationId)) {
       const paused = this.#voicePaused;
       // Without an audible question, leave the decision with the terminal dialog.
+      this.#terminalPermission = true;
       this.#answerPermission(event.id, { behavior: "passthrough" });
       this.#emit({
         level: "info",
@@ -2971,6 +3095,7 @@ export class DelegationRouter {
         ids: { permission: event.id, ...this.#requestIds(held.delegationId) },
         data: { holdMs },
       });
+      this.#terminalPermission = true;
       if (held.asked) this.#permissionNowInTerminal(held.delegationId);
       this.#playHeldSays();
     }, holdMs);
@@ -3139,7 +3264,10 @@ export class DelegationRouter {
     this.#cancelQuestionWait();
     if (wait === null || pending === null || pending.asked) return;
     if (!this.#announcePermission(pending.requestId, pending.description, pending.delegationId)) {
-      this.#releasePermissionToTerminal(this.#voicePaused ? "voice was in standby when the question came due" : "no voice session took the question");
+      const released = this.#releasePermissionToTerminal(this.#voicePaused ? "voice was in standby when the question came due" : "no voice session took the question");
+      if (released !== null) {
+        this.#terminalPermission = true;
+      }
       this.#playHeldSays();
       return;
     }
@@ -3168,15 +3296,16 @@ export class DelegationRouter {
   }
 
   /**
-   * the agent stopped waiting for a voice verdict on `requestId` (answered in the terminal, hook
-   * timed out, or the session ended). The pending permission is dropped and the voice model told
-   * to stop offering the phrases.
+   * Ends voice consent for the named hold. A receiver deadline that returned control to the
+   * terminal leaves its prompt relevant to the work brief. Losing the hook connection alone
+   * establishes only that voice consent is over.
    */
-  #onPermissionWithdrawn(requestId: string): void {
+  #onPermissionWithdrawn(requestId: string, terminalPrompt: boolean): void {
     const pending = this.#pending;
     if (pending?.requestId !== requestId) return;
     pending.cancelTimer();
     this.#pending = null;
+    if (terminalPrompt) this.#terminalPermission = true;
     this.#statusChanged();
     this.#emit({
       level: "info",
@@ -3185,7 +3314,9 @@ export class DelegationRouter {
       ids: { permission: requestId, ...this.#requestIds(pending.delegationId) },
       data: {},
     });
-    if (pending.asked) {
+    if (pending.asked && terminalPrompt) {
+      this.#permissionNowInTerminal(pending.delegationId);
+    } else if (pending.asked) {
       this.#voice({
         kind: "instructions",
         delegationId: this.#keyFor(pending.delegationId),
@@ -3235,6 +3366,7 @@ export class DelegationRouter {
     if (category === "permission") {
       // The permission request normally announces first; avoid a double announcement.
       if (this.#pending !== null || this.#now() - this.#lastPermissionHandledAt < 2_000) return;
+      this.#terminalPermission = true;
       this.#permissionInTerminalNotice(this.requestInScope());
       return;
     }

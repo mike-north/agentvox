@@ -12,6 +12,19 @@ import { describe, expect, it } from "vitest";
 import { redact } from "../../src/observability/redact.js";
 
 describe("redact", () => {
+  it.each([
+    'Authorization: Digest username="fixture", nonce="fixture-nonce", response="fixture-response"',
+    'Authorization: Basic Zml4dHVyZQ==',
+    'authorization: Bearer fixture-token',
+    'Proxy-Authorization: Custom first="quoted", second="quoted; secret"',
+    'Cookie: session=fixture-session; other="fixture-cookie"',
+    'Set-Cookie: session=fixture-session; Path=/; HttpOnly',
+    '"Authorization": "Digest first=\\"quoted\\", second=\\"fixture\\""',
+    'Authorization: Digest username="fixture",\r\n response="fixture-response"',
+  ])("redacts the entire credential header %s", (header) => {
+    expect(redact(`Headers:\n${header}\nOther: safe`)).toMatch(/^Headers:\n"?\[redacted:[a-z-]+\]\nOther: safe$/u);
+  });
+
   it("replaces a call's reply token wherever it appears in text, and under a token field", () => {
     const token = `vrt_${"T".repeat(32)}`;
     expect(redact(`say carried ${token}.`)).toBe("say carried [redacted:reply-token].");
@@ -55,6 +68,38 @@ describe("redact", () => {
     expect(redact("key sk-proj-********************abcd here")).toBe("key [redacted:openai-key] here");
     expect(redact("key sk-fake-**********-key.")).toBe("key [redacted:openai-key]");
     expect(redact("sk-…abcd")).toBe("[redacted:openai-key]");
+  });
+
+  it("replaces GitHub tokens", () => {
+    for (const prefix of ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"]) {
+      expect(redact(`push with ${prefix}${"F4k3".repeat(9)} now`)).toBe("push with [redacted:github-token] now");
+    }
+    expect(redact("ghp_short stays")).toBe("ghp_short stays");
+  });
+
+  it("replaces the user and password in a URL and keeps its host", () => {
+    expect(redact("clone https://ada:fake-pass@git.example/r.git")).toBe("clone https://[redacted]@git.example/r.git");
+    expect(redact("postgres://ada:fake@pass@db.example/app")).toBe("postgres://[redacted]@db.example/app");
+    expect(redact("http://localhost:8080/@scope")).toBe("http://localhost:8080/@scope");
+  });
+
+  it("replaces values assigned to secret-bearing names", () => {
+    expect(redact("STRIPE_SECRET=fake;pass next")).toBe("STRIPE_SECRET=[redacted] next");
+    expect(redact('DB_PASSWORD: "fake pass phrase" next')).toBe("DB_PASSWORD: [redacted] next");
+    expect(redact('{"NPM_TOKEN":"fake"}')).toBe('{"NPM_TOKEN":[redacted]}');
+    // The whole shell word is the value: an escaped or adjoining quote does not end it.
+    expect(redact('DB_PASSWORD="ab\\"fake" psql')).toBe("DB_PASSWORD=[redacted] psql");
+    expect(redact(`DB_PASSWORD='ab'\\''fake' psql`)).toBe("DB_PASSWORD=[redacted] psql");
+    expect(redact('DB_PASSWORD="ab"fake psql')).toBe("DB_PASSWORD=[redacted] psql");
+    expect(redact('{\\"API_TOKEN\\": \\"a b;c fake\\"}')).toBe('{\\"API_TOKEN\\": [redacted]}');
+    expect(redact('{\\"API_TOKEN\\": \\"a\\\\\\"fake\\", \\"b\\": 1}')).toBe('{\\"API_TOKEN\\": [redacted], \\"b\\": 1}');
+    expect(redact("OPENAI_API_KEY=sk-test-not-real-0123456789abcdef x")).toBe("OPENAI_API_KEY=[redacted] x");
+    expect(redact("MONKEY=1 KEYBOARD=us")).toBe("MONKEY=1 KEYBOARD=us");
+  });
+
+  // Regression: an unbounded head was rescanned from every `sk-`, which took minutes at this size.
+  it("bug: repeated key prefixes made the masked-key rule quadratic", { timeout: 5_000 }, () => {
+    expect(redact("sk-".repeat(300_000))).toBe("[redacted:openai-key]");
   });
 
   it("leaves prose that merely starts with sk- alone", () => {
