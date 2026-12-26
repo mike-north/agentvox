@@ -42,6 +42,7 @@ import { delegationIdOfPrompt } from "./envelope.js";
 import type { ClaudeEvent } from "./events.js";
 import type { HookName } from "../observability/event-types.js";
 import type { EventSink } from "../observability/events.js";
+import { redact } from "../observability/redact.js";
 import { maskReplyTokens, type PermissionDecision } from "@agtvox/contracts";
 
 /** Default time a PermissionRequest response is held awaiting a voice verdict. */
@@ -49,6 +50,9 @@ export const DEFAULT_PERMISSION_HOLD_MS = 60_000;
 
 /** Max characters of a command/pattern/query included in a one-line summary. */
 const SUMMARY_MAX_CHARS = 60;
+
+/** Only the start of a typed request can be retained as topic context for a future call. */
+const WORK_PROMPT_MAX_CHARS = 240;
 
 /**
  * Alphabet for permission request ids: a-z without `l` (visually ambiguous with `i`/`1` and
@@ -95,8 +99,8 @@ export function generateRequestId(): string {
 }
 
 /** Last directory plus file name, e.g. `/a/b/src/foo.ts` -> `src/foo.ts`. */
-function shortPath(raw: string): string {
-  const path = maskReplyTokens(raw);
+function shortPath(raw: string, hide: Hide): string {
+  const path = hide(raw);
   const parent = basename(dirname(path));
   const name = basename(path);
   return parent === "" || parent === "." || parent === "/" || parent === name ? name : `${parent}/${name}`;
@@ -115,20 +119,62 @@ const TOOL_NAME_MAX_CHARS = 64;
  */
 const TOOL_CALL_KEY_MAX_DEPTH = 100;
 
+/** Hides what must not leave the bridge from a tool's input, before any cut that could split it. */
+type Hide = (text: string) => string;
+
 /**
- * `text` as one line of at most `max` characters, without control or format characters, and with
- * any reply token masked to `vrt_…`. The mask comes first: a cut that lands inside a token would
- * leave its start in the line, where a mask applied later no longer finds it.
+ * How each wording hides secrets. A question the user approves masks reply tokens only: credential
+ * redaction can take the command around the credential with it, and the user would then approve
+ * something they were not told about. A finished step is background, so losing text is harmless.
  */
-function summaryLine(text: string, max = SUMMARY_MAX_CHARS): string {
-  return truncate(oneLine(maskReplyTokens(text), true), max);
+const HIDE: Record<Tense, Hide> = {
+  present: maskReplyTokens,
+  past: (text) => redact(maskReplyTokens(text)),
+};
+
+/**
+ * `text` as one line of at most `max` characters, without control or format characters. Hiding
+ * comes first: a cut that lands inside a secret would leave its start in the line, where a pass
+ * applied later no longer finds it.
+ */
+function summaryLine(text: string, hide: Hide, max = SUMMARY_MAX_CHARS): string {
+  return truncate(oneLine(hide(text), true), max);
 }
 
-function urlHost(value: string): string {
+/** The start of a typed prompt as the work brief quotes it: background, so redaction may be greedy. */
+function promptExcerpt(prompt: string): string {
+  return summaryLine(prompt, HIDE.past, WORK_PROMPT_MAX_CHARS);
+}
+
+/**
+ * A slash command as a prompt carries it, typed (`/name args`) or expanded. A command's name has
+ * no further slash or dot, so a prompt that opens with a path (`/src/login.ts crashes`) is not one.
+ */
+const COMMAND_PROMPT = /^\s*(?:\/(?<typed>[A-Za-z0-9][\w:-]*)(?=\s|$)|<command-(?:name|message)>\s*\/?(?<expanded>[\w:-]*))/u;
+
+/** Commands that place or move a call. They carry on the work under way. */
+const CALL_COMMANDS: ReadonlySet<string> = new Set(["vox", "agentvox:vox", "agentvox:link"]);
+
+/** Prompts the session received from a program: task and system notices and peers. */
+const PROGRAM_PROMPT = /^\s*(?:<(?:task-notification|system-reminder)>|Another Claude session sent a message:)/u;
+
+/** A bridge row's tag opening any line, since another session's relay may wrap the row. */
+const BRIDGE_ROW = /^\s*\[agentvox · /mu;
+
+/** What a prompt says about the user's work: new words, a command in place of them, or nothing. */
+function workInPrompt(prompt: string, fromSystem: boolean): { readonly userPrompt?: string; readonly userCommand?: true } {
+  if (fromSystem || PROGRAM_PROMPT.test(prompt) || BRIDGE_ROW.test(prompt)) return {};
+  const command = COMMAND_PROMPT.exec(prompt)?.groups;
+  if (command !== undefined) return CALL_COMMANDS.has(command["typed"] ?? command["expanded"] ?? "") ? {} : { userCommand: true };
+  const userPrompt = promptExcerpt(prompt);
+  return userPrompt === "" ? {} : { userPrompt };
+}
+
+function urlHost(value: string, hide: Hide): string {
   try {
     return new URL(value).host;
   } catch {
-    return summaryLine(value);
+    return summaryLine(value, hide);
   }
 }
 
@@ -147,6 +193,7 @@ const VERBS = {
 
 function describe(toolName: string, toolInput: unknown, tense: Tense): string {
   const input = isRecord(toolInput) ? toolInput : {};
+  const hide = HIDE[tense];
   const verb = (key: keyof typeof VERBS): string => VERBS[key][tense];
   switch (toolName) {
     case "Edit":
@@ -154,28 +201,28 @@ function describe(toolName: string, toolInput: unknown, tense: Tense): string {
     case "MultiEdit":
     case "NotebookEdit": {
       const path = str(input, "file_path") ?? str(input, "notebook_path");
-      return path === null ? `${verb("edit")} a file` : `${verb("edit")} ${shortPath(path)}`;
+      return path === null ? `${verb("edit")} a file` : `${verb("edit")} ${shortPath(path, hide)}`;
     }
     case "Read": {
       const path = str(input, "file_path");
-      return path === null ? `${verb("read")} a file` : `${verb("read")} ${shortPath(path)}`;
+      return path === null ? `${verb("read")} a file` : `${verb("read")} ${shortPath(path, hide)}`;
     }
     case "Bash": {
       const command = str(input, "command");
-      return command === null ? `${verb("run")} a command` : `${verb("run")} \`${summaryLine(command)}\``;
+      return command === null ? `${verb("run")} a command` : `${verb("run")} \`${summaryLine(command, hide)}\``;
     }
     case "Grep":
     case "Glob": {
       const pattern = str(input, "pattern");
-      return pattern === null ? verb("search") : `${verb("search")} ${summaryLine(pattern)}`;
+      return pattern === null ? verb("search") : `${verb("search")} ${summaryLine(pattern, hide)}`;
     }
     case "WebFetch": {
       const url = str(input, "url");
-      return url === null ? `${verb("lookup")} a web page` : `${verb("lookup")} ${urlHost(url)}`;
+      return url === null ? `${verb("lookup")} a web page` : `${verb("lookup")} ${urlHost(url, hide)}`;
     }
     case "WebSearch": {
       const query = str(input, "query");
-      return query === null ? `${verb("lookup")} the web` : `${verb("lookup")} ${summaryLine(query)}`;
+      return query === null ? `${verb("lookup")} the web` : `${verb("lookup")} ${summaryLine(query, hide)}`;
     }
     case "Agent":
     case "Task":
@@ -183,9 +230,9 @@ function describe(toolName: string, toolInput: unknown, tense: Tense): string {
     default: {
       if (toolName.startsWith("mcp__")) {
         const [, server, ...tool] = toolName.split("__");
-        if (server !== undefined && tool.length > 0) return `${verb("use")} ${summaryLine(`${server} ${tool.join("__")}`, TOOL_NAME_MAX_CHARS)}`;
+        if (server !== undefined && tool.length > 0) return `${verb("use")} ${summaryLine(`${server} ${tool.join("__")}`, hide, TOOL_NAME_MAX_CHARS)}`;
       }
-      return `${verb("use")} ${summaryLine(toolName, TOOL_NAME_MAX_CHARS)}`;
+      return `${verb("use")} ${summaryLine(toolName, hide, TOOL_NAME_MAX_CHARS)}`;
     }
   }
 }
@@ -335,7 +382,7 @@ function permissionHandler(deps: HookRouteDeps): Handler {
     let answered = false;
     const timer = setTimeout(() => {
       if (answer({ behavior: "passthrough" })) {
-        containedEmit(deps, { kind: "permission_withdrawn", sessionId: bound.sessionId, requestId });
+        containedEmit(deps, { kind: "permission_withdrawn", sessionId: bound.sessionId, requestId, terminalPrompt: true });
       }
     }, holdMs);
     /** Answers the held response exactly once and reports whether this call settled it. */
@@ -409,7 +456,10 @@ export function registerHookRoutes(router: Router, deps: HookRouteDeps): void {
     observeHandler("user-prompt-submit", deps, (p, sessionId) => {
       const prompt = str(p, "prompt");
       if (prompt === null) return null;
-      return { kind: "prompt_submitted", sessionId, requestId: delegationIdOfPrompt(prompt) };
+      const requestId = delegationIdOfPrompt(prompt);
+      // Relayed requests get their original words from the request record.
+      const work = requestId === null ? workInPrompt(prompt, p["source"] === "system") : {};
+      return { kind: "prompt_submitted", sessionId, requestId, ...work };
     }),
     policy,
   );

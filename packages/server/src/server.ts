@@ -670,6 +670,7 @@ export class AgentVoxServer {
       onRefusedReplyUnheard: (reply, outcome) => { this.#reportReplyNotHeard(reply, outcome); },
       emit: this.#emit,
       logTranscript: opts.config.logTranscript,
+      briefTerminalWork: opts.config.briefTerminalWork,
       // The call dropped and the router kept this reply for the next one: the session's user is
       // told it is not lost. The binding is still the call's, since the call is only now ending.
       replyKept: (text, requestId) => {
@@ -1792,10 +1793,14 @@ export class AgentVoxServer {
     if (beforeCreate !== undefined) throw beforeCreate;
     const bound = this.boundSession;
     const createStartedAt = Date.now();
+    // Initial instructions reach both laptop and phone before the caller's first words.
+    const startsNewShellConversation = this.#shell !== null && !movingToPhone && this.#shellDrop?.owner !== clientId;
+    const workBrief = startsNewShellConversation ? null : this.#delegation.workBrief();
     const instructions = buildInstructions({
       userName,
       sessionLabel: this.#shell?.describe().session.label ?? bound?.label ?? "Claude Code",
       cwd: bound?.cwd ?? null,
+      workBrief,
     }, (this.#shell ?? this.#adapter)?.phrases ?? claudePhrasebook);
     const create = new AbortController();
     this.#creatingVoice = create;
@@ -2039,7 +2044,7 @@ export class AgentVoxServer {
         ids: { call: live.sessionId },
         data: { source: provider === null ? "client" : "server", code, message: errorText, clientEventId },
       });
-      this.#broadcast({ kind: "log", level: "error", message: `voice: ${String(redact(message))}` });
+      this.#broadcast({ kind: "log", level: "error", message: `voice: ${redact(message)}` });
     });
     const ended = (why: string, sideband?: SidebandClose, confirmedClose = false) => {
       if (this.#live !== live) return;

@@ -165,6 +165,8 @@ export interface Scenario {
   readonly standbyProbe?: { readonly idleTimeoutS: number };
   /** Whether the call uses the product's standby preference. */
   readonly standbyEnabled?: boolean;
+  /** Whether the work brief may quote terminal work; off unless a scenario opts in, as for a user. */
+  readonly briefTerminalWork?: boolean;
   /** Whether the bridge records the script as transcript events. */
   readonly logTranscript?: boolean;
   /** Record the real session's commentary and speech timing for this scenario's verdict. */
