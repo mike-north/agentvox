@@ -54,13 +54,15 @@ describe("openBrowser", () => {
     expect(calls[0]).toMatchObject({ file, args });
   });
 
-  // The bug: a sandbox that refuses to run the opener makes spawn throw at once (EPERM on macOS)
+  it("reports that the opener was started", () => {
+    expect(openBrowser("http://127.0.0.1:47999/", "darwin", recorder().spawn)).toBe(true);
+  });
+
+  // The bug: a system that refuses to run the opener makes spawn throw at once (EPERM)
   // instead of emitting an error, which failed `vox ready` although opening is best effort.
-  it("bug: an opener that cannot be started does not fail the caller", () => {
-    expect(() => {
-      openBrowser("http://127.0.0.1:47999/", "darwin", () => {
-        throw Object.assign(new Error("spawn EPERM"), { code: "EPERM" });
-      });
-    }).not.toThrow();
+  it("bug: an opener that cannot be started is reported, not thrown", () => {
+    expect(openBrowser("http://127.0.0.1:47999/", "darwin", () => {
+      throw Object.assign(new Error("spawn EPERM"), { code: "EPERM" });
+    })).toBe(false);
   });
 });

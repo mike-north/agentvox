@@ -160,7 +160,7 @@ function listenItemText(item: ListenDelivery): string {
 export function createVoiceToolsServer(
   target: BridgeTarget, fetchImpl: typeof fetch = socketFetch(target.port),
   pendingOutput?: Map<string, PendingListenOutput>,
-  openPage: (url: string) => void = (url) => { openBrowser(url); },
+  openPage: (url: string) => boolean = (url) => openBrowser(url),
 ): McpServer {
   const server = new McpServer({ name: "vox", version: readPackageVersion() });
 

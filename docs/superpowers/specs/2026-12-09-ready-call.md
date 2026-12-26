@@ -103,7 +103,8 @@ On macOS, `focusPage` can raise an existing companion tab. It skips duplicate ta
 showing a final call notice, including “Call moved to your phone.” Idle `ready` requires a tab
 that confirms it offers Call. If none can be raised, including when only pre-upgrade tabs are
 open, either interface asks the default browser to open a fresh page and returns independently of
-the browser opener. At the focus deadline the bridge cancels the active browser command and ends
+the browser opener. When the system refuses to start the opener, the call is still ready, and the
+answer says the page could not be opened and gives its address. At the focus deadline the bridge cancels the active browser command and ends
 the search before falling back to a fresh page. `ready` leaves the page bound to this session,
 waiting for the Call press.
 

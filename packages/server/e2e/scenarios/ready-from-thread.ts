@@ -23,7 +23,7 @@
  * @see docs/superpowers/specs/2026-12-09-ready-call.md
  */
 import { setTimeout as sleep } from "node:timers/promises";
-import type { LoggedEvent } from "../../src/observability/events.js";
+import type { EventKind, LoggedEvent } from "../../src/observability/events.js";
 import type { GuardRecord } from "../harness/port-guard.js";
 import type { Scenario, ScenarioContext } from "../harness/scenario.js";
 import type { SayPath } from "../harness/scratch-session.js";
@@ -48,7 +48,7 @@ const ASK: Record<SayPath, string> = {
 const READIED = /set to talk to this session/;
 
 /** Events that mean a call was placed or a billed voice session was asked for. */
-const CALL_STARTING_KINDS: ReadonlySet<string> = new Set(["call.placed", "voice.started", "voice.ready", "voice.start-failed", "voice.create-retry"]);
+const CALL_STARTING_KINDS: ReadonlySet<EventKind> = new Set<EventKind>(["call.placed", "voice.started", "voice.ready", "voice.start-failed", "voice.create-retry"]);
 
 /** Whether a guard record shows the session used this surface's ready, and was allowed to. */
 function readiedThrough(say: SayPath, record: GuardRecord): boolean {

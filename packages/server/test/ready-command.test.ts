@@ -30,7 +30,7 @@ function run(fetchImpl: typeof fetch, stopOutcome: StopOutcome = REFUSED) {
   const opened: string[] = [];
   const start = vi.fn(() => Promise.resolve(null));
   const stop = vi.fn(() => Promise.resolve(stopOutcome));
-  return { opened, start, stop, result: readyCall(4321, "s-1", { ...BASE, fetch: fetchImpl, start, stop, open: (url) => { opened.push(url); } }) };
+  return { opened, start, stop, result: readyCall(4321, "s-1", { ...BASE, fetch: fetchImpl, start, stop, open: (url) => { opened.push(url); return true; } }) };
 }
 
 /** A bridge that is replaced on stop: `before` answers until then, and `after` once restarted. */
@@ -69,6 +69,16 @@ describe("readyCall", () => {
     expect(opened).toEqual(["http://127.0.0.1:4321/"]);
   });
 
+  it("bug: says the page could not be opened, with its address, when the opener was refused", async () => {
+    const outcome = await readyCall(4321, "s-1", {
+      ...BASE, fetch: answering(200, { outcome: "ready", session: { label: "proj" }, pageRaised: false }), start: vi.fn(), stop: vi.fn(), open: () => false,
+    });
+    expect(outcome).toEqual({
+      ok: true,
+      text: "Ready: Agent Vox is set to talk to this session (proj). The Agent Vox page could not be opened from here; the user needs to open http://127.0.0.1:4321/ in a browser on this machine. No call has started; tell the user to press Call there when they want to talk.",
+    });
+  });
+
   it("never opens a page for a call already here, which a fresh tab could start", async () => {
     const { opened, result } = run(answering(200, { outcome: "here", session: { label: "proj" }, pageRaised: false }));
     expect(await result).toEqual({ ok: true, text: "A call is already up or starting in this session; nothing changed." });
@@ -90,7 +100,7 @@ describe("readyCall", () => {
     const opened: string[] = [];
     const stop = vi.fn(() => { bridge.restart(); return Promise.resolve(STOPPED); });
     const start = vi.fn(() => Promise.resolve(null));
-    const outcome = await readyCall(4321, "s-1", { ...BASE, fetch: bridge.fetchImpl, start, stop, open: (url) => { opened.push(url); } });
+    const outcome = await readyCall(4321, "s-1", { ...BASE, fetch: bridge.fetchImpl, start, stop, open: (url) => { opened.push(url); return true; } });
     expect(outcome).toEqual({
       ok: true,
       text: "Restarted Agent Vox (it was an older version; this vox is 0.7.0). Ready: Agent Vox is set to talk to this session (proj). The Agent Vox page is in front. No call has started; tell the user to press Call there when they want to talk.",
@@ -106,7 +116,7 @@ describe("readyCall", () => {
       (path) => { asked.push(`new ${path}`); return json(200, READY_HERE); },
     );
     const stop = vi.fn(() => { bridge.restart(); return Promise.resolve(STOPPED); });
-    const outcome = await readyCall(4321, "s-1", { ...BASE, fetch: bridge.fetchImpl, start: vi.fn(() => Promise.resolve(null)), stop, open: vi.fn() });
+    const outcome = await readyCall(4321, "s-1", { ...BASE, fetch: bridge.fetchImpl, start: vi.fn(() => Promise.resolve(null)), stop, open: vi.fn(() => true) });
     expect(outcome.text).toMatch(/^Restarted Agent Vox \(it was version 0\.6\.2; this vox is 0\.7\.0\)\. Ready: /);
     // The second look is the re-check under the restart lock.
     expect(asked).toEqual(["old /api/health", "old /api/health", "new /api/tools/ready"]);
@@ -115,7 +125,7 @@ describe("readyCall", () => {
   it("never stops an older bridge that this vox could not replace for want of voice settings", async () => {
     const stop = vi.fn(() => Promise.resolve(STOPPED));
     const outcome = await readyCall(4321, "s-1", {
-      ...BASE, fetch: answering(404, { error: "not found" }), start: vi.fn(), stop, open: vi.fn(),
+      ...BASE, fetch: answering(404, { error: "not found" }), start: vi.fn(), stop, open: vi.fn(() => true),
       startRefusal: () => "Set OPENAI_API_KEY in ~/.agentvox/.env or your shell, then try again.",
     });
     expect(outcome).toEqual({
@@ -131,7 +141,7 @@ describe("readyCall", () => {
     const startSignals: AbortSignal[] = [];
     const start = vi.fn((startup: AbortSignal) => { startSignals.push(startup); return Promise.resolve(null); });
     const stop = vi.fn(() => { bridge.restart(); controller.abort(); return Promise.resolve(STOPPED); });
-    const outcome = await readyCall(4321, "s-1", { ...BASE, fetch: bridge.fetchImpl, start, stop, open: vi.fn() }, controller.signal);
+    const outcome = await readyCall(4321, "s-1", { ...BASE, fetch: bridge.fetchImpl, start, stop, open: vi.fn(() => true) }, controller.signal);
     expect(start).toHaveBeenCalledTimes(1);
     expect(startSignals[0]?.aborted).toBe(false);
     expect(outcome).toEqual({ ok: false, text: "Not readied: the request was cancelled. The older Agent Vox was already stopped and a new one is starting." });
@@ -144,7 +154,7 @@ describe("readyCall", () => {
       : Promise.resolve(json(404, { error: "not found" }));
     const stop = vi.fn(() => { stopped = true; return Promise.resolve(STOPPED); });
     const start = vi.fn(() => Promise.resolve("Agent Vox did not start on port 4321. Run vox doctor to check the bridge."));
-    const outcome = await readyCall(4321, "s-1", { ...BASE, fetch: fetchImpl, start, stop, open: vi.fn() });
+    const outcome = await readyCall(4321, "s-1", { ...BASE, fetch: fetchImpl, start, stop, open: vi.fn(() => true) });
     expect(outcome).toEqual({
       ok: false,
       text: "Not readied: stopped the older Agent Vox (an older version) but could not start this one: Agent Vox did not start on port 4321. Run vox doctor to check the bridge.",
@@ -160,7 +170,7 @@ describe("readyCall", () => {
     const stop = vi.fn(() => Promise.resolve(STOPPED));
     // While this caller waited for the lock, another one replaced the bridge with the current version.
     const exclusive = <T>(work: () => Promise<T>): Promise<T> => { version = "0.7.0"; return work(); };
-    const outcome = await readyCall(4321, "s-1", { ...BASE, exclusive, fetch: fetchImpl, start: vi.fn(), stop, open: vi.fn() });
+    const outcome = await readyCall(4321, "s-1", { ...BASE, exclusive, fetch: fetchImpl, start: vi.fn(), stop, open: vi.fn(() => true) });
     expect(outcome.text).toMatch(/^Ready: /);
     expect(stop).not.toHaveBeenCalled();
   });
@@ -209,7 +219,7 @@ describe("readyCall", () => {
       return response;
     };
     const opened: string[] = [];
-    const outcome = await readyCall(4321, "s-1", { ...BASE, fetch: fetchImpl, start: vi.fn(), stop: vi.fn(), open: (url) => { opened.push(url); } }, controller.signal);
+    const outcome = await readyCall(4321, "s-1", { ...BASE, fetch: fetchImpl, start: vi.fn(), stop: vi.fn(), open: (url) => { opened.push(url); return true; } }, controller.signal);
     expect(outcome).toEqual({ ok: false, text: "Not readied: the request was cancelled." });
     expect(opened).toEqual([]);
   });

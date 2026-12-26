@@ -1,9 +1,13 @@
-/** A bridge started for another checkout uses that checkout's voice-session implementation. */
+/**
+ * What `startBridge` hands the bridge it starts: another checkout's own voice-session
+ * implementation, and this checkout's command runner that never automates a browser.
+ */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, expect, it, vi } from "vitest";
 import type { LiveCreateParams } from "openai/resources/live/live";
 import type { LiveSessionDeps } from "../../src/openai/live-session.js";
+import type { AgentVoxServerOptions } from "../../src/server.js";
 import { loadLiveSessionForCheckout, startBridge } from "../../e2e/harness/bridge.js";
 import { removeScratchDirs, scratchDir } from "./scratch-dirs.js";
 
@@ -29,10 +33,8 @@ export function connectSideband(client: { marker: string }, id: string) { return
   expect(live.connectSideband(client, "fixture-session")).toMatchObject({ marker: "fixture-sideband", id: "fixture-session" });
 });
 
-it.each([
-  { voiceInstructions: "addition", expected: "original\naddition" },
-  { recordVoiceTimeline: true, expected: "original" },
-])("uses the selected checkout's functions in the launcher seam with $expected instructions", async ({ expected, ...options }) => {
+/** A checkout with just enough server source for `startBridge`; its server keeps its options. */
+function launchableCheckout(): string {
   const checkout = scratchDir("checkout-live-launch-");
   const src = join(checkout, "packages/server/src");
   for (const dir of ["openai", "observability", "claude"]) mkdirSync(join(src, dir), { recursive: true });
@@ -75,6 +77,14 @@ export function connectSideband(_client: unknown, id: string) {
   };
 }
 `);
+  return checkout;
+}
+
+it.each([
+  { voiceInstructions: "addition", expected: "original\naddition" },
+  { recordVoiceTimeline: true, expected: "original" },
+])("uses the selected checkout's functions in the launcher seam with $expected instructions", async ({ expected, ...options }) => {
+  const checkout = launchableCheckout();
   const bridge = await startBridge({ checkout, port: 47996, eventsDir: checkout, home: checkout, liveSessionDeps: null, ...options });
   try {
     // The synthetic server exposes its constructor input to this test only.
@@ -101,6 +111,21 @@ export function connectSideband(_client: unknown, id: string) {
     } else {
       expect(sideband).toMatchObject({ marker: "fixture-sideband", id: "session" });
       expect(bridge.voiceTimeline).toEqual([]);
+    }
+  } finally {
+    await bridge.close();
+  }
+});
+
+it("bug: hands the bridge a command runner that refuses to automate the developer's browsers", async () => {
+  const checkout = launchableCheckout();
+  const bridge = await startBridge({ checkout, port: 47996, eventsDir: checkout, home: checkout, liveSessionDeps: null });
+  try {
+    // The synthetic server exposes its constructor input to this test only.
+    const { commands } = (bridge.server as unknown as { options: Pick<AgentVoxServerOptions, "commands"> }).options;
+    expect(commands).toBeDefined();
+    for (const program of ["pgrep", "osascript"]) {
+      await expect(commands?.run(program, [])).rejects.toThrow(/never automates the developer's browsers/);
     }
   } finally {
     await bridge.close();
