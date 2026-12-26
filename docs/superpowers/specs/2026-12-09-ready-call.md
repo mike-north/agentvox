@@ -103,7 +103,8 @@ On macOS, `focusPage` can raise an existing companion tab. It skips duplicate ta
 showing a final call notice, including “Call moved to your phone.” Idle `ready` requires a tab
 that confirms it offers Call. If none can be raised, including when only pre-upgrade tabs are
 open, either interface asks the default browser to open a fresh page and returns independently of
-the browser opener. At the focus deadline the bridge cancels the active browser command and ends
+the browser opener. When the opener cannot be started, the call is still ready, and the
+answer says the page could not be opened and gives its address. At the focus deadline the bridge cancels the active browser command and ends
 the search before falling back to a fresh page. `ready` leaves the page bound to this session,
 waiting for the Call press.
 
@@ -155,6 +156,7 @@ request said so (a relayed voice request is already on a call).
   version-based restart and the bridge versions that must not trigger one.
 - UAT `test/cli/vox.test.ts`: `bin/vox` dispatches `ready`, describes startup in help, and
   refuses cold startup without voice settings.
-- Follow-up: a Tier A `pnpm e2e:call` scenario `ready-from-thread` (agent readies, page shows
-  Call bound to the agent's session, no call starts until the scripted press). It needs a local
-  macOS run.
+- Tier A `pnpm e2e:call` scenarios `ready-from-thread-mcp` and `ready-from-thread-cli`: with the
+  bridge bound to another session, the scratch session is asked in its terminal to ready a call;
+  ready binds it, the page's Call button names it, and no voice session opens until the scripted
+  press of Call. They need a local macOS run.

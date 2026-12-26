@@ -694,7 +694,7 @@ async function runReady(argv: readonly string[]): Promise<void> {
     stop: () => stopBridge(port.port, false),
     startRefusal: () => readyStartupRefusal(),
     exclusive: (work) => withRestartLock(port.port, work),
-    open: (url) => { openBrowser(url); },
+    open: (url) => openBrowser(url),
   });
   (outcome.ok ? process.stdout : process.stderr).write(`${outcome.ok ? "" : "vox: "}${outcome.text}\n`);
   process.exitCode = outcome.ok ? 0 : 1;
