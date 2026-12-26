@@ -227,7 +227,7 @@ describe("one topic at a time guidance", () => {
 describe("a request that carries on an earlier one", () => {
   const continues = { requestId: "d_1", earlierWords: "Delete the draft", words: "from yesterday" };
   const note =
-    'The words "from yesterday" carry on the user\'s earlier request d_1 ("Delete the draft"), which was handed over without them. Read the two together as one request: do not act on these words alone, and do not redo work already done for it.';
+    'The words "from yesterday" carry on the user\'s earlier request d_1 ("Delete the draft"), which was handed over without them. Read the two together: do not act on these words alone if they only finish that request, and do not redo work already done for it.';
 
   it("says so on the line after the user's words, in the full envelope", () => {
     const lines = renderDelegationEnvelope("d_2", [{ speaker: "user", text: "from yesterday" }], "Ada", null, continues).split("\n");
@@ -236,6 +236,11 @@ describe("a request that carries on an earlier one", () => {
 
   it("says so in the signal that points at delivered context", () => {
     expect(renderActSignal("d_2", 4, 4, "Ada", null, continues).split("\n")[2]).toBe(note);
+  });
+
+  it("keeps the user's own quotation marks from closing the quotation", () => {
+    const text = renderDelegationEnvelope("d_2", [{ speaker: "user", text: "x" }], null, null, { requestId: "d_1", words: 'called "main" now' });
+    expect(text.split("\n")[2]).toContain(`The words "called 'main' now" carry on`);
   });
 
   it("omits the earlier words when they are no longer known, and keeps spoken line breaks off the page", () => {

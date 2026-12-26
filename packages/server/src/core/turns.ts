@@ -75,6 +75,14 @@ interface Fragment {
   batched: boolean;
 }
 
+/** Whether text holds a letter or digit: punctuation alone is not something the user said. */
+function holdsWords(text: string): boolean {
+  return /[\p{L}\p{N}]/u.test(text);
+}
+
+/** Text that ends a sentence, with any closing quotation mark or bracket. */
+const SENTENCE_ENDED = /[.!?…]["'”’)\]]*\s*$/u;
+
 /** A user fragment, and the request that took it (null while none has). */
 interface UserFragment extends Fragment {
   claimedBy: string | null;
@@ -125,8 +133,9 @@ export interface RequestCut {
   readonly repeats: readonly string[];
   /**
    * The earlier request this one's first words carry on from, or null when they open an utterance
-   * of their own: they are in the same user turn as words that request claimed, or they start
-   * inside what it was cut from and were transcribed too late for it.
+   * of their own. They carry it on when they start inside what it was cut from and were
+   * transcribed too late for it, or when they are in the same user turn and its words had not
+   * ended a sentence.
    */
   readonly continues: Continuation | null;
   /**
@@ -329,7 +338,7 @@ export class TranscriptAssembler {
     const userTurnOpen = turnEndMs !== null && turnEndMs + this.#turnGapMs >= cutMs;
 
     const user = this.#group(taken);
-    if (user.length === 0) return this.#repeatLatestTurn(input, mark, requestId);
+    if (!taken.some((f) => holdsWords(f.text))) return this.#repeatLatestTurn(input, mark, requestId);
     const continues = this.#continuationOf(input, taken, requestId);
     this.#claimingCuts.push({ requestId, session: mark.session, untilMs });
     const voiceFragments = this.#output.filter((f) => f.session <= mark.session && (sinceMs === null || f.startMs >= sinceMs) && f.startMs < untilMs);
@@ -355,12 +364,12 @@ export class TranscriptAssembler {
     const latest = this.#fragmentGroups(input)
       .map((group) => ({ group, turn: this.#turnOf(group) }))
       .findLast(({ turn }) =>
-        turn.text !== "" && turn.startMs - cutMs <= this.#turnGapMs && cutMs - turn.endMs <= this.#turnGapMs,
+        holdsWords(turn.text) && turn.startMs - cutMs <= this.#turnGapMs && cutMs - turn.endMs <= this.#turnGapMs,
       );
     if (latest === undefined) {
       return { turns: [], fragmentIds: [], intendedFragmentIds: [], userTurnOpen: false, repeats: [], continues: null };
     }
-    const words = latest.group.filter((f) => f.text.trim() !== "");
+    const words = latest.group.filter((f) => holdsWords(f.text));
     const unclaimed = words.filter((f) => f.claimedBy === null);
     if (unclaimed.length === 0) {
       const repeats = [...new Set(words.flatMap((f) => (f.claimedBy === null ? [] : [f.claimedBy])))];
@@ -375,17 +384,28 @@ export class TranscriptAssembler {
   }
 
   /**
+   * The words of the current session that no request has taken and that carry on one already cut,
+   * or null: what that request's agent is still missing.
+   */
+  pendingContinuation(): Continuation | null {
+    const input = this.#input.filter((f) => f.session === this.#session);
+    return this.#continuationOf(input, input.filter((f) => f.claimedBy === null), null);
+  }
+
+  /**
    * Whether the first words in `taken`, just claimed for `requestId`, carry on an utterance an
    * earlier request was cut from, and which: the request that claimed the nearest words before them
-   * in the same user turn, else the first whose cut they start inside. Only a request of the same
+   * in the same user turn, unless those ended a sentence, else the first whose cut they start inside. Only a request of the same
    * session: nobody finishes a sentence in the next call.
    */
-  #continuationOf(input: readonly UserFragment[], taken: readonly UserFragment[], requestId: string): Continuation | null {
-    const first = taken.find((f) => f.text.trim() !== "");
+  #continuationOf(input: readonly UserFragment[], taken: readonly UserFragment[], requestId: string | null): Continuation | null {
+    const first = taken.find((f) => holdsWords(f.text));
     if (first === undefined) return null;
     const turn = this.#fragmentGroups(input.filter((f) => f.session === first.session)).find((group) => group.includes(first)) ?? [];
-    const claimed = turn.filter((f) => f.claimedBy !== null && f.claimedBy !== requestId && f.text.trim() !== "");
-    const earlier = (claimed.findLast((f) => f.startMs <= first.startMs) ?? claimed[0])?.claimedBy
+    const before = turn.filter((f) => f.startMs <= first.startMs && f !== first);
+    const previous = before.findLast((f) => f.claimedBy !== null && f.claimedBy !== requestId && holdsWords(f.text));
+    const midSentence = previous !== undefined && !SENTENCE_ENDED.test(before.map((f) => f.text).join(""));
+    const earlier = (midSentence ? previous.claimedBy : null)
       ?? this.#claimingCuts.find((cut) => cut.session === first.session && first.startMs < cut.untilMs)?.requestId;
     if (earlier === undefined) return null;
     return { requestId: earlier, text: this.#turnOf(turn.filter((f) => taken.includes(f))).text };

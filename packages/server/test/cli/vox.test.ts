@@ -511,6 +511,9 @@ process.stdout.write = (text, callback) => {
     await shellAdapter.post({ id: "new", exchange: [{ speaker: "voice", text: "Context" }, { speaker: "user", text: "Now" }] });
     expect(await waiting).toMatchObject({ code: 0, stdout: "Request: new\nVoice model: Context\nUser: Now\n" });
     shellAdapter.reply("new", () => "sent");
+    await shellAdapter.post({ id: "rest", exchange: [{ speaker: "user", text: "and later" }], continues: { requestId: "new", earlierWords: "Now", words: "and later" } });
+    expect((await run(["listen", "--session", id, "--timeout", "0"])).stdout).toMatch(/^Request: rest\nUser: and later\nNote: The words "and later" carry on the user's earlier request new \("Now"\), /u);
+    shellAdapter.reply("rest", () => "sent");
     expect((await run(["listen", "--session", id, "--timeout", "0"])).code).toBe(3);
     const unused = await freePort();
     expect((await run(["listen", "--session", id], { env: { VOX_PORT: String(unused) } })).code).toBe(4);

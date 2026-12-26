@@ -19,7 +19,7 @@ import type { DelegationCreatedEvent, InputTranscriptDeltaEvent } from "openai/r
 import type { RequestContinuation } from "@agtvox/contracts";
 import { describe, expect, it } from "vitest";
 import type { AgentAdapter } from "../../src/bridge/agent-adapter.js";
-import { DEFAULT_SPEECH_SETTLE, DelegationRouter, type SpeechSettleTimings } from "../../src/core/delegation-router.js";
+import { DEFAULT_SPEECH_SETTLE, DelegationRouter, MISSING_WORDS_GRACE_MS, type SpeechSettleTimings } from "../../src/core/delegation-router.js";
 import type { EmitInput, EventKind } from "../../src/observability/events.js";
 
 interface Timer {
@@ -477,13 +477,75 @@ describe("words that carry on a request already handed over (bug: the end of a r
     expect(r.events.filter((e) => e.kind === "request.repeated").map((e) => e.ids)).toEqual([{ request: "d_2" }]);
   });
 
-  it("tells the voice model once, silently, that the agent lacks the late words", async () => {
+  // A late full stop was taken for words, so an unrelated request was tied to the earlier one.
+  it("is not triggered by late punctuation before an unrelated request", async () => {
     const r = rig(OFF);
     r.router.onInputTranscript(words("Delete the draft", 1000, 1500));
     await r.router.onDelegation(delegation("d_1", 2000));
+    r.router.onInputTranscript(words(".", 1510, 1550));
+    r.router.onInputTranscript(words("Run the tests.", 60_000, 61_000));
+    await r.router.onDelegation(delegation("d_2", 61_100));
+    expect(r.handed[1]?.id).toBe("d_2");
+    expect(r.continued.size).toBe(0);
+  });
+
+  it("names the request the agent has, not a repeat that took only punctuation in between", async () => {
+    const r = rig(OFF);
+    r.router.onInputTranscript(words("Delete the draft", 1000, 1500));
+    await r.router.onDelegation(delegation("d_1", 2000));
+    r.router.onInputTranscript(words(",", 1510, 1540));
+    await r.router.onDelegation(delegation("d_2", 2200));
+    r.router.onInputTranscript(words(" from yesterday", 1560, 1950));
+    await r.router.onDelegation(delegation("d_3", 2600));
+    expect(r.continued.get("d_3")).toEqual({ requestId: "d_1", earlierWords: "Delete the draft", words: "from yesterday" });
+  });
+
+  it("is not claimed of a separate request spoken straight after a finished sentence", async () => {
+    const r = rig(OFF);
+    r.router.onInputTranscript(words("Run the tests.", 1000, 1500));
+    await r.router.onDelegation(delegation("d_1", 1600));
+    r.router.onInputTranscript(words("What's the weather?", 2300, 3100));
+    await r.router.onDelegation(delegation("d_2", 3200));
+    expect(r.handed.map((h) => h.id)).toEqual(["d_1", "d_2"]);
+    expect(r.continued.size).toBe(0);
+  });
+
+  it("sends no note when a waiting delegation takes the words", async () => {
+    const r = rig(OFF);
+    r.router.onInputTranscript(words("Delete the draft", 1000, 1500));
+    await r.router.onDelegation(delegation("d_1", 2000));
+    r.router.onInputTranscript(words(" from yesterday", 1550, 1950));
+    await r.router.onDelegation(delegation("d_2", 2600));
     const before = r.voice.length;
-    r.router.onInputTranscript(words(" from", 1550, 1700));
-    r.router.onInputTranscript(words(" yesterday", 1700, 1950));
+    fire(r, MISSING_WORDS_GRACE_MS, 4000);
+    expect(r.voice.slice(before)).toEqual([]);
+  });
+
+  it("sends no note into the next call", async () => {
+    const r = rig(OFF);
+    r.router.onInputTranscript(words("Delete the draft", 1000, 1500));
+    await r.router.onDelegation(delegation("d_1", 2000));
+    r.router.onInputTranscript(words(" from yesterday", 1550, 1950));
+    r.router.onVoiceEnded({ dropped: true });
+    r.router.onVoiceStarted(START_MS + 3000, null);
+    r.router.onInputTranscript(words("Hello", 100, 400));
+    expect(r.timers.some((t) => t.ms === MISSING_WORDS_GRACE_MS && !t.cancelled)).toBe(false);
+  });
+
+  it.each([
+    ["inside what the request was cut from", 2000, 1550],
+    ["after the delegation, in the same sentence", 1500, 1600],
+  ])("tells the voice model once, silently, that the agent lacks words that start %s", async (_where, offset, start) => {
+    const r = rig(OFF);
+    r.router.onInputTranscript(words("Delete the draft", 1000, 1500));
+    await r.router.onDelegation(delegation("d_1", offset));
+    await r.router.onDelegation(delegation("d_again", offset)); // a repeat in between changes nothing
+    const before = r.voice.length;
+    r.router.onInputTranscript(words(" from", start, start + 100));
+    r.router.onInputTranscript(words(" yesterday", start + 100, start + 300));
+    fire(r, MISSING_WORDS_GRACE_MS, 4000);
+    r.router.onInputTranscript(words(" please", start + 300, start + 350));
+    fire(r, MISSING_WORDS_GRACE_MS, 6000);
     const told = r.voice.slice(before);
     expect(told.map((v) => [v.kind, v.delegationId])).toEqual([["thinking", "d_1"]]);
     expect(told[0]?.content).toContain("does not have those words");

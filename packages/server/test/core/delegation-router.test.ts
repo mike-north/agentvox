@@ -6660,6 +6660,29 @@ describe("spoken consent the bridge enforces itself", () => {
       expect(h.events.filter((e) => e.kind === "voice.trigger-ignored").map((e) => e.data)).toEqual([{ trigger, why }]);
     });
 
+    it.each([
+      ["whole sentences inside one quotation", ['The phrases are: "Stopping Claude now. Hanging up. That is all." ']],
+      ["a quotation still open when the phrase arrives", ['You say "Okay. ', "Hanging up.", '"']],
+    ])("does nothing for %s", async (_name, spoken) => {
+      const h = harness();
+      h.interruptResult = true;
+      h.router.onInputTranscript(inputDelta("how do I end a call", 1000, 1500));
+      spoken.forEach((text, i) => { h.router.onOutputTranscript(outputDelta(text, 2000 + i * 500, 2400 + i * 500)); });
+      h.timers.findLast((t) => t.ms === DEFAULT_QUIET_FLUSH_MS && !t.cancelled)?.fn();
+      await flushMicrotasks();
+      expect(h.router.hangUpScheduled).toBe(false);
+      expect(h.events.map((e) => e.kind)).not.toContain("interrupt.requested");
+    });
+
+    it("acts again after a pause, though a stray mark was never closed", () => {
+      const h = harness();
+      h.router.onInputTranscript(inputDelta("hang up", 1000, 1500));
+      h.router.onOutputTranscript(outputDelta('It is 5" wide.', 2000, 2500));
+      h.timers.findLast((t) => t.ms === DEFAULT_QUIET_FLUSH_MS && !t.cancelled)?.fn();
+      h.router.onOutputTranscript(outputDelta(`${HANG_UP_PHRASE}.`, 4000, 4500));
+      expect(h.router.hangUpScheduled).toBe(true);
+    });
+
     it("leaves the permission waiting after a questioned approval, and takes the stated one", () => {
       const h = harness();
       const decisions: PermissionDecision[] = [];

@@ -49,7 +49,8 @@
  *  - Every word the user said reaches exactly one request: a fragment that arrives after its
  *    request was cut goes to the next one, never nowhere, and that one tells the agent which
  *    earlier request the words carry on, so they are not acted on alone. When words that belonged to
- *    a request arrive after it was handed over, the voice model is told the agent lacks them. A
+ *    a request arrive after it was handed over and no delegation takes them, the voice model is told
+ *    the agent lacks them. A
  *    delegation that brings no words of its
  *    own, close to a turn whose words a request still in flight claimed, is that request delegated
  *    again: nothing new is handed over, and the voice model is told the request is already with
@@ -507,7 +508,14 @@ const SPEECH_AFTER_HANDOVER_MAX = 8;
  */
 export const DEFAULT_SPEECH_SETTLE: SpeechSettleTimings = { quietMs: 400, capMs: 1_500 };
 
-/** Most characters of an earlier request's words quoted to the agent beside the words that carry it on. */
+/**
+ * How long words that carry on a request wait for a delegation to take them before the voice model
+ * is told the agent lacks them: longer than the model usually takes to delegate what it just heard,
+ * so a user who simply talks on brings no note.
+ */
+export const MISSING_WORDS_GRACE_MS = 2_000;
+
+/** Most characters quoted to the agent of an earlier request's words, and of those that carry it on. */
 const MAX_EARLIER_WORDS_CHARS = 300;
 
 /** One conversation row offered to the session, and whether the session confirmed holding it. */
@@ -543,12 +551,12 @@ interface SettleOutcome {
 }
 
 /**
- * What the voice model is told, silently, when the last of the user's words for a request were
- * transcribed only after it was handed over. The model heard the user, so it can judge whether the
+ * What the voice model is told, silently, when words that carry on a request came after it was
+ * handed over and no delegation has taken them. The model heard the user, so it can judge whether the
  * missing words matter; the bridge cannot, and hands nothing over that was not delegated.
  */
-function lateWordsNote(user: string, agent: string): string {
-  return `Some of what ${user} said for this request was transcribed only after it was handed over, so ${agent} does not have those words. If they change what was asked, hand it over again now; the missing words go with it, marked as part of this request.`;
+function missingWordsNote(user: string, agent: string): string {
+  return `The rest of what ${user} said for this request came after it was handed over, so ${agent} does not have those words. If they change what was asked, hand it over again now; the missing words go with it, marked as part of this request.`;
 }
 
 /**
@@ -687,15 +695,19 @@ export class DelegationRouter {
   readonly #cutChain = new SerialQueue();
   /** Settle waits listening for the user's next transcript fragment. */
   readonly #speechListeners = new Set<() => void>();
+  /** Delegations whose requests are not cut yet. */
+  #cutsPending = 0;
+  /** Cancels the wait of {@link #awaitMissingWords}; null while none runs. */
+  #cancelMissingWords: (() => void) | null = null;
+  /** The request the voice model was last told lacks some of its words. */
+  #missingWordsTold: string | null = null;
   /** Moves on whenever a call starts or ends, so work begun in a call can tell it is over. */
   #callGeneration = 0;
   /**
    * The most recent cut: its request, when its delegation arrived (router clock), and whether a
-   * late fragment of it has been recorded yet (once per request). `tellLate`
-   * says whether the voice model is still to be told if more of its words arrive: false once told,
-   * and for a cut that took no words of its own.
+   * late fragment of it has been recorded yet (once per request).
    */
-  #lastCut: { readonly id: string; readonly delegatedAt: number; lateReported: boolean; tellLate: boolean } | null = null;
+  #lastCut: { readonly id: string; readonly delegatedAt: number; lateReported: boolean } | null = null;
   /**
    * How many times the bridge has been bound to a session: asynchronous work that waited across
    * a change of binding belongs to the previous one and must not affect the one now current.
@@ -1005,10 +1017,7 @@ export class DelegationRouter {
         data: { sinceDelegationMs, chars: delta.delta.length },
       });
     }
-    if (arrival === "late" && this.#lastCut?.tellLate === true && SPOKEN_CHARS.test(delta.delta)) {
-      this.#lastCut.tellLate = false;
-      this.#voiceAbout(this.#lastCut.id, "thinking", lateWordsNote(this.#user().name, this.#phrases.name));
-    }
+    if (this.#cancelMissingWords === null && this.#assembler.pendingContinuation() !== null) this.#awaitMissingWords();
     this.#deps.ui({ kind: "caption", role: "user", text: delta.delta, final: false });
     if (!SPOKEN_CHARS.test(delta.delta)) return;
     const startMs = this.#assembler.absoluteMs(delta.start_ms);
@@ -1068,7 +1077,7 @@ export class DelegationRouter {
     // sentence; waiting for the quiet flush would add that whole silence to the hang-up. A
     // terminated "Hanging up." cannot plausibly be the start of a longer token, so act on it now.
     const terminated = this.#splitter.peekTerminated();
-    if (terminated !== null && detectTrigger(terminated, null)?.kind === "hangUp") {
+    if (terminated !== null && !this.#splitter.inQuotation() && detectTrigger(terminated, null)?.kind === "hangUp") {
       const hangUp = this.#splitter.flushStamped();
       if (hangUp !== null) this.#handleAssistantSentence(hangUp, this.#heldSentenceSpan());
     }
@@ -1110,8 +1119,14 @@ export class DelegationRouter {
     const binding = this.#bindings;
     const conversation = this.#conversation;
     const capture = beginCapture?.();
+    this.#cutsPending += 1;
     const cutting = this.#cutChain.run(async () => {
-      const cut = await this.#cutRequest(id, mark, delegatedAt, binding);
+      let cut: RequestCut | null;
+      try {
+        cut = await this.#cutRequest(id, mark, delegatedAt, binding);
+      } finally {
+        this.#cutsPending -= 1;
+      }
       if (cut === null) return null;
       this.#flushContext();
       const contextRows = cut.fragmentIds.flatMap((fragment) => {
@@ -1169,11 +1184,8 @@ export class DelegationRouter {
       return;
     }
     const { cut, contextRows, intendedRows, completeContext, stored } = prepared;
-    // A stray mark transcribed late adds nothing to the request it belongs with.
-    const wordless = cut.continues !== null && !cut.turns.some((turn) => turn.speaker === "user" && SPOKEN_CHARS.test(turn.text));
-    const repeats = wordless ? [cut.continues.requestId] : cut.repeats;
-    const repeated = repeats.filter((r) => this.#inFlight(r) !== null);
-    if (repeats.length > 0) {
+    const repeated = cut.repeats.filter((r) => this.#inFlight(r) !== null);
+    if (cut.repeats.length > 0) {
       // The original requests still own these words, even if their agent has yet to receive them.
       const first = this.#ledger.inFlight()[0];
       const behind = first !== undefined && !repeated.includes(first.id);
@@ -1241,7 +1253,7 @@ export class DelegationRouter {
     const continues = cut.continues === null ? undefined : {
       requestId: cut.continues.requestId,
       ...optional({ earlierWords: earlierWords === undefined ? undefined : truncate(earlierWords, MAX_EARLIER_WORDS_CHARS) }),
-      words: cut.continues.text,
+      words: truncate(cut.continues.text, MAX_EARLIER_WORDS_CHARS),
     };
     const startedAt = this.#now();
     const agent = this.#deps.agent();
@@ -1363,6 +1375,30 @@ export class DelegationRouter {
     this.#contextSendChain = Promise.resolve();
   }
 
+  /**
+   * Words that carry on a request already cut wait for a delegation to take them. If none has once
+   * {@link MISSING_WORDS_GRACE_MS} pass, the voice model is told, once per request, that the agent
+   * lacks them. A delegation still being cut may take them, so the wait starts again behind one.
+   */
+  #awaitMissingWords(): void {
+    this.#cancelMissingWords = this.#setTimer(() => {
+      this.#cancelMissingWords = null;
+      const missing = this.#assembler.pendingContinuation();
+      if (missing === null || missing.requestId === this.#missingWordsTold) return;
+      if (this.#cutsPending > 0) {
+        this.#awaitMissingWords();
+        return;
+      }
+      this.#missingWordsTold = missing.requestId;
+      this.#voiceAbout(missing.requestId, "thinking", missingWordsNote(this.#user().name, this.#phrases.name));
+    }, MISSING_WORDS_GRACE_MS);
+  }
+
+  #dropMissingWords(): void {
+    this.#cancelMissingWords?.();
+    this.#cancelMissingWords = null;
+  }
+
   /** Times a user fragment against the latest hand-over, within its window (timings only). */
   #timeSpeechAfterHandover(delta: InputTranscriptDeltaEvent): void {
     const after = this.#afterHandover;
@@ -1405,7 +1441,7 @@ export class DelegationRouter {
     }
     if (binding !== this.#bindings) return null;
     const cut = this.#assembler.takeRequest(mark, id);
-    this.#lastCut = { id, delegatedAt, lateReported: false, tellLate: cut.turns.length > 0 && cut.repeats.length === 0 };
+    this.#lastCut = { id, delegatedAt, lateReported: false };
     return cut;
   }
 
@@ -1473,6 +1509,7 @@ export class DelegationRouter {
   onVoiceStarted(epochMs: number, userName: string | null, instructions = "", standbyEnabled = false): void {
     if (this.#isClosed()) return;
     this.#callGeneration += 1;
+    this.#dropMissingWords();
     this.#earlyOutcomeWords.reset();
     this.#userName = userName;
     this.#assembler.beginSession(epochMs);
@@ -1680,6 +1717,7 @@ export class DelegationRouter {
   onVoiceEnded(end: { readonly dropped: boolean } = { dropped: false }): void {
     if (this.#isClosed()) return;
     this.#callGeneration += 1;
+    this.#dropMissingWords();
     // No later fragment can extend the tail after the call ends. It can veto earlier evidence
     // even if its last words arrived without a sentence terminator.
     const tail = this.#splitter.flushStamped();
@@ -3211,7 +3249,7 @@ export class DelegationRouter {
       data: this.#logTranscript() ? { text: said } : { chars: sentence.length },
     });
     const pending = this.#pending;
-    const mention = findTriggerMention(sentence, pending === null ? null : { codeword: pending.codeword });
+    const mention = findTriggerMention(sentence, pending === null ? null : { codeword: pending.codeword }, stamped.inQuotation);
     if (mention !== null && mention.form !== "stated") {
       const about = mention.trigger.kind === "approve" || mention.trigger.kind === "deny" ? pending?.requestId ?? null : null;
       this.#triggerIgnored(mention.trigger, about, mention.form);

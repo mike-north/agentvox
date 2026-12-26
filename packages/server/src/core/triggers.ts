@@ -98,13 +98,14 @@ export interface TriggerMention {
 
 /**
  * The trigger phrase a completed sentence consists of, in whatever form it was said, or null when
- * the sentence is not one. Only a `stated` one may be acted on ({@link detectTrigger}); the others
+ * the sentence is not one. `inQuotation` says the sentence began inside a quotation an earlier one
+ * opened ({@link StampedSentence.inQuotation}). Only a `stated` one may be acted on ({@link detectTrigger}); the others
  * are reported so a caller can record them and still keep a codeword they hold out of a log.
  */
-export function findTriggerMention(assistantSentence: string, pending: PendingPermission | null): TriggerMention | null {
+export function findTriggerMention(assistantSentence: string, pending: PendingPermission | null, inQuotation = false): TriggerMention | null {
   const trigger = wholeSentenceTrigger(assistantSentence, pending);
   if (trigger === null) return null;
-  const form = QUOTATION_MARK.test(assistantSentence) ? "quoted" : QUESTION_MARK.test(assistantSentence) ? "questioned" : "stated";
+  const form = inQuotation || QUOTATION_MARK.test(assistantSentence) ? "quoted" : QUESTION_MARK.test(assistantSentence) ? "questioned" : "stated";
   return { trigger, form };
 }
 
@@ -515,6 +516,8 @@ const TERMINATED = /[.!?…]+["'”’)\]]*$/u;
  */
 export interface StampedSentence {
   readonly text: string;
+  /** Whether it began inside a quotation that an earlier sentence opened and none had closed. */
+  readonly inQuotation: boolean;
   /** Whether the first non-whitespace character arrived at or after `stamp`. */
   beganAtOrAfter(stamp: number): boolean;
   /**
@@ -531,6 +534,12 @@ interface Arrival {
   readonly stamp: number;
 }
 
+/**
+ * Marks that open and close a quotation, each taken to do whichever is due, since languages pair
+ * them differently (“a”, „a“, «a»). Single marks are left out: most are apostrophes.
+ */
+const DOUBLE_QUOTATION_MARKS = /["＂“”„‟«»「」『』〝〞〟`]/gu;
+
 const WORD_CHAR = /[\p{L}\p{N}'’-]/u;
 
 /**
@@ -540,12 +549,16 @@ const WORD_CHAR = /[\p{L}\p{N}'’-]/u;
  * terminator stays buffered until more text arrives or {@link flush} is called. Because a final
  * sentence has no following whitespace, callers must `flush()` after the speaker goes quiet. Each
  * stamped sentence knows when every part of its text was pushed, so a caller can tell the words
- * that arrived after some moment from those already under way before it.
+ * that arrived after some moment from those already under way before it. A quotation left open is
+ * forgotten at a flush, when the speaker has gone quiet, so one stray mark never marks what is said
+ * from then on as quoted.
  */
 export class SentenceSplitter {
   #buffer = "";
   /** Where each pushed fragment begins in the buffer, oldest first; the first is at 0. */
   #arrivals: Arrival[] = [];
+  /** Whether the text emitted so far, since the last flush, left a quotation open. */
+  #quoting = false;
 
   /** Adds a transcript fragment and returns every sentence it completed. */
   push(delta: string): string[] {
@@ -582,6 +595,11 @@ export class SentenceSplitter {
     return this.peekTerminated() === null ? null : this.#stamp(this.#buffer, this.#arrivals);
   }
 
+  /** Whether the buffered text begins inside a quotation an earlier sentence opened. */
+  inQuotation(): boolean {
+    return this.#quoting;
+  }
+
   /** Whether part of a sentence is buffered, waiting for the words or whitespace that complete it. */
   buffering(): boolean {
     return this.#buffer.trim() !== "";
@@ -594,13 +612,17 @@ export class SentenceSplitter {
 
   /** {@link flush}, keeping when each part of the sentence arrived. */
   flushStamped(): StampedSentence | null {
-    return this.#take(this.#buffer.length);
+    const sentence = this.#take(this.#buffer.length);
+    this.#quoting = false;
+    return sentence;
   }
 
   /** Removes the buffer's first `end` characters, returning them as a sentence (null if blank). */
   #take(end: number): StampedSentence | null {
     const arrivals = this.#arrivals.filter((a) => a.at < end);
-    const sentence = this.#stamp(this.#buffer.slice(0, end), arrivals);
+    const raw = this.#buffer.slice(0, end);
+    const sentence = this.#stamp(raw, arrivals);
+    if ((raw.match(DOUBLE_QUOTATION_MARKS)?.length ?? 0) % 2 === 1) this.#quoting = !this.#quoting;
     const carried = arrivals.at(-1);
     this.#buffer = this.#buffer.slice(end);
     this.#arrivals = this.#arrivals.filter((a) => a.at >= end).map((a) => ({ at: a.at - end, stamp: a.stamp }));
@@ -618,6 +640,7 @@ export class SentenceSplitter {
     const pieces = arrivals.map((a) => ({ from: Math.max(0, a.at - lead), stamp: a.stamp }));
     return {
       text,
+      inQuotation: this.#quoting,
       beganAtOrAfter(stamp: number): boolean {
         return first !== undefined && first.stamp >= stamp;
       },
