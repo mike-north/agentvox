@@ -231,9 +231,16 @@ let view: CallView = deriveCallView(facts);
 let inferenceClock: InferenceClock | null = null;
 
 function update(patch: Partial<CallFacts>): void {
+  const lastState = facts.bridge?.state ?? null;
   Object.assign(facts, patch);
   view = deriveCallView(facts);
-  inferenceClock = nextInferenceClock(inferenceClock, view.inference, Date.now());
+  // After a reconnect the link opens before the fresh state arrives, so for that moment the page
+  // reads the old one. Only an arriving state, or this page's media changing, may start the clock;
+  // otherwise the fresh state would pass for a change the page saw happen.
+  const stateArrived = patch.bridge !== undefined && (facts.bridge?.state ?? null) !== lastState;
+  if (view.inference === null || stateArrived || patch.voice !== undefined) {
+    inferenceClock = nextInferenceClock(inferenceClock, view.inference, Date.now());
+  }
   render();
 }
 
@@ -317,8 +324,10 @@ function render(): void {
   microphoneAlert.hidden = facts.microphoneProblem !== "lost";
   // The phone can lose its media before the bridge replaces the last live status.
   const standby = phone.reconnecting ? undefined : bridgeState?.call.standby;
-  // While the main status line already says standby, this line adds something only for a waiting note.
-  standbyStatus.hidden = standby === undefined || (view.status.tone === "standby" && standby.waitingNotes === 0);
+  // While the main status line already says standby, or the user is speaking to end it, a paused
+  // call's line adds something only for a waiting note.
+  const pauseIsPlain = standby?.paused === true && (view.status.tone === "standby" || facts.speaking === "user");
+  standbyStatus.hidden = standby === undefined || (pauseIsPlain && standby.waitingNotes === 0);
   standbyStatus.textContent = standby === undefined ? "" : standby.paused
     ? (standby.waitingNotes > 0 ? "Note waiting. Speak to resume." : "Standby. Speak to resume.")
     : standby.waitingNotes > 0 ? "Waiting for a note to be spoken."
@@ -382,11 +391,25 @@ const DETAILS_KEY = "agentvox.callDetails";
 const DETAILS_TICK_MS = 1000;
 let detailsTimer: ReturnType<typeof setInterval> | null = null;
 
-/** Rewrites the details list, only while it is open: nobody reads a closed one. */
+/** The rows now in the details list, so a tick changes only the values that differ. */
+let detailRows: { readonly label: string; readonly value: HTMLElement }[] = [];
+
+/**
+ * Refreshes the details list, only while it is open: nobody reads a closed one. Rows stay in place
+ * while their labels hold, so the timer does not drop a text selection or a reader's position.
+ */
 function renderDetails(): void {
   if (!detailsEl.open) return;
   const rows = callDetails(facts, inferenceClock, Date.now());
-  detailsList.replaceChildren(...rows.flatMap((row) => [createElement("dt", undefined, row.label), createElement("dd", undefined, row.value)]));
+  if (rows.length !== detailRows.length || rows.some((row, i) => row.label !== detailRows[i]?.label)) {
+    detailRows = rows.map((row) => ({ label: row.label, value: createElement("dd", undefined, row.value) }));
+    detailsList.replaceChildren(...detailRows.flatMap((row) => [createElement("dt", undefined, row.label), row.value]));
+    return;
+  }
+  rows.forEach((row, i) => {
+    const el = detailRows[i]?.value;
+    if (el !== undefined && el.textContent !== row.value) el.textContent = row.value;
+  });
 }
 
 function followDetails(): void {
