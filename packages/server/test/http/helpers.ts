@@ -80,9 +80,9 @@ export async function postJson(
 }
 
 /** POSTs JSON to a bridge's private listener and returns its parsed answer. */
-export function postSocketJson(socketPath: string, path: string, body: unknown): Promise<{ status: number; body: unknown }> {
+export function postSocketJson(socketPath: string, path: string, body: unknown, headers: Readonly<Record<string, string>> = {}): Promise<{ status: number; body: unknown }> {
   return new Promise((resolve, reject) => {
-    const req = request({ socketPath, path, method: "POST", headers: { host: "127.0.0.1", "content-type": "application/json" } }, (res) => {
+    const req = request({ socketPath, path, method: "POST", headers: { host: "127.0.0.1", "content-type": "application/json", ...headers } }, (res) => {
       const chunks: Buffer[] = [];
       res.on("data", (chunk: Buffer) => { chunks.push(chunk); });
       res.on("error", reject);

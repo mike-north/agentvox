@@ -7,7 +7,7 @@
  *    project or local settings, so no hooks, allow rules or enabled plugins load but the run's own.
  *  - **The run's own settings** (`--settings <file>`, from {@link scratchSettings}): the installed
  *    `vox` plugin switched off by name, auto memory off (it writes into the user's config), only
- *    the allow rules the scenario names, and the
+ *    the allow rules the scenario names, the shell-only {@link LISTEN_TOOL} denied, and the
  *    {@link ./port-guard.ts port guard} on `SessionStart` and every `PreToolUse`. The guard refuses
  *    any tool call naming port 7331, so the session cannot reach the live bridge whatever it
  *    decides to try. Its log proves it loaded before the call and saw every tool call after it.
@@ -374,6 +374,16 @@ export function trustSelectionIsYes(screen: string): boolean {
 /** Which `say` path a run checks: the MCP tool alone, or `vox say` on the command line alone. */
 export type SayPath = "mcp" | "cli";
 
+/**
+ * The MCP tool with which a shell session waits for spoken requests. `vox mcp` registers it for
+ * every session, but Claude Code receives requests as messages, so a scratch session never needs it.
+ * Denied rather than left to prompt: a prompt nobody answers holds the call's replies back for as
+ * long as the permission is held.
+ *
+ * @see https://code.claude.com/docs/en/permissions
+ */
+export const LISTEN_TOOL = "mcp__vox__listen";
+
 /** The run's own settings for the scratch session; `guardCommand` is the hook's shell command. */
 export function scratchSettings(opts: { readonly guardCommand: string; readonly allow: readonly string[]; readonly sayGateCommand?: string }): Record<string, unknown> {
   const guard = [{ type: "command", command: opts.guardCommand, timeout: 30 }];
@@ -384,7 +394,7 @@ export function scratchSettings(opts: { readonly guardCommand: string; readonly 
     // Auto memory would have the model write memory files into the user's own Claude Code config
     // (~/.claude/projects/<the session's folder>/memory/); the scratch session keeps none.
     autoMemoryEnabled: false,
-    permissions: { allow: [...opts.allow] },
+    permissions: { allow: [...opts.allow], deny: [LISTEN_TOOL] },
     hooks: {
       SessionStart: [{ hooks: guard }],
       PreToolUse: [{ matcher: "*", hooks: guard }, ...sayGate],

@@ -327,13 +327,17 @@ export interface EventCatalogue {
    * Nothing like the reply was spoken, or only its start (`cut`), by the time the conversation went
    * quiet; it was offered again (`stale`: framed again as possibly out of date). `afterDrop`: it was
    * the reply the previous call dropped before it was spoken, offered at this call's start.
+   * `rejectionCode`: the voice service refused the first offer with this code, so it was offered
+   * again at once.
    */
-  "request.reply-reoffered": { readonly stale: boolean; readonly cut: boolean; readonly afterDrop: boolean };
+  "request.reply-reoffered": { readonly stale: boolean; readonly cut: boolean; readonly afterDrop: boolean; readonly rejectionCode?: string };
   /**
    * The reply was never spoken: the conversation went quiet without it (`quiet`; `reoffered` when
    * that was after its re-offer), the model began it and stopped before its end with nobody
-   * speaking over it (`cut`), or the call ended (`call-ended`). Recorded only: nothing is shown
-   * or spoken for it, unless a dropped call ended on it and it is kept (`request.reply-kept`).
+   * speaking over it (`cut`), the call ended (`call-ended`), or the voice service refused its last
+   * offer (`append-rejected`, with the service's `rejectionCode`). Its caller is told only for a
+   * reply cued in standby or one with a refused append; a dropped call may keep it
+   * (`request.reply-kept`).
    */
   "request.reply-unheard": { readonly why: "quiet" | "cut" | "call-ended" | "re-bound" | "append-rejected"; readonly reoffered: boolean; readonly rejectionCode?: string };
   /**
@@ -472,9 +476,9 @@ export interface EventCatalogue {
   /** No voice session was up to take an append. */
   /**
    * A stop's wait for the shell call's closing speech ended with some of it unconfirmed: the
-   * notice itself, and how many late refusals.
+   * notice itself, how many late refusals, and (only above zero) how many held replies.
    */
-  "voice.shutdown-notice-unconfirmed": { readonly notice: boolean; readonly refusals: number };
+  "voice.shutdown-notice-unconfirmed": { readonly notice: boolean; readonly refusals: number; readonly replies?: number };
   "voice.shell-end-notice-unconfirmed": Record<string, never>;
   "voice.command.dropped": { readonly kind: VoiceCommandKind; readonly chars: number };
   /**
