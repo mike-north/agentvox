@@ -3,6 +3,9 @@
  * page address, and with a scrubbed environment, so a loader hook or credential in the bridge's own
  * environment never reaches it.
  */
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { openBrowser, type OpenerSpawn } from "../src/open-browser.js";
 
@@ -29,6 +32,7 @@ function recorder(): { calls: { file: string; args: readonly string[]; env: Reco
     calls,
     spawn: (file, args, options) => {
       calls.push({ file, args, env: options.env });
+      return true;
     },
   };
 }
@@ -52,5 +56,30 @@ describe("openBrowser", () => {
     const { calls, spawn } = recorder();
     openBrowser("http://127.0.0.1:7331/", platform, spawn);
     expect(calls[0]).toMatchObject({ file, args });
+  });
+
+  it("reports that the opener was started", () => {
+    expect(openBrowser("http://127.0.0.1:47999/", "darwin", recorder().spawn)).toBe(true);
+  });
+
+  // The bug: a system that refuses to run the opener makes spawn throw at once (EPERM)
+  // instead of emitting an error, which failed `vox ready` although opening is best effort.
+  it("bug: an opener that cannot be started is reported, not thrown", () => {
+    expect(openBrowser("http://127.0.0.1:47999/", "darwin", () => {
+      throw Object.assign(new Error("spawn EPERM"), { code: "EPERM" });
+    })).toBe(false);
+  });
+
+  // For these spawn does not throw: it returns a child without a pid and emits the error later.
+  it.each(["missing", "not executable"])("bug: an opener that is %s is reported as not started", (state) => {
+    const bin = mkdtempSync(join(tmpdir(), "opener-"));
+    if (state === "not executable") writeFileSync(join(bin, "xdg-open"), "#!/bin/sh\n", { mode: 0o644 });
+    const path = process.env["PATH"];
+    process.env["PATH"] = bin;
+    try {
+      expect(openBrowser("http://127.0.0.1:47999/", "linux")).toBe(false);
+    } finally {
+      process.env["PATH"] = path;
+    }
   });
 });
