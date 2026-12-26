@@ -18,6 +18,7 @@ import type { LiveCreateParams } from "openai/resources/live/live";
 import type { ConnectClientEvent, ConnectServerEvent } from "openai/resources/live/sideband/sideband";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONFIG } from "../src/config.js";
+import { DEFAULT_PERMISSION_HOLD_MS } from "../src/claude/hooks-receiver.js";
 import type { SidebandEvents, SidebandLike } from "../src/openai/live-session.js";
 import { AgentVoxServer } from "../src/server.js";
 import { postJson, startCall } from "./http/helpers.js";
@@ -55,6 +56,7 @@ const BOUND = "sess-call-start";
 const TOKEN = `vrt_${"G".repeat(32)}`;
 
 let dir: string;
+let socketPath: string;
 let inbox: NetServer;
 let server: AgentVoxServer;
 let baseUrl: string;
@@ -63,21 +65,11 @@ let created: LiveCreateParams[];
 /** The inbox's open connections, closed before the bridge so its shutdown never waits on one. */
 let inboxSockets: Socket[];
 
-beforeEach(async () => {
-  dir = await mkdtemp(join(tmpdir(), "agentvox-call-start-"));
-  const socketPath = join(dir, "4242.sock");
-  // An inbox that takes what it is sent and never answers.
-  inboxSockets = [];
-  inbox = createServer((socket) => {
-    inboxSockets.push(socket);
-    socket.on("error", () => undefined);
-  });
-  await new Promise<void>((ready) => inbox.listen(socketPath, ready));
-  sidebands = [];
-  created = [];
-  server = new AgentVoxServer({
+/** The bridge under test, with the user's choice about briefing terminal work. */
+function bridge(briefTerminalWork: boolean): AgentVoxServer {
+  return new AgentVoxServer({
     home: privateHome(),
-    config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "test-key-not-real", openaiProjectId: "p" },
+    config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, briefTerminalWork, openaiApiKey: "test-key-not-real", openaiProjectId: "p" },
     publicDir: dir,
     emit: () => undefined,
     mintReplyToken: () => TOKEN,
@@ -94,8 +86,35 @@ beforeEach(async () => {
       },
     },
   });
+}
+
+/** Binds the session under test and brings the bridge up. */
+async function bindAndListen(): Promise<void> {
   server.bindSession({ sessionId: BOUND, socketPath, token: null, label: "proj", cwd: "/x/proj", interrupt: { kind: "none" } });
   baseUrl = `http://127.0.0.1:${String(await server.listen())}`;
+}
+
+/** Replaces the default bridge with one whose user set `VOX_BRIEF_TERMINAL_WORK=on`. */
+async function optInToTerminalWork(): Promise<void> {
+  await server.close();
+  server = bridge(true);
+  await bindAndListen();
+}
+
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), "agentvox-call-start-"));
+  socketPath = join(dir, "4242.sock");
+  // An inbox that takes what it is sent and never answers.
+  inboxSockets = [];
+  inbox = createServer((socket) => {
+    inboxSockets.push(socket);
+    socket.on("error", () => undefined);
+  });
+  await new Promise<void>((ready) => inbox.listen(socketPath, ready));
+  sidebands = [];
+  created = [];
+  server = bridge(DEFAULT_CONFIG.briefTerminalWork);
+  await bindAndListen();
 });
 
 afterEach(async () => {
@@ -133,6 +152,108 @@ const HOLD_THE_GREETING = /\b(claude|token|request|terminal|delegat\w*)\b/iu;
 const STEERS_THE_START = /\b(wait|hold)\b[^.]*\b(claude|token|request)\b/iu;
 
 describe("the start of a call stays the voice model's", () => {
+  it("carries the terminal prompt into the next brief when the real hook times out first", async () => {
+    await startCall(baseUrl, { clientId: "tab-1" });
+    const sideband = onlySideband();
+    sideband.emit({ type: "session.started", event_id: "e0", session: { id: "live_1" } } as ConnectServerEvent);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const response = postJson(`${baseUrl}/hooks/permission-request`, {
+      session_id: BOUND, tool_name: "Bash", tool_input: { command: "pnpm test" },
+    });
+    await vi.waitFor(() => { expect(sideband.sent.some((event) => event.type === "session.commentary.append")).toBe(true); });
+    // Both holds use the production duration. The HTTP hook schedules first, then emits the
+    // request that makes the router schedule its timer.
+    await vi.advanceTimersByTimeAsync(DEFAULT_PERMISSION_HOLD_MS);
+    expect(await response).toEqual({ status: 200, body: {} });
+    vi.useRealTimers();
+
+    await server.endVoice("tab-1");
+    await startCall(baseUrl, { clientId: "tab-1" });
+    expect(created[1]?.session.instructions).toContain("waiting for a permission answer in the terminal");
+  });
+
+  it("redacts every work-brief source before the session is created, including credentials crossing the tool-summary cut", async () => {
+    await optInToTerminalWork();
+    const key = "sk-" + "a".repeat(32);
+    const project = "proj_exampleworkspace";
+    const mailbox = "1.fixture.mailbox-secret";
+    const credential = "fixture-auth-credential";
+    const digestResponse = "fixture-digest-response";
+    const partial = "sk-" + "b".repeat(14);
+    await startCall(baseUrl, { clientId: "tab-1" });
+    await postJson(`${baseUrl}/api/tools/say`, {
+      sessionId: BOUND, replyToken: TOKEN,
+      text: `Earlier report mentioned ${project}.\nAuthorization: Digest username="fake", response="${digestResponse}"`,
+    });
+    await server.endVoice("tab-1");
+    await postJson(`${baseUrl}/hooks/user-prompt-submit`, { session_id: BOUND, prompt: `Repair the parser. Pasted key: ${key}` });
+    await postJson(`${baseUrl}/hooks/post-tool-use`, {
+      session_id: BOUND, tool_name: "Bash", tool_input: { command: `inspect ${"x".repeat(34)} sk-${"b".repeat(32)}` },
+    });
+    await postJson(`${baseUrl}/hooks/stop`, {
+      session_id: BOUND, last_assistant_message: `Use the link https://example.invalid/#m=${mailbox} with "Authorization: Bearer ${credential}"?`,
+    });
+    await startCall(baseUrl, { clientId: "tab-1" });
+
+    const instructions = created[1]?.session.instructions;
+    for (const secret of [key, project, mailbox, credential, digestResponse, partial, "Authorization:"]) expect(instructions).not.toContain(secret);
+    for (const context of ["Repair the parser", "Earlier report mentioned", "Possible open question", "Last observed step"]) {
+      expect(instructions).toContain(context);
+    }
+    expect(instructions).toContain("[redacted");
+  });
+
+  it("knows the bound terminal's task and outstanding permission in the initial instructions", async () => {
+    await optInToTerminalWork();
+    await postJson(`${baseUrl}/hooks/user-prompt-submit`, { session_id: "another-session", prompt: "unrelated secret project" });
+    await postJson(`${baseUrl}/hooks/user-prompt-submit`, { session_id: BOUND, prompt: "Repair the parser's handling of empty headings." });
+    await postJson(`${baseUrl}/hooks/notification`, { session_id: BOUND, notification_type: "permission_prompt", message: "Permission needed" });
+    await startCall(baseUrl, { clientId: "tab-1" });
+
+    const instructions = created[0]?.session.instructions;
+    expect(instructions).toContain('"Repair the parser\'s handling of empty headings."');
+    expect(instructions).toContain("waiting for a permission answer in the terminal");
+    expect(instructions).not.toContain("unrelated secret project");
+    expect(onlySideband().sent).toEqual([]);
+  });
+
+  it("sends no typed text in the creation request by default, only what was spoken and that a permission waits", async () => {
+    await startCall(baseUrl, { clientId: "tab-1" });
+    expect((await postJson(`${baseUrl}/api/tools/say`, { sessionId: BOUND, text: "Found the parser fault.", replyToken: TOKEN })).body).toMatchObject({ outcome: "sent" });
+    await server.endVoice("tab-1");
+    await postJson(`${baseUrl}/hooks/user-prompt-submit`, { session_id: BOUND, prompt: "Draft the severance letter." });
+    await postJson(`${baseUrl}/hooks/post-tool-use`, { session_id: BOUND, tool_name: "Bash", tool_input: { command: "open payroll.csv" } });
+    await postJson(`${baseUrl}/hooks/stop`, { session_id: BOUND, last_assistant_message: "Should it mention the bonus?" });
+    await postJson(`${baseUrl}/hooks/user-prompt-submit`, { session_id: BOUND, prompt: "Also mail the redundancy notice." });
+    await postJson(`${baseUrl}/hooks/notification`, { session_id: BOUND, notification_type: "permission_prompt", message: "Permission needed for the envelope printer" });
+    await startCall(baseUrl, { clientId: "tab-1" });
+
+    expect(created).toHaveLength(2);
+    expect(JSON.stringify(created[1])).not.toMatch(/severance|payroll|bonus|redundancy|envelope/u);
+    const instructions = created[1]?.session.instructions;
+    expect(instructions).toContain('Recent reported result: "Found the parser fault."');
+    expect(instructions).toContain("waiting for a permission answer in the terminal");
+    expect(instructions).toContain("Work typed in the terminal is not included");
+  });
+
+  it("gives the next call the recent accepted reports without treating them as new speech", async () => {
+    await startCall(baseUrl, { clientId: "tab-1" });
+    const reports = ["old report", "Found the parser fault.", "Fixed the heading branch.", "Should we allow empty headings?"];
+    for (const text of reports) {
+      const sent = await postJson(`${baseUrl}/api/tools/say`, { sessionId: BOUND, text, replyToken: TOKEN });
+      expect(sent.body).toMatchObject({ outcome: "sent" });
+    }
+    await postJson(`${baseUrl}/api/tools/say`, { sessionId: BOUND, text: "Refused report", replyToken: "bad-token" });
+    await server.endVoice("tab-1");
+    await startCall(baseUrl, { clientId: "tab-1" });
+
+    const instructions = created[1]?.session.instructions;
+    for (const report of reports.slice(1)) expect(instructions).toContain(`Recent reported result: "${report}"`);
+    expect(instructions).toContain('Possible open question: "Should we allow empty headings?"');
+    expect(instructions).not.toMatch(/old report|Refused report/);
+    expect(onlySideband().sent).toEqual([]);
+  });
+
   it("answers the page's offer without waiting on any timer or handoff", async () => {
     // Only the JavaScript timers are faked, so the loopback HTTP exchange itself still runs. No
     // timer is advanced: an answer that waited on one would never arrive and the test would time out.

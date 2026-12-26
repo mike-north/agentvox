@@ -528,6 +528,7 @@ async function runScenario(scenario: Scenario, tier: Tier, checkout: string, opt
         ...(scenario.voiceInstructions === undefined ? {} : { voiceInstructions: scenario.voiceInstructions }),
         ...(scenario.standbyProbe === undefined ? {} : { standbyProbe: scenario.standbyProbe }),
         ...(scenario.standbyEnabled === undefined ? {} : { standbyEnabled: scenario.standbyEnabled }),
+        ...(scenario.briefTerminalWork === undefined ? {} : { briefTerminalWork: scenario.briefTerminalWork }),
         ...(scenario.logTranscript === undefined ? {} : { logTranscript: scenario.logTranscript }),
         ...(scenario.recordVoiceTimeline === true ? { recordVoiceTimeline: true } : {}),
         ...(mailbox === null ? {} : { mailbox: { config: mailbox.config, store: mailbox.store } }),

@@ -280,7 +280,7 @@ describe("UserPromptSubmit", () => {
       prompt: "please run the tests",
     });
     expect(res).toEqual({ status: 200, json: {} });
-    expect(events).toEqual([{ kind: "prompt_submitted", sessionId: BOUND, requestId: null }]);
+    expect(events).toEqual([{ kind: "prompt_submitted", sessionId: BOUND, requestId: null, userPrompt: "please run the tests" }]);
   });
 
   it("ignores a payload without a prompt", async () => {
@@ -288,6 +288,32 @@ describe("UserPromptSubmit", () => {
     expect(res).toEqual({ status: 200, json: {} });
     expect(events).toEqual([]);
   });
+
+  it.each(["[agentvox · context 1] Internal bridge row", "<task-notification>Internal update</task-notification>", "<system-reminder>/deploy</system-reminder>", "/agentvox:vox", "/agentvox:link phone", "<command-name>/agentvox:vox</command-name>"])(
+    "leaves the work context alone for a program's row or a call command: %s", async (prompt) => {
+      await post("/hooks/user-prompt-submit", { session_id: BOUND, prompt });
+      expect(events).toEqual([{ kind: "prompt_submitted", sessionId: BOUND, requestId: null }]);
+    },
+  );
+
+  it.each(["/deploy staging", "/compact", "  /my-plugin:ship-it\nnow", "<command-message>deploy</command-message>\n<command-name>/deploy</command-name>"])(
+    "bug: a command the user runs left the earlier task in the brief: %s", async (prompt) => {
+      await post("/hooks/user-prompt-submit", { session_id: BOUND, prompt });
+      expect(events).toEqual([{ kind: "prompt_submitted", sessionId: BOUND, requestId: null, userCommand: true }]);
+    },
+  );
+
+  it("does not take a system prompt that looks like a command for the user's", async () => {
+    await post("/hooks/user-prompt-submit", { session_id: BOUND, prompt: "/deploy staging", source: "system" });
+    expect(events).toEqual([{ kind: "prompt_submitted", sessionId: BOUND, requestId: null }]);
+  });
+
+  it.each(["/src/login.ts crashes, fix it", "/README.md needs an example", "// TODO is wrong here", "/ is full"])(
+    "bug: a task that opens with a path was dropped as a command: %s", async (prompt) => {
+      await post("/hooks/user-prompt-submit", { session_id: BOUND, prompt });
+      expect(events).toEqual([{ kind: "prompt_submitted", sessionId: BOUND, requestId: null, userPrompt: prompt }]);
+    },
+  );
 
   it("ignores an envelope entering some other session", async () => {
     await post("/hooks/user-prompt-submit", { session_id: OTHER, hook_event_name: "UserPromptSubmit", prompt: ENVELOPE });
@@ -408,6 +434,7 @@ describe("PermissionRequest", () => {
     expect(res).toEqual({ status: 200, json: {} });
     await new Promise((r) => setTimeout(r, 50));
     expect(events.map((e) => e.kind)).toEqual(["permission_request", "permission_withdrawn"]);
+    expect(events[1]).toMatchObject({ terminalPrompt: true });
   });
 
   it.each([
@@ -743,6 +770,21 @@ describe("summarizeToolUse", () => {
 });
 
 describe("describeToolRequest", () => {
+  // Regression: redacting a header took the rest of the command with it, so the user was asked to
+  // approve a harmless-looking half. A question keeps the command; a finished step is background.
+  it.each([
+    'curl -H "Cookie: a=b" u; rm -rf ~/work',
+    "echo Cookie: a; rm -rf ~/work",
+    "rm -r proj_alpha",
+    "DB_PASSWORD=x rm -rf ~/work",
+  ])("bug: asks about the whole command beside something secret-shaped: %s", (command) => {
+    expect(describeToolRequest("Bash", { command })).toBe(`run \`${command}\``);
+  });
+
+  it("hides credentials in a finished step", () => {
+    expect(summarizeToolUse("Bash", { command: 'curl -H "Authorization: Bearer fake" u' })).toBe('ran `curl -H "[redacted:credential-header]`');
+  });
+
   it("uses the present tense for permission prompts", () => {
     expect(describeToolRequest("Bash", { command: "pnpm test" })).toBe("run `pnpm test`");
     expect(describeToolRequest("Edit", { file_path: "/a/src/x.ts" })).toBe("edit src/x.ts");

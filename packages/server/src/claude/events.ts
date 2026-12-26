@@ -63,6 +63,8 @@ export type ClaudeEvent =
       readonly sessionId: string;
       /** The `requestId` of the `permission_request` that was withdrawn. */
       readonly requestId: string;
+      /** The receiver returned control to the terminal rather than losing the hook connection. */
+      readonly terminalPrompt?: true;
     }
   | {
       readonly kind: "notification";
@@ -79,6 +81,10 @@ export type ClaudeEvent =
       readonly kind: "prompt_submitted";
       readonly sessionId: string;
       readonly requestId: string | null;
+      /** A bounded excerpt of a typed prompt, excluding bridge-generated conversation rows. */
+      readonly userPrompt?: string;
+      /** The user ran a slash command, other than one that places a call, instead of typing work. */
+      readonly userCommand?: true;
     }
   /**
    * A spoken request entered the session as a user turn, as the session's plugin reports after
