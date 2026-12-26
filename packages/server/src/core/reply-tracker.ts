@@ -147,7 +147,7 @@ export interface SpokenSentence extends StampedSentence {
 
 /** A reply being followed. */
 export interface TrackedReply {
-  /** Reports an unconfirmed standby reply to its originating shell request, even across a reoffer. */
+  /** Tells the originating shell request that its reply was not heard, even across a reoffer. */
   readonly reportUnconfirmed?: () => void;
   /** The first append of this offer, shared by its retry so a standby cue follows both attempts. */
   readonly originalAppendId?: string;
@@ -174,7 +174,24 @@ export interface TrackedReply {
    * model ("" for a first offer): the model may say them back, so they are the user's too.
    */
   readonly quotedSince: string;
-  /** When it was offered (the tracker's clock). */
+  /**
+   * The provider's code when it refused an append carrying this reply. Such a reply has failed
+   * visibly, so its caller is told if it ends unheard; one merely never spoken is only recorded.
+   */
+  readonly rejectionCode?: string;
+  /**
+   * Whether this re-offer stands in for a first offer the provider refused, so it is the first the
+   * model received: if the call drops on it, the next call may still offer it.
+   */
+  readonly replacesRefusedOffer?: boolean;
+  /** Whether the caller was already told the reply was not heard; it is not told again. */
+  readonly failureReported?: boolean;
+  /**
+   * When it was first offered, carried by a re-offer; absent on a first offer, whose
+   * `offeredAt` says it. Orders replies by age, which a re-offer does not change.
+   */
+  readonly firstOfferedAt?: number;
+  /** When this offer was made (the tracker's clock). */
   readonly offeredAt: number;
 }
 
@@ -195,8 +212,8 @@ export type ReplyVerdict =
   | { readonly kind: "cut-by-user"; readonly reply: TrackedReply }
   /**
    * Not heard: not confirmed by the transcript (`quiet`), begun and cut into by the
-   * bridge before its end with nobody speaking over it (`cut`), or the call ended first
-   * (`call-ended`).
+   * bridge before its end with nobody speaking over it (`cut`), the call ended first
+   * (`call-ended`), or the provider refused the append carrying it (`append-rejected`).
    */
   | { readonly kind: "unheard"; readonly reply: TrackedReply; readonly why: "quiet" | "cut" | "call-ended" }
   | { readonly kind: "unheard"; readonly reply: TrackedReply; readonly why: "append-rejected"; readonly code: string };
@@ -299,7 +316,7 @@ export function replyMatch(reply: ReplyWords, userWords: ReadonlySet<string>): {
 }
 
 /** Whether `text` asks something: its last sentence ends in a question mark. */
-function asks(text: string): boolean {
+export function asks(text: string): boolean {
   return /\?["'”’)\]]*\s*$/u.test(text);
 }
 
@@ -581,10 +598,16 @@ export class ReplyTracker {
     return this.#pending.find((candidate) => candidate.clientEventId === clientEventId)?.reply;
   }
 
-  /** An explicit rejection settles the correlated offer even while inference is paused. */
+  /**
+   * An explicit rejection settles the correlated offer at once, even while inference is paused. A
+   * complete, uncontradicted match is stronger evidence than a late rejection: the user heard the
+   * reply, so it is voiced. An append no pending offer went out on changes nothing.
+   */
   rejectAppend(clientEventId: string, code: string): void {
     const entry = this.#pending.find((candidate) => candidate.clientEventId === clientEventId);
-    if (entry !== undefined) this.#settle(entry, { kind: "unheard", reply: entry.reply, why: "append-rejected", code });
+    if (entry === undefined) return;
+    this.#settle(entry, entry.matchedAt !== null && !entry.negationFlipped
+      ? this.#voicedVerdict(entry) : { kind: "unheard", reply: entry.reply, why: "append-rejected", code });
   }
 
   /** The call ended. Only a complete, uncontradicted match can still be confirmed. */

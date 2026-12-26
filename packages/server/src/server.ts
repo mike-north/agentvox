@@ -68,12 +68,14 @@ import { OpenAiCreateError, startFailureHint } from "./openai/start-failure.js";
 import { providerErrorRedactor, redact } from "./observability/redact.js";
 import { missingVoiceSettings, STANDBY_IDLE_TIMEOUT_S, type ServerConfig, type VoiceSettings } from "./config.js";
 import { DelegationRouter } from "./core/delegation-router.js";
+import type { TrackedReply } from "./core/reply-tracker.js";
 import { StandbySavings } from "./core/standby-savings.js";
 import type { CallStandby, CallStandbySavings, SayNoticeOutcome } from "@agtvox/contracts";
 import type { SettlementNotice } from "./bridge/agent-adapter.js";
 import { claudePhrasebook } from "./claude/phrasebook.js";
 import { unboundDelivery } from "./claude/delivery-policy.js";
 import { reportShellNotice, shellDispositionNotice, shellRefusal, type NoticeOutcome } from "./shell/disposition.js";
+import { HeldReplyWatch } from "./shell/held-reply-speech.js";
 import { OWED_SPEECH_RETRY_MS, OwedSpeech, SHELL_STOP_WRITABLE_WAIT_MS, type OwedAttempt } from "./shell/owed-speech.js";
 import { containsTriggerPhrase } from "./core/triggers.js";
 import type { ReadyResult, ShellEndCallerNotice } from "@agtvox/contracts";
@@ -502,6 +504,8 @@ export class AgentVoxServer {
     spoken: (requestId) => { this.#shell?.heldReplySpoken(requestId); },
     retryNotices: () => this.#retryShellEndNotice(),
   });
+  /** Watches for speech of the held replies a stop speaks, while it waits for the call to take speech. */
+  #stopReplies: HeldReplyWatch | null = null;
   #shellDrop: { call: symbol; owner: string | null } | null = null;
   #startupUsed = false;
   #startupAbandoned: string | null = null;
@@ -652,14 +656,11 @@ export class AgentVoxServer {
         if (!this.#waitingNoteIds.delete(id)) return;
         if (outcome !== "voiced") {
           this.#undeliveredNotes += 1;
-          if (reply?.reportUnconfirmed !== undefined) {
-            reply.reportUnconfirmed();
-          } else if (reply !== undefined) {
-            this.#publishSayNotice({ sessionId: this.boundSession?.sessionId ?? null, text: reply.text }, outcome, reply.requestId);
-          }
+          if (reply !== undefined) this.#reportReplyNotHeard(reply, outcome);
         }
         this.#publishStatus();
       },
+      onRefusedReplyUnheard: (reply, outcome) => { this.#reportReplyNotHeard(reply, outcome); },
       emit: this.#emit,
       logTranscript: opts.config.logTranscript,
       briefTerminalWork: opts.config.briefTerminalWork,
@@ -948,18 +949,22 @@ export class AgentVoxServer {
     // Held speech waits, within a bound, for the call to take it rather than being cut off unsaid.
     // That wait and the notice's share one cap, so a stop never waits longer for speech in total.
     const speechWaitStartedAt = Date.now();
+    // A stopping bridge gives the router none of a shell call's transcript, so a reply already
+    // followed could only be judged unheard and offered again, even while this waits for the call.
+    // A held reply spoken from here on is not followed either (#speakOwedReply): speech attributed
+    // to its own append is watched instead, and it is reported rather than repeated.
+    this.#delegation.stopFollowingReplies();
+    const replies = new HeldReplyWatch(live, this.#owedSpeech.countOwed(this.#shellCall));
+    this.#stopReplies = replies;
     await this.#whenCallTakesSpeech(live);
     this.#owedSpeech.flush();
     this.#owedSpeech.clear();
-    // From here the stop reads no transcript but the notice's own, so no reply can be judged heard.
-    this.#delegation.stopFollowingReplies();
-    // A notice that cannot be appended at all was not heard either.
-    const outcome = await reportShellNotice(live, shellDispositionNotice(notices, "stop"), true, speechWaitStartedAt)
-      ?? { confirmed: false, unconfirmed: { notice: true, refusals: 0 } };
+    this.#stopReplies = null;
+    const outcome = await reportShellNotice(live, shellDispositionNotice(notices, "stop"), true, speechWaitStartedAt, replies.finish());
     if (!outcome.confirmed) {
       this.#emit({
         level: "warn", src: "voice", kind: "voice.shutdown-notice-unconfirmed",
-        msg: "The closing notice or a request refusal could not be confirmed by the voice transcript.", data: outcome.unconfirmed,
+        msg: "The closing notice, a request refusal or a held reply could not be confirmed by the voice transcript.", data: outcome.unconfirmed,
       });
     }
     return outcome;
@@ -2410,8 +2415,13 @@ export class AgentVoxServer {
       const closing = this.#closeRequests.get(live);
       if (closing === undefined) {
         const shell = this.#shell;
-        return live.canAppend && this.#delegation.speakHeldShellReply(requestId, text, () => { shell?.replyNotHeard(requestId); })
-          ? "spoken" : "refused";
+        const sent = live.canAppend && this.#delegation.speakHeldShellReply(requestId, text, () => { shell?.replyNotHeard(requestId); });
+        if (sent === false) return "refused";
+        if (this.#stopping) {
+          this.#delegation.stopFollowingReplies();
+          this.#stopReplies?.appended({ text, ...sent });
+        }
+        return "spoken";
       }
       if (this.#callOwner !== null && endingLeavesReply(closing)) return "refused";
     }
@@ -2439,6 +2449,15 @@ export class AgentVoxServer {
       return "reply-unavailable";
     }
     return "no-live-call";
+  }
+
+  /**
+   * Tells whoever sent `reply` that it was not heard: a shell request through its own report, which
+   * `vox listen` surfaces, and a Claude session through a notice in its terminal.
+   */
+  #reportReplyNotHeard(reply: TrackedReply, outcome: "append-rejected" | "not-heard"): void {
+    if (reply.reportUnconfirmed !== undefined) reply.reportUnconfirmed();
+    else this.#publishSayNotice({ sessionId: this.boundSession?.sessionId ?? null, text: reply.text }, outcome, reply.requestId);
   }
 
   /** Records only notices actually issued, with the request attribution captured at the say. */

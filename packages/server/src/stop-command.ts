@@ -48,9 +48,9 @@ export const STOP_HELP = `Usage:
   vox stop [--hang-up]
 
 Asks the running bridge to exit, then waits up to a few seconds until its socket stops answering.
-With a shell agent's call up, the bridge first tells the caller what happened to their requests
-and may wait up to thirty seconds for that to be spoken; if it could not confirm the caller heard
-it, a note on stderr says so.
+With a shell agent's call up, the bridge first speaks any reply still waiting for the call, tells
+the caller what happened to their requests, and may wait up to thirty seconds for that to be
+spoken; if it could not confirm the caller heard it all, a note on stderr says so.
 This is the supported way to stop the bridge; do not signal it by hand.
 
 If a call is up, starting, ending or placed and waiting for its page, the bridge refuses and
@@ -263,10 +263,13 @@ export async function stopBridge(port: number, hangUp: boolean, deps: StopDeps =
  * The warning for speech a shell call may have missed before the stop hung it up. The stop still
  * succeeded, so it is a note on stderr, not a failure.
  */
-function unconfirmedNote({ notice, refusals }: StopUnconfirmedSpeech): string {
+function unconfirmedNote({ notice, refusals, replies = 0 }: StopUnconfirmedSpeech): string {
   const parts: string[] = [];
+  if (replies > 0) parts.push(`${String(replies)} ${replies === 1 ? "reply" : "replies"}`);
   if (notice) parts.push("the notice saying what happened to the call's requests");
   if (refusals > 0) parts.push(`${String(refusals)} spoken ${refusals === 1 ? "request's refusal" : "requests' refusals"}`);
   if (parts.length === 0) return "";
-  return `vox: the caller may not have heard ${parts.join(" or ")} before the call was hung up.\n`;
+  const last = parts.pop() ?? "";
+  const missed = parts.length === 0 ? last : `${parts.join(", ")} or ${last}`;
+  return `vox: the caller may not have heard ${missed} before the call was hung up.\n`;
 }
