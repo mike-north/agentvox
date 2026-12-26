@@ -330,6 +330,16 @@ it("bug: hang-up releases preparation, and late signing cannot resurrect the pho
   expect(h.server.boundSession?.sessionId).toBe("later-session");
 });
 
+it("bug: a phone whose offer was accepted hears nothing when the session it was for is replaced", async () => {
+  const h = await heldOffer();
+  h.server.bindSession({ sessionId: "later-session", socketPath: "/tmp/synthetic-later.sock", token: null,
+    label: "later-project", cwd: "/later-project", interrupt: { kind: "none" } });
+  h.signing.release();
+  await expect(h.exchange).rejects.toBeInstanceOf(PhoneStartFailedError);
+  expect(h.voiceCreates()).toBe(0);
+  expect(h.server.stateStore.state.call.phase).toBe("idle");
+});
+
 it("bug: stopping the mailbox releases preparation and discards late signing", async () => {
   const h = await heldOffer();
   await h.server.close();

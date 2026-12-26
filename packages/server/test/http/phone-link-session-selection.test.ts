@@ -11,6 +11,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { DEFAULT_CONFIG } from "../../src/config.js";
+import { open } from "../../src/mailbox/crypto.js";
+import { answerAad, decodeLink } from "../../src/mailbox/link.js";
 import { AgentVoxServer } from "../../src/server.js";
 import { fakeStore } from "../mailbox/fake-store.js";
 import { privateHome } from "../support/private-home.js";
@@ -42,7 +44,7 @@ async function fixture(supported: boolean, validate: () => Promise<number> = () 
     presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
   });
   servers.push(server);
-  await server.listen();
+  const port = await server.listen();
   const socket = requireSocket(server.socketPath);
   let id = 0;
   const send = (name: string, sessionId: string, role: "control" | "media" = "control") => postSocketJson(socket, "/api/surface/commands", {
@@ -51,7 +53,7 @@ async function fixture(supported: boolean, validate: () => Promise<number> = () 
   const report = (sessionId: string, sequence: number) => postSocketJson(socket, "/api/session-report", {
     sessionId, sequence, socketPath: "/synthetic/123.sock", token: "fixture-only", cwd: "/synthetic",
   });
-  return { server, fake, listed, send, report };
+  return { server, port, fake, listed, send, report };
 }
 
 it("an unsupported host binds and mints through Call's listing fallback", async () => {
@@ -117,3 +119,19 @@ for (const action of ["remoteLink.mintForSession", "call.place"] as const) {
     } finally { release(); await pending; }
   });
 }
+
+it("a link made for one session dies when the bridge moves to another, and its phone is told", async () => {
+  const h = await fixture(false);
+  const { body } = await h.send("remoteLink.mintForSession", "first-session");
+  const { id, link } = (body as { result: { id: string; link: string } }).result;
+  const ticket = decodeLink(new URL(link).hash);
+  if (ticket === null) throw new Error("the link did not decode");
+  h.server.bindSession({ sessionId: "second-session", socketPath: "/synthetic/123.sock", token: null,
+    label: "second", cwd: "/synthetic", interrupt: { kind: "none" } });
+  // The bridge offers no link any more, so nothing reads an offer sent to it.
+  const state = await fetch(`http://127.0.0.1:${String(h.port)}/api/surface/snapshot?host=page&role=media&surfaceId=page`);
+  expect(((await state.json()) as { state: { remoteLink: unknown } }).state.remoteLink).toBeNull();
+  await expect.poll(() => h.fake.objects.has(`calls/${id}/answer`)).toBe(true);
+  const answer = h.fake.objects.get(`calls/${id}/answer`) ?? new Uint8Array();
+  expect(JSON.parse(await open(ticket.key, answerAad(id), answer))).toEqual({ cancelled: true });
+});

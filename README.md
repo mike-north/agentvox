@@ -270,6 +270,7 @@ phone link, a private bucket you control.
 - **Local only.** The bridge listens on `127.0.0.1` and on a private Unix socket in
   `~/.agentvox/run/`. It rejects requests whose `Host` isn't a loopback name, which blocks web pages
   you visit from reaching it through DNS rebinding. Nothing on your network can connect to it.
+  On macOS and Linux, other accounts on the same computer can't use it either.
 - **Your keys stay with the bridge.** The bridge creates each voice session itself, so the OpenAI
   key stays off the browser page. The storage secret access key stays with the bridge too.
   See [what the phone link carries](docs/phone-link.md#security-model).

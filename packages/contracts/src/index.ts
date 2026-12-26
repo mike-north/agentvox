@@ -79,6 +79,7 @@ export {
   type AgentDescription,
   type AgentEvent,
   type DelegatedRequest,
+  type RequestContinuation,
   type DeliveryState,
   type ExchangeLine,
   type ExchangeSpeaker,

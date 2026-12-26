@@ -255,6 +255,8 @@ Treat a phone link like a password for your agent session:
   pasted into a chat or kept by a clipboard manager is as dangerous as a password in the same
   place. Mint it only when you are about to use it, open it yourself, and cancel it if it was
   exposed.
+- **A link works only for the session it was made for.** If the bridge moves to another session
+  before the link is used, the link stops working and the phone is asked to get a fresh one.
 - **A conversation copy is a copy of the credential.** `/agentvox:link` deliberately puts the full
   link into persistent conversation history, remote synchronization and model context. Those
   copies can outlive the joining window. Use the local page or your own terminal when you do
@@ -428,3 +430,7 @@ bind or tool routes.
   links deliberately.
 - **Loopback only locally.** The local API rejects requests whose `Host` is not a loopback name,
   so a hostile web page cannot reach it through DNS rebinding.
+- **Your account only.** On macOS and Linux the bridge asks the operating system who holds the
+  other end of each connection to its page port, and refuses other accounts on the same computer.
+  It also refuses a connection it can't identify, such as one that a container's port forwarding
+  makes as a different user. Programs you run yourself are not kept out.

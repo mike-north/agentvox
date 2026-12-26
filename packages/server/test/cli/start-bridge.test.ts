@@ -20,7 +20,7 @@ import { fileURLToPath } from "node:url";
 import { beforeEach, describe, expect, it } from "vitest";
 import { guardedPath } from "../support/no-real-claude.js";
 
-const SCRIPT = fileURLToPath(new URL("../../../../agent-plugins/agentvox/scripts/start-bridge.sh", import.meta.url));
+const SCRIPTS = fileURLToPath(new URL("../../../../agent-plugins/agentvox/scripts/", import.meta.url));
 
 /** Not the live bridge's 7331. */
 const PORT = "47332";
@@ -38,13 +38,14 @@ esac
 exit 22
 `;
 
-/** Records its arguments, one per line; marks the bridge started unless told to fail. */
+/** Records its arguments, one per line; makes the socket directory as the bridge does and marks it started unless told to fail. */
 const FAKE_VOX = `#!/usr/bin/env bash
 printf '%s\\n' "$@" > "$FAKE_VOX_LOG"
 if [ "\${FAKE_VOX_FAILS:-0}" = 1 ]; then
   echo "vox: \${FAKE_CAUSE:-OPENAI_API_KEY is not set; add it to .env}\${FAKE_FINAL_PERIOD:-}" >&2
   exit 1
 fi
+mkdir -p -m 700 "$HOME/.agentvox/run"
 touch "$FAKE_STARTED"
 exit 0
 `;
@@ -72,7 +73,8 @@ beforeEach(() => {
   mkdirSync(join(dir, "project"));
   mkdirSync(join(dir, "plugin", "scripts"), { recursive: true });
   script = join(dir, "plugin", "scripts", "start-bridge.sh");
-  copyFileSync(SCRIPT, script);
+  copyFileSync(join(SCRIPTS, "start-bridge.sh"), script);
+  copyFileSync(join(SCRIPTS, "private-socket.sh"), join(dir, "plugin", "scripts", "private-socket.sh"));
   writeFileSync(join(dir, "bin", "curl"), FAKE_CURL);
   chmodSync(join(dir, "bin", "curl"), 0o755);
 });
@@ -82,6 +84,7 @@ function run(scenario: Scenario = {}): Promise<{ code: number | null; stdout: st
     writeFileSync(join(dir, "bin", "vox"), FAKE_VOX);
     chmodSync(join(dir, "bin", "vox"), 0o755);
   }
+  if (scenario.healthy === true) mkdirSync(join(dir, "home", ".agentvox", "run"), { recursive: true, mode: 0o700 });
   const env: Record<string, string> = {
     PATH: `${join(dir, "bin")}:${guardedPath(`${dirname(process.execPath)}:/usr/bin:/bin`)}`,
     HOME: join(dir, "home"),
@@ -142,6 +145,17 @@ describe("start-bridge.sh", () => {
     const res = await run({ healthy: true });
     expect(res.code).toBe(0);
     expect(res.stdout).toContain("running");
+    expect(await voxArgs()).toBeNull();
+  });
+
+  it("bug: a listener in a socket directory others can enter passes for a running bridge", async () => {
+    const socketDir = join(dir, "home", ".agentvox", "run");
+    mkdirSync(socketDir, { recursive: true });
+    chmodSync(socketDir, 0o777);
+    const res = await run({ healthy: true });
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain("~/.agentvox/run must belong to you and be private");
+    expect(curled()).toEqual([]);
     expect(await voxArgs()).toBeNull();
   });
 

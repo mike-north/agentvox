@@ -31,7 +31,7 @@ export interface OpenAiStartErrorDetail {
  * the grace window, the user's speech began after it, the permission it answered was settled or
  * replaced, or the call ended or the bridge was re-bound while it waited.
  */
-export type TriggerIgnoredWhy = "no-question-audio" | "no-speech" | "spoke-after" | "settled" | "call-ended" | "re-bound";
+export type TriggerIgnoredWhy = "no-question-audio" | "no-speech" | "spoke-after" | "settled" | "quoted" | "questioned" | "call-ended" | "re-bound";
 
 /**
  * Which part of the bridge recorded an event: the observability design's sources, with its `ui`
@@ -133,7 +133,7 @@ export interface EventCatalogue {
   "http.refused": {
     readonly method: string;
     readonly path: string;
-    readonly reason: "host" | "origin" | "body-too-large";
+    readonly reason: "host" | "origin" | "peer" | "body-too-large";
   };
   /** The bridge threw while handling an agent event; the hook was still answered. */
   "router.event-failed": { readonly event: string; readonly error: string };

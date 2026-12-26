@@ -34,6 +34,7 @@
  *  - A person pressing Call in another session is asked before the existing call ends. A clear
  *    in the bound process instead follows its newly reported conversation without ending the call.
  */
+import type { Socket } from "node:net";
 import { isRecord } from "./util/record.js";
 import { unrefTimer, type CancelTimer } from "./util/timers.js";
 import { SerialQueue } from "./util/serial-queue.js";
@@ -94,6 +95,7 @@ import { registerRequestRoutes } from "./http/requests-api.js";
 import { registerContextRoutes } from "./http/context-api.js";
 import { registerShellRoutes } from "./http/shell-api.js";
 import { Router } from "./http/router.js";
+import { peerIsSameUser, peerOwnerSupported } from "./http/peer-owner.js";
 import { listenPrivately, preparePrivateSocket, privateSocketSupported, PrivateSocketRefusal, refuseIfBridgeAnswers, socketPathFits } from "./private-socket.js";
 import { PEER_REPORTS_LOGGED_PER_CALL, PeerReportLimiter } from "./bridge/peer-report-limiter.js";
 import { LiveVoiceSession, boundCloseReason, type LiveSessionDeps, type SidebandClose } from "./openai/live-session.js";
@@ -166,6 +168,8 @@ export interface AgentVoxServerOptions {
   readonly resolveBoundSession?: (sessionId: string) => Promise<BoundSession>;
   /** Tests may replace OS-level inbox validation while exercising the real private route. */
   readonly validateSessionSocket?: (path: string) => Promise<number>;
+  /** Decides whose TCP connection this is; the operating system's answer in production. */
+  readonly peerIsSameUser?: typeof peerIsSameUser;
   /** Test seams for unsupported hosts and their listing-based Call lookup. */
   readonly socketValidationSupported?: () => Promise<boolean>;
   readonly resolveListedSession?: (sessionId: string) => Promise<BoundSession>;
@@ -432,6 +436,9 @@ function setupCancellation(setup: CallSetup): CallSetupCancelledError | undefine
 /** The peer-report budget shared by every surface that reports while holding no call. */
 const NO_CALL_KEY = "no call";
 
+/** Where the TCP port listens, and the only address a client of it may connect from. */
+const LOOPBACK_ADDRESS = "127.0.0.1";
+
 /** Bounds a credential lookup so a stalled provider cannot hold the diagnostic request open. */
 async function credentialExpiryWithDeadline(store: MailboxStore): Promise<Date | null> {
   return withDeadline(store.credentialExpiry(), 3000,
@@ -453,7 +460,7 @@ export class AgentVoxServer {
     const ids: CorrelationIds = { ...this.#scopeIds(inheritCall), ...event.ids };
     this.#opts.emit?.(Object.keys(ids).length === 0 ? event : { ...event, ids });
   };
-  readonly #router = new Router({ emit: this.#emit });
+  readonly #router = new Router({ emit: this.#emit, admitPeer: (socket) => this.#admitPeer(socket) });
   readonly #callAnswers: PendingCallAnswers;
   /** Port actually bound, known once {@link listen} resolves; the page's address derives from it. */
   #port: number | null = null;
@@ -2248,7 +2255,7 @@ export class AgentVoxServer {
       const server = this.#router.createServer("tcp");
       this.#http = server;
       server.once("error", reject);
-      server.listen(this.#opts.config.port, "127.0.0.1", () => {
+      server.listen(this.#opts.config.port, LOOPBACK_ADDRESS, () => {
         const address = server.address();
         const port = typeof address === "object" && address !== null ? address.port : this.#opts.config.port;
         this.#port = port;
@@ -3136,6 +3143,22 @@ export class AgentVoxServer {
       throw new CommandRefusal("unavailable", message);
     }
     return this.#mailbox;
+  }
+
+  /**
+   * Whether a TCP connection may use the bridge: only the bridge's own user may, on platforms that
+   * can say whose connection it is. Elsewhere every account that reaches the port is admitted.
+   */
+  async #admitPeer(socket: Socket): Promise<boolean> {
+    const uid = process.getuid?.();
+    if (uid === undefined || !peerOwnerSupported(process.platform)) return true;
+    const { remoteAddress, localAddress, remotePort: peerPort, localPort: bridgePort } = socket;
+    // The lookup names a connection by its ports, both ends on 127.0.0.1. From any other address of
+    // this machine another account can reuse the port of the user's own open connection.
+    if (remoteAddress !== LOOPBACK_ADDRESS || localAddress !== LOOPBACK_ADDRESS) return false;
+    if (peerPort === undefined || bridgePort === undefined) return false;
+    const ask = this.#opts.peerIsSameUser ?? peerIsSameUser;
+    return ask({ peerPort, bridgePort }, { platform: process.platform, uid });
   }
 
   /**

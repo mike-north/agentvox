@@ -16,6 +16,9 @@
  *    Browsers send no CORS preflight for a WebSocket handshake, so a page on any site can open
  *    one to the loopback bridge; the `Origin` it carries is the only thing that tells it apart
  *    from the companion page's. A refused upgrade gets a raw 403 and its socket is closed.
+ *  - on the TCP port, where the owner supplies {@link RouterOptions.admitPeer}, a connection it does
+ *    not admit is refused before anything it sent is read or served. The headers above say what a
+ *    client claims; this is the one check that does not take the client's word,
  *  - on the private socket, any `Origin` at all is refused: no browser page can open a Unix socket,
  *    so a request there that names a page's origin was relayed from a browser by something else,
  *  - the {@link MAX_BODY_BYTES} cap on request bodies, so no caller can make the bridge buffer
@@ -36,6 +39,7 @@
  */
 import { errorMessage } from "../util/error-message.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type { Socket } from "node:net";
 import type { Duplex } from "node:stream";
 import { createServer } from "node:http";
 import { readFile, stat } from "node:fs/promises";
@@ -193,12 +197,21 @@ export interface RouterOptions {
   readonly maxBodyBytes?: number;
   /**
    * Receives one `http.refused` event for each request a request-wide policy refused: a
-   * non-loopback `Host`, a cross-site `Origin`, or a body over the cap answered with the default
+   * non-loopback `Host`, a cross-site `Origin`, a peer it does not admit, or a body over the cap answered with the default
    * 413 (a route with its own {@link RouteOptions.onOversizedBody} policy reports its own
    * losses). Events name the method, path and what was refused, never any of the body.
    */
   readonly emit?: EventSink;
+  /**
+   * Whether the program holding the other end of a TCP connection may use the bridge at all, asked
+   * once per connection. Absent, every loopback connection may. The private socket never asks: its
+   * directory already keeps other users out.
+   */
+  readonly admitPeer?: (socket: Socket) => Promise<boolean>;
 }
+
+/** What a client the bridge cannot tie to its own user is told. */
+const PEER_REFUSAL = { error: "this Agent Vox belongs to another user, or it could not check whose connection this is" };
 
 /** A registered route: its handler and the policies it set at registration. */
 interface Route {
@@ -211,11 +224,15 @@ export class Router {
   readonly #upgrades = new Map<string, UpgradeHandler>();
   readonly #maxBodyBytes: number;
   readonly #emit: EventSink;
+  readonly #admitPeer: RouterOptions["admitPeer"];
+  /** The verdict on each open TCP connection, shared by the requests a kept-alive one carries. */
+  readonly #admitted = new WeakMap<Socket, Promise<boolean>>();
   #staticDir: string | null = null;
 
   constructor(options: RouterOptions = {}) {
     this.#maxBodyBytes = options.maxBodyBytes ?? MAX_BODY_BYTES;
     this.#emit = options.emit ?? (() => undefined);
+    this.#admitPeer = options.admitPeer;
   }
 
   /** Register an exact-path route. `method` is upper-case. */
@@ -253,7 +270,7 @@ export class Router {
     // Listening for upgrades at all is what makes every upgrade request, whatever its path,
     // arrive here rather than at #dispatch, so the guards below cover them too.
     server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
-      this.#upgrade(req, socket, head, listener);
+      void this.#upgrade(req, socket, head, listener);
     });
     return server;
   }
@@ -279,8 +296,21 @@ export class Router {
     return null;
   }
 
+  /** Whether the connection `req` arrived on may use the bridge; a refusal is logged. */
+  async #admits(req: IncomingMessage, method: string, pathname: string, listener: Listener): Promise<boolean> {
+    if (listener === "socket" || this.#admitPeer === undefined) return true;
+    let verdict = this.#admitted.get(req.socket);
+    if (verdict === undefined) {
+      verdict = this.#admitPeer(req.socket).catch(() => false);
+      this.#admitted.set(req.socket, verdict);
+    }
+    if (await verdict) return true;
+    this.#refused(method, pathname, "peer", "the connection is not known to be this user's");
+    return false;
+  }
+
   /** Records one refusal; `what` words what was refused, quoting at most a header. */
-  #refused(method: string, path: string, reason: "host" | "origin" | "body-too-large", what: string): void {
+  #refused(method: string, path: string, reason: "host" | "origin" | "peer" | "body-too-large", what: string): void {
     this.#emit({
       level: "warn",
       src: "bridge",
@@ -290,7 +320,7 @@ export class Router {
     });
   }
 
-  #upgrade(req: IncomingMessage, socket: Duplex, head: Buffer, listener: Listener): void {
+  async #upgrade(req: IncomingMessage, socket: Duplex, head: Buffer, listener: Listener): Promise<void> {
     // The socket is ours until a handler takes it; a client that resets it must not crash the process.
     socket.on("error", () => {
       socket.destroy();
@@ -304,6 +334,10 @@ export class Router {
     const refusal = this.#refusal(req, method, url.pathname, listener);
     if (refusal !== null) {
       refuseUpgrade(socket, 403, "Forbidden", refusal);
+      return;
+    }
+    if (!(await this.#admits(req, method, url.pathname, listener))) {
+      refuseUpgrade(socket, 403, "Forbidden", PEER_REFUSAL);
       return;
     }
     const handler = this.#upgrades.get(url.pathname);
@@ -329,6 +363,12 @@ export class Router {
     const refusal = this.#refusal(req, method, url.pathname, listener);
     if (refusal !== null) {
       sendJson(res, 403, refusal);
+      return;
+    }
+    if (!(await this.#admits(req, method, url.pathname, listener))) {
+      // The body is left unread, so the connection cannot carry another request.
+      res.setHeader("connection", "close");
+      sendJson(res, 403, PEER_REFUSAL);
       return;
     }
     const route = this.#routes.get(`${method} ${url.pathname}`);

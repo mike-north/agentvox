@@ -75,7 +75,7 @@ describe("settled conversation delivery", () => {
     expect(batch.turnFragments.map((ids) => ids.length)).toEqual([1, 1, 1]);
     expect(batch.turnFragments.flat()).toEqual(batch.fragmentIds);
     expect(a.takeSettled().fragmentIds).toEqual([]);
-    const request = a.takeRequest(3000, "d1");
+    const request = a.takeRequest(a.markAt(3000), "d1");
     expect(request.fragmentIds).toEqual(batch.fragmentIds);
     expect(userWords(request.turns)).toBe("Hello Release.");
   });
@@ -149,7 +149,7 @@ describe("turn grouping", () => {
 
 /** The user's words a delegation at `offsetMs` takes, as request `id` (named after the offset by default). */
 function take(a: TranscriptAssembler, offsetMs: number, id = `d_${String(offsetMs)}`): string {
-  return userWords(a.takeRequest(offsetMs, id).turns);
+  return userWords(a.takeRequest(a.markAt(offsetMs), id).turns);
 }
 
 describe("takeRequest: the user's words", () => {
@@ -178,7 +178,7 @@ describe("takeRequest: the user's words", () => {
   it("leaves a separate turn that starts after the cut to the next request", () => {
     const a = conversation();
     expect(take(a, 5000)).toBe("What files are in this project?");
-    expect(a.takeRequest(5000, "d_test").turns.map((t) => t.text)).not.toContain("What files are in this project?");
+    expect(a.takeRequest(a.markAt(5000), "d_test").turns.map((t) => t.text)).not.toContain("What files are in this project?");
   });
 
   it("repeats the most recent turn when nothing new was said, close to that turn", () => {
@@ -192,7 +192,7 @@ describe("takeRequest: the user's words", () => {
   it("repeats nothing for a word-less cut further from the latest turn than the turn gap (bug: a late transcript's request taken for a repeat)", () => {
     const a = conversation();
     take(a, 13_100, "d_a");
-    const cut = a.takeRequest(13_901, "d_b");
+    const cut = a.takeRequest(a.markAt(13_901), "d_b");
     expect(cut.turns).toEqual([]);
     expect(cut.repeats).toEqual([]);
   });
@@ -203,9 +203,9 @@ describe("takeRequest: the user's words", () => {
   it("claims the words it is handed when its cut falls at their start (bug: a request's words handed over again with the next one)", () => {
     const a = new TranscriptAssembler();
     feedUser(a, [["Wait ten seconds, then tell me the branch.", 12_750, 12_750]]);
-    expect(userWords(a.takeRequest(12_750, "d_a").turns)).toBe("Wait ten seconds, then tell me the branch.");
+    expect(userWords(a.takeRequest(a.markAt(12_750), "d_a").turns)).toBe("Wait ten seconds, then tell me the branch.");
     feedUser(a, [["Actually, tell me the latest commit instead.", 14_262, 14_262]]);
-    const next = a.takeRequest(14_263, "d_b");
+    const next = a.takeRequest(a.markAt(14_263), "d_b");
     expect(userWords(next.turns)).toBe("Actually, tell me the latest commit instead.");
     expect(next.repeats).toEqual([]);
   });
@@ -216,22 +216,22 @@ describe("takeRequest: the user's words", () => {
     take(a, 1_700, "d_a");
     // The turn's rest arrives after d_a's cut, and d_b's cut falls before it begins.
     feedUser(a, [[" and the docs.", 1_800, 2_400]]);
-    const cut = a.takeRequest(1_750, "d_b");
+    const cut = a.takeRequest(a.markAt(1_750), "d_b");
     expect(userWords(cut.turns)).toBe("and the docs.");
     expect(cut.repeats).toEqual([]);
-    expect(a.takeRequest(2_500, "d_c").repeats).toEqual(["d_a", "d_b"]);
+    expect(a.takeRequest(a.markAt(2_500), "d_c").repeats).toEqual(["d_a", "d_b"]);
   });
 
   it("says whether a cut would claim any of the user's words", () => {
     const a = conversation();
-    expect(a.claimsAt(500)).toBe(false);
-    expect(a.claimsAt(1001)).toBe(true);
+    expect(a.claimsAt(a.markAt(500))).toBe(false);
+    expect(a.claimsAt(a.markAt(1001))).toBe(true);
     take(a, 5000);
-    expect(a.claimsAt(9000)).toBe(false);
-    expect(a.claimsAt(10_001)).toBe(true);
+    expect(a.claimsAt(a.markAt(9000))).toBe(false);
+    expect(a.claimsAt(a.markAt(10_001))).toBe(true);
     feedUser(a, [["   ", 14_000, 14_200]]);
     take(a, 13_500);
-    expect(a.claimsAt(15_000)).toBe(false);
+    expect(a.claimsAt(a.markAt(15_000))).toBe(false);
   });
 
   it("returns an empty string when the user has said nothing", () => {
@@ -278,12 +278,12 @@ describe("takeRequest: the user's words", () => {
 
   it("says whether a cut falls inside an open user turn", () => {
     const a = new TranscriptAssembler();
-    expect(a.userTurnOpenAt(1000)).toBe(false);
+    expect(a.userTurnOpenAt(a.markAt(1000))).toBe(false);
     feedUser(a, [["Fix the bug", 1000, 2000]]);
-    expect(a.userTurnOpenAt(1900)).toBe(true);
-    expect(a.userTurnOpenAt(2900)).toBe(true);
-    expect(a.userTurnOpenAt(2901)).toBe(false);
-    expect(a.takeRequest(2500, "d_test").userTurnOpen).toBe(true);
+    expect(a.userTurnOpenAt(a.markAt(1900))).toBe(true);
+    expect(a.userTurnOpenAt(a.markAt(2900))).toBe(true);
+    expect(a.userTurnOpenAt(a.markAt(2901))).toBe(false);
+    expect(a.takeRequest(a.markAt(2500), "d_test").userTurnOpen).toBe(true);
   });
 
   // "fix the parser and the docs", delegated twice in one breath. The first cut claims
@@ -292,7 +292,7 @@ describe("takeRequest: the user's words", () => {
     const a = new TranscriptAssembler();
     feedUser(a, [["fix the", 1000, 1400], [" parser", 1450, 1800], [" and the docs", 1850, 2600]]);
     expect(take(a, 1420, "d_a")).toBe("fix the parser and the docs");
-    const second = a.takeRequest(2200, "d_b");
+    const second = a.takeRequest(a.markAt(2200), "d_b");
     expect(userWords(second.turns)).toBe("fix the parser and the docs");
     expect(second.repeats).toEqual(["d_a"]);
   });
@@ -302,7 +302,7 @@ describe("takeRequest: the user's words", () => {
     feedUser(a, [["fix the parser", 1000, 1800]]);
     expect(take(a, 1700, "d_a")).toBe("fix the parser");
     feedUser(a, [["and then the docs", 4000, 4800]]);
-    const second = a.takeRequest(4900, "d_b");
+    const second = a.takeRequest(a.markAt(4900), "d_b");
     expect(userWords(second.turns)).toBe("and then the docs");
     expect(second.repeats).toEqual([]);
   });
@@ -310,10 +310,10 @@ describe("takeRequest: the user's words", () => {
   it("leaves an unrelated future turn for its own delegation (bug: a word-less cut claimed future words)", () => {
     const a = new TranscriptAssembler();
     feedUser(a, [["later words", 5000, 5600]]);
-    const early = a.takeRequest(1000, "d_a");
+    const early = a.takeRequest(a.markAt(1000), "d_a");
     expect(early.turns).toEqual([]);
     expect(early.fragmentIds).toEqual([]);
-    const later = a.takeRequest(5600, "d_b");
+    const later = a.takeRequest(a.markAt(5600), "d_b");
     expect(lines(later.turns)).toEqual([["user", "later words"]]);
     expect(later.fragmentIds).toHaveLength(1);
     expect(later.repeats).toEqual([]);
@@ -325,7 +325,7 @@ describe("takeRequest: the user's words", () => {
     expect(take(a, 1700, "d_a")).toBe("fix the parser");
     feedUser(a, [["later words", 3500, 3650]]);
 
-    const repeat = a.takeRequest(2200, "d_b");
+    const repeat = a.takeRequest(a.markAt(2200), "d_b");
     expect(userWords(repeat.turns)).toBe("fix the parser");
     expect(repeat.repeats).toEqual(["d_a"]);
     expect(take(a, 3700, "d_c")).toBe("later words");
@@ -355,7 +355,7 @@ describe("takeRequest: both speakers", () => {
     feedUser(a, [["The release branch.", 2500, 3500]]);
     a.feedOutput(output("And which tests?", 4000, 4800));
     feedUser(a, [["Only the slow ones.", 5200, 6000]]);
-    expect(lines(a.takeRequest(9000, "d_test").turns)).toEqual([
+    expect(lines(a.takeRequest(a.markAt(9000), "d_test").turns)).toEqual([
       ["voice", "Which branch do you mean?"],
       ["user", "The release branch."],
       ["voice", "And which tests?"],
@@ -371,7 +371,7 @@ describe("takeRequest: both speakers", () => {
     a.feedOutput(output("New question?", 2000, 2500));
     feedUser(a, [["New answer.", 3000, 3500]]);
     a.feedOutput(output("After the delegation.", 5000, 5500));
-    expect(lines(a.takeRequest(4600, "d_test").turns)).toEqual([
+    expect(lines(a.takeRequest(a.markAt(4600), "d_test").turns)).toEqual([
       ["voice", "New question?"],
       ["user", "New answer."],
     ]);
@@ -382,13 +382,13 @@ describe("takeRequest: both speakers", () => {
     feedUser(a, [["Run the tests.", 0, 1000]]);
     take(a, 1100);
     a.feedOutput(output("Should I?", 1200, 1800));
-    expect(lines(a.takeRequest(1900, "d_test").turns)).toEqual([["user", "Run the tests."]]);
+    expect(lines(a.takeRequest(a.markAt(1900), "d_test").turns)).toEqual([["user", "Run the tests."]]);
   });
 
   it("is empty when the user has said nothing, whatever the voice said", () => {
     const a = new TranscriptAssembler();
     a.feedOutput(output("Hi there, what can I do?", 0, 1000));
-    expect(a.takeRequest(2000, "d_test").turns).toEqual([]);
+    expect(a.takeRequest(a.markAt(2000), "d_test").turns).toEqual([]);
   });
 
   it("orders by absolute time across a resumed call, though the new session's offsets restart", () => {
@@ -399,7 +399,7 @@ describe("takeRequest: both speakers", () => {
     a.feedOutput(output("Which environment should it run in?", 5000, 6500)); // then the call drops
     a.beginSession(1_100_000);
     feedUser(a, [["staging, please", 1000, 1800]]);
-    expect(lines(a.takeRequest(2000, "d_test").turns)).toEqual([
+    expect(lines(a.takeRequest(a.markAt(2000), "d_test").turns)).toEqual([
       ["voice", "Which environment should it run in?"],
       ["user", "staging, please"],
     ]);
@@ -513,7 +513,7 @@ describe("wall-clock anchoring across voice sessions", () => {
     expect(a.recentAssistantText(100)).toBe("");
     // With every cut forgotten, nothing is late and the old voice line is gone.
     expect(a.feedInput(input("fresh start", 1000, 1500))).toBe("current");
-    expect(lines(a.takeRequest(1600, "d_test").turns)).toEqual([["user", "fresh start"]]);
+    expect(lines(a.takeRequest(a.markAt(1600), "d_test").turns)).toEqual([["user", "fresh start"]]);
   });
 });
 
@@ -528,7 +528,7 @@ describe("beginBinding: a re-bind is a boundary", () => {
     a.beginBinding(1_010_000);
     expect(a.turns()).toEqual([]);
     a.feedInput(input("list the open pull requests", 12_000, 13_000));
-    expect(lines(a.takeRequest(13_100, "d_test").turns)).toEqual([["user", "list the open pull requests"]]);
+    expect(lines(a.takeRequest(a.markAt(13_100), "d_test").turns)).toEqual([["user", "list the open pull requests"]]);
   });
 
   it("drops a fragment that started before the bind, however late it arrives, and reports it", () => {
@@ -538,7 +538,7 @@ describe("beginBinding: a re-bind is a boundary", () => {
     expect(a.feedInput(input("and the grants too", 7_000, 7_600))).toBe("before-binding");
     a.feedOutput(output("Sure.", 8_000, 8_500));
     expect(a.feedInput(input("list the open pull requests", 12_000, 13_000))).toBe("current");
-    expect(lines(a.takeRequest(13_100, "d_test").turns)).toEqual([["user", "list the open pull requests"]]);
+    expect(lines(a.takeRequest(a.markAt(13_100), "d_test").turns)).toEqual([["user", "list the open pull requests"]]);
   });
 
   it("keeps the boundary when the conversation is ended", () => {
