@@ -1287,8 +1287,8 @@ describe("SurfaceSocket timing, mounted alone", () => {
   let socket: SurfaceSocket | null = null;
   const clients: TestClient[] = [];
 
-  async function mount(opts: { heartbeatMs?: number; helloTimeoutMs?: number }): Promise<string> {
-    const store = new BridgeStateStore(IDLE, "r_000001");
+  async function mount(opts: { heartbeatMs?: number; helloTimeoutMs?: number }, state: BridgeState = IDLE): Promise<string> {
+    const store = new BridgeStateStore(state, "r_000001");
     const dispatch = (): Promise<CommandAnswer> => Promise.resolve({ type: "ack", commandId: "c", rev: 0 });
     socket = new SurfaceSocket({ store, dispatch, ...opts });
     const router = new Router();
@@ -1303,6 +1303,17 @@ describe("SurfaceSocket timing, mounted alone", () => {
     await running?.close();
     running = null;
     socket = null;
+  });
+
+  it("sends a pending phone handover only to a page that asks for it", async () => {
+    const url = await mount({}, { ...IDLE, call: { phase: "live", media: "laptop", placement: null, phoneHandover: "pending" } });
+    const older = await TestClient.open(url);
+    const page = await TestClient.open(`${url}?phoneHandover=1`);
+    clients.push(older, page);
+    older.hello(P1);
+    page.hello(P2);
+    expect((await older.next("state")).state.call).toEqual({ phase: "live", media: "laptop", placement: null });
+    expect((await page.next("state")).state.call).toEqual({ phase: "live", media: "laptop", placement: null, phoneHandover: "pending" });
   });
 
   it("sends a heartbeat frame every heartbeatMs", async () => {

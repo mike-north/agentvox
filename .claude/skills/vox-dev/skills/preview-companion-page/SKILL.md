@@ -33,7 +33,11 @@ attributes you set stay put. Run these in the page:
 ```js
 // Visualiser: "quiet" | "hearing" | "replying"
 document.getElementById("viz").dataset.mode = "replying";
-// Status line: tone "pending" | "hearing" | "replying" | "muted" | "problem"
+// Voice model: "none" | "active" | "standby"
+document.getElementById("viz").dataset.inference = "standby";
+// What the call is doing: "none" | "listening" | "working" | "permission" | "moving"
+document.getElementById("viz").dataset.activity = "permission";
+// Status line: tone "pending" | "hearing" | "replying" | "muted" | "problem" | "standby" | "attention"
 const status = document.getElementById("status");
 status.dataset.tone = "hearing";
 document.getElementById("status-text").textContent = "Listening";

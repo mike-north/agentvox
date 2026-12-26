@@ -239,6 +239,9 @@ export const bridgeEnvelopeSchema: z.ZodDiscriminatedUnion<[z.ZodObject<{
             tokenGeneration: z.ZodExactOptional<z.ZodNumber>;
             rejoinUntil: z.ZodExactOptional<z.ZodNumber>;
             rejoinLimited: z.ZodExactOptional<z.ZodBoolean>;
+            phoneHandover: z.ZodExactOptional<z.ZodEnum<{
+                pending: "pending";
+            }>>;
         }, z.core.$strict>;
         muted: z.ZodBoolean;
         session: z.ZodNullable<z.ZodObject<{
@@ -415,6 +418,9 @@ export const bridgeFrameSchema: z.ZodUnion<readonly [z.ZodDiscriminatedUnion<[z.
             tokenGeneration: z.ZodExactOptional<z.ZodNumber>;
             rejoinUntil: z.ZodExactOptional<z.ZodNumber>;
             rejoinLimited: z.ZodExactOptional<z.ZodBoolean>;
+            phoneHandover: z.ZodExactOptional<z.ZodEnum<{
+                pending: "pending";
+            }>>;
         }, z.core.$strict>;
         muted: z.ZodBoolean;
         session: z.ZodNullable<z.ZodObject<{
@@ -565,6 +571,7 @@ export interface BridgeState {
         readonly tokenGeneration?: number;
         readonly rejoinUntil?: number;
         readonly rejoinLimited?: boolean;
+        readonly phoneHandover?: PhoneHandover;
     };
     // (undocumented)
     readonly features: BridgeFeatures;
@@ -633,6 +640,9 @@ export const bridgeStateSchema: z.ZodObject<{
         tokenGeneration: z.ZodExactOptional<z.ZodNumber>;
         rejoinUntil: z.ZodExactOptional<z.ZodNumber>;
         rejoinLimited: z.ZodExactOptional<z.ZodBoolean>;
+        phoneHandover: z.ZodExactOptional<z.ZodEnum<{
+            pending: "pending";
+        }>>;
     }, z.core.$strict>;
     muted: z.ZodBoolean;
     session: z.ZodNullable<z.ZodObject<{
@@ -1300,6 +1310,12 @@ export const permissionDecisionSchema: z.ZodDiscriminatedUnion<[z.ZodObject<{
 }, z.core.$strip>], "behavior">;
 
 // @public
+export const PHONE_HANDOVER_STATES: readonly ["pending"];
+
+// @public
+export type PhoneHandover = (typeof PHONE_HANDOVER_STATES)[number];
+
+// @public
 export type PhoneLinkFailureCause = z.infer<typeof phoneLinkFailureCauseSchema>;
 
 // @public
@@ -1451,6 +1467,9 @@ export const receivedBridgeEnvelopeSchema: z.ZodDiscriminatedUnion<[z.ZodObject<
             tokenGeneration: z.ZodExactOptional<z.ZodNumber>;
             rejoinUntil: z.ZodExactOptional<z.ZodNumber>;
             rejoinLimited: z.ZodExactOptional<z.ZodBoolean>;
+            phoneHandover: z.ZodExactOptional<z.ZodEnum<{
+                pending: "pending";
+            }>>;
         }, z.core.$strict>;
         muted: z.ZodBoolean;
         session: z.ZodNullable<z.ZodObject<{
@@ -1616,6 +1635,9 @@ export const receivedBridgeFrameSchema: z.ZodUnion<readonly [z.ZodDiscriminatedU
             tokenGeneration: z.ZodExactOptional<z.ZodNumber>;
             rejoinUntil: z.ZodExactOptional<z.ZodNumber>;
             rejoinLimited: z.ZodExactOptional<z.ZodBoolean>;
+            phoneHandover: z.ZodExactOptional<z.ZodEnum<{
+                pending: "pending";
+            }>>;
         }, z.core.$strict>;
         muted: z.ZodBoolean;
         session: z.ZodNullable<z.ZodObject<{

@@ -10,6 +10,7 @@ import { bridgeEnvelopeSchema, commandResultSchemas } from "@agtvox/contracts";
 import { afterEach, expect, it, vi } from "vitest";
 import type { EmitInput, EventKind } from "../../src/observability/events.js";
 import { NoAnswerError, PhoneStartFailedError } from "../../src/web/mailbox-transport.js";
+import { visibleState } from "../../src/http/surface-visibility.js";
 import { HANG_UP_PHRASE } from "../../src/openai/trigger-phrases.js";
 import { openMailboxState, sealDesiredState, sealMediaReady } from "../../src/mailbox/call-objects.js";
 import { FAKE_SDP_ANSWER, startBridge } from "../conformance/bridge-fixture.js";
@@ -384,6 +385,37 @@ it.each(["session.bind", "call.place", "remoteLink.mintForSession"] as const)("b
   h.signing.release();
   expect(await h.exchange).toBe(FAKE_SDP_ANSWER);
   expect(h.server.boundSession?.sessionId).toBe("original-session");
+});
+
+/** The call as the laptop page is sent it: the page asks for the handover in its socket URL. */
+function laptopPageCall(h: Awaited<ReturnType<typeof heldOffer>>) {
+  return visibleState(h.server.stateStore.state, "media", { phoneHandover: true }).call;
+}
+
+it("tells the laptop page its call is moving from the phone's offer until the phone holds the call", async () => {
+  const h = await heldOffer({ laptop: true });
+  expect(laptopPageCall(h)).toMatchObject({ phase: "live", media: "laptop", phoneHandover: "pending" });
+  // A page or terminal that did not ask is not sent a field its strict schema would refuse.
+  expect(visibleState(h.server.stateStore.state, "media").call).not.toHaveProperty("phoneHandover");
+  h.signing.release();
+  expect(await h.exchange).toBe(FAKE_SDP_ANSWER);
+  await vi.waitFor(() => { expect(h.server.stateStore.state.call).toMatchObject({ phase: "live", media: "phone" }); });
+  expect(laptopPageCall(h)).not.toHaveProperty("phoneHandover");
+});
+
+it("stops saying the call is moving when the phone's set-up fails and the laptop keeps the call", async () => {
+  const h = await heldOffer({ failure: "signing", laptop: true });
+  expect(laptopPageCall(h).phoneHandover).toBe("pending");
+  h.signing.release();
+  await h.failed.entered;
+  await vi.waitFor(() => { expect(laptopPageCall(h)).not.toHaveProperty("phoneHandover"); });
+  expect(laptopPageCall(h)).toMatchObject({ phase: "live", media: "laptop" });
+});
+
+it("never reports a move for a phone that starts its own call", async () => {
+  const h = await heldOffer();
+  expect(laptopPageCall(h)).toMatchObject({ phase: "connecting", media: "phone" });
+  expect(laptopPageCall(h)).not.toHaveProperty("phoneHandover");
 });
 
 it("a failed phone preparation preserves the existing laptop call and its mute", async () => {

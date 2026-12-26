@@ -4,6 +4,11 @@
  * network diagnostic (microphone, voice model, the laptop, Claude session), a visualiser that
  * makes "you are being heard" and "the model is speaking" visible, and one status line.
  *
+ * During a live call the visualiser and status line also say what the call is doing, so a person
+ * can see why it behaves as it does: in standby (the voice model paused until they speak), waiting
+ * on Claude, waiting for a permission answer, or moving to a phone ({@link CallView.inference},
+ * {@link CallView.activity}).
+ *
  * This module is DOM-free so the derivation rules can be unit tested; `main.ts` renders the
  * result. It owns no state: every call to {@link deriveCallView} starts from a full
  * {@link CallFacts} snapshot.
@@ -38,11 +43,32 @@ export interface PipelineNode {
   readonly muted: boolean;
 }
 
+/**
+ * Whether the live call's voice model is running (`active`) or paused until the user speaks
+ * (`standby`), read from the bridge's `call.standby`. `active` also covers a call that never
+ * pauses because standby is off.
+ */
+export type CallInference = "active" | "standby";
+
 /** The main surface: bars while the user is heard, rings while the model speaks, dots otherwise. */
 export type VisualMode = "hearing" | "replying" | "quiet";
 
-/** Tone of the status line's dot. */
-export type StatusTone = "hearing" | "replying" | "muted" | "pending" | "problem";
+/**
+ * Tone of the status line: `standby` while the voice model is paused until the user speaks,
+ * `attention` while Claude waits on the user (a permission question).
+ */
+export type StatusTone = "hearing" | "replying" | "muted" | "pending" | "problem" | "standby" | "attention";
+
+/**
+ * What the live call on this page is doing beyond who is audible, as the visualiser draws it:
+ *  - `listening`: awake with nothing pending;
+ *  - `working`: Claude has at least one spoken request in flight;
+ *  - `moving`: a phone is taking this laptop's call over and the laptop still carries it;
+ *  - `permission`: Claude holds a permission question for a spoken answer.
+ * Each wins over the ones above it. A permission question comes last because it is the only one
+ * that waits on the user; a move finishes by itself.
+ */
+export type CallActivity = "listening" | "working" | "moving" | "permission";
 
 /**
  * Tone of the delivery line: `pending` while a request is on its way to Claude, `working` once
@@ -156,6 +182,17 @@ export interface CallView {
   readonly remoteLink: { readonly canMint: boolean; readonly hint: string | null };
   /** Whether the mute button shows its syncing cue; see {@link CallFacts.muteSyncing}. */
   readonly muteSyncing: boolean;
+  /**
+   * Whether the voice model of the call this page carries is running or in standby, as the bridge
+   * last said; null when this page carries no live call, when the bridge cannot be heard from
+   * (a stale standby must not read as current) or when an older bridge does not report it.
+   */
+  readonly inference: CallInference | null;
+  /**
+   * What the call this page carries is doing ({@link CallActivity}); null when it carries no live
+   * call. Read from the bridge only while it can be heard from; otherwise `listening`.
+   */
+  readonly activity: CallActivity | null;
 }
 
 const UNKNOWN_FROM_PHONE = "unknown from this phone";
@@ -257,6 +294,48 @@ export function linkBetween(left: NodeState, right: NodeState): LinkState {
   return "idle";
 }
 
+/** The bridge's state when it is current: its stream is open and it has sent one. */
+function currentState(f: CallFacts): BridgeState | null {
+  return f.bridge?.stream === "open" ? f.bridge.state : null;
+}
+
+/**
+ * The bridge's current state when its call is the one this page carries: this page's media is
+ * live and the bridge's call is on this page's device (the laptop for the local page, the phone
+ * for a remote one). Right after a move to the phone the laptop's media can still read live while
+ * the bridge's call is the phone's, and the laptop must not show that call's standby or question.
+ */
+function ownCallState(f: CallFacts): BridgeState | null {
+  if (f.voice !== "live") return null;
+  const state = currentState(f);
+  const media = f.mode === "local" ? "laptop" : "phone";
+  return state?.call.media === media ? state : null;
+}
+
+function inferenceFor(f: CallFacts): CallInference | null {
+  const standby = ownCallState(f)?.call.standby;
+  if (standby === undefined) return null;
+  return standby.paused ? "standby" : "active";
+}
+
+function activityFor(f: CallFacts): CallActivity | null {
+  if (f.voice !== "live") return null;
+  const state = ownCallState(f);
+  if (state === null) return "listening";
+  if (state.permission !== null) return "permission";
+  // Only the laptop page carrying the outgoing call has a move to show; a phone never does.
+  if (f.mode === "local" && state.call.phoneHandover === "pending") return "moving";
+  if (state.agent.requests.length > 0) return "working";
+  return "listening";
+}
+
+/** The status line's words for a live call with nobody speaking, nothing wrong and the mic open. */
+const ACTIVITY_STATUS: Readonly<Record<Exclude<CallActivity, "listening" | "working">, CallView["status"]>> = {
+  moving: { text: "Moving to your phone…", tone: "pending" },
+  permission: { text: "Claude is asking permission", tone: "attention" },
+};
+const STANDBY_STATUS: CallView["status"] = { text: "Standby · speak to resume", tone: "standby" };
+
 function visualAndStatus(f: CallFacts, nodes: readonly PipelineNode[]): Pick<CallView, "visual" | "status"> {
   if (f.voice === "connecting") return { visual: "quiet", status: { text: "Connecting", tone: "pending" } };
   if (f.voice === "closing" || f.awaitingEnding === true) return { visual: "quiet", status: { text: "Ending the call", tone: "pending" } };
@@ -266,10 +345,17 @@ function visualAndStatus(f: CallFacts, nodes: readonly PipelineNode[]): Pick<Cal
   if (f.peer === "unstable") return { visual: "quiet", status: { text: "Reconnecting", tone: "pending" } };
   // The model's voice wins: it plays even while the microphone is muted.
   if (f.speaking === "assistant") return { visual: "replying", status: { text: "Replying", tone: "replying" } };
-  if (f.muted) return { visual: "quiet", status: { text: "Muted", tone: "muted" } };
+  if (f.muted) {
+    return { visual: "quiet", status: activityFor(f) === "permission" ? { text: "Muted · Claude is asking permission", tone: "attention" } : { text: "Muted", tone: "muted" } };
+  }
   const broken = nodes.find((n) => n.state === "warning");
   if (broken !== undefined) return { visual: "hearing", status: { text: broken.description, tone: "problem" } };
-  return { visual: "hearing", status: { text: f.speaking === "user" ? "Hearing you" : "Listening", tone: "hearing" } };
+  const activity = activityFor(f);
+  if (activity === "moving" || activity === "permission") return { visual: "hearing", status: ACTIVITY_STATUS[activity] };
+  // Speech wakes a paused model, so "Hearing you" says it is waking; until then it is asleep.
+  if (f.speaking === "user") return { visual: "hearing", status: { text: "Hearing you", tone: "hearing" } };
+  if (inferenceFor(f) === "standby") return { visual: "hearing", status: STANDBY_STATUS };
+  return { visual: "hearing", status: { text: "Listening", tone: "hearing" } };
 }
 
 function screenFor(f: CallFacts): Screen {
@@ -348,6 +434,8 @@ export function deriveCallView(f: CallFacts): CallView {
     canEnd: f.voice === "live" || f.voice === "connecting",
     remoteLink: remoteLinkFor(f),
     muteSyncing: f.muteSyncing,
+    inference: inferenceFor(f),
+    activity: activityFor(f),
   };
 }
 
@@ -367,7 +455,8 @@ function isClaudeWorking(f: CallFacts): boolean {
  * flight, a last request that ended `undelivered` or `unfinished` is kept as a warning until a
  * later request enters flight, and so is one the move from another session withdrew there
  * (`movedFrom`, named by that session); one the move left handed over there is a plain note that
- * it waits in that session. An answered end says nothing.
+ * it waits in that session. An answered end says nothing. While Claude holds a permission question
+ * it is waiting, not working, so a request it has taken up leaves only the count of later ones.
  */
 function requestDeliveryFor(f: CallFacts): CallView["requestDelivery"] {
   const state = f.bridge?.stream === "open" ? f.bridge.state : null;
@@ -393,6 +482,7 @@ function requestDeliveryFor(f: CallFacts): CallView["requestDelivery"] {
     case "delivered":
       return { tone: "pending", text: shell ? `Waiting to hand off your shell request${more}` : `Waiting for Claude to receive your request${more}` };
     case "taken-up":
+      if (state.permission !== null && !shell) return later > 0 ? { tone: "pending", text: `${String(later)} more queued` } : null;
       return shell ? { tone: "pending", text: `Waiting for the shell reply${more}` }
         : { tone: "working", text: `Claude is working${more}` };
     default:
