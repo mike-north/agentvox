@@ -477,6 +477,15 @@ it("regression: hides the standby line while the user speaks to resume, unless a
   expect(line?.textContent).toBe("Note waiting. Speak to resume.");
 });
 
+it("bug: stops claiming standby once the laptop link is lost, since the model may have woken", async () => {
+  const h = await bootConnectedCall();
+  const socket = latestSocket(h.sockets);
+  socket.frame({ type: "state", run: "run", rev: 3, state: liveState({ standby: { ...STANDBY, paused: true, waitingNotes: 1 } }) });
+  expect(h.elements.get("standby-status")?.hidden).toBe(false);
+  socket.onclose?.();
+  expect(h.elements.get("standby-status")?.hidden).toBe(true);
+});
+
 it("updates the details in place while their rows hold", async () => {
   const h = await bootConnectedCall();
   const details = h.elements.get("call-details");

@@ -345,7 +345,9 @@ function visualAndStatus(f: CallFacts, nodes: readonly PipelineNode[]): Pick<Cal
   if (f.peer === "unstable") return { visual: "quiet", status: { text: "Reconnecting", tone: "pending" } };
   // The model's voice wins: it plays even while the microphone is muted.
   if (f.speaking === "assistant") return { visual: "replying", status: { text: "Replying", tone: "replying" } };
-  if (f.muted) return { visual: "quiet", status: { text: "Muted", tone: "muted" } };
+  if (f.muted) {
+    return { visual: "quiet", status: activityFor(f) === "permission" ? { text: "Muted · Claude is asking permission", tone: "attention" } : { text: "Muted", tone: "muted" } };
+  }
   const broken = nodes.find((n) => n.state === "warning");
   if (broken !== undefined) return { visual: "hearing", status: { text: broken.description, tone: "problem" } };
   const activity = activityFor(f);

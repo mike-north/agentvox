@@ -817,6 +817,10 @@ describe("deriveCallView call state", () => {
     expect(deriveCallView(lost).status).toEqual({ text: "Claude session: agentvox, disconnected", tone: "problem" });
   });
 
+  it("bug: a muted page still says a permission question is waiting", () => {
+    expect(deriveCallView(liveWith({}, { permission: PERMISSION }, { muted: true })).status).toEqual({ text: "Muted · Claude is asking permission", tone: "attention" });
+  });
+
   it("never shows standby for a call this page does not carry", () => {
     for (const voice of ["idle", "connecting", "closing"] as const) {
       const view = deriveCallView(liveWith({ standby: PAUSED }, {}, { voice }));

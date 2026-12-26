@@ -327,7 +327,8 @@ function render(): void {
   // While the main status line already says standby, or the user is speaking to end it, a paused
   // call's line adds something only for a waiting note.
   const pauseIsPlain = standby?.paused === true && (view.status.tone === "standby" || facts.speaking === "user");
-  standbyStatus.hidden = standby === undefined || (pauseIsPlain && standby.waitingNotes === 0);
+  // A state from before the bridge was lost may be out of date: the model may have woken since.
+  standbyStatus.hidden = standby === undefined || facts.bridge?.stream !== "open" || (pauseIsPlain && standby.waitingNotes === 0);
   standbyStatus.textContent = standby === undefined ? "" : standby.paused
     ? (standby.waitingNotes > 0 ? "Note waiting. Speak to resume." : "Standby. Speak to resume.")
     : standby.waitingNotes > 0 ? "Waiting for a note to be spoken."
