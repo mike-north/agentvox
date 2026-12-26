@@ -9,6 +9,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SettlementNotice } from "../../src/bridge/agent-adapter.js";
 import type { LiveVoiceSession } from "../../src/openai/live-session.js";
+import type { HeldReplyRecord } from "../../src/shell/held-reply-speech.js";
 import {
   expectedSpeechMs,
   NOTICE_SPEECH_BUDGET_MS,
@@ -237,5 +238,73 @@ describe("reportShellNotice", () => {
     fake.delegate("d_unwritable");
     const { outcome } = await settle(result);
     expect(outcome).toEqual({ confirmed: false, unconfirmed: { notice: false, refusals: 1 } });
+  });
+
+  it("does not call a notice that was said and played unheard because a later refusal was not", async () => {
+    const fake = fakeSession();
+    const result = reportShellNotice(fake.session, STOP_NOTICE, true);
+    const id = fake.appends[0]?.id ?? "";
+    const speech = speechOf(fake.appends[0]?.content ?? "");
+    fake.speak(id, speech, 0);
+    await vi.advanceTimersByTimeAsync(1_000);
+    fake.delegate("d_never_refused");
+    const { outcome } = await settle(result);
+    expect(outcome).toEqual({ confirmed: false, unconfirmed: { notice: false, refusals: 1 } });
+  });
+
+  describe("held replies of a stop (issue #321)", () => {
+    const TEXT = "The parser is fixed and all forty tests pass.";
+    const REPLY = { appendId: "held_1", text: TEXT, askedWith: "Fix the parser" };
+    const record = (over: Partial<HeldReplyRecord> = {}): HeldReplyRecord => ({ appended: [REPLY], heard: [], unsent: 0, ...over });
+    const sayNotice = (fake: ReturnType<typeof fakeSession>, atMs: number) =>
+      fake.speak(fake.appends[0]?.id ?? "", speechOf(fake.appends[0]?.content ?? ""), atMs);
+
+    it("waits for a reply spoken after the notice, to the end of its telling", async () => {
+      const fake = fakeSession();
+      const started = Date.now();
+      const result = reportShellNotice(fake.session, STOP_NOTICE, true, undefined, record());
+      const noticeMs = sayNotice(fake, 0);
+      await vi.advanceTimersByTimeAsync(noticeMs);
+      const replyMs = fake.speak("held_1", TEXT, noticeMs);
+      const { outcome } = await settle(result);
+      expect(outcome).toEqual({ confirmed: true, unconfirmed: { notice: false, refusals: 0 } });
+      expect(Date.now() - started).toBeGreaterThanOrEqual(noticeMs + replyMs);
+    });
+
+    it("gives the notice its start allowance from the end of the reply said before it", async () => {
+      const fake = fakeSession();
+      const started = Date.now();
+      const result = reportShellNotice(fake.session, STOP_NOTICE, true, undefined, record());
+      await vi.advanceTimersByTimeAsync(8_000);
+      await vi.advanceTimersByTimeAsync(fake.speak("held_1", TEXT, 8_000));
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(Date.now() - started).toBeGreaterThan(NOTICE_START_ALLOWANCE_MS);
+      sayNotice(fake, 16_000);
+      expect((await settle(result)).outcome).toEqual({ confirmed: true, unconfirmed: { notice: false, refusals: 0 } });
+    });
+
+    it("never waits for a reply past the cap", async () => {
+      const fake = fakeSession();
+      const result = reportShellNotice(fake.session, STOP_NOTICE, true, undefined, record());
+      fake.speak("held_1", Array.from({ length: 200 }, () => "um").join(" "), 0);
+      const { outcome, at } = await settle(result);
+      expect(outcome).toEqual({ confirmed: false, unconfirmed: { notice: true, refusals: 0, replies: 1 } });
+      expect(at).toBeLessThanOrEqual(NOTICE_WAIT_CAP_MS + 100);
+    });
+
+    it("counts replies never handed to the call, and one the transport gave no id", async () => {
+      const fake = fakeSession();
+      const result = reportShellNotice(fake.session, STOP_NOTICE, true, undefined, record({ appended: [{ ...REPLY, appendId: null }], unsent: 2 }));
+      sayNotice(fake, 0);
+      expect((await settle(result)).outcome).toEqual({ confirmed: false, unconfirmed: { notice: false, refusals: 0, replies: 3 } });
+    });
+
+    it("credits a reply already heard when the notice cannot be appended", async () => {
+      const fake = fakeSession();
+      fake.unwritable();
+      const heard = [{ at: Date.now() - 5_000, event: { type: "session.output_transcript.delta", event_id: "ev_1", client_event_id: "held_1", delta: TEXT, start_ms: 0, end_ms: 2_000 } as const }];
+      const { outcome } = await settle(reportShellNotice(fake.session, STOP_NOTICE, true, undefined, record({ heard })));
+      expect(outcome).toEqual({ confirmed: false, unconfirmed: { notice: true, refusals: 0 } });
+    });
   });
 });

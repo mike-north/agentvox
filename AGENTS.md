@@ -123,8 +123,8 @@ as a lost page would, and in `-dropped-asked` the user then asks what their ques
 `standby-probe-idle` (Tier B measures idle pauses after small talk without a delegation),
 `shell-stop-notice` (`-heard`, `-unheard`, `-capped`: `vox stop` waits for a shell call's
 closing notice to be said, from the twelve-second start allowance up to the thirty-second cap),
-`shell-held-reply` (`-lease`, `-session-end`, `-stop`: a shell reply and end notice the call refuses
-are held for that call and said once it can take them; these scenarios play the shell agent
+`shell-held-reply` (`-lease`, `-session-end`, `-stop`, `-stop-skipped`: a shell reply and end notice the call refuses
+are held for that call and said once it can take them, and a stop reports a reply the model skips; these scenarios play the shell agent
 through the checkout's `vox`), `ready-from-thread` (`-mcp` and `-cli`: asked in the terminal,
 the session readies a call, the page names it and no call starts until Call is pressed), and
 `phone-link` and `phone-rejoin`,
