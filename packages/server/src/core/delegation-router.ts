@@ -2443,12 +2443,15 @@ export class DelegationRouter {
    * even after that request's turn ended and another began. The caller decides that this call is
    * the one the request came from. False when the voice transport refused it again, or when a
    * permission question is waiting (a reply beside it could steer the answer): it stays held.
+   * Otherwise the append's id (null when the transport gave none) and the user's words of the
+   * request, with which a stopping bridge recognises speech of the reply for itself.
    */
-  speakHeldShellReply(requestId: string, text: string, reportUnconfirmed?: () => void): boolean {
+  speakHeldShellReply(requestId: string, text: string, reportUnconfirmed?: () => void): { readonly appendId: string | null; readonly askedWith: string } | false {
     if (this.#isClosed() || this.#pending !== null) return false;
     this.#lastSessionActivityAt = this.#now();
     this.#newerReplySent();
-    return this.#speak(text, { requestId }, reportUnconfirmed);
+    if (!this.#speak(text, { requestId }, reportUnconfirmed)) return false;
+    return { appendId: this.#latestReplyAppendId, askedWith: this.#requestWords.get(requestId) ?? "" };
   }
 
   /** Records a reply refused unspoken; its words are not logged. */

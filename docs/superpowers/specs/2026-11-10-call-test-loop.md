@@ -645,7 +645,9 @@ confirms a notice was said.
   aloud meanwhile, is waited for; with no speech the hang-up comes after the twelve-second start
   allowance; with speech that never finishes it comes at the thirty-second cap. The last two print
   the "may not have heard" note on stderr.
-- `shell-held-reply` (`-lease`, `-session-end`, `-stop`): the call refuses appends when the agent
+- `shell-held-reply` (`-lease`, `-session-end`, `-stop`, `-stop-skipped`): the call refuses appends when the agent
   replies. After a delivery lease the queue moves on and a retry is told `held-for-call`; ending
   the session says the caller has not been told yet; a stop holds off its hang-up. In each, once the
-  call takes appends, it hears the held reply once, keyed to its request, before any notice.
+  call takes appends, it hears the held reply once, keyed to its request, before any notice. In
+  `-stop-skipped` the model says only the closing notice: `vox stop` prints that the caller may not
+  have heard one reply, and the reply is not offered again.

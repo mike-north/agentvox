@@ -545,6 +545,8 @@ it.each(["session end", "bridge stop"])("speaks a temporarily refused shell repl
   // The bridge held the reply and spoke it, so the notice does not call it unanswered.
   expect(notice.content).not.toContain("Check the release");
   expect(h.voiceSends().filter((event) => event.type === "session.commentary.append" && event.content === reply.text)).toHaveLength(1);
+  // A stop waits for the held reply to be heard too.
+  speakAppend(h, reply.text, reply.text);
   const closingLine = path === "bridge stop" ? " The bridge is stopping." : "";
   h.voiceEvent({ event_id: "ev_retired", type: "session.output_transcript.delta", client_event_id: notice.event_id,
     delta: `${opening}${closingLine}`, start_ms: 2000, end_ms: 2001 });
@@ -564,6 +566,14 @@ function shortLease(): () => void {
 
 const replyText = (h: Awaited<ReturnType<typeof fixture>>, text: string) => h.voiceSends().filter((event) =>
   event.type === "session.commentary.append" && event.content.includes(text));
+
+/** The model says `delta`, attributed to the one append holding `text`. */
+function speakAppend(h: Awaited<ReturnType<typeof fixture>>, text: string, delta: string, startMs = 1000): void {
+  const [append, ...rest] = replyText(h, text);
+  if (append?.type !== "session.commentary.append" || typeof append.event_id !== "string" || rest.length > 0) throw new Error(`expected one append holding ${text}`);
+  h.voiceEvent({ event_id: `ev_said_${String(startMs)}`, type: "session.output_transcript.delta", client_event_id: append.event_id,
+    delta, start_ms: startMs, end_ms: startMs + 1 });
+}
 
 // Issue #268: a sideband that keeps refusing the first reply stalled the queue and the caller heard nothing.
 it("bug: a reply refused past the delivery lease stalls the shell queue and is never spoken", async () => {
@@ -680,13 +690,14 @@ it("bug: a graceful stop offers a held shell reply it spoke a second time during
     // The reply's whole heard window elapses while the closing notice is still unspoken.
     await vi.advanceTimersByTimeAsync(DEFAULT_REPLY_HEARD_WINDOW_MS);
     expect(replyText(h, reply.text)).toHaveLength(1);
+    speakAppend(h, reply.text, reply.text);
     const notice = replyText(h, stopped)[0];
     if (notice?.type !== "session.commentary.append" || typeof notice.event_id !== "string") throw new Error("expected closing notice");
     h.voiceEvent({ event_id: "ev_stop", type: "session.output_transcript.delta", client_event_id: notice.event_id,
       delta: "I can't take any more requests. The request about Inspect the build was dropped from the queue. The bridge is stopping.",
       start_ms: 2000, end_ms: 2001 });
-    // Let the attributed audio play out before the notice's twelve-second start deadline.
-    await vi.advanceTimersByTimeAsync(1_000);
+    // Let the attributed audio play out, with the pause that marks the end of a paraphrased reply.
+    await vi.advanceTimersByTimeAsync(2_100);
     expect((await stopping).status).toBe(200);
   } finally {
     vi.useRealTimers();
@@ -800,6 +811,88 @@ it.each(STOP_ORDERINGS)("a graceful stop appends a shell reply exactly once when
   expect(replyText(h, RELEASE_REPLY)).toHaveLength(1);
 });
 
+const STOP_NOTICE_SAID = "I can't take any more requests. The request about Inspect the build was dropped from the queue. The bridge is stopping.";
+
+/**
+ * Stops a bridge that holds {@link RELEASE_REPLY} for its refusing call, on a frozen clock, and
+ * lets `play` script the model. Resolves with the stop's answer after the whole wait could end.
+ */
+async function stopHoldingReply(
+  play: (h: Awaited<ReturnType<typeof fixture>>, pass: StopOrdering["pass"]) => Promise<void>,
+  emit: (event: EmitInput<EventKind>) => void = () => undefined,
+) {
+  const settling = gate();
+  const h = await fixture({
+    exit: () => undefined,
+    emit: (event) => {
+      emit(event);
+      if (event.kind === "request.undelivered" && event.ids?.request === "d_queued") settling.release();
+    },
+  });
+  await h.bind();
+  await h.call();
+  const requestId = await takeRequest(h);
+  await queueRequest(h, "d_queued", "Inspect the build", 1);
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  try {
+    h.setVoiceWritable(false);
+    await h.post("/api/tools/say", { session: SHELL, requestId, text: RELEASE_REPLY });
+    await vi.advanceTimersByTimeAsync(HALF_POLL_MS);
+    const stopping = h.post("/api/bridge/stop", { hangUp: true });
+    await settling.promise;
+    await play(h, (ms) => vi.advanceTimersByTimeAsync(ms));
+    await vi.advanceTimersByTimeAsync(NOTICE_WAIT_CAP_MS);
+    return { h, stopped: await stopping };
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
+it("bug #321: a held reply the model skips during a stop goes unreported", async () => {
+  const emit = vi.fn();
+  const { h, stopped } = await stopHoldingReply(async (h, pass) => {
+    h.setVoiceWritable(true);
+    await pass(OWED_SPEECH_RETRY_MS);
+    // The reply's words, attributed to nothing, are not evidence that this append was said.
+    h.voiceEvent({ event_id: "ev_unattributed", type: "session.output_transcript.delta", delta: RELEASE_REPLY, start_ms: 900, end_ms: 901 });
+    speakAppend(h, "The bridge is stopping.", STOP_NOTICE_SAID, 2000);
+  }, emit);
+  expect(stopped.body).toEqual({ ok: true, outcome: "stopping", pid: process.pid, unconfirmed: { notice: false, refusals: 0, replies: 1 } });
+  expect(replyText(h, RELEASE_REPLY)).toHaveLength(1);
+  expect(emit).toHaveBeenCalledWith(expect.objectContaining({ kind: "voice.shutdown-notice-unconfirmed",
+    data: { notice: false, refusals: 0, replies: 1 } }));
+});
+
+it("a held reply the model paraphrases during a stop is not reported", async () => {
+  const { h, stopped } = await stopHoldingReply(async (h, pass) => {
+    h.setVoiceWritable(true);
+    await pass(OWED_SPEECH_RETRY_MS);
+    speakAppend(h, RELEASE_REPLY, "Good news, that release is all ready to go.");
+    speakAppend(h, "The bridge is stopping.", STOP_NOTICE_SAID, 2000);
+  });
+  expect(stopped.body).toEqual({ ok: true, outcome: "stopping", pid: process.pid });
+  expect(replyText(h, RELEASE_REPLY)).toHaveLength(1);
+});
+
+it("a held reply the owed retry speaks, and the model says, before the stop's own flush is not reported", async () => {
+  const { h, stopped } = await stopHoldingReply(async (h, pass) => {
+    h.setVoiceWritable(true);
+    await pass(HALF_POLL_MS);
+    expect(replyText(h, "The bridge is stopping.")).toHaveLength(0);
+    speakAppend(h, RELEASE_REPLY, RELEASE_REPLY);
+    await pass(HALF_POLL_MS);
+    speakAppend(h, "The bridge is stopping.", STOP_NOTICE_SAID, 2000);
+  });
+  expect(stopped.body).toEqual({ ok: true, outcome: "stopping", pid: process.pid });
+  expect(replyText(h, RELEASE_REPLY)).toHaveLength(1);
+});
+
+it("a held reply the call never takes before the stop hangs up is reported", async () => {
+  const { h, stopped } = await stopHoldingReply(() => Promise.resolve());
+  expect(stopped.body).toEqual({ ok: true, outcome: "stopping", pid: process.pid, unconfirmed: { notice: true, refusals: 0, replies: 1 } });
+  expect(replyText(h, RELEASE_REPLY)).toHaveLength(0);
+});
+
 it("bug: bridge stop over an unwritable sideband hangs up on a caller it never told", async () => {
   const h = await fixture({ exit: () => undefined });
   await h.bind();
@@ -823,6 +916,7 @@ it("bug: bridge stop over an unwritable sideband hangs up on a caller it never t
   const notice = spoken[1];
   if (notice?.type !== "session.commentary.append" || typeof notice.event_id !== "string") throw new Error("expected closing notice");
   expect(notice.content).not.toContain("Check the release");
+  speakAppend(h, reply.text, reply.text);
   h.voiceEvent({ event_id: "ev_stop", type: "session.output_transcript.delta", client_event_id: notice.event_id,
     delta: "I can't take any more requests. The request about Inspect the build was dropped from the queue. The bridge is stopping.",
     start_ms: 2000, end_ms: 2001 });

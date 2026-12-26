@@ -79,10 +79,21 @@ never exceeds thirty seconds from the notice's append; for a stop, the thirty se
 it began waiting for the call to take speech (below), so a stop never waits longer than that for
 speech in total. During a stop, a delegation that arrives in
 that window gets a spoken refusal with its own twelve-second start allowance, within the same
-thirty-second cap. Stop then closes the call. If the closing notice or any late refusal was not
+thirty-second cap. Held replies the stop speaks (below) are waited for the same way, under the same
+allowance and cap; what follows a reply cannot begin until it ends, so its allowance then runs from
+there. Stop then closes the call. If the closing notice, any late refusal or any held reply was not
 confirmed when the wait ends, the stop result names that in `unconfirmed` (whether the notice was
-unconfirmed, and how many refusals) and `vox stop` prints a note on stderr; the stop itself still
-succeeds.
+unconfirmed, how many refusals, and, only when there are any, how many `replies`) and `vox stop`
+prints a note on stderr; the stop itself still succeeds.
+
+The model is told to read a notice or refusal as written, so its exact words confirm it. It
+paraphrases replies, so a held reply is confirmed by the test a live call uses once the model goes
+quiet (`core/reply-tracker.ts`): enough of the reply's own content words said in statements, with no
+reversed negation. Only speech attributed to the reply's own append (`client_event_id`) counts, from
+the moment it is appended, including when the bridge's retry speaks it while the stop still waits
+for the call. A reply made only of the user's words is matched on those, since the attribution shows
+what it answers. A held reply the call never took is counted as unconfirmed too.
+
 Session end leaves the call open, observes its notice in the background, and retains
 unconfirmed dispositions for a committed handover. Replies the bridge holds are spoken before
 either notice and are not reported as lost. If the call cannot take the session-end notice, the
@@ -91,7 +102,8 @@ the caller has not been told yet (`callerNotice: "held-for-call"`). A graceful s
 twelve seconds for such a call to take held replies and its closing notice before hanging up;
 that time comes out of the closing notice's thirty seconds.
 A stopping bridge stops following replies when that wait begins and never offers one again: it no
-longer reads the call's transcript, so it could only judge a reply unheard and repeat it.
+longer reads the call's transcript in general, so it could only judge a reply unheard and repeat it.
+It reports the held replies it could not confirm instead.
 The bridge logs an unconfirmed-notice warning if it lacks transcript evidence. The voice
 transcript is evidence of what the model said. The bridge has no listener-side playback receipt.
 A disconnected caller cannot receive speech.

@@ -476,9 +476,9 @@ export interface EventCatalogue {
   /** No voice session was up to take an append. */
   /**
    * A stop's wait for the shell call's closing speech ended with some of it unconfirmed: the
-   * notice itself, and how many late refusals.
+   * notice itself, how many late refusals, and (only above zero) how many held replies.
    */
-  "voice.shutdown-notice-unconfirmed": { readonly notice: boolean; readonly refusals: number };
+  "voice.shutdown-notice-unconfirmed": { readonly notice: boolean; readonly refusals: number; readonly replies?: number };
   "voice.shell-end-notice-unconfirmed": Record<string, never>;
   "voice.command.dropped": { readonly kind: VoiceCommandKind; readonly chars: number };
   /**
