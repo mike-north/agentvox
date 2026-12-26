@@ -28,6 +28,8 @@ export interface BridgeExtras {
   readonly emit?: EventSink;
   /** Gives the bridge a stop route; the hook is what the process would do to exit. */
   readonly exit?: () => void;
+  /** Observes an event at the moment the scripted voice transport accepts it. */
+  readonly onVoiceSend?: (event: ConnectClientEvent) => void;
   /** Resolves synthetic sessions without reading the user's running sessions. */
   readonly resolveBoundSession?: (sessionId: string) => Promise<BoundSession>;
   /** Selects whether Call can validate a reported socket on this synthetic host. */
@@ -63,6 +65,8 @@ class FakeSideband implements SidebandLike {
   readonly #onClose: ((close: SidebandEvents["close"][0]) => void)[] = [];
   readonly #onEvent: ((event: unknown) => void)[] = [];
 
+  constructor(private readonly onSend?: BridgeExtras["onVoiceSend"]) {}
+
   on<K extends keyof SidebandEvents>(event: K, listener: (...args: SidebandEvents[K]) => void): void {
     // TypeScript cannot narrow K and the listener together across the generic index.
     const l: unknown = listener;
@@ -73,6 +77,7 @@ class FakeSideband implements SidebandLike {
 
   send(event: ConnectClientEvent): void {
     this.sent.push(event);
+    this.onSend?.(event);
     if (event.type !== "session.close") return;
     if (this.held) this.#closeRequested = true;
     else this.close();
@@ -105,7 +110,10 @@ class FakeSideband implements SidebandLike {
 }
 
 /** OpenAI's network, answered locally. */
-function fakeOpenAi(sidebands: FakeSideband[], connectingSideband: number | undefined): LiveSessionDeps {
+function fakeOpenAi(
+  sidebands: FakeSideband[],
+  { connectingSideband, onVoiceSend }: Pick<BridgeExtras, "connectingSideband" | "onVoiceSend">,
+): LiveSessionDeps {
   let created = 0;
   return {
     createSession: () => {
@@ -113,7 +121,7 @@ function fakeOpenAi(sidebands: FakeSideband[], connectingSideband: number | unde
       return Promise.resolve({ session: { id: `live_${String(created)}` }, transport: { type: "webrtc", sdp: FAKE_SDP_ANSWER } });
     },
     connect: () => {
-      const sideband = new FakeSideband();
+      const sideband = new FakeSideband(onVoiceSend);
       sideband.isOpen = sidebands.length + 1 !== connectingSideband;
       sidebands.push(sideband);
       return sideband;
@@ -164,7 +172,7 @@ export async function startBridge(port: number, extras: BridgeExtras = {}): Prom
     },
     publicDir,
     home: extras.home ?? privateHome(),
-    liveSessionDeps: { ...fakeOpenAi(sidebands, extras.connectingSideband), ...(extras.createSession === undefined ? {} : { createSession: extras.createSession }) },
+    liveSessionDeps: { ...fakeOpenAi(sidebands, extras), ...(extras.createSession === undefined ? {} : { createSession: extras.createSession }) },
     presence: { probe: { processAlive: () => true, socketExists: () => Promise.resolve(true) }, intervalMs: 60_000 },
     ...(mailbox === undefined ? {} : { mailboxStore: mailbox.store }),
     ...(mailbox?.timings === undefined ? {} : { mailboxTimings: mailbox.timings }),

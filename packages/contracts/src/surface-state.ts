@@ -22,6 +22,8 @@ import { deliveryStateSchema, type DeliveryState } from "./agent.js";
  *  - `lapsed`: no page started it in time, so the call did not start. It stays until the next
  *    call, placement, hang-up or bind, so a surface can say so rather than go quiet.
  * Its id is the one a `busy` answer names. Holds nothing secret.
+ *
+ * @public
  */
 export interface CallPlacement {
   readonly id: string;
@@ -59,10 +61,10 @@ export function callDropDetail(reason: CallDropReason, recovery: CallDropRecover
   return `${explanation} ${action}`;
 }
 
-/** Where a call is: none, being set up, carrying audio, or being torn down. */
+/** Where a call is: none, being set up, carrying audio, or being torn down. @public */
 export type CallPhase = "idle" | "connecting" | "live" | "awaiting-rejoin" | "ending";
 
-/** Which device holds the call's microphone: the laptop page or a phone through the mailbox. */
+/** Which device holds the call's microphone: the laptop page or a phone through the mailbox. @public */
 export type CallMedia = "laptop" | "phone";
 
 /**
@@ -70,8 +72,11 @@ export type CallMedia = "laptop" | "phone";
  * (`undelivered`), or the session took it up and then went away before its turn ended, so it may
  * not have finished (`unfinished`). Only `lastEnded` reports these; a request in flight is never
  * in one.
+ *
+ * @public
  */
 export const ENDED_DELIVERIES = ["answered", "undelivered", "unfinished"] as const;
+/** One of {@link ENDED_DELIVERIES}: how a spoken request ended. @public */
 export type EndedDelivery = (typeof ENDED_DELIVERIES)[number];
 
 /**
@@ -80,8 +85,11 @@ export type EndedDelivery = (typeof ENDED_DELIVERIES)[number];
  * there; or `handed-over`, already with the session (claimed by its plugin, or posted to its
  * inbox), so Claude there picks it up after its current work and only that session's terminal
  * shows the result.
+ *
+ * @public
  */
 export const MOVED_REQUEST_STATUSES = ["withdrawn", "handed-over"] as const;
+/** One of {@link MOVED_REQUEST_STATUSES}: what a move to another session did with the previous session's last unstarted request. @public */
 export type MovedRequestStatus = (typeof MOVED_REQUEST_STATUSES)[number];
 
 /**
@@ -89,6 +97,8 @@ export type MovedRequestStatus = (typeof MOVED_REQUEST_STATUSES)[number];
  * there: the session's label, as surfaces name it, the request's id, and what the move did with it
  * ({@link MovedRequestStatus}). This is the one sign of that request on the new session; a request
  * Claude there had already started is not reported, since its session has it and shows it.
+ *
+ * @public
  */
 export interface MovedFrom {
   readonly label: string;
@@ -96,7 +106,7 @@ export interface MovedFrom {
   readonly status: MovedRequestStatus;
 }
 
-/** The agent session the bridge is bound to, as surfaces show it. */
+/** The agent session the bridge is bound to, as surfaces show it. @public */
 export interface BridgeSessionState {
   /** The bound adapter's platform id, `"claude-code"` today. */
   readonly agent: string;
@@ -112,7 +122,7 @@ export interface BridgeSessionState {
   readonly activitySeen: boolean;
 }
 
-/** A spoken request and how far its delivery has got. */
+/** A spoken request and how far its delivery has got. @public */
 export interface RequestInFlight {
   readonly id: string;
   readonly delivery: DeliveryState;
@@ -121,6 +131,8 @@ export interface RequestInFlight {
 /**
  * The optional features this bridge has configured, so a surface offers only what can work.
  * Grouped so each later capability has one home. Holds no secret, so every role sees it.
+ *
+ * @public
  */
 export interface BridgeFeatures {
   /** Whether remote links (a phone joining through the mailbox) are configured. */
@@ -132,19 +144,21 @@ export interface BridgeFeatures {
   readonly voice: { readonly missing: readonly VoiceSetting[] };
 }
 
-/** The `.env` settings a call needs; a person fixes a missing one by its name. */
+/** The `.env` settings a call needs; a person fixes a missing one by its name. @public */
 export const VOICE_SETTINGS = ["OPENAI_API_KEY", "OPENAI_PROJECT_ID"] as const;
+/** One of {@link VOICE_SETTINGS}: the name of a `.env` setting a call needs. @public */
 export type VoiceSetting = (typeof VOICE_SETTINGS)[number];
 
-/** The idle portion of a call and its value at the published voice rates. */
+/** The idle portion of a call and its value at the published voice rates. @public */
 export const callStandbySavingsSchema = z.strictObject({
   mode: z.enum(["measured", "estimated"]),
   milliseconds: z.number().nonnegative(),
   usd: z.number().nonnegative(),
 });
+/** The idle portion of a call and its value at the published voice rates ({@link callStandbySavingsSchema}). @public */
 export type CallStandbySavings = z.infer<typeof callStandbySavingsSchema>;
 
-/** What the call's audio page needs to show about standby and waiting notes. */
+/** What the call's audio page needs to show about standby and waiting notes. @public */
 export const callStandbySchema = z.strictObject({
   enabled: z.boolean(),
   paused: z.boolean(),
@@ -154,9 +168,10 @@ export const callStandbySchema = z.strictObject({
   undeliveredNotes: z.number().int().positive().exactOptional(),
   savings: callStandbySavingsSchema.nullable(),
 });
+/** What the call's audio page shows about standby and waiting notes. @public */
 export type CallStandby = z.infer<typeof callStandbySchema>;
 
-/** The full state of a bridge, as every surface receives it. */
+/** The full state of a bridge, as every surface receives it. @public */
 export interface BridgeState {
   /** TCP listener state, visible only to terminal control and launcher surfaces. */
   readonly tcp?: "listening" | "port-in-use";
@@ -212,7 +227,7 @@ export interface BridgeState {
   readonly features: BridgeFeatures;
 }
 
-/** Runtime schema of a {@link BridgeState}; strict at every level. */
+/** Runtime schema of a {@link BridgeState}; strict at every level. @public */
 export const bridgeStateSchema = z.strictObject({
   tcp: z.enum(["listening", "port-in-use"]).exactOptional(),
   call: z.strictObject({

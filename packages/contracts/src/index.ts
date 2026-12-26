@@ -18,6 +18,8 @@
  * published `agentvox` package, is the only package that imports everything and wires it
  * together. While the bridge, adapters and engine still live inside `agentvox`, the rule binds
  * `contracts` and the root's use of it.
+ *
+ * @packageDocumentation
  */
 export { estimateSayTokens, SAY_TOKEN_BUDGET, SAY_TOKEN_LIMIT, SAY_TOKEN_REFUSAL_PREFIX, SAY_TOKEN_WEIGHTS, sayTooManyTokensMessage } from "./say-tokens.js";
 export {

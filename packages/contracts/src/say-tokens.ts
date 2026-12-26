@@ -54,7 +54,7 @@
  * @see https://platform.openai.com/docs/guides/realtime (the 500-token limit on one append)
  */
 
-/** The most tokens the Live API accepts in one context append. */
+/** The most tokens the Live API accepts in one context append. @public */
 export const SAY_TOKEN_LIMIT = 500;
 
 /**
@@ -62,6 +62,8 @@ export const SAY_TOKEN_LIMIT = 500;
  * difference between the voice model's tokenizer and the one measured here. The text is the
  * whole `content` of its append (the delegation id travels in its own field), so no tokens are
  * reserved for wrapping.
+ *
+ * @public
  */
 export const SAY_TOKEN_BUDGET = Math.floor(SAY_TOKEN_LIMIT * 0.9);
 
@@ -69,6 +71,8 @@ export const SAY_TOKEN_BUDGET = Math.floor(SAY_TOKEN_LIMIT * 0.9);
  * Estimated tokens for each kind of character: the one place to tune how the estimate treats a
  * script. Every non-ASCII weight is at least 0.9 of its UTF-8 byte length (the proof in the module
  * comment); the ASCII weights are measured with a margin.
+ *
+ * @public
  */
 export const SAY_TOKEN_WEIGHTS = {
   /** A run of ASCII letters of up to {@link SAY_TOKEN_WEIGHTS.shortWordLetters} letters: one token per this many letters, rounded up. */
@@ -120,6 +124,8 @@ function nonAsciiTokens(code: number): number {
  * (see the module comment): a text estimated within {@link SAY_TOKEN_BUDGET} is inside the voice
  * model's append limit by proof for its non-ASCII characters and by measurement, with a margin,
  * for its ASCII ones; one estimated above it may still fit.
+ *
+ * @public
  */
 export function estimateSayTokens(text: string): number {
   const w = SAY_TOKEN_WEIGHTS;
@@ -146,13 +152,15 @@ export function estimateSayTokens(text: string): number {
   return Math.max(0, Math.ceil(tokens - 1e-9));
 }
 
-/** The stable lead by which the shell recognizes a refusal for the append budget. */
+/** The stable lead by which the shell recognizes a refusal for the append budget. @public */
 export const SAY_TOKEN_REFUSAL_PREFIX = "say text is too long for the voice agent to take in one reply";
 
 /**
  * Why a `say` call whose text is estimated at `estimate` tokens is refused, on every surface. It
  * tells the agent what to do about it, and names neither a particular coding agent nor any
  * quoting character, so `bin/vox` can lift it out of the bridge's JSON answer unchanged.
+ *
+ * @public
  */
 export function sayTooManyTokensMessage(estimate: number): string {
   return `${SAY_TOKEN_REFUSAL_PREFIX} (about ${String(estimate)} tokens; the limit is ${String(SAY_TOKEN_BUDGET)}); shorten it, or keep the detail in the terminal`;

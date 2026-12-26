@@ -1,5 +1,7 @@
 node_modules/
 dist/
+# Declarations emitted for API Extractor and its working copy of the API report
+temp/
 coverage/
 .stryker-tmp/
 **/reports/mutation/

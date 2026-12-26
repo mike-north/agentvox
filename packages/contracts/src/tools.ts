@@ -19,13 +19,14 @@ import { estimateSayTokens, sayTooManyTokensMessage, SAY_TOKEN_BUDGET } from "./
  * code units. `bin/vox` counts the same way.
  *
  * @see https://json-schema.org/draft/2020-12/json-schema-validation#section-6.3.1
+ * @public
  */
 export const SAY_MAX_CHARS = 900;
 
-/** The reply length guidance used in agent and terminal help. */
+/** The reply length guidance used in agent and terminal help. @public */
 export const SAY_SENTENCE_GUIDANCE = "six sentences";
 
-/** Replies that can wait behind a permission question before a new reply is refused. */
+/** Replies that can wait behind a permission question before a new reply is refused. @public */
 export const MAX_HELD_SAYS = 4;
 
 /** Plain-language wording for the count of replies waiting behind a permission question. */
@@ -34,16 +35,18 @@ function waitingReplies(count: number): string {
   return count === 1 ? "one reply is" : `${words[count] ?? String(count)} replies are`;
 }
 
-/** Why shell replies without a correlation ID are refused. */
+/** Why shell replies without a correlation ID are refused. @public */
 export const SAY_NEEDS_REQUEST_MESSAGE = "say needs the request ID from listen";
 
-/** Why a `say` call with no text (or only whitespace) is refused, on every surface. */
+/** Why a `say` call with no text (or only whitespace) is refused, on every surface. @public */
 export const SAY_EMPTY_MESSAGE = "say needs the text to speak";
 
 /**
  * Why a `say` call whose trimmed text is `length` code points long is refused. The MCP tool, the
  * HTTP API and `vox say` all give this wording; `bin/vox` gets it as a generated template with the
  * measured length left for Bash to fill in.
+ *
+ * @public
  */
 export function sayTooLongMessage(length: number): string {
   return `say text is ${String(length)} characters; the limit is ${String(SAY_MAX_CHARS)}`;
@@ -59,21 +62,27 @@ function codePointLength(text: string): number {
 /**
  * Longest `replyToken` a call may carry. Real tokens are 36 characters; the cap keeps a wrong
  * value from being an unbounded string while leaving room for a later, longer shape.
+ *
+ * @public
  */
 export const REPLY_TOKEN_FIELD_MAX_CHARS = 64;
 
-/** UUID versions and variant accepted for a shell identity by both Node and Bash. */
+/** The UUID versions and variant accepted for a shell identity, spelled so Bash can run the same pattern. @public */
 export const SHELL_SESSION_ID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$/;
+/** A shell session's identity, as {@link SHELL_SESSION_ID_RE} accepts it. @public */
 export const shellSessionIdSchema = z.uuid().regex(SHELL_SESSION_ID_RE);
 
-/** Default wait leaves time for transport and receipt within the common MCP deadline. */
+/** Default wait leaves time for transport and receipt within the common MCP deadline. @public */
 export const DEFAULT_LISTEN_TIMEOUT = 45;
+/** The shortest wait, in seconds: answer at once with whatever is queued. @public */
 export const MIN_LISTEN_TIMEOUT = 0;
+/** The longest wait, in seconds, that one listen call may ask for. @public */
 export const MAX_LISTEN_TIMEOUT = 600;
+/** Why a listen timeout outside the accepted range is refused. @public */
 export const LISTEN_TIMEOUT_RANGE_MESSAGE =
   'timeout must be a whole number from ' + String(MIN_LISTEN_TIMEOUT) + ' to ' + String(MAX_LISTEN_TIMEOUT) + ' seconds';
 
-/** Fields of a `say` call. Spoken text only: up to six sentences, fewer when fewer will do. */
+/** Fields of a `say` call. Spoken text only: up to six sentences, fewer when fewer will do. @public */
 export const sayShape = {
   session: shellSessionIdSchema.optional().describe("The shell session ID, or VOX_SESSION."),
   requestId: z.string().min(1).optional().describe("For shell replies, the request ID returned by listen."),
@@ -111,10 +120,10 @@ export const sayShape = {
     .describe(`For Claude replies, the reply token from the latest Agent Vox message in this conversation (it starts with ${REPLY_TOKEN_PREFIX}). Shell replies use session and requestId.`),
 };
 
-/** Complete `say` input as advertised to Claude. */
+/** Complete `say` input as advertised to Claude. @public */
 export const sayInputSchema = z.object(sayShape);
 
-/** A bounded wait for a spoken request or a reply disposition in a shell session. */
+/** A bounded wait for a spoken request or a reply disposition in a shell session. @public */
 export const listenInputSchema = z.strictObject({
   session: shellSessionIdSchema.optional(),
   claimId: z.uuidv4().optional(),
@@ -127,6 +136,7 @@ const listenRequestResult = z.object({ outcome: z.literal("request"), ...listenL
   id: z.string(),
   exchange: z.array(z.object({ speaker: z.enum(["user", "voice"]), text: z.string() })).readonly(),
 }) });
+/** The notice outcome for a reply nobody heard, and the value a listener sends in the {@link LISTEN_RECEIPTS_HEADER} header to say it can receipt one. @public */
 export const LISTEN_REPLY_NOTICE_RECEIPT = "reply-not-heard";
 
 /** A disposition for a completed request, addressed by the original request ID. */
@@ -140,41 +150,55 @@ const listenOtherResults = [
   z.object({ outcome: z.literal("bridge-unavailable") }),
 ] as const;
 
-/** Response published to the CLI or MCP caller. */
+/** Response published to the CLI or MCP caller. @public */
 export const listenResultSchema = z.discriminatedUnion("outcome", [listenRequestResult, listenNoticeResult, ...listenOtherResults]);
 
-/** Private socket header advertising that this listener can receipt leased reply notices. */
+/** Private socket header advertising that this listener can receipt leased reply notices. @public */
 export const LISTEN_RECEIPTS_HEADER = "agentvox-listen-receipts";
 
-/** Private bridge response, with leased notices offered only to listeners that can receipt them. */
+/** Private bridge response, with leased notices offered only to listeners that can receipt them. @public */
 export const listenOfferResultSchema = z.discriminatedUnion("outcome", [
   listenRequestResult, listenNoticeResult.extend(listenLeaseFields), ...listenOtherResults,
 ]);
 
-/** A listen answer on the wire, including failures reported by the client transport. */
+/** A listen answer on the wire, including failures reported by the client transport. @public */
 export type ListenResult = z.infer<typeof listenResultSchema>;
+/** The bridge's private answer to a listener, whose notices may carry a delivery lease. @public */
 export type ListenOfferResult = z.infer<typeof listenOfferResultSchema>;
 
 /**
  * The `say` outcome for a reply refused for its reply token (see {@link SAY_OUTCOMES}). Named once
  * here because three things must agree on it: the outcome table, the bridge's HTTP status for it
  * ({@link SAY_REFUSAL_HTTP_STATUS}) and the generated Bash that recognises the refusal.
+ *
+ * @public
  */
 export const SAY_TOKEN_REFUSED_OUTCOME = "reply-token-refused";
 
-/** The `say` outcome for a shell reply the call could not take yet; named once for the same reason. */
+/** The `say` outcome for a shell reply the call could not take yet; named once for the same reason. @public */
 export const SAY_REPLY_UNAVAILABLE_OUTCOME = "reply-unavailable";
 
+/** The `say` outcome for a completed reply whose speech was not confirmed; see {@link SAY_OUTCOMES}. @public */
 export const SAY_NOT_HEARD_OUTCOME = "not-heard";
+/** The `say` outcome, and shell end notice, for speech held until the same call can take it; see {@link SAY_OUTCOMES}. @public */
 export const SAY_HELD_FOR_CALL_OUTCOME = "held-for-call";
+/** The `say` outcome for a reply handed to the voice agent; see {@link SAY_OUTCOMES}. @public */
 export const SAY_SENT_OUTCOME = "sent";
+/** The `say` outcome when another session holds the binding; see {@link SAY_OUTCOMES}. @public */
 export const SAY_NOT_BOUND_SESSION_OUTCOME = "not-bound-session";
+/** The `say` outcome when a shell reply names a request other than the current one; see {@link SAY_OUTCOMES}. @public */
 export const SAY_WRONG_REQUEST_OUTCOME = "wrong-request";
+/** The `say` outcome when no live call could accept the reply; see {@link SAY_OUTCOMES}. @public */
 export const SAY_NO_LIVE_CALL_OUTCOME = "no-live-call";
+/** The `say` outcome for a reply waiting behind a permission question; see {@link SAY_OUTCOMES}. @public */
 export const SAY_HELD_FOR_PERMISSION_OUTCOME = "held-for-permission";
+/** The `say` outcome when {@link MAX_HELD_SAYS} replies already wait; see {@link SAY_OUTCOMES}. @public */
 export const SAY_HOLD_FULL_OUTCOME = "hold-full";
+/** The `say` outcome for text holding a phrase the voice agent acts on; see {@link SAY_OUTCOMES}. @public */
 export const SAY_CONTAINS_TRIGGER_PHRASE_OUTCOME = "contains-trigger-phrase";
+/** The shell end notice when no live call owned the session's requests; see {@link SHELL_END_CALLER_NOTICES}. @public */
 export const SHELL_END_NO_NOTICE = "none";
+/** The shell end notice when the call accepted the ending notice; see {@link SHELL_END_CALLER_NOTICES}. @public */
 export const SHELL_END_HANDED_TO_CALL = "handed-to-call";
 
 /**
@@ -183,11 +207,14 @@ export const SHELL_END_HANDED_TO_CALL = "handed-to-call";
  * still held) was handed to the call; whether it was heard is observed in the background.
  * `held-for-call`: the call could not accept it yet, so the caller has not been told; the bridge
  * holds the notice and speaks it to that same call, once, when it can take it.
+ *
+ * @public
  */
 export const SHELL_END_CALLER_NOTICES = [SHELL_END_NO_NOTICE, SHELL_END_HANDED_TO_CALL, SAY_HELD_FOR_CALL_OUTCOME] as const;
+/** One of {@link SHELL_END_CALLER_NOTICES}: what `session end` reports about telling the caller. @public */
 export type ShellEndCallerNotice = (typeof SHELL_END_CALLER_NOTICES)[number];
 
-/** The bridge's 200 answer to ending a shell session. */
+/** The bridge's 200 answer to ending a shell session. @public */
 export const shellEndResultSchema = z.strictObject({ ok: z.literal(true), callerNotice: z.enum(SHELL_END_CALLER_NOTICES) });
 
 /**
@@ -220,6 +247,8 @@ export const shellEndResultSchema = z.strictObject({ ok: z.literal(true), caller
  * (missing, wrong or retired), so it did not come through the bound session's main agent and was
  * not spoken. It and `reply-unavailable` travel as rejections ({@link SAY_REFUSAL_HTTP_STATUS}), so
  * a client too old to know them shows the text as a rejection rather than as sent.
+ *
+ * @public
  */
 export const SAY_OUTCOMES = [
   SAY_SENT_OUTCOME,
@@ -234,15 +263,18 @@ export const SAY_OUTCOMES = [
   SAY_CONTAINS_TRIGGER_PHRASE_OUTCOME,
   SAY_TOKEN_REFUSED_OUTCOME,
 ] as const;
+/** One of {@link SAY_OUTCOMES}: what the bridge did with a `say` call. @public */
 export type SayOutcome = (typeof SAY_OUTCOMES)[number];
 
-/** Body of the bridge's 200 answer to a `say` call. */
+/** Body of the bridge's 200 answer to a `say` call. @public */
 export const sayResultSchema = z.object({ ok: z.literal(true), outcome: z.enum(SAY_OUTCOMES) });
 
 /**
  * The one-line, non-error result each outcome gives Claude. The MCP tool returns it as the tool
  * result and `vox say` prints it on stdout, so both surfaces answer alike; `bin/vox` runs no Node
  * and prints these strings from a block generated from this table.
+ *
+ * @public
  */
 export const SAY_RESULT_TEXT: Readonly<Record<SayOutcome, string>> = {
   [SAY_SENT_OUTCOME]: "Sent to the voice agent.",
@@ -269,28 +301,30 @@ export const SAY_RESULT_TEXT: Readonly<Record<SayOutcome, string>> = {
  * status. A client too old to know the outcome reads any 200 as sent, but shows a rejection's body,
  * so these unspoken outcomes travel as rejections whose `error` is the outcome's result text. The
  * route, the MCP tool and the generated `vox say` all take the pairing from here.
+ *
+ * @public
  */
 export const SAY_REFUSAL_HTTP_STATUS = {
   [SAY_TOKEN_REFUSED_OUTCOME]: 403,
   [SAY_REPLY_UNAVAILABLE_OUTCOME]: 503,
 } as const satisfies Partial<Record<SayOutcome, number>>;
 
-/** A `say` outcome the bridge reports as a rejection; see {@link SAY_REFUSAL_HTTP_STATUS}. */
+/** A `say` outcome the bridge reports as a rejection; see {@link SAY_REFUSAL_HTTP_STATUS}. @public */
 export type SayRefusalOutcome = keyof typeof SAY_REFUSAL_HTTP_STATUS;
 
-/** True when the bridge reports `outcome` as a rejection rather than a 200 answer. */
+/** True when the bridge reports `outcome` as a rejection rather than a 200 answer. @public */
 export function isSayRefusalOutcome(outcome: SayOutcome): outcome is SayRefusalOutcome {
   return Object.hasOwn(SAY_REFUSAL_HTTP_STATUS, outcome);
 }
 
-/** The bridge's rejection body for a `say` refused for its reply token. */
+/** The bridge's rejection body for a `say` refused for its reply token. @public */
 export const sayTokenRefusalSchema = z.strictObject({
   ok: z.literal(false),
   outcome: z.literal(SAY_TOKEN_REFUSED_OUTCOME),
   error: z.string(),
 });
 
-/** The bridge's rejection body when a shell reply remains retryable. */
+/** The bridge's rejection body when a shell reply remains retryable. @public */
 export const sayReplyUnavailableSchema = z.strictObject({
   ok: z.literal(false),
   outcome: z.literal(SAY_REPLY_UNAVAILABLE_OUTCOME),
@@ -303,6 +337,8 @@ const sayRefusalSchema = z.discriminatedUnion("outcome", [sayTokenRefusalSchema,
 /**
  * The refusal outcome a rejected `say` answer reports, or undefined when the status and body are
  * not one of the bridge's refusals (a real rejection, or a body for another status).
+ *
+ * @public
  */
 export function sayRefusalOutcomeOf(status: number, body: unknown): SayRefusalOutcome | undefined {
   const parsed = sayRefusalSchema.safeParse(body);
@@ -314,22 +350,26 @@ export function sayRefusalOutcomeOf(status: number, body: unknown): SayRefusalOu
  * The `doctor` tool's input: none. `doctor` reports what the running bridge is doing, read-only,
  * and has no option on either agent surface, so `vox doctor` and the MCP tool validate against
  * this one empty, strict schema and cannot drift into different options.
+ *
+ * @public
  */
 export const doctorInputSchema = z.strictObject({});
 
-/** The tool takes no arguments. Its client supplies a caller-controlled session identity, which cannot authorize pickup. */
+/** The tool takes no arguments. Its client supplies a caller-controlled session identity, which cannot authorize pickup. @public */
 export const ringInputSchema = z.strictObject({});
 
-/** Requests pickup for the named session, subject to the bridge's binding and availability checks. */
+/** Requests pickup for the named session, subject to the bridge's binding and availability checks. @public */
 export const ringRequestSchema = ringInputSchema.extend({ sessionId: z.string().trim().min(1).max(128) });
 
-/** Both terminal surfaces relay the same pickup or refusal text. */
+/** Both terminal surfaces relay the same pickup or refusal text. @public */
 export const ringResultSchema = z.strictObject({ ok: z.boolean(), message: z.string() });
 /**
  * The `ready` tool's input: none. `ready` gets a call ready for the asking agent's own session:
  * it binds an idle bridge to that session and brings the companion page up, so the person only
  * has to press Call. The session is always the caller's own (from its environment), never an
  * argument, so neither `vox ready` nor the MCP tool can name another session.
+ *
+ * @public
  */
 export const readyInputSchema = z.strictObject({});
 
@@ -337,6 +377,8 @@ export const readyInputSchema = z.strictObject({});
  * What `POST /api/tools/ready` carries: the asking session's id, which each agent surface reads
  * from its own environment (`CLAUDE_CODE_SESSION_ID`). Trimmed, 1 to 128 characters, as a
  * surface names a session in `session.bind`.
+ *
+ * @public
  */
 export const readyRequestSchema = z.strictObject({
   sessionId: z.string().trim().min(1).max(128),
@@ -354,6 +396,8 @@ export const readyRequestSchema = z.strictObject({
  *  - `unknown-session`: the bridge cannot find the asking session; nothing changed;
  *  - `unavailable`: the bridge cannot get a call ready now (voice settings missing, a shell call
  *    holding the binding, or the bridge stopping), said in `message`; nothing changed.
+ *
+ * @public
  */
 export const readyResultSchema = z.discriminatedUnion("outcome", [
   z.strictObject({ outcome: z.literal("ready"), session: z.strictObject({ label: z.string() }), pageRaised: z.boolean() }),
@@ -363,5 +407,5 @@ export const readyResultSchema = z.discriminatedUnion("outcome", [
   z.strictObject({ outcome: z.literal("unavailable"), message: z.string() }),
 ]);
 
-/** A `ready` decision, as the bridge answers it and both agent surfaces read it. */
+/** A `ready` decision, as the bridge answers it and both agent surfaces read it. @public */
 export type ReadyResult = z.infer<typeof readyResultSchema>;

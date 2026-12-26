@@ -77,7 +77,7 @@
 import { atom, read, update } from "claude-code";
 import type { EngineInterface, Register, Timer } from "claude-code";
 
-import { SESSION_ID_HEADER, SESSION_REPORT_PATH, SESSION_RETIREMENT_PATH, REQUEST_CLAIM_PATH, REQUEST_DELIVERED_PATH, REQUEST_DROPPED_PATH, CONTEXT_CLAIM_PATH, CONTEXT_RECEIPT_PATH, CONTEXT_FALLBACK_PATH, CALL_DROP_HEADER, TOKEN_GENERATION_HEADER, REJOIN_HEADER, RING_PATH, ringResultSchema, DELEGATION_RE, ENVELOPE_RE, EXCHANGE_RE, quotedTurnText, UNNAMED_SPEAKER, userLineLabel, requestClaimedSchema } from "./contracts.generated.js";
+import { SESSION_ID_HEADER, SESSION_REPORT_PATH, SESSION_RETIREMENT_PATH, REQUEST_CLAIM_PATH, REQUEST_DELIVERED_PATH, REQUEST_DROPPED_PATH, REQUEST_DROPPED_REASON_MAX_CHARS, CONTEXT_CLAIM_PATH, CONTEXT_RECEIPT_PATH, CONTEXT_FALLBACK_PATH, CALL_DROP_HEADER, TOKEN_GENERATION_HEADER, REJOIN_HEADER, RING_PATH, ringResultSchema, DELEGATION_RE, ENVELOPE_RE, EXCHANGE_RE, quotedTurnText, UNNAMED_SPEAKER, userLineLabel, requestClaimedSchema } from "./contracts.generated.js";
 import type { VoiceStatus } from "../types";
 import { CANCEL, CONFIRM, ConfirmationButtons } from "./confirmation-buttons";
 import { SPINNER_FRAMES, SPINNER_MS, spinnerFrame } from "./spinner";
@@ -171,8 +171,6 @@ const IDLE_POLL_MS = 5000;
 const START_TIMEOUT_MS = 25_000;
 /** Where the start script tells the bridge to log, for the press's "did not start" line. */
 const SERVER_LOG = "~/.agentvox/server.log";
-/** The bridge's limit on a dropped request's reason. */
-const DROP_REASON_MAX = 500;
 /** Mute toggle faces on every surface: the face shows the call's current state, and a press
  * switches to the other one. */
 const MIC_ON = "🎙️";
@@ -1594,7 +1592,7 @@ export const register: Register = (on) => {
           ? { url: REQUEST_DELIVERED_URL, body: { sessionId, requestId: request.id } }
           : {
               url: REQUEST_DROPPED_URL,
-              body: { sessionId, requestId: request.id, reason: dropped.slice(0, DROP_REASON_MAX) },
+              body: { sessionId, requestId: request.id, reason: dropped.slice(0, REQUEST_DROPPED_REASON_MAX_CHARS) },
             };
       try {
         await fetchBridge($, link, report.url, {

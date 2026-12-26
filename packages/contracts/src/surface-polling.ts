@@ -4,14 +4,14 @@ import { ackEnvelopeSchema, rejectedEnvelopeSchema, type AckEnvelope, type Rejec
 import { bridgeStateSchema, type BridgeState } from "./surface-state.js";
 import type { SayNotice } from "./say-notice.js";
 
-/** One command's answer, numbered so a poll can say it has processed it. */
+/** One command's answer, numbered so a poll can say it has processed it. @public */
 export interface PollingAnswer {
   /** Position in the sending surface's answers for this bridge run; the first is 1. */
   readonly seq: number;
   readonly envelope: AckEnvelope | RejectedEnvelope;
 }
 
-/** What a poll returns. */
+/** What a poll returns. @public */
 export interface PollingSnapshot {
   readonly run: string;
   readonly rev: number;
@@ -23,10 +23,10 @@ export interface PollingSnapshot {
   readonly notices?: readonly SayNotice[];
 }
 
-/** A direct command answer or one carried on the polling queue. */
+/** A direct command answer or one carried on the polling queue. @public */
 export const surfaceAnswerSchema = z.union([ackEnvelopeSchema, rejectedEnvelopeSchema]);
 
-/** The poll state and answers must be valid even if a peer sends notices of a newer format. */
+/** The poll state and answers must be valid even if a peer sends notices of a newer format. @public */
 export const receivedPollingSnapshotSchema = z.strictObject({
   run: z.string(),
   rev: z.int().nonnegative(),

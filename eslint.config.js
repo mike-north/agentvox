@@ -18,6 +18,7 @@
 //
 // Comment directives are held to the same bar everywhere: a disable must name its rules, say why, and be
 // needed; type-checker suppressions are only `@ts-expect-error` with a reason.
+import apiExtractor from "@api-extractor-tools/eslint-plugin";
 import eslintComments from "@eslint-community/eslint-plugin-eslint-comments/configs";
 import js from "@eslint/js";
 import eslintConfigPrettier from "eslint-config-prettier/flat";
@@ -34,6 +35,8 @@ export default tseslint.config(
       "**/.stryker-tmp/**",
       "**/reports/mutation/**",
       "**/node_modules/**",
+      // Declarations emitted for API Extractor, and its working copy of the API report.
+      "**/temp/**",
       "scratch/**",
       // Nx's local task cache and workspace data (nx.json).
       ".nx/**",
@@ -101,6 +104,22 @@ export default tseslint.config(
           message: "@agtvox/contracts runs in the browser too; keep Node globals out of it.",
         })),
       ],
+    },
+  },
+  {
+    // The modules API Extractor reports on (packages/contracts/api-extractor.json). The same
+    // release-tag mistakes it fails `check:api-report` for show up here first, in the editor.
+    files: ["packages/contracts/src/**/*.ts"],
+    plugins: { "@api-extractor-tools": apiExtractor },
+    rules: {
+      "@api-extractor-tools/missing-release-tag": "error",
+      "@api-extractor-tools/extra-release-tag": "error",
+      "@api-extractor-tools/incompatible-release-tags": "error",
+      "@api-extractor-tools/override-keyword": "error",
+      "@api-extractor-tools/public-on-non-exported": "error",
+      "@api-extractor-tools/public-on-private-member": "error",
+      "@api-extractor-tools/valid-enum-type": "error",
+      "@api-extractor-tools/forgotten-export": "error",
     },
   },
   {

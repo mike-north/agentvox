@@ -20,13 +20,15 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
-    "check": "concurrently --success all --names types,lint --prefix \"[{name}]\" \"pnpm check:typecheck\" \"pnpm check:lint-ts\"",
+    "check": "concurrently --success all --names types,lint,api --prefix \"[{name}]\" \"pnpm check:typecheck\" \"pnpm check:lint-ts\" \"pnpm check:api-report\"",
     "check:typecheck": "tsc -p tsconfig.json --noEmit",
     "check:lint-ts": "eslint .",
-    "fix": "eslint . --fix",
+    "check:api-report": "tsc -p tsconfig.api.json && api-extractor run",
+    "fix": "eslint . --fix && pnpm fix:api-report",
+    "fix:api-report": "tsc -p tsconfig.api.json && api-extractor run --local",
     "test": "bash ../../scripts/test-sandboxed.sh vitest run",
     "mutate": "bash ../../scripts/test-sandboxed.sh bash ../../scripts/mutation-report.sh",
-    "clean": "rm -rf dist node_modules"
+    "clean": "rm -rf dist temp node_modules"
   },
   "dependencies": {
     "zod": "^4.5.0"
