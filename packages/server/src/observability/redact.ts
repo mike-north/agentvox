@@ -15,8 +15,8 @@
  * rest of its line and any folded lines with it, so other text on that line is lost. What it keeps:
  * everything else, including the user's name, which is not a secret.
  *
- * A command the user is asked to approve must not lose text without a sign of it, so commands go
- * through `redact-command.ts` instead, which shares the shapes defined here.
+ * It can hide ordinary text beside a secret, so it must not word a command the user is asked to
+ * approve (see `claude/hooks-receiver.ts`).
  *
  * It never modifies its input and never throws on a value it does not recognise.
  *
@@ -41,22 +41,35 @@ export function providerErrorRedactor(apiKey: string, projectId: string | null):
 }
 
 /** A string-level rewrite: every match of `pattern` is replaced by `replacement`. */
-export interface StringRule {
+interface StringRule {
   readonly pattern: RegExp;
   readonly replacement: string;
 }
 
 /** The start of a credential header, through its colon; what follows may be secret. */
-export const CREDENTIAL_HEADER_NAME = /\b(?:(?:Proxy-)?Authorization|(?:Set-)?Cookie)\\?["']?[ \t]*:/gi;
+const CREDENTIAL_HEADER_NAME = /\b(?:(?:Proxy-)?Authorization|(?:Set-)?Cookie)\\?["']?[ \t]*:/gi;
 
 /** What stands in for a credential header and its value. */
-export const CREDENTIAL_HEADER_MARKER = "[redacted:credential-header]";
+const CREDENTIAL_HEADER_MARKER = "[redacted:credential-header]";
 
 /** Names whose assigned value is a secret, by the ending such names conventionally carry. */
-export const SECRET_ASSIGNMENT_NAME = String.raw`\b(?:OPENAI_PROJECT_ID|[A-Z][A-Z0-9_]*_(?:TOKEN|SECRET|PASSWORD|KEY))\\?["']?`;
+const SECRET_ASSIGNMENT_NAME = String.raw`\b(?:OPENAI_PROJECT_ID|[A-Z][A-Z0-9_]*_(?:TOKEN|SECRET|PASSWORD|KEY))\\?["']?`;
 
 /** A value an earlier pass already replaced, which must not be widened by a later one. */
-export const NOT_YET_REDACTED = String.raw`(?!\[redacted[\]:])`;
+const NOT_YET_REDACTED = String.raw`(?!\[redacted[\]:])`;
+
+/** One quoted or escaped part of a shell word. */
+const QUOTED_PART = String.raw`"(?:\\.|[^"\\\r\n])*"|'[^'\r\n]*'|\\.`;
+
+/**
+ * An assigned value: an escaped quoted string, or one whole shell word, whose quoted parts may hold
+ * spaces and escaped quotes. A quote that never closes takes the rest of the line. After a quoted
+ * part, JSON punctuation ends the value, so the object around a quoted field survives.
+ */
+const ASSIGNED_VALUE =
+  String.raw`(?:\\"(?:(?!\\")[^\r\n])*(?:\\")?` +
+  String.raw`|(?:[^\s"'\\]+|${QUOTED_PART})(?:${QUOTED_PART}|[^\s"'\\,}\]])*(?:["'][^\r\n]*)?` +
+  String.raw`|["'][^\r\n]*)`;
 
 /**
  * Rules for free text whose match may run past the secret: a credential header hides the rest of
@@ -68,7 +81,7 @@ const GREEDY_RULES: readonly StringRule[] = [
   { pattern: new RegExp(String.raw`${CREDENTIAL_HEADER_NAME.source}[^\r\n]*(?:\r?\n[ \t][^\r\n]*)*`, "gi"), replacement: CREDENTIAL_HEADER_MARKER },
   {
     pattern: new RegExp(
-      String.raw`(${SECRET_ASSIGNMENT_NAME}[ \t]*[=:][ \t]*)${NOT_YET_REDACTED}(?:"[^"\r\n]*"|'[^'\r\n]*'|["'][^\r\n]*|[^\s"']+)`,
+      String.raw`(${SECRET_ASSIGNMENT_NAME}[ \t]*[=:][ \t]*)${NOT_YET_REDACTED}${ASSIGNED_VALUE}`,
       "g",
     ),
     replacement: "$1[redacted]",
@@ -79,7 +92,7 @@ const GREEDY_RULES: readonly StringRule[] = [
  * Secret shapes found inside any text (messages, URLs, commands, error strings). Applied in order;
  * the presigned-URL rule runs before the bare key rule so a whole credential parameter is replaced.
  */
-export const SECRET_SHAPES: readonly StringRule[] = [
+const SECRET_SHAPES: readonly StringRule[] = [
   // Presigned URL signing parameters (SigV4 query-string auth). The value runs to the next `&`,
   // fragment or delimiter; `X-Amz-Expires`, `X-Amz-Date` and the like are not secret and stay.
   { pattern: /(X-Amz-(?:Signature|Credential|Security-Token))=[^&#\s"'<>;|()`$\\]*/g, replacement: "$1=[redacted]" },

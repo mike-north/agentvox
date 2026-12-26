@@ -43,7 +43,6 @@ import type { ClaudeEvent } from "./events.js";
 import type { HookName } from "../observability/event-types.js";
 import type { EventSink } from "../observability/events.js";
 import { redact } from "../observability/redact.js";
-import { REDACTION_MARKER, redactCommand } from "../observability/redact-command.js";
 import { maskReplyTokens, type PermissionDecision } from "@agtvox/contracts";
 
 /** Default time a PermissionRequest response is held awaiting a voice verdict. */
@@ -100,8 +99,8 @@ export function generateRequestId(): string {
 }
 
 /** Last directory plus file name, e.g. `/a/b/src/foo.ts` -> `src/foo.ts`. */
-function shortPath(raw: string): string {
-  const path = redactCommand(maskReplyTokens(raw));
+function shortPath(raw: string, hide: Hide): string {
+  const path = hide(raw);
   const parent = basename(dirname(path));
   const name = basename(path);
   return parent === "" || parent === "." || parent === "/" || parent === name ? name : `${parent}/${name}`;
@@ -120,22 +119,31 @@ const TOOL_NAME_MAX_CHARS = 64;
  */
 const TOOL_CALL_KEY_MAX_DEPTH = 100;
 
+/** Hides what must not leave the bridge from a tool's input, before any cut that could split it. */
+type Hide = (text: string) => string;
+
 /**
- * `text` from a tool call as one line of at most `max` characters, without control or format
- * characters. It words the question the user approves, so credentials are hidden without silently
- * losing the command around them, and the markers left in their place do not use up `max`: they
- * lengthen the line, up to twice `max`. Redaction comes before trimming, since a cut inside a
- * credential can leave a prefix that no longer matches its original shape.
+ * How each wording hides secrets. A question the user approves masks reply tokens only: credential
+ * redaction can take the command around the credential with it, and the user would then approve
+ * something they were not told about. A finished step is background, so losing text is harmless.
  */
-function summaryLine(text: string, max = SUMMARY_MAX_CHARS): string {
-  const line = oneLine(redactCommand(maskReplyTokens(text)), true);
-  const markers = [...line.matchAll(REDACTION_MARKER)].reduce((total, [marker]) => total + marker.length, 0);
-  return truncate(line, max + Math.min(max, markers));
+const HIDE: Record<Tense, Hide> = {
+  present: maskReplyTokens,
+  past: (text) => redact(maskReplyTokens(text)),
+};
+
+/**
+ * `text` as one line of at most `max` characters, without control or format characters. Hiding
+ * comes first: a cut that lands inside a secret would leave its start in the line, where a pass
+ * applied later no longer finds it.
+ */
+function summaryLine(text: string, hide: Hide, max = SUMMARY_MAX_CHARS): string {
+  return truncate(oneLine(hide(text), true), max);
 }
 
 /** The start of a typed prompt as the work brief quotes it: background, so redaction may be greedy. */
 function promptExcerpt(prompt: string): string {
-  return truncate(oneLine(redact(maskReplyTokens(prompt)), true), WORK_PROMPT_MAX_CHARS);
+  return summaryLine(prompt, HIDE.past, WORK_PROMPT_MAX_CHARS);
 }
 
 /**
@@ -144,8 +152,8 @@ function promptExcerpt(prompt: string): string {
  */
 const COMMAND_PROMPT = /^\s*(?:\/(?<typed>[A-Za-z0-9][\w:-]*)(?=\s|$)|<command-(?:name|message)>\s*\/?(?<expanded>[\w:-]*))/u;
 
-/** Commands that place or move a call. They carry on the work under way instead of replacing it. */
-const CALL_COMMANDS: ReadonlySet<string> = new Set(["agentvox:vox", "agentvox:link"]);
+/** Commands that place or move a call. They carry on the work under way. */
+const CALL_COMMANDS: ReadonlySet<string> = new Set(["vox", "agentvox:vox", "agentvox:link"]);
 
 /** Prompts the session received from a program: task and system notices and peers. */
 const PROGRAM_PROMPT = /^\s*(?:<(?:task-notification|system-reminder)>|Another Claude session sent a message:)/u;
@@ -162,11 +170,11 @@ function workInPrompt(prompt: string, fromSystem: boolean): { readonly userPromp
   return userPrompt === "" ? {} : { userPrompt };
 }
 
-function urlHost(value: string): string {
+function urlHost(value: string, hide: Hide): string {
   try {
     return new URL(value).host;
   } catch {
-    return summaryLine(value);
+    return summaryLine(value, hide);
   }
 }
 
@@ -185,6 +193,7 @@ const VERBS = {
 
 function describe(toolName: string, toolInput: unknown, tense: Tense): string {
   const input = isRecord(toolInput) ? toolInput : {};
+  const hide = HIDE[tense];
   const verb = (key: keyof typeof VERBS): string => VERBS[key][tense];
   switch (toolName) {
     case "Edit":
@@ -192,28 +201,28 @@ function describe(toolName: string, toolInput: unknown, tense: Tense): string {
     case "MultiEdit":
     case "NotebookEdit": {
       const path = str(input, "file_path") ?? str(input, "notebook_path");
-      return path === null ? `${verb("edit")} a file` : `${verb("edit")} ${shortPath(path)}`;
+      return path === null ? `${verb("edit")} a file` : `${verb("edit")} ${shortPath(path, hide)}`;
     }
     case "Read": {
       const path = str(input, "file_path");
-      return path === null ? `${verb("read")} a file` : `${verb("read")} ${shortPath(path)}`;
+      return path === null ? `${verb("read")} a file` : `${verb("read")} ${shortPath(path, hide)}`;
     }
     case "Bash": {
       const command = str(input, "command");
-      return command === null ? `${verb("run")} a command` : `${verb("run")} \`${summaryLine(command)}\``;
+      return command === null ? `${verb("run")} a command` : `${verb("run")} \`${summaryLine(command, hide)}\``;
     }
     case "Grep":
     case "Glob": {
       const pattern = str(input, "pattern");
-      return pattern === null ? verb("search") : `${verb("search")} ${summaryLine(pattern)}`;
+      return pattern === null ? verb("search") : `${verb("search")} ${summaryLine(pattern, hide)}`;
     }
     case "WebFetch": {
       const url = str(input, "url");
-      return url === null ? `${verb("lookup")} a web page` : `${verb("lookup")} ${urlHost(url)}`;
+      return url === null ? `${verb("lookup")} a web page` : `${verb("lookup")} ${urlHost(url, hide)}`;
     }
     case "WebSearch": {
       const query = str(input, "query");
-      return query === null ? `${verb("lookup")} the web` : `${verb("lookup")} ${summaryLine(query)}`;
+      return query === null ? `${verb("lookup")} the web` : `${verb("lookup")} ${summaryLine(query, hide)}`;
     }
     case "Agent":
     case "Task":
@@ -221,9 +230,9 @@ function describe(toolName: string, toolInput: unknown, tense: Tense): string {
     default: {
       if (toolName.startsWith("mcp__")) {
         const [, server, ...tool] = toolName.split("__");
-        if (server !== undefined && tool.length > 0) return `${verb("use")} ${summaryLine(`${server} ${tool.join("__")}`, TOOL_NAME_MAX_CHARS)}`;
+        if (server !== undefined && tool.length > 0) return `${verb("use")} ${summaryLine(`${server} ${tool.join("__")}`, hide, TOOL_NAME_MAX_CHARS)}`;
       }
-      return `${verb("use")} ${summaryLine(toolName, TOOL_NAME_MAX_CHARS)}`;
+      return `${verb("use")} ${summaryLine(toolName, hide, TOOL_NAME_MAX_CHARS)}`;
     }
   }
 }

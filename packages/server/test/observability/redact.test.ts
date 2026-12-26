@@ -87,6 +87,11 @@ describe("redact", () => {
     expect(redact("STRIPE_SECRET=fake;pass next")).toBe("STRIPE_SECRET=[redacted] next");
     expect(redact('DB_PASSWORD: "fake pass phrase" next')).toBe("DB_PASSWORD: [redacted] next");
     expect(redact('{"NPM_TOKEN":"fake"}')).toBe('{"NPM_TOKEN":[redacted]}');
+    // The whole shell word is the value: an escaped or adjoining quote does not end it.
+    expect(redact('DB_PASSWORD="ab\\"fake" psql')).toBe("DB_PASSWORD=[redacted] psql");
+    expect(redact(`DB_PASSWORD='ab'\\''fake' psql`)).toBe("DB_PASSWORD=[redacted] psql");
+    expect(redact('DB_PASSWORD="ab"fake psql')).toBe("DB_PASSWORD=[redacted] psql");
+    expect(redact('{\\"API_TOKEN\\": \\"a b;c fake\\"}')).toBe('{\\"API_TOKEN\\": [redacted]}');
     expect(redact("OPENAI_API_KEY=sk-test-not-real-0123456789abcdef x")).toBe("OPENAI_API_KEY=[redacted] x");
     expect(redact("MONKEY=1 KEYBOARD=us")).toBe("MONKEY=1 KEYBOARD=us");
   });
