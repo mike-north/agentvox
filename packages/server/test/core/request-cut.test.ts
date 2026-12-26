@@ -573,6 +573,18 @@ describe("words that carry on a request already handed over (bug: the end of a r
     expect(r.handed.map((h) => h.words)).toEqual(["Is it green?", "Delete the branch"]);
   });
 
+  it.each([
+    ["one long fragment", [["Please do not", 1000, 2400]]],
+    ["a run of short ones", [["Please", 1000, 1300], [" do", 1400, 1700], [" not", 1800, 2400]]],
+  ] as const)("names the request whose opening words came late, as %s", async (_name, late) => {
+    const r = rig(OFF);
+    r.router.onInputTranscript(words(" delete the branch", 2500, 3500));
+    await r.router.onDelegation(delegation("d_1", 3600));
+    for (const [text, start, end] of late) r.router.onInputTranscript(words(text, start, end));
+    await r.router.onDelegation(delegation("d_2", 4000));
+    expect(r.continued.get("d_2")).toEqual({ requestId: "d_1", earlierWords: "delete the branch", words: "Please do not" });
+  });
+
   it("is not claimed of an utterance from long before the earlier request's words", async () => {
     const r = rig(OFF);
     r.router.onInputTranscript(words("Run the tests.", 19_000, 19_800));
