@@ -56,12 +56,15 @@ export const SPOKEN_TRIGGER_PHRASE_NAMES = {
  *
  * The stop and hang-up phrases are named wherever such text holds them. The approval and denial
  * phrases exist only while a permission is pending, bound to its codeword, which is the bridge's
- * secret: the user never hears it before a verdict, and no log, event or page shows it. Outside
- * text can hold it only by chance, and that chance is closed both ways: the codeword is picked so
- * that the permission's own announced text and the user's name do not hold it, and while it is
- * pending, every commentary and thinking append has its approval and denial phrases named at the
- * router's exit (`core/delegation-router.ts` `#voice`). Instructions are left alone there, because
- * the append that gives the model the phrases has to spell them.
+ * secret until the model says it: the user never hears it before a verdict, and no log or event
+ * holds it. The page's captions do show it, in the verdict the model is speaking aloud at that
+ * moment. That gives nothing away: it answers one permission, once, and only the model's own speech
+ * is read for it, never the user's words or anything a page sends. Outside text can hold it only by
+ * chance, and that chance is closed both ways: the codeword is picked so that the permission's own
+ * announced text and the user's name do not hold it, and while it is pending, every commentary and
+ * thinking append has its approval and denial phrases named at the router's exit
+ * (`core/delegation-router.ts` `#voice`). Instructions are left alone there, because the append that
+ * gives the model the phrases has to spell them.
  */
 export const TRIGGER_PHRASE_NAMES = {
   stop: `[${SPOKEN_TRIGGER_PHRASE_NAMES.stop}]`,
