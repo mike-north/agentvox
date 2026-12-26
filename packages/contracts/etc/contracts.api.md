@@ -1808,6 +1808,9 @@ export const receivedPollingSnapshotSchema: z.ZodObject<{
             tokenGeneration: z.ZodExactOptional<z.ZodNumber>;
             rejoinUntil: z.ZodExactOptional<z.ZodNumber>;
             rejoinLimited: z.ZodExactOptional<z.ZodBoolean>;
+            phoneHandover: z.ZodExactOptional<z.ZodEnum<{
+                pending: "pending";
+            }>>;
         }, z.core.$strict>;
         muted: z.ZodBoolean;
         session: z.ZodNullable<z.ZodObject<{
