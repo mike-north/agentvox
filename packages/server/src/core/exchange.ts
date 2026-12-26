@@ -74,7 +74,7 @@ export function isFiller(sentence: string): boolean {
  * restatement that adds or drops one says the opposite of the `say`. "t" is the tail of every
  * "n't" contraction ("don't", "won't", "can't") once apostrophes split words.
  */
-const NEGATION_WORDS = new Set(["not", "no", "never", "nothing", "none", "nobody", "nor", "neither", "cannot", "without", "t"]);
+export const NEGATION_WORDS: ReadonlySet<string> = new Set(["not", "no", "never", "nothing", "none", "nobody", "nor", "neither", "cannot", "without", "t"]);
 
 /** True when the text holds a negation word anywhere. */
 function isNegated(text: string): boolean {

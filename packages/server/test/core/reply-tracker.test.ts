@@ -266,6 +266,70 @@ describe("what counts as the model saying a reply", () => {
     expect(voices(REPLY, ["Mm-hmm."])).toBe(false);
   });
 
+  describe("a short reply that gives a count, told without one modifier (bug: \"114 … open issues in the repo\" judged unheard for want of \"agentvox\")", () => {
+    const count = "There are 114 open issues in the agentvox repo.";
+    const asked = "How many open issues are there?";
+    const told = ["There are 114", "open issues in the repo."];
+
+    it("is heard in the two pieces the model spoke it in", () => {
+      expect(voices(count, told, asked)).toBe(true);
+    });
+
+    it("is heard when the user's words leave the reply only the count and the dropped name", () => {
+      expect(voices(count, told, "How many open issues are there in the Agent Vox repo?")).toBe(true);
+    });
+
+    it("joins the two pieces when the model's own speech is timed, with a pause shorter than a turn gap between them", () => {
+      const { tracker, verdicts, say, advance } = rig();
+      tracker.offer({ ...offer, text: count, askedWith: asked });
+      say("There are 114", 900);
+      tracker.voiceQuiet();
+      expect(verdicts).toEqual([]);
+      advance(DEFAULT_TURN_GAP_MS);
+      say("open issues in the repo.", 1_200);
+      tracker.voiceQuiet();
+      expect(verdicts).toMatchObject([{ kind: "voiced", reply: { requestId: "d_1" } }]);
+    });
+
+    it("does not join two pieces a longer silence separates", () => {
+      const { tracker, verdicts, say, advance } = rig();
+      tracker.offer({ ...offer, text: count, askedWith: asked });
+      say("There are 114", 900);
+      advance(DEFAULT_TURN_GAP_MS + 1);
+      say("open issues in the repo.", 1_200);
+      advance(DEFAULT_REPLY_HEARD_WINDOW_MS);
+      expect(verdicts).toMatchObject([{ kind: "unheard", why: "quiet" }]);
+    });
+
+    it("matches a count written as a word", () => {
+      expect(voices("There are twelve open issues in the agentvox repo.", ["There are twelve open issues in the repo."], asked)).toBe(true);
+    });
+
+    it.each<readonly [string, string, string, readonly string[]]>([
+      ["the question restated", count, asked, ["So, how many open issues there are."]],
+      ["the question restated with the dropped name's neighbours", count, asked, ["I'll count the open issues in the agentvox repo."]],
+      ["a lead-in", count, asked, ["Right, let me look at the repo for you."]],
+      ["the count left out", count, asked, ["There are open issues in the agentvox repo."]],
+      ["another count", count, asked, ["There are 14 open issues in the repo."]],
+      ["a longer number that ends in the count", count, asked, ["There are 1,114 open issues in the repo."]],
+      ["the count alone", count, asked, ["There are 114"]],
+      ["the count without most of the reply", count, asked, ["I found 114 things in the repo."]],
+      ["a negation the reply does not have", count, asked, ["There are not 114 open issues in the repo."]],
+      ["a negation the reply has, left out", "The 114 agentvox server tests are not flaky.", "Check the server tests.", ["The 114 server tests are flaky."]],
+      ["an outcome left out", "All 114 agentvox server tests failed.", "Run the agentvox server tests with 114 in the name, how many ran?", ["All 114 agentvox server tests."]],
+      ["an outcome left out, the count new", "The 114 nightly server tests failed.", "Run the nightly server tests.", ["The 114 nightly server tests."]],
+      ["the opposite outcome", "The 114 nightly server tests failed.", "Run the nightly server tests.", ["The 114 nightly server tests passed."]],
+      ["what happened left out, in a word no list names", "The 114 nightly server jobs stalled.", "How many nightly server jobs are there?", ["There are 114 nightly server jobs."]],
+      ["a closing word left out", "The 114 nightly server jobs hung.", "How many nightly server jobs are there?", ["There are 114 nightly server jobs."]],
+      ["who did it left out", "Priya merged 114 server fixes.", "Any news on the server fixes?", ["114 server fixes merged."]],
+      ["the name the user asked for left out", "The agentvox repo has 114 open issues.", "Which repo has the most open issues?", ["The repo has 114 open issues."]],
+      ["a dropped word with no count to vouch for the rest", "The nightly agentvox build on the main branch passed.", "Check the nightly build on the main branch.", ["I'll see whether the nightly build on the main branch passed."]],
+      ["a dropped name in a reply of two sentences", "There are 114 open issues in the agentvox repo. Nothing else changed.", asked, ["There are 114 open issues in the repo."]],
+    ])("is still unheard given %s", (_what, reply, askedWith, sentences) => {
+      expect(voices(reply, sentences, askedWith)).toBe(false);
+    });
+  });
+
   it("needs only the reply's own words when it has fewer than three content words", () => {
     expect(voices("Tests passed.", ["All the tests passed."])).toBe(true);
     expect(voices("Tests passed.", ["I'm checking now."])).toBe(false);

@@ -25,8 +25,11 @@
  * offer, and the name a frame gives a trigger phrase in them) never count towards the match: the
  * model saying them back ("So you want me to merge it?") is restating the question, not saying the
  * reply. A reply is compared on its own content
- * words, the ones the user did not supply, needing three of them or all it has when it has fewer;
- * function words ("is", "and", "the") never decide a match, since any restatement is full of them.
+ * words, the ones the user did not supply, needing three of them or all it has when it has fewer.
+ * With three or fewer, a one-sentence reply that gives a count is also said when only one modifier
+ * of it is missing ("114 open issues in the repo" for "in the agentvox repo"), under the
+ * conditions `core/reply-near-miss.ts` sets so that the question restated, a lead-in or speech without the
+ * count never qualifies. Function words ("is", "and", "the") never decide a match, since any restatement is full of them.
  * Only a reply with no content words at all ("Yes, it is.") is compared on its function words. A
  * reply whose content words are all the user's ("Merged." for "merge it", or "CI passed on the
  * branch." after "push the branch" and "did CI pass too?") has no words to match, whatever
@@ -85,6 +88,7 @@
  */
 import { contentStems, wordStems, wordTokens } from "./content-words.js";
 import { isFiller } from "./exchange.js";
+import { toldButForOneModifier } from "./reply-near-miss.js";
 import { SentenceSplitter, nameTriggerPhrases, type StampedSentence } from "./triggers.js";
 import { DEFAULT_TURN_GAP_MS } from "./turns.js";
 
@@ -111,7 +115,8 @@ export const REPLY_SENTENCE_GAP_MS = 7_500;
 /**
  * Content words of its own the model's sentences must share with the reply for it to count as said
  * (or all of them, when it has fewer). Low enough for a paraphrase, high enough that a lead-in such
- * as "Right, I'll pass that along" rarely matches.
+ * as "Right, I'll pass that along" rarely matches. A reply with no more than this many may instead
+ * be told but for one modifier ({@link toldButForOneModifier}).
  */
 export const REPLY_MATCH_MIN_WORDS = 3;
 
@@ -651,11 +656,21 @@ export class ReplyTracker {
     if (entry.words.all.size === 0) return counted;
     const match = replyMatch(entry.words, entry.userWords);
     if (match === null) return false;
-    if (heardOf(match.words, entry.heard) >= match.needed) entry.begun = true;
+    if (heardOf(match.words, entry.heard) >= match.needed || this.#toldButForOneModifier(match, entry)) entry.begun = true;
     if (!entry.begun) return false;
     // Begun in this stretch or an earlier one; its end must be heard in this one.
     const end = replyEnd(entry.words, entry.userWords);
     return end === null ? entry.words.ending === null : heardOf(end.words, entry.heard) >= end.needed;
+  }
+
+  /**
+   * Whether a short reply was told but for one modifier. Only for one sentence recognised by three
+   * or fewer content words, all of which `match` needs: a longer reply already has room for a
+   * dropped word, and one of several sentences would count as begun, so heard, without its end.
+   */
+  #toldButForOneModifier(match: { readonly words: ReadonlySet<string>; readonly needed: number }, entry: Pending): boolean {
+    return entry.words.ending === null && match.needed === match.words.size
+      && toldButForOneModifier(entry.reply.text, entry.userWords, entry.heard);
   }
 
   /**

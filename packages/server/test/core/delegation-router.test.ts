@@ -679,6 +679,31 @@ describe("DelegationRouter", () => {
     expect(h.events.filter((event) => event.kind === "request.reply-voiced").map((event) => event.ids?.request)).toEqual(["d_new"]);
   });
 
+  it("hears a short reply the model speaks in two pieces without its proper noun (bug: a reply spoken as \"There are 114\" and \"open issues in the repo.\" was offered again)", async () => {
+    const h = harness();
+    h.router.onInputTranscript(inputDelta("How many open issues are there?", 100, 1_500));
+    await h.router.onDelegation(delegation("d_count", 1_600));
+    h.router.onAgentEvent({ kind: "request.taken-up", requestId: "d_count" });
+    h.nowMs += 3_000;
+    h.router.acceptSay("There are 114 open issues in the agentvox repo.");
+    const quiet = (): void => {
+      h.timers.findLast((entry) => entry.ms === 700 && !entry.cancelled)?.fn();
+    };
+    h.nowMs += 1_000;
+    h.router.onOutputTranscript(outputDelta("There are", 5_000, 5_400));
+    h.router.onOutputTranscript(outputDelta(" 114", 5_400, 5_900));
+    h.nowMs += 700;
+    quiet();
+    expect(h.events.filter((event) => event.kind === "request.reply-voiced")).toEqual([]);
+    h.nowMs += 100;
+    h.router.onOutputTranscript(outputDelta(" open issues", 6_500, 7_100));
+    h.router.onOutputTranscript(outputDelta(" in the repo.", 7_100, 7_700));
+    h.nowMs += 700;
+    quiet();
+    expect(h.events.filter((event) => event.kind === "voice.said")).toHaveLength(2);
+    expect(h.events.filter((event) => event.kind === "request.reply-voiced").map((event) => event.ids?.request)).toEqual(["d_count"]);
+  });
+
   it("does not count pre-binding late voice output as a new session's spoken reply", async () => {
     const h = harness();
     h.nowMs += 1_000;
