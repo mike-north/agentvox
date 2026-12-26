@@ -74,6 +74,22 @@ describe("call state on the visualiser", () => {
     expect(reducedMotionBlock()).toContain('.viz[data-activity="moving"]::before');
   });
 
+  it("regression: the move animation goes from the live call's resting inset to a different one", () => {
+    const keyframes = /@keyframes handover\s*\{\s*from\s*\{\s*inset:\s*([^;]+);\s*\}\s*to\s*\{\s*inset:\s*([^;]+);/.exec(rules);
+    const resting = /inset:\s*([^;]+);/.exec(bodiesFor('.viz[data-mode="hearing"]::before').join(";"))?.[1];
+    expect(resting).toBeDefined();
+    expect(keyframes?.[1]).toBe(resting);
+    expect(keyframes?.[2]).toBeDefined();
+    expect(keyframes?.[2]).not.toBe(resting);
+  });
+
+  it("does not dim the rings that carry the model's voice while it speaks during a permission question", () => {
+    for (const ring of [".ring-wave", ".ring-inner"]) {
+      expect(bodiesFor(`.viz[data-activity="permission"] ${ring}`)).toEqual([]);
+      expect(bodiesFor(`.viz[data-activity="permission"]:not([data-mode="replying"]) ${ring}`).join(";")).toMatch(/opacity\s*:\s*0\.\d+/);
+    }
+  });
+
   it("styles the standby and attention tones of the status line from theme variables only", () => {
     const standby = bodiesFor('.status[data-tone="standby"]').join(";");
     const attention = bodiesFor('.status[data-tone="attention"]').join(";");
@@ -92,6 +108,12 @@ describe("debug details", () => {
     expect(markup).not.toMatch(/<details[^>]*\sopen\b/);
     expect(markup).toContain("<summary>details</summary>");
     expect(markup).toMatch(/<dl id="call-details-list"[^>]*><\/dl>/);
+  });
+
+  it("gives the toggle readable ink and a target at least 24px high", () => {
+    expect(bodiesFor(".call-details").join(";")).toContain("color: var(--ink-2)");
+    const height = /min-height:\s*(\d+)px/.exec(bodiesFor(".call-details > summary").join(";"))?.[1];
+    expect(Number(height)).toBeGreaterThanOrEqual(24);
   });
 
   it("lets the page scroll instead of squeezing the stage over the pipeline when the list is open", () => {

@@ -379,13 +379,14 @@ body.sheet-open .bars {
   opacity: 0.12;
 }
 
-/* Claude holds a permission question: the core ring takes the page's one attention colour. */
+/* Claude holds a permission question: the core ring takes the page's one attention colour. The
+   other rings recede for it, except while the model speaks, when they carry its voice. */
 .viz[data-activity="permission"] .rings {
   opacity: 1;
 }
 
-.viz[data-activity="permission"] .ring-wave,
-.viz[data-activity="permission"] .ring-inner {
+.viz[data-activity="permission"]:not([data-mode="replying"]) .ring-wave,
+.viz[data-activity="permission"]:not([data-mode="replying"]) .ring-inner {
   opacity: 0.3;
 }
 
@@ -394,14 +395,18 @@ body.sheet-open .bars {
   stroke-width: 2px;
 }
 
-/* Moving to the phone: the brackets breathe in and out until the phone has the call. */
+/* Moving to the phone: the brackets breathe between their live-call place and the frame's edge
+   until the phone has the call. */
 .viz[data-activity="moving"]::before {
   animation: handover 1.4s ease-in-out infinite alternate;
 }
 
 @keyframes handover {
-  to {
+  from {
     inset: 10px;
+  }
+  to {
+    inset: 0;
   }
 }
 
@@ -1031,18 +1036,20 @@ body.sheet-open .request-status:not(#microphone-alert, #standby-not-delivered) {
   max-width: 100%;
   width: var(--pipeline-width);
   font: 400 11px/16px var(--font-mono);
-  color: var(--ink-3);
+  color: var(--ink-2);
 }
 
 /* Closed, the toggle sits in the page's bottom margin, so it takes little height from the stage. */
 .call-details:not([open]) {
-  margin-block: -14px -20px;
+  margin-block: -18px -24px;
 }
 
 .call-details > summary {
   cursor: pointer;
   width: max-content;
+  min-height: 24px;
   margin: 0 auto;
+  padding: 4px 8px;
   text-transform: lowercase;
   letter-spacing: var(--track);
 }
