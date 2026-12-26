@@ -10,6 +10,7 @@ import { MCP_BUNDLE } from "../support/server-build.js";
 import { dirname } from "node:path";
 import { DEFAULT_REPLY_HEARD_WINDOW_MS } from "../../src/core/reply-tracker.js";
 import { ShellAgentAdapter } from "../../src/shell/adapter.js";
+import { NOTICE_WAIT_CAP_MS } from "../../src/shell/disposition.js";
 import { OWED_SPEECH_RETRY_MS } from "../../src/shell/owed-speech.js";
 import { MAILBOX_URL_TTL_MS } from "../../src/mailbox/mailbox.js";
 import { openMailboxState } from "../../src/mailbox/call-objects.js";
@@ -691,6 +692,112 @@ it("bug: a graceful stop offers a held shell reply it spoke a second time during
     vi.useRealTimers();
   }
   expect(replyText(h, reply.text)).toHaveLength(1);
+});
+
+/** What each ordering below varies: when the call takes appends, against the bridge's own timers. */
+interface StopOrdering {
+  readonly h: Awaited<ReturnType<typeof fixture>>;
+  /** The agent replies to its request; resolves with the outcome it was told. */
+  readonly say: () => Promise<unknown>;
+  /** Asks the bridge to stop; resolves once its wait for the call to take speech has begun. */
+  readonly stop: () => Promise<void>;
+  readonly pass: (ms: number) => Promise<unknown>;
+}
+
+const HALF_POLL_MS = OWED_SPEECH_RETRY_MS / 2;
+const STOP_ORDERINGS: readonly (readonly [string, (o: StopOrdering) => Promise<void>])[] = [
+  ["the call takes appends before either runs", async ({ h, say, stop }) => {
+    h.setVoiceWritable(false);
+    await say();
+    h.setVoiceWritable(true);
+    await stop();
+  }],
+  ["the retry runs before the writability check", async ({ h, say, stop, pass }) => {
+    h.setVoiceWritable(false);
+    await say();
+    await pass(HALF_POLL_MS);
+    await stop();
+    h.setVoiceWritable(true);
+  }],
+  ["the retry and the writability check fall due together", async ({ h, say, stop }) => {
+    h.setVoiceWritable(false);
+    await say();
+    await stop();
+    h.setVoiceWritable(true);
+  }],
+  ["the writability check runs before the retry", async ({ h, say, stop, pass }) => {
+    h.setVoiceWritable(false);
+    await say();
+    await pass(HALF_POLL_MS);
+    await stop();
+    // The retry due now is refused; the check comes round next.
+    await pass(HALF_POLL_MS + 1);
+    h.setVoiceWritable(true);
+  }],
+  ["bug #329: the retry speaks it, the call refuses again before the check, and the heard window ends as it takes appends", async ({ h, say, stop, pass }) => {
+    h.setVoiceWritable(false);
+    await say();
+    await pass(HALF_POLL_MS);
+    await stop();
+    h.setVoiceWritable(true);
+    await pass(HALF_POLL_MS);
+    expect(replyText(h, RELEASE_REPLY)).toHaveLength(1);
+    h.setVoiceWritable(false);
+    // Between the last check that finds the call refusing and the end of the heard window.
+    await pass(DEFAULT_REPLY_HEARD_WINDOW_MS - HALF_POLL_MS / 2);
+    h.setVoiceWritable(true);
+  }],
+  ["bug #329: the reply was sent before the stop, and its heard window ends as a refusing call takes appends", async ({ h, say, stop, pass }) => {
+    await say();
+    expect(replyText(h, RELEASE_REPLY)).toHaveLength(1);
+    h.setVoiceWritable(false);
+    await pass(HALF_POLL_MS);
+    await stop();
+    await pass(DEFAULT_REPLY_HEARD_WINDOW_MS - HALF_POLL_MS - HALF_POLL_MS / 2);
+    h.setVoiceWritable(true);
+  }],
+];
+const RELEASE_REPLY = "The release is ready.";
+
+// Once a stop begins it reads no transcript, so any reply still followed is judged unheard when its
+// window ends, and would be offered again if the call takes appends at that moment.
+it.each(STOP_ORDERINGS)("a graceful stop appends a shell reply exactly once when %s", async (_name, play) => {
+  const settling = gate();
+  const h = await fixture({
+    exit: () => undefined,
+    emit: (event) => {
+      if (event.kind === "request.undelivered" && event.ids?.request === "d_queued"
+        && "reason" in event.data && event.data.reason === "bridge-stopping") {
+        settling.release();
+      }
+    },
+  });
+  await h.bind();
+  await h.call();
+  const requestId = await takeRequest(h);
+  await queueRequest(h, "d_queued", "Inspect the build", 1);
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  try {
+    let stopping: ReturnType<typeof h.post> | undefined;
+    await play({
+      h,
+      say: () => h.post("/api/tools/say", { session: SHELL, requestId, text: RELEASE_REPLY }),
+      stop: async () => {
+        stopping = h.post("/api/bridge/stop", { hangUp: true });
+        await settling.promise;
+      },
+      pass: (ms) => vi.advanceTimersByTimeAsync(ms),
+    });
+    await vi.advanceTimersByTimeAsync(OWED_SPEECH_RETRY_MS);
+    expect(replyText(h, "The bridge is stopping.")).toHaveLength(1);
+    expect(replyText(h, RELEASE_REPLY)).toHaveLength(1);
+    // Every heard window and the stop's whole wait elapse with nothing spoken.
+    await vi.advanceTimersByTimeAsync(NOTICE_WAIT_CAP_MS);
+    expect((await stopping)?.status).toBe(200);
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(replyText(h, RELEASE_REPLY)).toHaveLength(1);
 });
 
 it("bug: bridge stop over an unwritable sideband hangs up on a caller it never told", async () => {

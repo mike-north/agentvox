@@ -945,11 +945,13 @@ export class AgentVoxServer {
     // Held speech waits, within a bound, for the call to take it rather than being cut off unsaid.
     // That wait and the notice's share one cap, so a stop never waits longer for speech in total.
     const speechWaitStartedAt = Date.now();
+    // A stopping bridge gives the router none of a shell call's transcript, so a reply already
+    // followed could only be judged unheard and offered again, even while this waits for the call.
+    // A held reply spoken from here on is not followed either (#speakOwedReply).
+    this.#delegation.stopFollowingReplies();
     await this.#whenCallTakesSpeech(live);
     this.#owedSpeech.flush();
     this.#owedSpeech.clear();
-    // From here the stop reads no transcript but the notice's own, so no reply can be judged heard.
-    this.#delegation.stopFollowingReplies();
     // A notice that cannot be appended at all was not heard either.
     const outcome = await reportShellNotice(live, shellDispositionNotice(notices, "stop"), true, speechWaitStartedAt)
       ?? { confirmed: false, unconfirmed: { notice: true, refusals: 0 } };
@@ -2403,8 +2405,9 @@ export class AgentVoxServer {
       const closing = this.#closeRequests.get(live);
       if (closing === undefined) {
         const shell = this.#shell;
-        return live.canAppend && this.#delegation.speakHeldShellReply(requestId, text, () => { shell?.replyNotHeard(requestId); })
-          ? "spoken" : "refused";
+        if (!live.canAppend || !this.#delegation.speakHeldShellReply(requestId, text, () => { shell?.replyNotHeard(requestId); })) return "refused";
+        if (this.#stopping) this.#delegation.stopFollowingReplies();
+        return "spoken";
       }
       if (this.#callOwner !== null && endingLeavesReply(closing)) return "refused";
     }

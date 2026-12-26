@@ -1938,9 +1938,10 @@ export class DelegationRouter {
 
   /**
    * Stops following every reply offered so far, without a verdict, for a graceful stop of the
-   * call. While a stop waits for its closing notice the bridge reads none of the model's speech,
-   * so no reply could be judged heard; following them would only offer each a second time over
-   * the notice and then record it unheard at the hang-up.
+   * call. From the moment a stop begins the router is given none of the model's speech, so no
+   * reply could be judged heard; following them would only offer each a second time over the
+   * closing notice, or while the stop waits for the call to take it, and then record it unheard at
+   * the hang-up.
    */
   stopFollowingReplies(): void {
     if (this.#isClosed()) return;

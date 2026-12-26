@@ -90,6 +90,8 @@ bridge holds it for that call and speaks it once when it can; `session end` then
 the caller has not been told yet (`callerNotice: "held-for-call"`). A graceful stop waits up to
 twelve seconds for such a call to take held replies and its closing notice before hanging up;
 that time comes out of the closing notice's thirty seconds.
+A stopping bridge stops following replies when that wait begins and never offers one again: it no
+longer reads the call's transcript, so it could only judge a reply unheard and repeat it.
 The bridge logs an unconfirmed-notice warning if it lacks transcript evidence. The voice
 transcript is evidence of what the model said. The bridge has no listener-side playback receipt.
 A disconnected caller cannot receive speech.
