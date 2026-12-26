@@ -65,8 +65,9 @@ bridge_port() {
 }
 PORT=$(bridge_port "${VOX_PORT-7331}") || exit 2
 BASE="http://127.0.0.1:${PORT}"
-SOCKET="${HOME}/.agentvox/run/${PORT}.sock"
-LOG_DIR="${HOME}/.agentvox"
+BRIDGE_HOME="${HOME}"
+SOCKET="${BRIDGE_HOME}/.agentvox/run/${PORT}.sock"
+LOG_DIR="${BRIDGE_HOME}/.agentvox"
 LOG_FILE="${LOG_DIR}/server.log"
 PLUGIN_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
@@ -93,14 +94,14 @@ fi
 . "${PLUGIN_ROOT}/scripts/private-socket.sh"
 RUN_DIR="${LOG_DIR}/run"
 if [ -e "${RUN_DIR}" ] || [ -L "${RUN_DIR}" ]; then
-  if ! socket_dirs_are_private "${HOME}"; then
+  if ! socket_dirs_are_private "${BRIDGE_HOME}"; then
     echo "vox: Agent Vox won't start: ~/.agentvox/run must belong to you and be private (chmod 700 ~/.agentvox/run)." >&2
     exit 1
   fi
 fi
 
 healthy() {
-  socket_is_private "${HOME}" "${PORT}" || return 1
+  socket_is_private "${BRIDGE_HOME}" "${PORT}" || return 1
   curl -q --noproxy '*' --unix-socket "${SOCKET}" -fsS --max-time 2 "${BASE}/api/health" >/dev/null 2>&1
 }
 

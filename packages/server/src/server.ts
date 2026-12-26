@@ -434,6 +434,9 @@ function setupCancellation(setup: CallSetup): CallSetupCancelledError | undefine
 /** The peer-report budget shared by every surface that reports while holding no call. */
 const NO_CALL_KEY = "no call";
 
+/** Where the TCP port listens, and the only address a client of it may connect from. */
+const LOOPBACK_ADDRESS = "127.0.0.1";
+
 /** Bounds a credential lookup so a stalled provider cannot hold the diagnostic request open. */
 async function credentialExpiryWithDeadline(store: MailboxStore): Promise<Date | null> {
   return withDeadline(store.credentialExpiry(), 3000,
@@ -2247,7 +2250,7 @@ export class AgentVoxServer {
       const server = this.#router.createServer("tcp");
       this.#http = server;
       server.once("error", reject);
-      server.listen(this.#opts.config.port, "127.0.0.1", () => {
+      server.listen(this.#opts.config.port, LOOPBACK_ADDRESS, () => {
         const address = server.address();
         const port = typeof address === "object" && address !== null ? address.port : this.#opts.config.port;
         this.#port = port;
@@ -3119,7 +3122,10 @@ export class AgentVoxServer {
   async #admitPeer(socket: Socket): Promise<boolean> {
     const uid = process.getuid?.();
     if (uid === undefined || !peerOwnerSupported(process.platform)) return true;
-    const { remotePort: peerPort, localPort: bridgePort } = socket;
+    const { remoteAddress, localAddress, remotePort: peerPort, localPort: bridgePort } = socket;
+    // The lookup names a connection by its ports, both ends on 127.0.0.1. From any other address of
+    // this machine another account can reuse the port of the user's own open connection.
+    if (remoteAddress !== LOOPBACK_ADDRESS || localAddress !== LOOPBACK_ADDRESS) return false;
     if (peerPort === undefined || bridgePort === undefined) return false;
     const ask = this.#opts.peerIsSameUser ?? peerIsSameUser;
     return ask({ peerPort, bridgePort }, { platform: process.platform, uid });

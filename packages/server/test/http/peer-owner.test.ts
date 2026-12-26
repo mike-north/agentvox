@@ -86,7 +86,10 @@ describe("whose connection it is, on macOS", () => {
   it("asks only for the user's own processes and that one port", async () => {
     const calls: string[][] = [];
     await peerIsSameUser(CONNECTION, { platform: "darwin", uid: 501, runCommand: (file, args) => { calls.push([file, ...args]); return Promise.resolve(""); } });
-    expect(calls).toEqual([["/usr/sbin/lsof", "-nP", "-a", "-u", "501", "-iTCP@127.0.0.1:51966", "-Fn"]]);
+    expect(calls).toHaveLength(1);
+    const [file, ...args] = calls[0] ?? [];
+    expect(file).toBe("/usr/sbin/lsof");
+    expect(args).toEqual(["-nP", "-a", "-u", "501", "-iTCP@127.0.0.1:51966", "-Fn"]);
   });
 });
 
@@ -159,6 +162,30 @@ describe("the bridge's TCP port", () => {
     expect((await fetch(`${h.origin}/api/health`)).status).toBe(200);
     expect(await handshake(`ws://127.0.0.1:${String(h.port)}/api/surface`, h.origin)).toBe(101);
   });
+});
+
+// Linux routes all of 127.0.0.0/8 to loopback; macOS configures only 127.0.0.1.
+it.runIf(process.platform === "linux")("bug: another account passes by reusing the user's port from another loopback address", async () => {
+  const server = new AgentVoxServer({
+    config: { ...DEFAULT_CONFIG, port: 0, openBrowser: false, openaiApiKey: "fake", openaiProjectId: "fake" },
+    publicDir: mkdtempSync(join(tmpdir(), "vox-peer-")), home: privateHome(),
+  });
+  closers.push(() => server.close());
+  const port = await server.listen();
+  /** The status line a bare request gets on a connection from `localAddress`, which stays open. */
+  const ask = async (localAddress: string, localPort?: number): Promise<{ status: string; localPort: number }> => {
+    const client = connect({ port, host: "127.0.0.1", localAddress, ...(localPort === undefined ? {} : { localPort }) });
+    closers.push(() => { client.destroy(); return Promise.resolve(); });
+    client.write(`GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:${String(port)}\r\n\r\n`);
+    const answer = await new Promise<string>((resolve, reject) => {
+      client.once("data", (chunk: Buffer) => { resolve(chunk.toString("utf8")); });
+      client.once("error", reject);
+    });
+    return { status: answer.split("\r\n")[0] ?? "", localPort: client.localPort ?? 0 };
+  };
+  const own = await ask("127.0.0.1");
+  expect(own.status).toBe("HTTP/1.1 200 OK");
+  expect((await ask("127.0.0.2", own.localPort)).status).toBe("HTTP/1.1 403 Forbidden");
 });
 
 it("asks once for a connection that carries several requests", async () => {

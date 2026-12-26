@@ -457,7 +457,10 @@ describe("a shell bridge client whose default port is a guarded port", () => {
       join(ROOT, "agent-plugins/agentvox/scripts/bridge-hook.sh"),
       "utf8",
     ).replace('ORIGIN="http://127.0.0.1:7331"', `ORIGIN="${origin(scratchPort)}"`)
-      .replace('SOCKET="${SOCKET_DIR}/7331.sock"', `SOCKET="\${SOCKET_DIR}/${String(scratchPort)}.sock"`);
+      .replace("/.agentvox/run/7331.sock", `/.agentvox/run/${String(scratchPort)}.sock`);
+    // The hook connects only when the check beside it finds the socket directory private.
+    script("private-socket.sh", readFileSync(join(ROOT, "agent-plugins/agentvox/scripts/private-socket.sh"), "utf8"));
+    mkdirSync(join(dir, "home", ".agentvox", "run"), { recursive: true, mode: 0o700 });
     const hook = script("bridge-hook.sh", text);
     run([hook, "stop", "4"], { PATH: SAFE_PATH }, { input: "{}" });
     expectBlocked();

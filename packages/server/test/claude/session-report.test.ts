@@ -152,15 +152,14 @@ describe("session report lifecycle", () => {
   it("bug: ended sessions are forgotten oldest first past the bound, never a current one", async () => {
     const reports = new SessionReports(() => Promise.resolve(pid));
     await reports.put(report("current", "/current"));
-    for (let i = 0; i <= MAX_IDLE_SOCKETS; i += 1) {
-      const id = String(i);
-      await reports.put(report(id, `/${id}`));
-      await reports.end({ sessionId: id, socketPath: `/${id}`, sequence: ++sequence });
-    }
+    const ids = Array.from({ length: MAX_IDLE_SOCKETS + 1 }, (_, i) => String(i));
+    for (const id of ids) await reports.put(report(id, `/${id}`));
+    // They end in the reverse of the order they started, so the last one started ended longest ago.
+    for (const id of [...ids].reverse()) await reports.end({ sessionId: id, socketPath: `/${id}`, sequence: ++sequence });
     await reports.prune();
-    expect(reports.isRetired("0")).toBe(false);
-    expect(reports.isRetired("1")).toBe(true);
-    expect(reports.isRetired(String(MAX_IDLE_SOCKETS))).toBe(true);
+    expect(reports.isRetired(String(MAX_IDLE_SOCKETS))).toBe(false);
+    expect(reports.isRetired(String(MAX_IDLE_SOCKETS - 1))).toBe(true);
+    expect(reports.isRetired("0")).toBe(true);
     expect(reports.get("current")?.socketPath).toBe("/current");
   });
 

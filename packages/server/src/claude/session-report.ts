@@ -81,7 +81,10 @@ interface SocketReports {
  */
 export const MAX_IDLE_SOCKETS = 256;
 
-/** Reports require a valid socket; ordering survives failed checks for this bridge's lifetime. */
+/**
+ * Reports require a valid socket. A socket's event order survives failed checks, and is forgotten
+ * only once it is among the longest idle beyond {@link MAX_IDLE_SOCKETS}.
+ */
 export class SessionReports {
   readonly #reports = new Map<string, SessionReport>();
   readonly #sockets = new Map<string, SocketReports>();
@@ -161,6 +164,9 @@ export class SessionReports {
     this.#reports.delete(event.sessionId);
     this.#invalidateGeneration(event.sessionId, event.socketPath);
     state.retired = event.sessionId;
+    // Kept in the order sessions ended, which is the order `prune` forgets them in.
+    this.#sockets.delete(event.socketPath);
+    this.#sockets.set(event.socketPath, state);
     return true;
   }
 
@@ -182,7 +188,7 @@ export class SessionReports {
   }
   /**
    * Rechecks the sockets that hold a report and discards credentials when ownership can no longer be
-   * established. Of the others, which have no credential to discard and are not checked, the oldest
+   * established. Of the others, which have no credential to discard and are not checked, the longest idle
    * beyond {@link MAX_IDLE_SOCKETS} are forgotten.
    */
   async prune(): Promise<void> {

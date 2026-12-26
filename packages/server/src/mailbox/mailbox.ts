@@ -1641,7 +1641,8 @@ export class MailboxService {
         data: { error, cause },
       });
       const expired = reservation?.cancellation.reason === err && err instanceof DOMException && err.name === "TimeoutError";
-      if (reservation !== null && (opening || expired)) {
+      // Releasing an offer whose binding ended leaves its phone waiting unless this says so.
+      if (reservation !== null && (opening || expired || !p.current())) {
         reservation.release();
         this.#preparing.delete(reservation);
         reservation = null;
