@@ -10,7 +10,8 @@
  *
  * Tier A plays GPT-Live as a logged call shows it (17:44:26 commentary, 17:44:27 "Mm-hmm.",
  * 17:44:44 the next delegation), and checks the bridge records the reply unheard and offers it
- * again once the user has stopped. Tier B plays the question, then a long remark that runs over
+ * again once the user has stopped; a permission held during that wait, which keeps the offer back,
+ * leaves those checks confounded. Tier B plays the question, then a long remark that runs over
  * the reply's arrival, and checks the bridge reaches a verdict on the reply, re-offering it if no
  * sentence carried it; whether the real model voices a held reply is what it records.
  *
@@ -18,6 +19,7 @@
  * @see https://developers.openai.com/api/docs/guides/live-prompting ("Interruptions")
  */
 import type { LoggedEvent } from "../../src/observability/events.js";
+import { checkUnlessHeld } from "../harness/held-permission.js";
 import { describeLags, finalWordLags } from "../harness/run-checks.js";
 import type { Scenario, ScenarioContext } from "../harness/scenario.js";
 
@@ -70,17 +72,19 @@ async function scripted(ctx: ScenarioContext): Promise<void> {
   ctx.check("A's reply reached the model while the user was speaking (the situation under test)", replyAt !== null, replyAt === null ? "no commentary for A within 120 s" : "commentary for A arrived mid-speech");
   const offeredOnce = standIn.record.commands.filter((c) => c.delegationId === a && c.type === "session.commentary.append").length;
 
+  const stoppedSeq = ctx.bridge.events.at(-1)?.seq ?? 0;
   const userStopped = standIn.nowMs();
   const b = standIn.delegate(userStopped + 100);
   standIn.voiceFragment("Right, I'll pass that along.", userStopped + 600, userStopped + 1800);
 
   const reoffered = await ctx.waitForEvent("A's reply offered again", (e) => e.kind === "request.reply-reoffered" && e.request === a, 45_000).catch(() => null);
-  ctx.check("the bridge offered A's unheard reply again after the user stopped", reoffered !== null, reoffered === null ? "no request.reply-reoffered for A within 45 s" : `${reoffered.kind}: ${reoffered.msg}`);
+  checkUnlessHeld(ctx, stoppedSeq, "the bridge offered A's unheard reply again after the user stopped", reoffered !== null, reoffered === null ? "no request.reply-reoffered for A within 45 s" : `${reoffered.kind}: ${reoffered.msg}`);
   const again = standIn.record.commands.filter((c) => c.delegationId === a && c.type === "session.commentary.append").length > offeredOnce;
-  ctx.check("the second offer reached the model, keyed to A", again, `commentary keyed to A: ${String(standIn.record.commands.filter((c) => c.delegationId === a).length)}; B ${b}`);
+  checkUnlessHeld(ctx, stoppedSeq, "the second offer reached the model, keyed to A", again, `commentary keyed to A: ${String(standIn.record.commands.filter((c) => c.delegationId === a).length)}; B ${b}`);
   // The stand-in never speaks it, so the second offer ends unheard: recorded, nothing more sent.
   const unheard = await ctx.waitForEvent("A's reply recorded unheard", (e) => e.kind === "request.reply-unheard" && e.request === a, 45_000).catch(() => null);
-  ctx.check("the bridge recorded A's reply unheard after its one re-offer", unheard !== null && (unheard.data as { reoffered?: unknown }).reoffered === true, unheard === null ? "no request.reply-unheard for A" : `${unheard.kind}: ${JSON.stringify(unheard.data)}`);
+  // The second offer's own wait starts with it; when it never came, what kept it back still counts.
+  checkUnlessHeld(ctx, reoffered?.seq ?? stoppedSeq, "the bridge recorded A's reply unheard after its one re-offer", unheard !== null && (unheard.data as { reoffered?: unknown }).reoffered === true, unheard === null ? "no request.reply-unheard for A" : `${unheard.kind}: ${JSON.stringify(unheard.data)}`);
 }
 
 /** Tier B: the real model, with the user's long remark running over the reply's arrival. */
