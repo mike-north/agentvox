@@ -9,10 +9,11 @@
  *
  * @see ../../../../docs/superpowers/specs/2026-12-02-shell-agent-sessions.md
  */
+import { LISTEN_REPLY_NOTICE_RECEIPT, SAY_SENT_OUTCOME, SAY_NOT_HEARD_OUTCOME, SAY_NO_LIVE_CALL_OUTCOME, SAY_HELD_FOR_CALL_OUTCOME, SAY_WRONG_REQUEST_OUTCOME } from "@agtvox/contracts";
 import { randomUUID } from "node:crypto";
 import { DEFAULT_DELIVERY_CONFIRM_MS } from "../bridge/agent-adapter.js";
 import type { AgentAdapter, AgentEventSource, AgentPhrasebook, DeliveryPolicy, DroppedCapture, HandoverFacts } from "../bridge/agent-adapter.js";
-import type { AgentDescription, AgentEvent, DelegatedRequest, PermissionDecision, SayOutcome } from "@agtvox/contracts";
+import type { AgentDescription, AgentEvent, DelegatedRequest, ListenOfferResult, PermissionDecision, SayOutcome } from "@agtvox/contracts";
 
 import { claudePhrasebook } from "../claude/phrasebook.js";
 import { reportedText } from "../openai/prompt.js";
@@ -20,19 +21,17 @@ import { reportedText } from "../openai/prompt.js";
 /** An item in the shell session that can be offered to the listener. */
 type ListenItem =
   | { readonly outcome: "request"; readonly request: DelegatedRequest }
-  | { readonly outcome: "reply-not-heard"; readonly requestId: string };
+  | { readonly outcome: typeof LISTEN_REPLY_NOTICE_RECEIPT; readonly requestId: string };
 
 /** An available item carries the lease for this delivery attempt. */
-export type ListenResult =
-  | (ListenItem & { readonly deliveryId: string; readonly expiresAt: number })
-  | { readonly outcome: "timeout" | "wrong-session" | "already-listening" | "cancelled" };
+export type ListenResult = Exclude<ListenOfferResult, { outcome: "delivery-expired" | "bridge-unavailable" }>;
 
 const answerLocation = "the host transport";
 
 export type ShellDelivery = "queued" | "uncertain" | "handed-off";
 
 /** How a request completed: what a retry of its reply is answered with. */
-export type ShellCompletion = "sent" | "no-live-call" | "held-for-call" | "not-heard";
+export type ShellCompletion = typeof SAY_SENT_OUTCOME | typeof SAY_NO_LIVE_CALL_OUTCOME | typeof SAY_HELD_FOR_CALL_OUTCOME | typeof SAY_NOT_HEARD_OUTCOME;
 
 /** How long a delivery attempt owns an item, and how long a refused reply stays the agent's to retry. */
 export const SHELL_DELIVERY_LEASE_MS = 10_000;
@@ -155,7 +154,7 @@ export class ShellAgentAdapter implements AgentAdapter {
   /** Notice-capable listeners take notices first. Older listeners advance the same request FIFO. */
   #available(acceptsReplyNotices: boolean, claimId: string, signal?: AbortSignal): ListenResult | undefined {
     const requestId = acceptsReplyNotices ? this.#replyNotices[0] : undefined;
-    if (requestId !== undefined) return this.#reserve({ outcome: "reply-not-heard", requestId }, claimId, signal);
+    if (requestId !== undefined) return this.#reserve({ outcome: LISTEN_REPLY_NOTICE_RECEIPT, requestId }, claimId, signal);
     const next = this.#queue.values().next();
     return next.done ? undefined : this.#reserve({ outcome: "request", request: next.value.request }, claimId, signal);
   }
@@ -308,15 +307,15 @@ export class ShellAgentAdapter implements AgentAdapter {
   }
 
   reply(requestId: string | undefined, deliver: (call: symbol | undefined, requestId: string) => SayOutcome, signal?: AbortSignal): SayOutcome {
-    if (requestId === undefined || this.#closed || signal?.aborted === true) return "wrong-request";
+    if (requestId === undefined || this.#closed || signal?.aborted === true) return SAY_WRONG_REQUEST_OUTCOME;
     const completed = this.#completed.get(requestId);
     if (completed !== undefined) return completed;
     const first = this.#queue.values().next().value;
-    if (first?.request.id !== requestId || first.delivery === "queued") return "wrong-request";
+    if (first?.request.id !== requestId || first.delivery === "queued") return SAY_WRONG_REQUEST_OUTCOME;
     // A matching reply also proves receipt if it raced the transport confirmation.
     this.#recordHandoff();
     const outcome = deliver(this.#queue.get(requestId)?.call, requestId);
-    if (outcome === "sent" || outcome === "no-live-call") this.#complete(requestId, outcome);
+    if (outcome === SAY_SENT_OUTCOME || outcome === SAY_NO_LIVE_CALL_OUTCOME) this.#complete(requestId, outcome);
     return outcome;
   }
 
@@ -325,7 +324,7 @@ export class ShellAgentAdapter implements AgentAdapter {
    * holds it (`held-for-call`), or the bridge spoke the held reply itself (`sent`). Only a request
    * whose reply was attempted, so one the agent received, can be settled this way.
    */
-  settle(requestId: string, outcome: "sent" | "held-for-call"): boolean {
+  settle(requestId: string, outcome: typeof SAY_SENT_OUTCOME | typeof SAY_HELD_FOR_CALL_OUTCOME): boolean {
     if (this.#closed) return false;
     const first = this.#queue.values().next().value;
     if (first?.request.id !== requestId || first.delivery === "queued") return false;
@@ -336,14 +335,14 @@ export class ShellAgentAdapter implements AgentAdapter {
 
   /** A reply the bridge held after its request completed has now been handed to its call. */
   heldReplySpoken(requestId: string): void {
-    if (this.#completed.get(requestId) === "held-for-call") this.#completed.set(requestId, "sent");
+    if (this.#completed.get(requestId) === SAY_HELD_FOR_CALL_OUTCOME) this.#completed.set(requestId, SAY_SENT_OUTCOME);
   }
 
   /** Updates retry evidence and wakes the listener without re-opening the completed request. */
   replyNotHeard(requestId: string): void {
     const outcome = this.#completed.get(requestId);
-    if (outcome !== "sent" && outcome !== "held-for-call") return;
-    this.#completed.set(requestId, "not-heard");
+    if (outcome !== SAY_SENT_OUTCOME && outcome !== SAY_HELD_FOR_CALL_OUTCOME) return;
+    this.#completed.set(requestId, SAY_NOT_HEARD_OUTCOME);
     if (this.#closed) return;
     this.#replyNotices.push(requestId);
     this.#waiting?.("available");

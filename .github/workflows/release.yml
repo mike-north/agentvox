@@ -208,6 +208,9 @@ jobs:
       - name: Build packages
         run: pnpm build
 
+      - name: Typecheck server source
+        run: pnpm --filter agentvox check:typecheck-source
+
       - name: Pack packages
         id: pack
         uses: changesets/action/pack@8e7ff653316c02f4d48119ea3c54515d9625d65a # v2.2.0

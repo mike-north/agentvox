@@ -176,6 +176,30 @@ describe("doctor on both agent surfaces", () => {
       expect(mcp).not.toContain("allowLocalBinding");
     });
 
+    it.each([
+      { excludedCommands: ["vox doctor"], missing: "vox say *" },
+      { excludedCommands: ["vox say *"], missing: "vox doctor" },
+      { excludedCommands: ["vox say *", "vox doctor"], missing: "vox ready" },
+      { excludedCommands: ["vox say *", "vox doctor", "vox ready"], missing: null },
+    ])("uses the same sandbox settings advice on both surfaces (missing: $missing)", async ({ excludedCommands, missing }) => {
+      const settingsDir = join(home, ".claude");
+      mkdirSync(settingsDir);
+      writeFileSync(join(settingsDir, "settings.json"), JSON.stringify({
+        sandbox: { enabled: true, excludedCommands },
+        permissions: { allow: ["Bash(vox say:*)", "Bash(vox ready:*)"] },
+      }));
+
+      const [cli, mcp] = await Promise.all([cliReport(), mcpReport()]);
+      expect(cli.stdout).toBe(`${mcp}\n`);
+      if (missing === null) {
+        expect(mcp).not.toContain("sandbox may be blocking vox");
+      } else {
+        expect(mcp.split("\n")).toContain(
+          `Claude Code's sandbox may be blocking vox. Merge ${SANDBOX_SETTINGS} into ~/.claude/settings.json and run each vox command on its own. If a managed policy forbids exclusions, use the MCP tools.`,
+        );
+      }
+    });
+
     it("says nothing about the sandbox outside it", async () => {
       const cli = await cliReport();
 

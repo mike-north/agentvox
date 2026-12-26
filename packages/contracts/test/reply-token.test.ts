@@ -19,6 +19,7 @@ import {
   SAY_OUTCOMES,
   SAY_RESULT_TEXT,
   sayInputSchema,
+  sayRefusalOutcomeOf,
   sayTokenRefusalSchema,
 } from "../src/index.js";
 
@@ -98,6 +99,19 @@ describe("the reply-token refusal", () => {
     expect(sayTokenRefusalSchema.parse(body)).toEqual(body);
     expect(sayTokenRefusalSchema.safeParse({ ...body, outcome: "no-live-call" }).success).toBe(false);
     expect(sayTokenRefusalSchema.safeParse({ ...body, ok: true }).success).toBe(false);
+  });
+
+  it("counts as a refusal only with the status the bridge sends it with", () => {
+    const refused = { ok: false, outcome: "reply-token-refused", error: "detail" };
+    const unavailable = { ok: false, outcome: "reply-unavailable", error: "detail" };
+    expect(sayRefusalOutcomeOf(403, refused)).toBe("reply-token-refused");
+    expect(sayRefusalOutcomeOf(503, unavailable)).toBe("reply-unavailable");
+    // A refusal body with another status is a real rejection, not an unspoken outcome.
+    expect(sayRefusalOutcomeOf(503, refused)).toBeUndefined();
+    expect(sayRefusalOutcomeOf(403, unavailable)).toBeUndefined();
+    expect(sayRefusalOutcomeOf(200, refused)).toBeUndefined();
+    expect(sayRefusalOutcomeOf(403, { ...refused, extra: 1 })).toBeUndefined();
+    expect(sayRefusalOutcomeOf(403, null)).toBeUndefined();
   });
 });
 

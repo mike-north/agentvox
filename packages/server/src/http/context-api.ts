@@ -1,14 +1,14 @@
 /** Local routes through which a bound plugin claims and acknowledges conversation context. */
-import { contextClaimSchema, contextFallbackSchema, contextReceiptSchema, type ContextClaim, type ContextFallback, type ContextReceipt, type ContextRow } from "@agtvox/contracts";
+import { CONTEXT_CLAIM_PATH, CONTEXT_RECEIPT_PATH, CONTEXT_FALLBACK_PATH, contextClaimSchema, contextFallbackSchema, contextReceiptSchema, type ContextClaim, type ContextFallback, type ContextReceipt, type ContextRow } from "@agtvox/contracts";
 import { parseBody, registerLocalPost } from "./api.js";
 import { sendJson, type Router } from "./router.js";
 
 /** The bound session asks for a context row. */
-export const CONTEXT_CLAIM_PATH = "/api/context/claim";
+export { CONTEXT_CLAIM_PATH } from "@agtvox/contracts";
 /** The session reports whether it stored its claimed row unchanged. */
-export const CONTEXT_RECEIPT_PATH = "/api/context/receipt";
+export { CONTEXT_RECEIPT_PATH } from "@agtvox/contracts";
 /** A session reports that it used a full request because context was unavailable. */
-export const CONTEXT_FALLBACK_PATH = "/api/context/fallback";
+export { CONTEXT_FALLBACK_PATH } from "@agtvox/contracts";
 
 /** The binding's context queue, independent of the HTTP transport. */
 export interface ContextRouteDeps {

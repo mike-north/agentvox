@@ -4,8 +4,9 @@
  * sources fail closed, including voice deliveries relayed into the coding session.
  * The command file can reach the model, so it contains help only and never mints.
  */
-import { matches } from "./surface";
-import type { BandCommand, Shape } from "./surface";
+import type { CommandResult } from "@agtvox/contracts";
+import { commandResultSchemas } from "./contracts.generated.js";
+import type { BandCommand } from "./surface";
 
 /** A refusal carries no invitation and needs no bridge request. */
 export const PHONE_LINK_ORIGIN_REFUSAL = "This command needs you to type /agentvox:link directly in this session.";
@@ -25,23 +26,12 @@ export function phoneLinkCommand(id: string, sessionId: string): BandCommand {
 }
 
 /** The secret result belongs only to the command's returned transcript text. */
-export interface PhoneLinkResult {
-  /** Public mailbox identifier, safe to show independently of the invitation. */
-  readonly id: string;
-  /** Complete joining credential, including its fragment key. */
-  readonly link: string;
-  /** Signing deadline; credential expiry may shorten the usual 15-minute window. */
-  readonly expiresAt: string;
-}
-
-/** The exact result shared with the bridge; unknown fields are not partly trusted. */
-export const PHONE_LINK_RESULT_SHAPE: Shape = {
-  object: { id: "string", link: "string", expiresAt: "string" },
-};
+type PhoneLinkResult = CommandResult<"remoteLink.mintForSession">;
 
 /** A bridge acknowledgement carrying precisely an invitation, or no usable result. */
 export function parsePhoneLinkResult(value: unknown): PhoneLinkResult | null {
-  return matches(PHONE_LINK_RESULT_SHAPE, value) ? value as PhoneLinkResult : null;
+  const answer = commandResultSchemas["remoteLink.mintForSession"].safeParse(value);
+  return answer.success ? answer.data : null;
 }
 
 /** The invitation and its exposure are shown together every time it enters the conversation. */

@@ -703,10 +703,13 @@ export const bridgeStateSchema: z.ZodObject<{
 }, z.core.$strict>;
 
 // @public
+export const CALL_DROP_HEADER = "x-agentvox-call-drop";
+
+// @public
 export const CALL_START_ROW_MAX_CHARS = 1000;
 
 // @public
-export const CALL_START_TAG = "[agentvox \u00B7 call]";
+export const CALL_START_TAG: string;
 
 // @public
 export function callDropDetail(reason: CallDropReason, recovery?: CallDropRecovery): string;
@@ -914,6 +917,15 @@ export const commandResultSchemas: {
 export function containsReplyToken(text: string): boolean;
 
 // @public
+export const CONTEXT_CLAIM_PATH = "/api/context/claim";
+
+// @public
+export const CONTEXT_FALLBACK_PATH = "/api/context/fallback";
+
+// @public
+export const CONTEXT_RECEIPT_PATH = "/api/context/receipt";
+
+// @public
 export type ContextClaim = z.infer<typeof contextClaimSchema>;
 
 // @public
@@ -1022,6 +1034,12 @@ export interface DelegatedRequest {
 }
 
 // @public
+export const DELEGATION_RE: RegExp;
+
+// @public
+export const DELEGATION_TAG_RE: RegExp;
+
+// @public
 export const DELIVERY_STATES: readonly ["queued", "delivered", "taken-up", "answered", "undelivered"];
 
 // @public
@@ -1046,6 +1064,12 @@ export const ENDED_DELIVERIES: readonly ["answered", "undelivered", "unfinished"
 export type EndedDelivery = (typeof ENDED_DELIVERIES)[number];
 
 // @public
+export const ENVELOPE_RE: RegExp;
+
+// @public
+export function envelopeTag(kind: string, id?: string): string;
+
+// @public
 export function estimateSayTokens(text: string): number;
 
 // @public
@@ -1057,6 +1081,9 @@ export interface EventEnvelope {
 }
 
 // @public
+export const EXCHANGE_RE: RegExp;
+
+// @public
 export interface ExchangeLine {
     // (undocumented)
     readonly speaker: ExchangeSpeaker;
@@ -1065,6 +1092,9 @@ export interface ExchangeLine {
 
 // @public
 export type ExchangeSpeaker = "user" | "voice";
+
+// @public
+export const HEALTH_PATH = "/api/health";
 
 // @public
 export interface HeartbeatFrame {
@@ -1094,10 +1124,28 @@ export type IceConnectionState = (typeof ICE_CONNECTION_STATES)[number];
 export function isCommandName(name: string): name is CommandName;
 
 // @public
+export function isSayRefusalOutcome(outcome: SayOutcome): outcome is SayRefusalOutcome;
+
+// @public
+export const LISTEN_DELIVERY_PATHS: {
+    readonly validate: "/api/tools/listen/validate";
+    readonly output: "/api/tools/listen/output";
+};
+
+// @public
+export const LISTEN_PATH = "/api/tools/listen";
+
+// @public
+export const LISTEN_RECEIPT_PATH = "/api/tools/listen/receipt";
+
+// @public
 export const LISTEN_RECEIPTS_HEADER = "agentvox-listen-receipts";
 
 // @public
 export const LISTEN_REPLY_NOTICE_RECEIPT = "reply-not-heard";
+
+// @public
+export const LISTEN_TIMEOUT_RANGE_MESSAGE: string;
 
 // @public
 export const listenInputSchema: z.ZodObject<{
@@ -1107,16 +1155,19 @@ export const listenInputSchema: z.ZodObject<{
 }, z.core.$strict>;
 
 // @public
+export type ListenOfferResult = z.infer<typeof listenOfferResultSchema>;
+
+// @public
 export const listenOfferResultSchema: z.ZodDiscriminatedUnion<[z.ZodObject<{
     request: z.ZodObject<{
         id: z.ZodString;
-        exchange: z.ZodArray<z.ZodObject<{
+        exchange: z.ZodReadonly<z.ZodArray<z.ZodObject<{
             speaker: z.ZodEnum<{
                 user: "user";
                 voice: "voice";
             }>;
             text: z.ZodString;
-        }, z.core.$strip>>;
+        }, z.core.$strip>>>;
         continues: z.ZodOptional<z.ZodObject<{
             requestId: z.ZodString;
             earlierWords: z.ZodOptional<z.ZodString>;
@@ -1146,16 +1197,19 @@ export const listenOfferResultSchema: z.ZodDiscriminatedUnion<[z.ZodObject<{
 }, z.core.$strip>], "outcome">;
 
 // @public
+export type ListenResult = z.infer<typeof listenResultSchema>;
+
+// @public
 export const listenResultSchema: z.ZodDiscriminatedUnion<[z.ZodObject<{
     request: z.ZodObject<{
         id: z.ZodString;
-        exchange: z.ZodArray<z.ZodObject<{
+        exchange: z.ZodReadonly<z.ZodArray<z.ZodObject<{
             speaker: z.ZodEnum<{
                 user: "user";
                 voice: "voice";
             }>;
             text: z.ZodString;
-        }, z.core.$strip>>;
+        }, z.core.$strip>>>;
         continues: z.ZodOptional<z.ZodObject<{
             requestId: z.ZodString;
             earlierWords: z.ZodOptional<z.ZodString>;
@@ -1201,6 +1255,9 @@ export const MASKED_REPLY_TOKEN = "vrt_\u2026";
 
 // @public
 export function maskReplyTokens(text: string): string;
+
+// @public
+export const MAX_HELD_SAYS = 4;
 
 // @public
 export const MAX_USER_NAME_CHARS = 40;
@@ -1289,6 +1346,33 @@ export const phoneLinkReadinessSchema: z.ZodObject<{
         limited: z.ZodBoolean;
     }, z.core.$strict>>;
 }, z.core.$strict>;
+
+// @public
+export interface PollingAnswer {
+    // (undocumented)
+    readonly envelope: AckEnvelope | RejectedEnvelope;
+    readonly seq: number;
+}
+
+// @public
+export interface PollingSnapshot {
+    readonly answers: readonly PollingAnswer[];
+    readonly notices?: readonly SayNotice[];
+    // (undocumented)
+    readonly rev: number;
+    // (undocumented)
+    readonly run: string;
+    readonly state?: BridgeState;
+}
+
+// @public
+export function quotedLine(text: string, label?: string): string;
+
+// @public
+export function quotedTurnText(line: string, label: string): string | null;
+
+// @public
+export const READY_PATH = "/api/tools/ready";
 
 // @public
 export const readyInputSchema: z.ZodObject<{}, z.core.$strict>;
@@ -1671,6 +1755,146 @@ export const receivedBridgeFrameSchema: z.ZodUnion<readonly [z.ZodDiscriminatedU
 export type ReceivedCallEndedBy = CallEndedBy | "unrecognised";
 
 // @public
+export const receivedPollingSnapshotSchema: z.ZodObject<{
+    run: z.ZodString;
+    rev: z.ZodInt;
+    state: z.ZodExactOptional<z.ZodObject<{
+        tcp: z.ZodExactOptional<z.ZodEnum<{
+            listening: "listening";
+            "port-in-use": "port-in-use";
+        }>>;
+        call: z.ZodObject<{
+            phase: z.ZodEnum<{
+                connecting: "connecting";
+                live: "live";
+                "awaiting-rejoin": "awaiting-rejoin";
+                ending: "ending";
+                idle: "idle";
+            }>;
+            media: z.ZodNullable<z.ZodEnum<{
+                laptop: "laptop";
+                phone: "phone";
+            }>>;
+            placement: z.ZodNullable<z.ZodObject<{
+                id: z.ZodString;
+                status: z.ZodEnum<{
+                    waiting: "waiting";
+                    lapsed: "lapsed";
+                }>;
+                expiresAt: z.ZodExactOptional<z.ZodNumber>;
+                startOnArrival: z.ZodExactOptional<z.ZodBoolean>;
+                sessionId: z.ZodExactOptional<z.ZodString>;
+                sessionLabel: z.ZodExactOptional<z.ZodString>;
+            }, z.core.$strict>>;
+            dropped: z.ZodExactOptional<z.ZodEnum<{
+                unknown: "unknown";
+                "connection-lost": "connection-lost";
+                expired: "expired";
+            }>>;
+            standby: z.ZodExactOptional<z.ZodObject<{
+                enabled: z.ZodBoolean;
+                paused: z.ZodBoolean;
+                waitingNotes: z.ZodNumber;
+                undeliveredNotes: z.ZodExactOptional<z.ZodNumber>;
+                savings: z.ZodNullable<z.ZodObject<{
+                    mode: z.ZodEnum<{
+                        measured: "measured";
+                        estimated: "estimated";
+                    }>;
+                    milliseconds: z.ZodNumber;
+                    usd: z.ZodNumber;
+                }, z.core.$strict>>;
+            }, z.core.$strict>>;
+            tokenGeneration: z.ZodExactOptional<z.ZodNumber>;
+            rejoinUntil: z.ZodExactOptional<z.ZodNumber>;
+            rejoinLimited: z.ZodExactOptional<z.ZodBoolean>;
+            phoneHandover: z.ZodExactOptional<z.ZodEnum<{
+                pending: "pending";
+            }>>;
+        }, z.core.$strict>;
+        muted: z.ZodBoolean;
+        session: z.ZodNullable<z.ZodObject<{
+            agent: z.ZodString;
+            label: z.ZodString;
+            cwd: z.ZodNullable<z.ZodString>;
+            id: z.ZodNullable<z.ZodString>;
+            bindingGeneration: z.ZodNumber;
+            reachable: z.ZodBoolean;
+            activitySeen: z.ZodBoolean;
+        }, z.core.$strict>>;
+        agent: z.ZodObject<{
+            requests: z.ZodReadonly<z.ZodArray<z.ZodObject<{
+                id: z.ZodString;
+                delivery: z.ZodEnum<{
+                    queued: "queued";
+                    delivered: "delivered";
+                    "taken-up": "taken-up";
+                    answered: "answered";
+                    undelivered: "undelivered";
+                }>;
+            }, z.core.$strict>>>;
+            lastEnded: z.ZodNullable<z.ZodObject<{
+                id: z.ZodString;
+                delivery: z.ZodEnum<{
+                    answered: "answered";
+                    undelivered: "undelivered";
+                    unfinished: "unfinished";
+                }>;
+            }, z.core.$strict>>;
+            movedFrom: z.ZodExactOptional<z.ZodNullable<z.ZodObject<{
+                label: z.ZodString;
+                request: z.ZodString;
+                status: z.ZodEnum<{
+                    withdrawn: "withdrawn";
+                    "handed-over": "handed-over";
+                }>;
+            }, z.core.$strict>>>;
+        }, z.core.$strict>;
+        permission: z.ZodNullable<z.ZodObject<{
+            id: z.ZodString;
+            toolName: z.ZodString;
+            description: z.ZodString;
+        }, z.core.$strict>>;
+        remoteLink: z.ZodExactOptional<z.ZodNullable<z.ZodObject<{
+            id: z.ZodString;
+            expiresAt: z.ZodString;
+        }, z.core.$strict>>>;
+        features: z.ZodObject<{
+            remoteLinks: z.ZodBoolean;
+            voice: z.ZodObject<{
+                missing: z.ZodReadonly<z.ZodArray<z.ZodEnum<{
+                    OPENAI_API_KEY: "OPENAI_API_KEY";
+                    OPENAI_PROJECT_ID: "OPENAI_PROJECT_ID";
+                }>>>;
+            }, z.core.$strict>;
+        }, z.core.$strict>;
+    }, z.core.$strict>>;
+    answers: z.ZodArray<z.ZodObject<{
+        seq: z.ZodInt;
+        envelope: z.ZodUnion<readonly [z.ZodObject<{
+            type: z.ZodLiteral<"ack">;
+            commandId: z.ZodString;
+            rev: z.ZodNumber;
+            result: z.ZodOptional<z.ZodUnknown>;
+        }, z.core.$strict>, z.ZodObject<{
+            type: z.ZodLiteral<"rejected">;
+            commandId: z.ZodString;
+            reason: z.ZodEnum<{
+                unavailable: "unavailable";
+                failed: "failed";
+                "unknown-command": "unknown-command";
+                "invalid-args": "invalid-args";
+                "not-allowed": "not-allowed";
+                "not-allowed-now": "not-allowed-now";
+                superseded: "superseded";
+            }>;
+            message: z.ZodString;
+        }, z.core.$strict>]>;
+    }, z.core.$strict>>;
+    notices: z.ZodOptional<z.ZodUnknown>;
+}, z.core.$strict>;
+
+// @public
 export type ReceivedSurfaceEventBody = Exclude<SurfaceEventBody, {
     readonly kind: "call.ended";
 }> | {
@@ -1756,7 +1980,10 @@ export const rejectReasonSchema: z.ZodEnum<{
 }>;
 
 // @public
-export const REPLY_TOKEN_BODY_CHARS = 32;
+export const REJOIN_HEADER = "x-agentvox-rejoin";
+
+// @public
+export const REPLY_TOKEN_BODY_CHARS: number;
 
 // @public
 export const REPLY_TOKEN_BYTES = 24;
@@ -1765,7 +1992,13 @@ export const REPLY_TOKEN_BYTES = 24;
 export const REPLY_TOKEN_FIELD_MAX_CHARS = 64;
 
 // @public
+export const REPLY_TOKEN_FRAGMENT_IN_TEXT: RegExp;
+
+// @public
 export const REPLY_TOKEN_IN_TEXT: RegExp;
+
+// @public
+export const REPLY_TOKEN_PATH = "/api/reply-token";
 
 // @public
 export const REPLY_TOKEN_PATTERN: RegExp;
@@ -1784,6 +2017,15 @@ export const replyTokenAnswerSchema: z.ZodUnion<readonly [z.ZodObject<{
     token: z.ZodNull;
     handoff: z.ZodNull;
 }, z.core.$strict>]>;
+
+// @public
+export const REQUEST_CLAIM_PATH = "/api/requests/claim";
+
+// @public
+export const REQUEST_DELIVERED_PATH = "/api/requests/delivered";
+
+// @public
+export const REQUEST_DROPPED_PATH = "/api/requests/dropped";
 
 // @public
 export const REQUEST_DROPPED_REASON_MAX_CHARS = 500;
@@ -1859,12 +2101,18 @@ export const requestDroppedSchema: z.ZodObject<{
 }, z.core.$strict>;
 
 // @public
+export function requestHeader(id: string, who: string): string;
+
+// @public
 export interface RequestInFlight {
     // (undocumented)
     readonly delivery: DeliveryState;
     // (undocumented)
     readonly id: string;
 }
+
+// @public
+export const RING_PATH = "/api/tools/ring";
 
 // @public
 export const ringInputSchema: z.ZodObject<{}, z.core.$strict>;
@@ -1881,7 +2129,19 @@ export const ringResultSchema: z.ZodObject<{
 }, z.core.$strict>;
 
 // @public
+export const SAY_CONTAINS_TRIGGER_PHRASE_OUTCOME = "contains-trigger-phrase";
+
+// @public
 export const SAY_EMPTY_MESSAGE = "say needs the text to speak";
+
+// @public
+export const SAY_HELD_FOR_CALL_OUTCOME = "held-for-call";
+
+// @public
+export const SAY_HELD_FOR_PERMISSION_OUTCOME = "held-for-permission";
+
+// @public
+export const SAY_HOLD_FULL_OUTCOME = "hold-full";
 
 // @public
 export const SAY_HOLDS_REPLY_TOKEN_MESSAGE = "say text must not contain the reply token";
@@ -1890,19 +2150,55 @@ export const SAY_HOLDS_REPLY_TOKEN_MESSAGE = "say text must not contain the repl
 export const SAY_MAX_CHARS = 900;
 
 // @public
+export const SAY_NEEDS_REQUEST_MESSAGE = "say needs the request ID from listen";
+
+// @public
+export const SAY_NO_LIVE_CALL_OUTCOME = "no-live-call";
+
+// @public
+export const SAY_NOT_BOUND_SESSION_OUTCOME = "not-bound-session";
+
+// @public
+export const SAY_NOT_HEARD_OUTCOME = "not-heard";
+
+// @public
 export const SAY_NOTICE_OUTCOMES: readonly ["sent", "no-live-call", "kept-for-next-call", "reply-token-refused", "append-rejected", "not-heard"];
 
 // @public
 export const SAY_OUTCOMES: readonly ["sent", "not-heard", "not-bound-session", "wrong-request", "no-live-call", "reply-unavailable", "held-for-call", "held-for-permission", "hold-full", "contains-trigger-phrase", "reply-token-refused"];
 
 // @public
+export const SAY_PATH = "/api/tools/say";
+
+// @public
+export const SAY_REFUSAL_HTTP_STATUS: {
+    readonly "reply-token-refused": 403;
+    readonly "reply-unavailable": 503;
+};
+
+// @public
+export const SAY_REPLY_UNAVAILABLE_OUTCOME = "reply-unavailable";
+
+// @public
 export const SAY_RESULT_TEXT: Readonly<Record<SayOutcome, string>>;
 
 // @public
-export const SAY_TOKEN_BUDGET = 450;
+export const SAY_SENT_OUTCOME = "sent";
+
+// @public
+export const SAY_SENTENCE_GUIDANCE = "six sentences";
+
+// @public
+export const SAY_TOKEN_BUDGET: number;
 
 // @public
 export const SAY_TOKEN_LIMIT = 500;
+
+// @public
+export const SAY_TOKEN_REFUSAL_PREFIX = "say text is too long for the voice agent to take in one reply";
+
+// @public
+export const SAY_TOKEN_REFUSED_OUTCOME = "reply-token-refused";
 
 // @public
 export const SAY_TOKEN_WEIGHTS: {
@@ -1917,6 +2213,9 @@ export const SAY_TOKEN_WEIGHTS: {
     readonly emoji: 3.6;
     readonly astral: 4.4;
 };
+
+// @public
+export const SAY_WRONG_REQUEST_OUTCOME = "wrong-request";
 
 // @public
 export const sayInputSchema: z.ZodObject<{
@@ -1937,10 +2236,10 @@ export const sayNoticeSchema: z.ZodObject<{
     sessionId: z.ZodString;
     text: z.ZodString;
     outcome: z.ZodEnum<{
-        sent: "sent";
-        "not-heard": "not-heard";
-        "no-live-call": "no-live-call";
         "reply-token-refused": "reply-token-refused";
+        "not-heard": "not-heard";
+        sent: "sent";
+        "no-live-call": "no-live-call";
         "kept-for-next-call": "kept-for-next-call";
         "append-rejected": "append-rejected";
     }>;
@@ -1951,10 +2250,10 @@ export const sayNoticesSchema: z.ZodArray<z.ZodObject<{
     sessionId: z.ZodString;
     text: z.ZodString;
     outcome: z.ZodEnum<{
-        sent: "sent";
-        "not-heard": "not-heard";
-        "no-live-call": "no-live-call";
         "reply-token-refused": "reply-token-refused";
+        "not-heard": "not-heard";
+        sent: "sent";
+        "no-live-call": "no-live-call";
         "kept-for-next-call": "kept-for-next-call";
         "append-rejected": "append-rejected";
     }>;
@@ -1962,6 +2261,12 @@ export const sayNoticesSchema: z.ZodArray<z.ZodObject<{
 
 // @public
 export type SayOutcome = (typeof SAY_OUTCOMES)[number];
+
+// @public
+export type SayRefusalOutcome = keyof typeof SAY_REFUSAL_HTTP_STATUS;
+
+// @public
+export function sayRefusalOutcomeOf(status: number, body: unknown): SayRefusalOutcome | undefined;
 
 // @public
 export const sayReplyUnavailableSchema: z.ZodObject<{
@@ -1974,17 +2279,17 @@ export const sayReplyUnavailableSchema: z.ZodObject<{
 export const sayResultSchema: z.ZodObject<{
     ok: z.ZodLiteral<true>;
     outcome: z.ZodEnum<{
+        "reply-token-refused": "reply-token-refused";
+        "reply-unavailable": "reply-unavailable";
+        "not-heard": "not-heard";
         "held-for-call": "held-for-call";
         sent: "sent";
-        "not-heard": "not-heard";
         "not-bound-session": "not-bound-session";
         "wrong-request": "wrong-request";
         "no-live-call": "no-live-call";
-        "reply-unavailable": "reply-unavailable";
         "held-for-permission": "held-for-permission";
         "hold-full": "hold-full";
         "contains-trigger-phrase": "contains-trigger-phrase";
-        "reply-token-refused": "reply-token-refused";
     }>;
 }, z.core.$strip>;
 
@@ -2008,6 +2313,15 @@ export function sayTooLongMessage(length: number): string;
 
 // @public
 export function sayTooManyTokensMessage(estimate: number): string;
+
+// @public
+export const SESSION_ID_HEADER = "x-agentvox-session-id";
+
+// @public
+export const SESSION_REPORT_PATH = "/api/session-report";
+
+// @public
+export const SESSION_RETIREMENT_PATH = "/api/session-retirement";
 
 // @public
 export type SessionReport = z.infer<typeof sessionReportSchema>;
@@ -2035,6 +2349,28 @@ export const sessionRetirementSchema: z.ZodObject<{
 export const SHELL_END_CALLER_NOTICES: readonly ["none", "handed-to-call", "held-for-call"];
 
 // @public
+export const SHELL_END_HANDED_TO_CALL = "handed-to-call";
+
+// @public
+export const SHELL_END_NO_NOTICE = "none";
+
+// @public
+export const SHELL_INVITATION_PATH = "/api/shell/invitation";
+
+// @public
+export const SHELL_LIFECYCLE_PATHS: {
+    readonly start: "/api/shell/start";
+    readonly "start-result": "/api/shell/start-result";
+    readonly end: "/api/shell/end";
+};
+
+// @public
+export const SHELL_SESSION_ID_RE: RegExp;
+
+// @public
+export const SHELL_STATUS_PATH = "/api/shell/status";
+
+// @public
 export type ShellEndCallerNotice = (typeof SHELL_END_CALLER_NOTICES)[number];
 
 // @public
@@ -2042,13 +2378,22 @@ export const shellEndResultSchema: z.ZodObject<{
     ok: z.ZodLiteral<true>;
     callerNotice: z.ZodEnum<{
         none: "none";
-        "handed-to-call": "handed-to-call";
         "held-for-call": "held-for-call";
+        "handed-to-call": "handed-to-call";
     }>;
 }, z.core.$strict>;
 
 // @public
 export const shellSessionIdSchema: z.ZodUUID;
+
+// @public
+export const shellStatusSchema: z.ZodObject<{
+    shell: z.ZodNullable<z.ZodObject<{
+        id: z.ZodString;
+        waiting: z.ZodBoolean;
+        queued: z.ZodNumber;
+    }, z.core.$strip>>;
+}, z.core.$strip>;
 
 // @public
 export const SOCKET_CLOSE: {
@@ -2148,10 +2493,37 @@ export const stopUnconfirmedSpeechSchema: z.ZodObject<{
 }, z.core.$strict>;
 
 // @public
+export const SURFACE_COMMANDS_PATH = "/api/surface/commands";
+
+// @public
 export const SURFACE_PROTOCOL = 1;
 
 // @public
 export const SURFACE_ROLES: readonly ["media", "control", "remote-media", "launcher"];
+
+// @public
+export const SURFACE_SNAPSHOT_PATH = "/api/surface/snapshot";
+
+// @public
+export const surfaceAnswerSchema: z.ZodUnion<readonly [z.ZodObject<{
+    type: z.ZodLiteral<"ack">;
+    commandId: z.ZodString;
+    rev: z.ZodNumber;
+    result: z.ZodOptional<z.ZodUnknown>;
+}, z.core.$strict>, z.ZodObject<{
+    type: z.ZodLiteral<"rejected">;
+    commandId: z.ZodString;
+    reason: z.ZodEnum<{
+        unavailable: "unavailable";
+        failed: "failed";
+        "unknown-command": "unknown-command";
+        "invalid-args": "invalid-args";
+        "not-allowed": "not-allowed";
+        "not-allowed-now": "not-allowed-now";
+        superseded: "superseded";
+    }>;
+    message: z.ZodString;
+}, z.core.$strict>]>;
 
 // @public
 export type SurfaceEnvelope = HelloEnvelope | CommandEnvelope;
@@ -2249,10 +2621,19 @@ export const surfaceIdentitySchema: z.ZodObject<{
 export type SurfaceRole = (typeof SURFACE_ROLES)[number];
 
 // @public
+export const TOKEN_GENERATION_HEADER = "x-agentvox-token-generation";
+
+// @public
+export const UNNAMED_SPEAKER = "the user";
+
+// @public
 export const USER_NAME_PARAM = "user";
 
 // @public
 export const USER_NAME_RULE: string;
+
+// @public
+export function userLineLabel(who: string, displayName?: string): string;
 
 // @public
 export function userNameProblem(raw: string): string | null;
@@ -2262,6 +2643,9 @@ export function userNameRefusal(raw: string): string;
 
 // @public
 export const userNameSchema: z.ZodPipe<z.ZodString, z.ZodTransform<string, string>>;
+
+// @public
+export const VOICE_LINE_LABEL = "Voice agent";
 
 // @public
 export const VOICE_SETTINGS: readonly ["OPENAI_API_KEY", "OPENAI_PROJECT_ID"];

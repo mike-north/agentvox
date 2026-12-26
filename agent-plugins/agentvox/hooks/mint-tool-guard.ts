@@ -6,6 +6,7 @@
  * expressions; it is not authentication against deliberately disguised same-user
  * code, shell aliases or data reconstructed at execution time.
  */
+import { SHELL_INVITATION_PATH } from "./contracts.generated.js";
 import { SURFACE_COMMANDS_URL } from "./surface";
 
 /** The user action that can supply a phone invitation without a model tool call. */
@@ -16,7 +17,8 @@ const MINT_NAME = /\bremoteLink\.mint(?:ForSession)?\b/;
 
 /** The ordinary one-request transport, including bodies supplied through a pipe. */
 const COMMAND_PATH = new URL(SURFACE_COMMANDS_URL).pathname;
-const SHELL_INVITATION_PATH = /\/api\/shell\/invitation\b/;
+/** The invitation route as a whole path segment, wherever it appears in a request. */
+const SHELL_INVITATION = new RegExp(`${SHELL_INVITATION_PATH}\\b`);
 
 /** Programs commonly used to send an explicit HTTP, socket or WebSocket request. */
 const REQUEST_PROGRAMS = new Set(["curl", "wget", "http", "https", "httpie", "xh", "node", "nodejs", "python", "python3", "ruby", "perl", "php", "deno", "bun", "nc", "ncat", "socat", "websocat", "wscat"]);
@@ -132,10 +134,10 @@ function requestsRestrictedAction(command: unknown, pickup: boolean): boolean {
     if (!pickup && (program === "vox" || program === "agentvox") && words[at + 1] === "link") return true;
     if (REQUEST_PROGRAMS.has(program)) {
       const request = requestText(raw);
-      if (commandName.test(request) || (!pickup && SHELL_INVITATION_PATH.test(request))) return true;
+      if (commandName.test(request) || (!pickup && SHELL_INVITATION.test(request))) return true;
       // The request body may be assigned outside the request command rather than piped in.
       if (pickup && /\bcall\.place\b/.test(command) && command.includes(COMMAND_PATH)) return true;
-      if (!pickup && STDIN_REQUEST_PROGRAMS.has(program) && SHELL_INVITATION_PATH.test(command)) return true;
+      if (!pickup && STDIN_REQUEST_PROGRAMS.has(program) && SHELL_INVITATION.test(command)) return true;
       // A visible piped JSON body belongs to the request reading stdin, not to its producer.
       const readsStdin = words.some(word => word === "@-" || /^-d@-$/.test(word) || /^--data(?:-binary|-raw)?=@-$/.test(word));
       if (STDIN_REQUEST_PROGRAMS.has(program) || readsStdin) {

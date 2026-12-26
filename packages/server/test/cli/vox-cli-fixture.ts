@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { CLI_BUNDLE, MCP_BUNDLE } from "../support/server-build.js";
 
 /** The checkout dispatcher also copied into the install fixture. */
-const SCRIPT = fileURLToPath(new URL("../../bin/vox", import.meta.url));
+export const SCRIPT = fileURLToPath(new URL("../../bin/vox", import.meta.url));
 
 /**
  * Output as observed by a caller of the dispatcher. A null code means it exited by signal.
@@ -29,7 +29,7 @@ export interface IVoxRunResult {
  * @internal
  */
 export interface IVoxRunOptions {
-  readonly input?: string;
+  readonly input?: string | Buffer;
   /** The dispatcher to run when the case supplies its own installation. */
   readonly command?: string;
   /** Bounds startup-only probes and reaps their whole process group if shell redirection stalls. */

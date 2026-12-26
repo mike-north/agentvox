@@ -35,7 +35,7 @@ import { pathToFileURL } from "node:url";
 import type { CommentaryAppendEvent, CommentaryAppendedEvent, OutputTranscriptDeltaEvent } from "openai/resources/live/live";
 import type { connectSideband as ConnectSideband, createOpenAiClient as CreateOpenAiClient } from "../../src/openai/live-session.js";
 import type { AgentVoxServer, AgentVoxServerOptions } from "../../src/server.js";
-import type { DEFAULT_CONFIG as DefaultConfig } from "../../src/config.js";
+import { DEFAULT_PORT, type DEFAULT_CONFIG as DefaultConfig } from "../../src/config.js";
 import { type CommandRunner, createCommandRunner } from "../../src/claude/run-command.js";
 import type { EventLog as EventLogClass } from "../../src/observability/event-log.js";
 import type { resolveSession as ResolveSession } from "../../src/claude/sessions.js";
@@ -46,7 +46,7 @@ import type { MailboxStore } from "./localstack.js";
 import { StandbySideband } from "./standby-sideband.js";
 
 /** The port every user's bridge listens on, and the one the loop must never use. */
-export const LIVE_BRIDGE_PORT = 7331;
+export const LIVE_BRIDGE_PORT = DEFAULT_PORT;
 
 /** Sideband evidence for scenarios that compare commentary acceptance with speech on the same clock. */
 export type VoiceTimelineEvent = CommentaryAppendEvent | CommentaryAppendedEvent | OutputTranscriptDeltaEvent;

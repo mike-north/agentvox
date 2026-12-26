@@ -26,6 +26,7 @@ import { connect } from "node:net";
 import { parseArgs } from "node:util";
 import { BRIDGE_STOP_PATH, stopBridgeResponseSchema, type StopBlockingPhase, type StopUnconfirmedSpeech } from "@agtvox/contracts";
 import { isConnectionFailure } from "./bridge-port.js";
+import { DEFAULT_PORT } from "./config.js";
 import { sandboxUnreachableMessage } from "./doctor-command.js";
 import { socketFetch } from "./socket-http.js";
 import { bridgeSocketPath } from "@agtvox/contracts";
@@ -67,7 +68,7 @@ reachable private bridge could acknowledge the stop, the socket could not be che
 the bridge cannot be stopped this way (an older bridge), or it is still listening after the wait,
 with the reason on stderr; 2 for a usage error.
 
-Environment: VOX_PORT (default 7331)
+Environment: VOX_PORT (default ${String(DEFAULT_PORT)})
 `;
 
 /** A mistake in how `vox stop` was called; exits 2 with the usage. */

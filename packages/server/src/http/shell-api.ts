@@ -6,7 +6,7 @@
  */
 import { errorMessage } from "../util/error-message.js";
 import { z } from "zod";
-import { listenInputSchema, LISTEN_RECEIPTS_HEADER, LISTEN_REPLY_NOTICE_RECEIPT, shellSessionIdSchema, userNameSchema, type ShellEndCallerNotice, type shellEndResultSchema } from "@agtvox/contracts";
+import { LISTEN_DELIVERY_PATHS, LISTEN_PATH, LISTEN_RECEIPT_PATH, SHELL_INVITATION_PATH, SHELL_LIFECYCLE_PATHS, SHELL_STATUS_PATH, LISTEN_RECEIPTS_HEADER, LISTEN_REPLY_NOTICE_RECEIPT, type ShellEndCallerNotice, type shellEndResultSchema, type shellStatusSchema, listenInputSchema, shellSessionIdSchema, userNameSchema } from "@agtvox/contracts";
 import { CommandRefusal } from "../bridge/commands.js";
 import type { Router } from "./router.js";
 import { sendJson } from "./router.js";
@@ -32,11 +32,11 @@ export interface ShellRouteDeps {
   readonly beginOutput: (id: string, deliveryId: string) => "current" | "wrong-session" | "delivery-expired";
   readonly confirmOutput: (deliveryId: string) => void;
   readonly mint: (id: string, user: string | null, signal: AbortSignal) => Promise<{ link: string } | "unconfigured" | null>;
-  readonly status: () => { readonly id: string; readonly waiting: boolean; readonly queued: number } | null;
+  readonly status: () => z.output<typeof shellStatusSchema>["shell"];
 }
 
 export function registerShellRoutes(router: Router, deps: ShellRouteDeps): void {
-  registerLocalPost(router, "/api/shell/start", async (res, ctx) => {
+  registerLocalPost(router, SHELL_LIFECYCLE_PATHS.start, async (res, ctx) => {
     const parsed = await parseBody(startInput, res, ctx);
     if (!parsed.ok) return;
     const { sessionId, user } = parsed.value;
@@ -51,7 +51,7 @@ export function registerShellRoutes(router: Router, deps: ShellRouteDeps): void 
     }
   }, { socketOnly: true });
 
-  registerLocalPost(router, "/api/shell/start-result", async (res, ctx) => {
+  registerLocalPost(router, SHELL_LIFECYCLE_PATHS["start-result"], async (res, ctx) => {
     const parsed = await parseBody(sessionInput, res, ctx);
     if (!parsed.ok || res.destroyed) return;
     const { sessionId } = parsed.value;
@@ -60,7 +60,7 @@ export function registerShellRoutes(router: Router, deps: ShellRouteDeps): void 
     else sendJson(res, 200, { sessionId, ...result });
   }, { socketOnly: true });
 
-  registerLocalPost(router, "/api/shell/end", async (res, ctx) => {
+  registerLocalPost(router, SHELL_LIFECYCLE_PATHS.end, async (res, ctx) => {
     const parsed = await parseBody(sessionInput, res, ctx);
     if (!parsed.ok) return;
     const callerNotice = await deps.end(parsed.value.sessionId, disconnectSignal(res));
@@ -72,7 +72,7 @@ export function registerShellRoutes(router: Router, deps: ShellRouteDeps): void 
     sendJson(res, 200, { ok: true, callerNotice } satisfies ShellEndResult);
   }, { socketOnly: true });
 
-  registerLocalPost(router, "/api/tools/listen", async (res, ctx, req) => {
+  registerLocalPost(router, LISTEN_PATH, async (res, ctx, req) => {
     const parsed = await parseBody(listenInput, res, ctx);
     if (!parsed.ok) return;
     const { sessionId, timeout, claimId } = parsed.value;
@@ -84,7 +84,7 @@ export function registerShellRoutes(router: Router, deps: ShellRouteDeps): void 
   }, { socketOnly: true });
 
   for (const [path, check] of [["validate", deps.validateDelivery], ["output", deps.beginOutput]] as const) {
-    registerLocalPost(router, `/api/tools/listen/${path}`, async (res, ctx) => {
+    registerLocalPost(router, LISTEN_DELIVERY_PATHS[path], async (res, ctx) => {
       const parsed = await parseBody(deliveryInput, res, ctx);
       if (!parsed.ok || res.destroyed) return;
       const { sessionId, deliveryId } = parsed.value;
@@ -93,14 +93,14 @@ export function registerShellRoutes(router: Router, deps: ShellRouteDeps): void 
     }, { socketOnly: true });
   }
 
-  registerLocalPost(router, "/api/tools/listen/receipt", async (res, ctx) => {
+  registerLocalPost(router, LISTEN_RECEIPT_PATH, async (res, ctx) => {
     const parsed = await parseBody(deliveryInput.pick({ deliveryId: true }), res, ctx);
     if (!parsed.ok || res.destroyed) return;
     deps.confirmOutput(parsed.value.deliveryId);
     sendJson(res, 200, { ok: true });
   }, { socketOnly: true });
 
-  registerLocalPost(router, "/api/shell/invitation", async (res, ctx) => {
+  registerLocalPost(router, SHELL_INVITATION_PATH, async (res, ctx) => {
     const parsed = await parseBody(mintInput, res, ctx);
     if (!parsed.ok) return;
     const { sessionId, user } = parsed.value;
@@ -114,7 +114,7 @@ export function registerShellRoutes(router: Router, deps: ShellRouteDeps): void 
     }
   }, { socketOnly: true });
 
-  router.on("GET", "/api/shell/status", (_req, res, ctx) => {
+  router.on("GET", SHELL_STATUS_PATH, (_req, res, ctx) => {
     if (ctx.listener !== "socket") { sendJson(res, 404, { error: "not found" }); return; }
     sendJson(res, 200, { shell: deps.status() });
   });

@@ -2,19 +2,16 @@
  * Shared listen transport and outcomes for the CLI and MCP. Check the lease before exposing
  * a request or notice to an agent and bound the stdout flush by that same lease.
  */
-import { listenOfferResultSchema, LISTEN_RECEIPTS_HEADER, LISTEN_REPLY_NOTICE_RECEIPT, SAY_RESULT_TEXT, type listenResultSchema } from "@agtvox/contracts";
-import type { z } from "zod";
+import { HEALTH_PATH, LISTEN_DELIVERY_PATHS, LISTEN_PATH, LISTEN_RECEIPT_PATH, listenOfferResultSchema, LISTEN_RECEIPTS_HEADER, LISTEN_REPLY_NOTICE_RECEIPT, SAY_NOT_HEARD_OUTCOME, SAY_RESULT_TEXT, type ListenResult, type ListenOfferResult } from "@agtvox/contracts";
 import { socketFetch } from "../socket-http.js";
 
-export type ListenResult = z.infer<typeof listenResultSchema>;
-/** Bridge-side result before the client completes the delivery handshake. */
-export type ListenOfferResult = z.infer<typeof listenOfferResultSchema>;
+export type { ListenResult } from "@agtvox/contracts";
 export type ListenDelivery = Extract<ListenOfferResult, { deliveryId: string }>;
 export type ListenFailure = Exclude<ListenOfferResult, ListenDelivery>;
 
 /** Only results that carry an item go through the delivery handshake. */
 export function isListenDelivery(result: ListenOfferResult): result is ListenDelivery {
-  return result.outcome === "request" || result.outcome === "reply-not-heard";
+  return result.outcome === "request" || result.outcome === LISTEN_REPLY_NOTICE_RECEIPT;
 }
 
 /** Publishes a notice in the same shape on both surfaces, omitting its private lease. */
@@ -24,7 +21,7 @@ export function listenOutputResult(result: ListenDelivery): ListenResult {
 
 /** The same notice text on CLI and MCP; quoting keeps a request ID on one output line. */
 export function replyNotHeardText(requestId: string): string {
-  return `Reply for request ${JSON.stringify(requestId)}. ${SAY_RESULT_TEXT["not-heard"]}`;
+  return `Reply for request ${JSON.stringify(requestId)}. ${SAY_RESULT_TEXT[SAY_NOT_HEARD_OUTCOME]}`;
 }
 
 export function shellPost(
@@ -40,7 +37,7 @@ export function shellPost(
 
 export async function bridgeReady(port: number, fetchImpl = socketFetch(port)): Promise<boolean> {
   try {
-    return (await fetchImpl(`http://127.0.0.1:${String(port)}/api/health`, { signal: AbortSignal.timeout(500) })).ok;
+    return (await fetchImpl(`http://127.0.0.1:${String(port)}${HEALTH_PATH}`, { signal: AbortSignal.timeout(500) })).ok;
   } catch { return false; }
 }
 
@@ -63,7 +60,7 @@ export async function listenRequest(
   port: number, sessionId: string, timeout: number, claimId: string, signal: AbortSignal, fetchImpl = socketFetch(port),
 ): Promise<ListenOfferResult> {
   try {
-    const response = await shellPost(port, "/api/tools/listen", { sessionId, timeout, claimId }, signal, fetchImpl, {
+    const response = await shellPost(port, LISTEN_PATH, { sessionId, timeout, claimId }, signal, fetchImpl, {
       [LISTEN_RECEIPTS_HEADER]: LISTEN_REPLY_NOTICE_RECEIPT,
     });
     if (!response.ok && response.status !== 409) throw new Error("listen failed (HTTP " + String(response.status) + ")");
@@ -87,7 +84,7 @@ export async function checkDelivery(
   try {
     signal.throwIfAborted();
     if (remaining <= 0) return { outcome: "delivery-expired" };
-    const check = await shellPost(port, `/api/tools/listen/${phase}`, { sessionId, deliveryId: result.deliveryId },
+    const check = await shellPost(port, LISTEN_DELIVERY_PATHS[phase], { sessionId, deliveryId: result.deliveryId },
       AbortSignal.any([signal, lease, AbortSignal.timeout(2000)]), fetchImpl);
     signal.throwIfAborted();
     if (check.status === 409) return { outcome: "wrong-session" };
@@ -139,5 +136,5 @@ export function writeOutput(text: string, budget: { ms: number; onTimeout: () =>
 
 /** A lost confirmation leaves the item available for replay after lease expiry. */
 export async function confirmOutput(port: number, deliveryId: string): Promise<void> {
-  await shellPost(port, "/api/tools/listen/receipt", { deliveryId }, AbortSignal.timeout(500)).catch(() => undefined);
+  await shellPost(port, LISTEN_RECEIPT_PATH, { deliveryId }, AbortSignal.timeout(500)).catch(() => undefined);
 }

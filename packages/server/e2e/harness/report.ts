@@ -9,6 +9,7 @@
  * masked at its sink: the rendered Markdown and JSON as a whole, never field by field, so a field
  * added later is covered too.
  */
+import { MASKED_REPLY_TOKEN, REPLY_TOKEN_FRAGMENT_IN_TEXT } from "@agtvox/contracts";
 import type { LoggedEvent } from "../../src/observability/events.js";
 import { formatMinutes } from "./call-budget.js";
 import type { Check, NoVerdict, Tier } from "./scenario.js";
@@ -69,12 +70,9 @@ export interface ScenarioResult {
   } | null;
 }
 
-/** A reply token as the bridge mints them; see `run-checks.ts`. */
-const REPLY_TOKEN = /vrt_[A-Za-z0-9_-]+/g;
-
 /** `text` with every reply token masked, keeping only its prefix. */
 export function maskReplyTokens(text: string): string {
-  return text.replace(REPLY_TOKEN, "vrt_…");
+  return text.replace(REPLY_TOKEN_FRAGMENT_IN_TEXT, () => MASKED_REPLY_TOKEN);
 }
 
 /** Event kinds worth quoting in a report: the call's and the request's milestones. */
