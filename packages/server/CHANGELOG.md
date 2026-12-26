@@ -1,5 +1,80 @@
 # agentvox
 
+## 0.8.0
+
+### Minor Changes
+
+- [#294](https://github.com/mike-north/agentvox/pull/294) [`8634df4`](https://github.com/mike-north/agentvox/commit/8634df4ffd3ec1e55001eaa57e1823f6e88674c9) Thanks [@mike-north](https://github.com/mike-north)! - The companion page now shows what the call is doing. With standby on (`VOX_STANDBY=on`), the visual
+  dims while the call is paused and the status line reads "Standby · speak to resume", on the laptop
+  and on a phone carrying the call. While Claude holds a permission question, the core ring turns red
+  and the status line reads "Claude is asking permission". While a phone is taking the call over, the
+  laptop page reads "Moving to your phone…" until the phone has it, or goes back to listening if the
+  phone cannot start. A small "details" toggle under the controls lists the call's phase, media,
+  whether the voice model is paused and for how long, requests in flight, whether a permission is
+  pending, mute, the bound session and missing bridge features. The page remembers whether the toggle
+  was open.
+
+- [#300](https://github.com/mike-north/agentvox/pull/300) [`2eb63c3`](https://github.com/mike-north/agentvox/commit/2eb63c36e60a51949f3c2236b23a7ee79051e20a) Thanks [@mike-north](https://github.com/mike-north)! - `vox ring` and the `ring` tool ask you to pick up on the companion page. An unanswered ring expires after five minutes and preserves any session you already had bound. You can ring again or press **Start call** to start a new call. Pressing Call on the band or typing `/agentvox:vox` in a host that can verify the command starts the call directly.
+
+- [#334](https://github.com/mike-north/agentvox/pull/334) [`d282e08`](https://github.com/mike-north/agentvox/commit/d282e0877d591d08bf579552fcd0a3d60774f44c) Thanks [@mike-north](https://github.com/mike-north)! - On macOS and Linux, the bridge's page port now accepts connections only from your own account, so another account on the same computer can't start a call, make a phone link or read call state. A connection it can't identify is refused too, which can affect container port forwarding that connects as a different user.
+
+- [#320](https://github.com/mike-north/agentvox/pull/320) [`0d4ecce`](https://github.com/mike-north/agentvox/commit/0d4eccee759994d6dfc8d5c6c44f4bcae76b7a62) Thanks [@mike-north](https://github.com/mike-north)! - Phone calls can reconnect after a drop or a reload of the call tab. The laptop shows when the phone can rejoin, and you can end that window from the companion page or with `vox hang-up`.
+
+- [#307](https://github.com/mike-north/agentvox/pull/307) [`52c02fb`](https://github.com/mike-north/agentvox/commit/52c02fb7ee9042eeb6e5d71ff90901e3f52ed02a) Thanks [@mike-north](https://github.com/mike-north)! - Phone links can use Cloudflare R2 or another S3-compatible service with a dedicated credential profile. Use HTTPS for endpoint overrides and keep R2 buckets private with a single writer, since R2 links cannot pin the phone page.
+
+- [#303](https://github.com/mike-north/agentvox/pull/303) [`9141b70`](https://github.com/mike-north/agentvox/commit/9141b700bbd7c77a624bf87f36b46e7510384c7e) Thanks [@mike-north](https://github.com/mike-north)! - Each new call, including a move to the phone, now starts with a short brief of your work, which the bridge sends to OpenAI. It holds an excerpt of your latest spoken request, up to three recent spoken reports with a possible question from them, and whether a permission is waiting. Ask what you asked for or what was just reported and get an answer from that context. Questions that need a fresh check still go to the terminal.
+
+  Text you type, tool steps and terminal replies stay out of the brief by default. Set `VOX_BRIEF_TERMINAL_WORK=on` to send OpenAI excerpts of your latest typed prompt, the last tool step (which can name a command, file or search) and a question from the terminal's last reply, plus whether the session was busy or idle. Recognized credentials are redacted, but other sensitive words in those excerpts can reach OpenAI.
+
+- [#242](https://github.com/mike-north/agentvox/pull/242) [`8a6b730`](https://github.com/mike-north/agentvox/commit/8a6b73066a596e1a40538483a9a48bad5701bf2f) Thanks [@mike-north](https://github.com/mike-north)! - Set `VOX_STANDBY=on` to lower call cost after 60 seconds of quiet. A short ding signals a
+  waiting note during standby, including a reply that finishes while the call is paused. Speak
+  to resume. The page keeps the reply waiting until the bridge finds matching words in the call
+  transcript or reports that speech couldn't be confirmed. The updated Claude Code plugin also shows
+  that notice in the terminal. Shell agents receive the notice through `listen` or on a
+  retry of `say` for the completed request. The page and call summary show what you saved or could have saved with
+  standby on.
+
+  The current page shows a visible alert and plays a short disconnect tone when the microphone
+  disconnects. Compatible older pages use the spoken warning.
+
+  A permission still pending when standby begins goes back to the terminal.
+  Speech that wakes a call cannot decide a permission from before the pause.
+
+- [#316](https://github.com/mike-north/agentvox/pull/316) [`a59b3c5`](https://github.com/mike-north/agentvox/commit/a59b3c5fcb0780e70f4a235b7b114d6be9fa1af0) Thanks [@mike-north](https://github.com/mike-north)! - `vox ready` and the MCP `ready` tool restart a running bridge that is older than `vox` when no call is up, instead of asking the user to run `vox stop` and `vox start`. A bridge with a call up is left alone. `vox` and `vox doctor` now say when `vox`'s build is older than its package. The plugin's `ready-call` skill names Agent Vox and plain requests such as "call me" and "talk to me", so it is chosen over other voice skills.
+
+- [#316](https://github.com/mike-north/agentvox/pull/316) [`a59b3c5`](https://github.com/mike-north/agentvox/commit/a59b3c5fcb0780e70f4a235b7b114d6be9fa1af0) Thanks [@mike-north](https://github.com/mike-north)! - `vox ready` and the MCP `ready` tool can start the bridge and bring up the companion page for the current Claude Code session. The call begins when the user presses Call.
+
+### Patch Changes
+
+- [#322](https://github.com/mike-north/agentvox/pull/322) [`35156e7`](https://github.com/mike-north/agentvox/commit/35156e7f5c21b224e1ba4c0b2da986ca2ff3b3c8) Thanks [@mike-north](https://github.com/mike-north)! - Keep replies eligible for another offer when the voice model adds or drops `not`, `n't`, `never`, or `cannot` in a statement with otherwise identical words, even if the same spoken passage also contains a match.
+
+- [#308](https://github.com/mike-north/agentvox/pull/308) [`640bcb7`](https://github.com/mike-north/agentvox/commit/640bcb7fd03409814d3bda86a9cd9c77159d2f1a) Thanks [@mike-north](https://github.com/mike-north)! - `vox session start` now says why its bridge did not start instead of only that it did not. When a sandbox, such as a coding agent's, refuses the bridge its `~/.agentvox` folder or its loopback port, the bridge (and `vox session start`) names what was refused and what to allow. The `voice-shell-session` skill and the shell-agent guide show the Codex sandbox settings that let a voice session start.
+
+- [#334](https://github.com/mike-north/agentvox/pull/334) [`d282e08`](https://github.com/mike-north/agentvox/commit/d282e0877d591d08bf579552fcd0a3d60774f44c) Thanks [@mike-north](https://github.com/mike-north)! - `vox`, the MCP tools, the Claude Code hooks and the status band now check that `~/.agentvox` and `~/.agentvox/run` are yours and private before they connect to the bridge, as the bridge does when it starts. If another account could have put a socket there, they send nothing and act as if Agent Vox is not running, and `vox doctor` names the folder and the `chmod 700` that fixes it.
+
+- [#325](https://github.com/mike-north/agentvox/pull/325) [`5d950b8`](https://github.com/mike-north/agentvox/commit/5d950b84ee8b7288e5ac139ebc2551e1b5e5bb07) Thanks [@mike-north](https://github.com/mike-north)! - Asking an agent for a call right after a phone call ended no longer fails while that phone call's first status upload is still settling. The old phone only ever receives its own call's final state, never the session the bridge is bound to next, and a stalled status upload now gives up after 5 seconds.
+
+- [#326](https://github.com/mike-north/agentvox/pull/326) [`00a4b15`](https://github.com/mike-north/agentvox/commit/00a4b15beb7ad7966d0bc8e99ab2484318798ce8) Thanks [@mike-north](https://github.com/mike-north)! - `vox ready` and the MCP `ready` tool no longer fail when the browser opener cannot be started. The call is still readied, and the answer says the page could not be opened and gives its address. `vox start` and rings also carry on when it cannot be started.
+
+- [#336](https://github.com/mike-north/agentvox/pull/336) [`e11a03c`](https://github.com/mike-north/agentvox/commit/e11a03ce1b4fe60e258ff246bfd2be9ef2fe0d7d) Thanks [@mike-north](https://github.com/mike-north)! - A reply the voice service refuses during a call is now offered again straight away instead of about
+  ten seconds later. If you still don't hear it, the Claude Code session shows a "Not spoken" or
+  "Speech not confirmed" line, and a shell agent is told through `listen`. Before, a refused reply
+  could go missing with nothing shown.
+
+- [#335](https://github.com/mike-north/agentvox/pull/335) [`35d30bd`](https://github.com/mike-north/agentvox/commit/35d30bd40a33e7256d9ba99fbcd1abf15cf882f3) Thanks [@mike-north](https://github.com/mike-north)! - Spoken requests go where they were meant to. When the end of a request is transcribed only after the request was sent, those words are passed on marked as part of it instead of as a second request, and the voice model is told they are missing. When a call drops while a request is still being captured, the request is sent with only that call's words, never the next call's. A trigger phrase the voice model quotes or says as a question ("Hanging up?") no longer hangs up, stops the work or settles a permission.
+
+- [#334](https://github.com/mike-north/agentvox/pull/334) [`d282e08`](https://github.com/mike-north/agentvox/commit/d282e0877d591d08bf579552fcd0a3d60774f44c) Thanks [@mike-north](https://github.com/mike-north)! - A phone that opens a link whose session is no longer the selected one is now told at once to get a fresh link, instead of waiting for an answer that never comes. A bridge that runs for a long time also stops rechecking sessions that have ended.
+
+- [#316](https://github.com/mike-north/agentvox/pull/316) [`a59b3c5`](https://github.com/mike-north/agentvox/commit/a59b3c5fcb0780e70f4a235b7b114d6be9fa1af0) Thanks [@mike-north](https://github.com/mike-north)! - The companion page shows the selected session beside **Start call**. Cancelling `vox ready` or MCP `ready` stops the browser search and preserves any committed session selection. The CLI sandbox setup now includes `vox ready` and its permission rule.
+
+- [#287](https://github.com/mike-north/agentvox/pull/287) [`25ddaed`](https://github.com/mike-north/agentvox/commit/25ddaed503ed5e84d988b3fc36d020aab5e6f8da) Thanks [@mike-north](https://github.com/mike-north)! - A graceful stop no longer offers a shell reply a second time while the closing notice plays. The stop reads none of the call's speech after the notice is appended, so it stops following replies instead of judging them unheard and repeating them.
+
+- [#336](https://github.com/mike-north/agentvox/pull/336) [`e11a03c`](https://github.com/mike-north/agentvox/commit/e11a03ce1b4fe60e258ff246bfd2be9ef2fe0d7d) Thanks [@mike-north](https://github.com/mike-north)! - `vox stop` no longer repeats a shell agent's reply when the call's connection drops out and returns while the bridge waits to say its closing notice.
+
+- [#336](https://github.com/mike-north/agentvox/pull/336) [`e11a03c`](https://github.com/mike-north/agentvox/commit/e11a03ce1b4fe60e258ff246bfd2be9ef2fe0d7d) Thanks [@mike-north](https://github.com/mike-north)! - `vox stop` now tells you when a shell agent's caller may have missed a reply. If a reply was still waiting for the call when you stopped, the bridge waits, within the same thirty seconds, for the voice model to say it, and prints "the caller may not have heard 1 reply" on stderr if it could not confirm that.
+
+- [#311](https://github.com/mike-north/agentvox/pull/311) [`25e180c`](https://github.com/mike-north/agentvox/commit/25e180ce6d26e5d21ccec7fa305fe21fe5a73270) Thanks [@mike-north](https://github.com/mike-north)! - `vox stop` now waits at most thirty seconds in all for a shell agent's caller to hear the closing notice. Time spent waiting for a call whose connection is briefly refusing speech comes out of those thirty seconds instead of being added to them, so the longest stop goes from about 57 seconds back to about 45.
+
 ## 0.7.0
 
 ### Minor Changes
