@@ -134,8 +134,11 @@ export interface SpokenFragment {
   readonly endMs: number;
 }
 
+/** What matching reads of a sentence. Whether it was quoted matters only to trigger phrases. */
+type HeardSentence = Omit<StampedSentence, "inQuotation">;
+
 /** One complete sentence the voice model spoke. */
-export interface SpokenSentence extends StampedSentence {
+export interface SpokenSentence extends HeardSentence {
   /**
    * Where it lies on the call's timeline, from the start of its first transcript fragment to the
    * end of the fragment that held its last word: compared only with other sentences' spans, to
@@ -453,7 +456,7 @@ export class ReplyTracker {
   }
 
   /** A sentence already under way at the offer cannot be a contradiction of that offer. */
-  checkContradiction(sentence: StampedSentence): void {
+  checkContradiction(sentence: HeardSentence): void {
     if (asks(sentence.text)) return;
     const candidates = this.#pending.filter((entry) => !entry.negationFlipped && sentence.beganAtOrAfter(entry.reply.offeredAt));
     if (candidates.length === 0) return;

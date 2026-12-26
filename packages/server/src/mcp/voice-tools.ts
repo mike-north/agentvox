@@ -14,6 +14,7 @@
  */
 import { optional } from "../util/optional.js";
 import { errorMessage } from "../util/error-message.js";
+import { continuationNote } from "../core/continuation-note.js";
 import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -147,6 +148,7 @@ function listenWithoutItem(result: ListenFailure, port: number): CallToolResult 
 function listenItemText(item: ListenDelivery): string {
   if (item.outcome === LISTEN_REPLY_NOTICE_RECEIPT) return replyNotHeardText(item.requestId);
   const lines = item.request.exchange.map((line) => `${line.speaker === "user" ? "User" : "Voice model"}: ${line.text}`);
+  if (item.request.continues !== undefined) lines.push(`Note: ${continuationNote(item.request.continues)}`);
   return `Request: ${item.request.id}\n${lines.join("\n")}`;
 }
 

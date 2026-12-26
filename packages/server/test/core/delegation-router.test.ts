@@ -6815,6 +6815,76 @@ describe("spoken consent the bridge enforces itself", () => {
     });
   });
 
+  describe("a phrase quoted or said as a question (bug: explaining the hang-up phrase ended the call)", () => {
+    it.each([
+      ["quoted", `"${HANG_UP_PHRASE}." `, "hangUp"],
+      ["questioned", `${HANG_UP_PHRASE}? `, "hangUp"],
+      ["quoted", `"${STOP_PHRASE}." `, "stop"],
+      ["questioned", `${STOP_PHRASE}? `, "stop"],
+    ])("a %s phrase %j does nothing and is recorded as ignored", async (why, spoken, trigger) => {
+      const h = harness();
+      h.interruptResult = true;
+      h.router.onInputTranscript(inputDelta("how do I end a call", 1000, 1500));
+      h.router.onOutputTranscript(outputDelta(spoken, 2000, 2500));
+      await flushMicrotasks();
+      expect(h.router.hangUpScheduled).toBe(false);
+      expect(h.events.map((e) => e.kind)).not.toContain("interrupt.requested");
+      expect(h.events.filter((e) => e.kind === "voice.trigger-ignored").map((e) => e.data)).toEqual([{ trigger, why }]);
+    });
+
+    it.each([
+      ["whole sentences inside one quotation", ['The phrases are: "Stopping Claude now. Hanging up. That is all." ']],
+      ["a quotation still open when the phrase arrives", ['You say "Okay. ', "Hanging up.", '"']],
+    ])("does nothing for %s", async (_name, spoken) => {
+      const h = harness();
+      h.interruptResult = true;
+      h.router.onInputTranscript(inputDelta("how do I end a call", 1000, 1500));
+      spoken.forEach((text, i) => { h.router.onOutputTranscript(outputDelta(text, 2000 + i * 500, 2400 + i * 500)); });
+      h.timers.findLast((t) => t.ms === DEFAULT_QUIET_FLUSH_MS && !t.cancelled)?.fn();
+      await flushMicrotasks();
+      expect(h.router.hangUpScheduled).toBe(false);
+      expect(h.events.map((e) => e.kind)).not.toContain("interrupt.requested");
+    });
+
+    it("is not misled by an inch mark in the sentence before", () => {
+      const h = harness();
+      h.router.onInputTranscript(inputDelta("hang up", 1000, 1500));
+      h.router.onOutputTranscript(outputDelta(`It is a 27" monitor. ${HANG_UP_PHRASE}.`, 2000, 2500));
+      expect(h.router.hangUpScheduled).toBe(true);
+    });
+
+    it("acts again after a pause, though a stray mark was never closed", () => {
+      const h = harness();
+      h.router.onInputTranscript(inputDelta("hang up", 1000, 1500));
+      h.router.onOutputTranscript(outputDelta('He said "wide.', 2000, 2500));
+      h.timers.findLast((t) => t.ms === DEFAULT_QUIET_FLUSH_MS && !t.cancelled)?.fn();
+      h.router.onOutputTranscript(outputDelta(`${HANG_UP_PHRASE}.`, 4000, 4500));
+      expect(h.router.hangUpScheduled).toBe(true);
+    });
+
+    it("leaves the permission waiting after a questioned approval, and takes the stated one", () => {
+      const h = harness();
+      const decisions: PermissionDecision[] = [];
+      h.router.onAgentEvent(permissionEvent("abcde", decisions));
+      modelAsksPermission(h);
+      h.router.onInputTranscript(inputDelta("yes", 2000, 2300));
+      h.router.onOutputTranscript(outputDelta("Approving maple? ", 2500, 3000));
+      expect(decisions).toEqual([]);
+      h.router.onOutputTranscript(outputDelta("Approving maple. ", 3500, 4000));
+      expect(decisions).toEqual([{ behavior: "allow" }]);
+    });
+
+    it("keeps a settled permission's codeword out of the log when it is quoted later", () => {
+      const h = harness();
+      h.router.onAgentEvent(permissionEvent("abcde", []));
+      modelAsksPermission(h);
+      h.router.onInputTranscript(inputDelta("yes", 2000, 2300));
+      h.router.onOutputTranscript(outputDelta("Approving maple. ", 2500, 3000));
+      h.router.onOutputTranscript(outputDelta('"Approving maple." ', 5000, 5500));
+      expect(JSON.stringify(h.events)).not.toContain("maple");
+    });
+  });
+
   describe("stop and hang-up need the user's speech", () => {
     it("does not stop Claude on the stop phrase before the user has said anything in the call", async () => {
       const h = harness();

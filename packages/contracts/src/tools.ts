@@ -135,6 +135,7 @@ const listenLeaseFields = { deliveryId: z.uuidv4(), expiresAt: z.number().int() 
 const listenRequestResult = z.object({ outcome: z.literal("request"), ...listenLeaseFields, request: z.object({
   id: z.string(),
   exchange: z.array(z.object({ speaker: z.enum(["user", "voice"]), text: z.string() })).readonly(),
+  continues: z.object({ requestId: z.string(), earlierWords: z.string().optional(), words: z.string() }).optional(),
 }) });
 /** The notice outcome for a reply nobody heard, and the value a listener sends in the {@link LISTEN_RECEIPTS_HEADER} header to say it can receipt one. @public */
 export const LISTEN_REPLY_NOTICE_RECEIPT = "reply-not-heard";

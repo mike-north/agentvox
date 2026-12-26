@@ -217,6 +217,15 @@ describe("vox MCP server", () => {
     expect(result.structuredContent).toMatchObject({ outcome: "request", deliveryId, request: { id: "r1" } });
   }, 15_000);
 
+  it("listen says when a request carries on an earlier one", async () => {
+    const bridge = await withBridge(200, { outcome: "request", deliveryId: randomUUID(), expiresAt: Date.now() + 10_000,
+      request: { id: "r2", exchange: [{ speaker: "user", text: "from yesterday" }], continues: { requestId: "r1", earlierWords: "Delete the draft", words: "from yesterday" } } });
+    const client = await connectHost({ VOX_PORT: String(bridge.port) });
+    const result = await client.callTool({ name: "listen", arguments: { session: randomUUID(), timeout: 0 } });
+    expect(textOf(result)).toMatch(/^Request: r2\nUser: from yesterday\nNote: The words "from yesterday" carry on the user's earlier request r1 \("Delete the draft"\), /u);
+    expect(result.structuredContent).toMatchObject({ request: { continues: { requestId: "r1", words: "from yesterday" } } });
+  }, 15_000);
+
   it("bug: a reset after listen headers loses the structured MCP transport outcome", async () => {
     const id = randomUUID();
     const port = await closedPort();

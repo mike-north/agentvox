@@ -9,6 +9,7 @@ import { spawn } from "node:child_process";
 import { parseArgs } from "node:util";
 import { optional } from "../util/optional.js";
 import { errorMessage } from "../util/error-message.js";
+import { continuationNote } from "../core/continuation-note.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { LISTEN_REPLY_NOTICE_RECEIPT, LISTEN_TIMEOUT_RANGE_MESSAGE, SAY_HELD_FOR_CALL_OUTCOME, SHELL_INVITATION_PATH, SHELL_LIFECYCLE_PATHS, DEFAULT_LISTEN_TIMEOUT, listenInputSchema, shellEndResultSchema, shellSessionIdSchema, userNameSchema } from "@agtvox/contracts";
@@ -92,6 +93,7 @@ function formatListenItem(result: ListenDelivery, json: boolean, follow: boolean
   const lines = [
     `Request: ${result.request.id}`,
     ...result.request.exchange.map(({ speaker, text }) => `${speaker === "user" ? "User" : "Voice model"}: ${text}`),
+    ...(result.request.continues === undefined ? [] : [`Note: ${continuationNote(result.request.continues)}`]),
   ];
   return follow ? lines.join(" | ").replace(/[\r\n\u2028\u2029]+/g, " ") : lines.join("\n");
 }
