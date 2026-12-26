@@ -510,6 +510,16 @@ describe("words that carry on a request already handed over (bug: the end of a r
     expect(r.continued.size).toBe(0);
   });
 
+  it("is not claimed of a separate request spoken after a pause, though the transcript has no full stop", async () => {
+    const r = rig(OFF);
+    r.router.onInputTranscript(words("Run the tests", 1000, 1500));
+    await r.router.onDelegation(delegation("d_1", 1600));
+    r.router.onInputTranscript(words(" check the logs", 2000, 2800)); // 500 ms later
+    await r.router.onDelegation(delegation("d_2", 2900));
+    expect(r.handed.map((h) => h.id)).toEqual(["d_1", "d_2"]);
+    expect(r.continued.size).toBe(0);
+  });
+
   it("sends no note when a waiting delegation takes the words", async () => {
     const r = rig(OFF);
     r.router.onInputTranscript(words("Delete the draft", 1000, 1500));

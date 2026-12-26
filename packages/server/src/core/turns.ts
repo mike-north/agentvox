@@ -51,6 +51,13 @@ import type {
 /** Silence between two user fragments, in ms, above which they belong to different turns. */
 export const DEFAULT_TURN_GAP_MS = 900;
 
+/**
+ * Longest silence, in ms, after which unpunctuated words are still taken to finish the sentence
+ * before them. Shorter than the turn gap: a transcript may leave a full stop out, and a pause this
+ * long before the next words is as likely to begin a separate request.
+ */
+export const SAME_SENTENCE_GAP_MS = 400;
+
 /** How much session time (ms) of transcript to keep; older fragments are dropped. */
 export const DEFAULT_RETENTION_MS = 10 * 60 * 1000;
 
@@ -134,8 +141,8 @@ export interface RequestCut {
   /**
    * The earlier request this one's first words carry on from, or null when they open an utterance
    * of their own. They carry it on when they start inside what it was cut from and were
-   * transcribed too late for it, or when they are in the same user turn and its words had not
-   * ended a sentence.
+   * transcribed too late for it, or when they follow its words with no more than a short pause
+   * ({@link SAME_SENTENCE_GAP_MS}) and those had not ended a sentence.
    */
   readonly continues: Continuation | null;
   /**
@@ -400,7 +407,7 @@ export class TranscriptAssembler {
   /**
    * Whether the first words in `taken`, just claimed for `requestId`, carry on an utterance an
    * earlier request was cut from, and which: the request that claimed the nearest words before them
-   * in the same user turn, unless those ended a sentence, else the first whose cut they start inside. Only a request of the same
+   * in the same user turn, unless a pause or a full stop came between, else the first whose cut they start inside. Only a request of the same
    * session: nobody finishes a sentence in the next call.
    */
   #continuationOf(input: readonly UserFragment[], taken: readonly UserFragment[], requestId: string | null): Continuation | null {
@@ -409,7 +416,9 @@ export class TranscriptAssembler {
     const turn = this.#fragmentGroups(input.filter((f) => f.session === first.session)).find((group) => group.includes(first)) ?? [];
     const before = turn.filter((f) => f.startMs <= first.startMs && f !== first);
     const previous = before.findLast((f) => f.claimedBy !== null && f.claimedBy !== requestId && holdsWords(f.text));
-    const midSentence = previous !== undefined && !SENTENCE_ENDED.test(before.map((f) => f.text).join(""));
+    const beforeEndMs = this.#latestEndMs(before) ?? Number.NEGATIVE_INFINITY;
+    const midSentence = previous !== undefined && first.startMs - beforeEndMs <= SAME_SENTENCE_GAP_MS
+      && !SENTENCE_ENDED.test(before.map((f) => f.text).join(""));
     const earlier = (midSentence ? previous.claimedBy : null)
       ?? this.#claimingCuts.find((cut) => cut.session === first.session && first.startMs < cut.untilMs
         && (first.startMs >= cut.fromMs || turn.some((f) => f.claimedBy === cut.requestId)))?.requestId;
