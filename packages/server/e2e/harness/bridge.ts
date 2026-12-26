@@ -18,6 +18,13 @@
  * mints and answers through its own mailbox code without reaching AWS. Other runs keep remote
  * links off (`mailbox: null`), as a bridge started without a bucket does.
  *
+ * The bridge runs in the runner's own process, outside the scratch session's kernel rule and port
+ * guard, so it is handed a command runner that refuses the programs the bridge uses to find and
+ * raise browser tabs (`pgrep`, `osascript`): a run never drives the developer's own browsers, and
+ * the bridge reads every tab search as finding none. Everything else it runs (session discovery,
+ * socket checks) runs as usual. The runner is this checkout's; a checkout whose bridge has no
+ * `commands` option ignores it.
+ *
  * Invariants: it never listens on the default port (7331); in Tier A it never reads
  * `~/.agentvox/.env`, so no key is loaded; and the bridge's home is the run's throwaway one
  * (`bridge-home.ts`), never the user's, so a bridge with a private socket puts it, and its state
@@ -29,6 +36,7 @@ import type { CommentaryAppendEvent, CommentaryAppendedEvent, OutputTranscriptDe
 import type { connectSideband as ConnectSideband, createOpenAiClient as CreateOpenAiClient } from "../../src/openai/live-session.js";
 import type { AgentVoxServer, AgentVoxServerOptions } from "../../src/server.js";
 import type { DEFAULT_CONFIG as DefaultConfig } from "../../src/config.js";
+import { type CommandRunner, createCommandRunner } from "../../src/claude/run-command.js";
 import type { EventLog as EventLogClass } from "../../src/observability/event-log.js";
 import type { resolveSession as ResolveSession } from "../../src/claude/sessions.js";
 import type { readUserEnvFile as ReadUserEnvFile, resolveSettings as ResolveSettings, rereadVoiceSettings as RereadVoiceSettings, voiceSettingsFrom as VoiceSettingsFrom } from "../../src/env-file.js";
@@ -73,6 +81,23 @@ export interface RunningBridge {
   readonly exitedOnStop: boolean;
   /** Whether the bridge has finished closing (its listeners shut and its event log flushed). */
   readonly closed: boolean;
+}
+
+/** Programs the bridge uses only to find and raise browser tabs, which a run's bridge never runs. */
+export const BROWSER_AUTOMATION_PROGRAMS: ReadonlySet<string> = new Set(["pgrep", "osascript"]);
+
+/**
+ * Wraps the bridge's command runner so that it refuses {@link BROWSER_AUTOMATION_PROGRAMS},
+ * starting nothing, and runs every other command through `inner`.
+ */
+export function withoutBrowserAutomation(inner: CommandRunner): CommandRunner {
+  return {
+    run: (file, args, signal) =>
+      BROWSER_AUTOMATION_PROGRAMS.has(basename(file))
+        ? Promise.reject(new Error(`the call loop's bridge does not run ${basename(file)}: it never automates the developer's browsers`))
+        : inner.run(file, args, signal),
+    close: () => inner.close(),
+  };
 }
 
 /** Imports one module of the checkout's server source. */
@@ -183,6 +208,7 @@ export async function startBridge(opts: StartBridgeOptions): Promise<RunningBrid
     publicDir: join(opts.checkout, "packages/server/public"),
     emit: events.emit,
     run,
+    commands: withoutBrowserAutomation(createCommandRunner()),
     // The harness store keeps this checkout's store contract; an older checkout's (a page write
     // that returns no version) asks less of it, so the same store serves both.
     ...(opts.mailbox === undefined ? {} : { mailboxStore: opts.mailbox.store }),
