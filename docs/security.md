@@ -44,7 +44,8 @@ The phone link has its own threat model in [phone-link.md](phone-link.md).
 - **Limits of redaction.** The bridge redacts recognized credential formats before taking excerpts.
   Other sensitive words in those excerpts can still reach OpenAI. A permission question is not
   redacted, apart from reply tokens: it carries the start of the command as Claude wrote it, any
-  credential included, so that nothing you approve is hidden from you.
+  credential included. For a shell command that is at most the first 60 characters, while your
+  approval covers the whole command, so check the terminal before you approve a long one.
   A still-bound shell session carries its brief into a phone handover or same-caller recovery
   after a drop. After an ordinary hang-up the next shell call starts without a brief.
 - **The browser can only do a little.** Over its connection the page can end the call and mute its
