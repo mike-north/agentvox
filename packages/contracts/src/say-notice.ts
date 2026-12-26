@@ -15,8 +15,9 @@ import { z } from "zod";
  * session or the user ending the conversation, so the notice only says it may be offered);
  * `reply-token-refused` means a call was live but the say did not carry its reply token, so
  * something in the session tried to speak and was stopped. `append-rejected` corrects an earlier
- * handoff when the voice transport later reports that it refused a waiting standby note.
- * `not-heard` means the bridge could not confirm that a cued reply was spoken.
+ * handoff when the voice transport later reports that it refused a waiting standby note,
+ * or refused a reply both times it was offered. `not-heard` means the bridge could not confirm that
+ * a cued reply, or one refused at first and offered again, was spoken.
  *
  * @public
  */

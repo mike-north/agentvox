@@ -212,7 +212,12 @@ describe("the scratch session's own settings", () => {
 
   it("turn the installed vox plugin off and allow only what the scenario names", () => {
     expect(settings["enabledPlugins"]).toEqual({ "agentvox@agentvox": false, "vox@agentvox": false });
-    expect(settings["permissions"]).toEqual({ allow: ["Bash(git status:*)", "mcp__vox__say"] });
+    expect(settings["permissions"]).toMatchObject({ allow: ["Bash(git status:*)", "mcp__vox__say"] });
+  });
+
+  // Bug: Claude called the shell sessions' listen tool, and the prompt it raised held a re-offer for a minute.
+  it("deny the listen tool outright, so calling it never raises a permission prompt", () => {
+    expect(settings["permissions"]).toMatchObject({ deny: ["mcp__vox__listen"] });
   });
 
   it("run the port guard at session start and before every tool call", () => {

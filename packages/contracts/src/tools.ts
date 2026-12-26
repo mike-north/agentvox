@@ -154,7 +154,8 @@ export const shellEndResultSchema = z.strictObject({ ok: z.literal(true), caller
 /**
  * What the bridge did with a `say` call it accepted. `sent`: the text went to the voice agent
  * through a currently open transport; this is a handoff, not confirmation of audio playout.
- * `not-heard`: a completed shell request's standby reply went unconfirmed. A retry reports
+ * `not-heard`: a completed shell request's reply, cued in standby or refused by the voice service,
+ * went unconfirmed. A retry reports
  * this disposition without sending another copy. The same disposition is available through listen.
  * `no-live-call`: no live voice session accepted the text, so the reply belongs in the terminal.
  * `reply-unavailable`: the shell request's call could not take the reply yet. The request stays

@@ -86,6 +86,11 @@ describe("stopBridge", () => {
       .toBe("vox: the caller may not have heard 1 spoken request's refusal before the call was hung up.\n");
     expect((await stopped({ notice: true, refusals: 2 })).stderr)
       .toBe("vox: the caller may not have heard the notice saying what happened to the call's requests or 2 spoken requests' refusals before the call was hung up.\n");
+    // Issue #321: held replies the stop could not confirm.
+    expect((await stopped({ notice: false, refusals: 0, replies: 1 })).stderr)
+      .toBe("vox: the caller may not have heard 1 reply before the call was hung up.\n");
+    expect((await stopped({ notice: true, refusals: 1, replies: 2 })).stderr)
+      .toBe("vox: the caller may not have heard 2 replies, the notice saying what happened to the call's requests or 1 spoken request's refusal before the call was hung up.\n");
   });
 
   it.each([
