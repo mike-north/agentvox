@@ -55,6 +55,10 @@ for (const surface of ["desktop", "terminal"] as const) {
       on("state.get", (_, e) => ({
         value: { value: e.key === "status" ? status : null, version: 1 },
       }));
+      // The check that the bridge's socket is private to this user, which comes before any request.
+      on("process.run", () => ({
+        value: { exitCode: 0, stdout: "", stderr: "", isStdoutTruncated: false, isStderrTruncated: false },
+      }));
       const commands: unknown[] = [];
       on("http.fetch", (_, e) => {
         if (e.init?.body !== undefined) commands.push(JSON.parse(String(e.init.body)));

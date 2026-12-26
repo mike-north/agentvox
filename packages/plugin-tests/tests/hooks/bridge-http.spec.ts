@@ -7,16 +7,26 @@
  *
  * @see https://curl.se/docs/manpage.html (`-q`, `--noproxy`, `-sS`, `-X`, `-H`, `--data-binary @-`, `-w %{http_code}`)
  */
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { feedStdin } from "./testing/child-stdin";
-import { curlArgv, curlInit, isBridgeUrl, isNonessentialRefusal, readCurlResult } from "./bridge-http";
+import {
+  curlArgv,
+  curlInit,
+  isBridgeUrl,
+  isNonessentialRefusal,
+  readCurlResult,
+  socketCheckArgv,
+  socketCheckInit,
+  verdictStands,
+} from "./bridge-http";
 
 interface Seen {
   readonly method: string;
@@ -180,5 +190,34 @@ describe("when the fallback applies", () => {
     expect(isNonessentialRefusal(new Error(`${refused.message}; another policy also refused it`))).toBe(false);
     expect(isNonessentialRefusal(new Error("connect ECONNREFUSED 127.0.0.1:7331"))).toBe(false);
     expect(isNonessentialRefusal("nonessential network traffic is disabled")).toBe(false);
+  });
+});
+
+describe("the check of the bridge's socket", () => {
+  /** The check's exit status, run as the band runs it, in a home whose run directory has `mode`. */
+  function check(mode: number): number | null {
+    const home = mkdtempSync(join(tmpdir(), "vox-band-home-"));
+    const runDir = join(home, ".agentvox", "run");
+    mkdirSync(runDir, { recursive: true, mode: 0o700 });
+    chmodSync(runDir, mode);
+    const [command = "", ...args] = socketCheckArgv(resolve(import.meta.dirname, ".."), 47_996);
+    return spawnSync(command, args, { env: { ...process.env, ...socketCheckInit(home).env } }).status;
+  }
+
+  it("passes for a private run directory and fails for one others can enter", () => {
+    expect(check(0o700)).toBe(0);
+    expect(check(0o755)).toBe(1);
+  });
+
+  it("stands for a minute when it passed and fifteen seconds when it failed", () => {
+    expect(verdictStands(null, 0)).toBe(false);
+    expect(verdictStands({ isPrivate: true, at: 1_000 }, 60_999)).toBe(true);
+    expect(verdictStands({ isPrivate: true, at: 1_000 }, 61_000)).toBe(false);
+    expect(verdictStands({ isPrivate: false, at: 1_000 }, 15_999)).toBe(true);
+    expect(verdictStands({ isPrivate: false, at: 1_000 }, 16_000)).toBe(false);
+  });
+
+  it("is made again when the clock has gone back", () => {
+    expect(verdictStands({ isPrivate: true, at: 1_000 }, 999)).toBe(false);
   });
 });

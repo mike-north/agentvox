@@ -97,6 +97,11 @@ describe("the listeners line", () => {
     ["nothing is at the path", { kind: "absent" }, `Listeners: ${TCP} only; there is no private socket at ${SOCKET} (bridges older than this vox have none)`],
     ["a stale socket", { kind: "refused" }, `Listeners: ${TCP} only; ${SOCKET} is a stale socket that nothing listens on`],
     ["the socket may not be reached", { kind: "denied" }, `Listeners: ${TCP}; this command is not allowed to reach ${SOCKET}`],
+    [
+      "the socket is not provably the user's",
+      { kind: "untrusted", message: "~/.agentvox/run must belong to you and be private (chmod 700 ~/.agentvox/run)." },
+      `Listeners: ${TCP}; this command did not connect to ${SOCKET}: ~/.agentvox/run must belong to you and be private (chmod 700 ~/.agentvox/run).`,
+    ],
     ["the socket does not answer", { kind: "timeout" }, `Listeners: ${TCP}; ${SOCKET} did not answer in time`],
     ["another failure", { kind: "failed", message: "boom" }, `Listeners: ${TCP}; ${SOCKET} could not be reached: boom`],
   ])("says so when %s", (_case, answer, expected) => {
@@ -118,6 +123,17 @@ describe("when the snapshot cannot be reached", () => {
     expect(outcome.message.split("\n").slice(0, 2)).toEqual([
       `Agent Vox is not running on port ${String(PORT)}; start it with /agentvox:vox`,
       `Note: an Agent Vox bridge answers health on its private socket ${SOCKET}, but its snapshot could not be reached`,
+    ]);
+  });
+
+  it("says what to fix when nothing was sent because the socket is not provably the user's", async () => {
+    const advice = "~/.agentvox/run must belong to you and be private (chmod 700 ~/.agentvox/run).";
+    const { outcome } = await inspect({ kind: "untrusted", message: advice }, noTcp);
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) return;
+    expect(outcome.message.split("\n").slice(0, 2)).toEqual([
+      `Agent Vox is not running on port ${String(PORT)}; start it with /agentvox:vox`,
+      `Note: nothing was sent to ${SOCKET}: ${advice}`,
     ]);
   });
 

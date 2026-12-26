@@ -7,7 +7,9 @@
  * `~/.agentvox` and `~/.agentvox/run` belong to the user and are private, the path fits the
  * platform's limit, and any file already at the path is a stale socket rather than a live bridge
  * or something else — and binding it so the file is created owner-only. Every refusal is a
- * {@link PrivateSocketRefusal} whose message is what the user is told.
+ * {@link PrivateSocketRefusal} whose message is what the user is told. It also holds the read-only
+ * form of the same ownership and mode checks, which a client runs before it connects
+ * ({@link checkSocketForClient}), so the bridge and its callers trust exactly the same directories.
  *
  * Invariant: no bridge for this port can still be alive once this process holds the port, so the
  * checks run after TCP is bound (see `AgentVoxServer.listen`). The liveness probe below is
@@ -33,10 +35,10 @@
  * @see https://man7.org/linux/man-pages/man7/unix.7.html (sun_path, 108 bytes on Linux)
  * @see https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/un.h (sun_path, 104 bytes on macOS)
  */
-import { lstatSync, mkdirSync, unlinkSync, type Stats } from "node:fs";
+import { accessSync, constants, lstatSync, mkdirSync, unlinkSync, type Stats } from "node:fs";
 import type { Server } from "node:http";
 import { connect, type Socket } from "node:net";
-import { dirname } from "node:path";
+import { basename, dirname } from "node:path";
 import { BRIDGE_RUN_DIR, BRIDGE_STATE_DIR, bridgeSocketPath } from "@agtvox/contracts";
 import { PRIVATE_DIR_MODE } from "./private-files.js";
 
@@ -107,7 +109,31 @@ export function socketPathFits(path: string, platform: NodeJS.Platform): boolean
 function notPrivate(reason: "state-dir-not-private" | "run-dir-not-private", shown: string): PrivateSocketRefusal {
   return new PrivateSocketRefusal(
     reason,
-    `Agent Vox won't start: ${shown} must belong to you and be private (chmod 700 ${shown}).`,
+    `Agent Vox won't start: ${privacyRequirement(shown)}`,
+  );
+}
+
+/** What a directory the socket rests on must be, and the command that makes it so; `shown` is its path as the user knows it. */
+function privacyRequirement(shown: string): string {
+  return `${shown} must belong to you and be private (chmod 700 ${shown}).`;
+}
+
+/** Whether `info`, from `lstat`, is a real directory of `uid`'s that nobody else can write: what `~/.agentvox` must be. */
+function isTrustedStateDir(info: Stats, uid: number): boolean {
+  return !info.isSymbolicLink() && info.isDirectory() && info.uid === uid && (info.mode & GROUP_AND_OTHER_WRITE) === 0;
+}
+
+/**
+ * Whether `info`, from `lstat`, is a real directory of `uid`'s that its owner can read, write and
+ * enter and that grants the group and others nothing: what `~/.agentvox/run` must be.
+ */
+function isPrivateRunDir(info: Stats, uid: number): boolean {
+  return (
+    !info.isSymbolicLink() &&
+    info.isDirectory() &&
+    info.uid === uid &&
+    (info.mode & GROUP_AND_OTHER) === 0 &&
+    (info.mode & OWNER_ALL) === OWNER_ALL
   );
 }
 
@@ -141,9 +167,7 @@ export function checkStateDir(dir: string, uid: number): void {
   const refusal = notPrivate("state-dir-not-private", shown);
   mkdirIfMissing(dir, shown, refusal);
   const info = inspect(dir, refusal);
-  if (info.isSymbolicLink() || !info.isDirectory() || info.uid !== uid || (info.mode & GROUP_AND_OTHER_WRITE) !== 0) {
-    throw refusal;
-  }
+  if (!isTrustedStateDir(info, uid)) throw refusal;
 }
 
 /**
@@ -157,14 +181,43 @@ export function prepareRunDir(dir: string, uid: number): void {
   const refusal = notPrivate("run-dir-not-private", shown);
   mkdirIfMissing(dir, shown, refusal);
   const info = inspect(dir, refusal);
-  if (
-    info.isSymbolicLink() ||
-    !info.isDirectory() ||
-    info.uid !== uid ||
-    (info.mode & GROUP_AND_OTHER) !== 0 ||
-    (info.mode & OWNER_ALL) !== OWNER_ALL
-  ) {
-    throw refusal;
+  if (!isPrivateRunDir(info, uid)) throw refusal;
+}
+
+/** The socket, or a directory it rests on, is not the user's alone, so whatever listens there may not be their bridge. */
+export class UntrustedSocketError extends Error {
+  /** The message names what is wrong and, for a directory, the command that fixes it. */
+  constructor(message: string) {
+    super(message);
+    this.name = "UntrustedSocketError";
+  }
+}
+
+/**
+ * Decides, before a client connects, whether whatever listens at `path` (a bridge's socket,
+ * `<home>/.agentvox/run/<port>.sock`) can only be the user's own bridge. It applies the
+ * checks the bridge applies when binding, changes nothing, and returns when they hold.
+ *
+ * Throws {@link UntrustedSocketError} when a directory or the socket fails them. When an entry
+ * cannot be inspected it throws the system's own error, so a caller still tells a bridge that never
+ * ran (`ENOENT`) from one it may not reach (`EACCES`). The directories above `~/.agentvox` are not
+ * checked, by the bridge or here.
+ */
+export function checkSocketForClient(path: string, uid: number | undefined = process.getuid?.()): void {
+  if (uid === undefined) throw new UntrustedSocketError("This platform cannot say who owns the socket.");
+  const runDir = dirname(path);
+  if (!isTrustedStateDir(lstatSync(dirname(runDir)), uid)) {
+    throw new UntrustedSocketError(privacyRequirement(`~/${BRIDGE_STATE_DIR}`));
+  }
+  // A directory this process may not enter is out of reach, not evidence of tampering: a sandbox
+  // or another account's private directory. Its own error keeps that distinct for the caller.
+  accessSync(runDir, constants.X_OK);
+  if (!isPrivateRunDir(lstatSync(runDir), uid)) {
+    throw new UntrustedSocketError(privacyRequirement(`~/${BRIDGE_RUN_DIR}`));
+  }
+  const socket = lstatSync(path);
+  if (!socket.isSocket() || socket.uid !== uid) {
+    throw new UntrustedSocketError(`~/${BRIDGE_RUN_DIR}/${basename(path)} must be a socket that belongs to you.`);
   }
 }
 

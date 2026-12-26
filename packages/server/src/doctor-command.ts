@@ -70,7 +70,7 @@ import { bucketReportLines, type BucketSettings } from "./mailbox/bucket-report.
 import { InvalidMailboxEndpointError, storeFromEnv, type S3StoreOptions } from "./mailbox/settings.js";
 import { grantsOthersAccess } from "./private-files.js";
 import { privateSocketSupported } from "./private-socket.js";
-import { getOverSocket, socketFetch, type SocketAnswer } from "./socket-http.js";
+import { probeBridgeSocket, socketFetch, type SocketAnswer } from "./socket-http.js";
 import { REJOIN_HEADER, SURFACE_SNAPSHOT_PATH } from "./http/surface-polling.js";
 import { readPackageVersion, staleBuildNote } from "./package-version.js";
 import { isNewerVersion } from "./util/version-order.js";
@@ -372,6 +372,8 @@ export function listenersLine(port: number, run: string, answer: SocketAnswer | 
       return `Listeners: ${tcp} only; ${socket} is a stale socket that nothing listens on`;
     case "denied":
       return `Listeners: ${tcp}; this command is not allowed to reach ${socket}`;
+    case "untrusted":
+      return `Listeners: ${tcp}; this command did not connect to ${socket}: ${answer.message}`;
     case "timeout":
       return `Listeners: ${tcp}; ${socket} did not answer in time`;
     case "failed":
@@ -382,7 +384,7 @@ export function listenersLine(port: number, run: string, answer: SocketAnswer | 
 /** Reads the socket's health, or null on a platform with no private socket. */
 function inspectSocket(port: number, home: string, inspection: SocketInspection): Promise<SocketAnswer | null> {
   if (!privateSocketSupported(inspection.platform ?? process.platform)) return Promise.resolve(null);
-  const probe = inspection.probeSocket ?? ((path: string) => getOverSocket(path, HEALTH_PATH, DOCTOR_TIMEOUT_MS));
+  const probe = inspection.probeSocket ?? ((path: string) => probeBridgeSocket(path, HEALTH_PATH, DOCTOR_TIMEOUT_MS));
   return probe(bridgeSocketPath(home, port));
 }
 
@@ -416,7 +418,9 @@ export async function inspectBridge(
     const socketNote =
       polled.connectionFailed === true && socketAnswer !== null && healthRun(socketAnswer) !== null
         ? [`Note: an Agent Vox bridge answers health on its private socket ${shownSocketPath(port)}, but its snapshot could not be reached`]
-        : [];
+        : socketAnswer?.kind === "untrusted"
+          ? [`Note: nothing was sent to ${shownSocketPath(port)}: ${socketAnswer.message}`]
+          : [];
     const message =
       polled.connectionFailed && env["SANDBOX_RUNTIME"] === "1" ? sandboxUnreachableMessage(port) : polled.message;
     return failure(

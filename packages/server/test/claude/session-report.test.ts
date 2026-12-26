@@ -4,7 +4,7 @@ import { mkdtemp, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { SessionReports, validateSessionSocket } from "../../src/claude/session-report.js";
+import { MAX_IDLE_SOCKETS, SessionReports, validateSessionSocket } from "../../src/claude/session-report.js";
 
 let dir: string;
 let server: Server;
@@ -136,6 +136,31 @@ describe("session report lifecycle", () => {
     reachable = true;
     await expect(reports.put(report("old", "/new"))).resolves.toEqual([]);
     expect(reports.isRetired("old")).toBe(false);
+  });
+
+  it("bug: ended sessions are not rechecked on every sweep", async () => {
+    const checked: string[] = [];
+    const reports = new SessionReports((path) => { checked.push(path); return Promise.resolve(pid); });
+    await reports.put(report("ended", "/ended"));
+    await reports.put(report("current", "/current"));
+    await reports.end({ sessionId: "ended", socketPath: "/ended", sequence: ++sequence });
+    checked.length = 0;
+    await reports.prune();
+    expect(checked).toEqual(["/current"]);
+  });
+
+  it("bug: ended sessions are forgotten oldest first past the bound, never a current one", async () => {
+    const reports = new SessionReports(() => Promise.resolve(pid));
+    await reports.put(report("current", "/current"));
+    const ids = Array.from({ length: MAX_IDLE_SOCKETS + 1 }, (_, i) => String(i));
+    for (const id of ids) await reports.put(report(id, `/${id}`));
+    // They end in the reverse of the order they started, so the last one started ended longest ago.
+    for (const id of [...ids].reverse()) await reports.end({ sessionId: id, socketPath: `/${id}`, sequence: ++sequence });
+    await reports.prune();
+    expect(reports.isRetired(String(MAX_IDLE_SOCKETS))).toBe(false);
+    expect(reports.isRetired(String(MAX_IDLE_SOCKETS - 1))).toBe(true);
+    expect(reports.isRetired("0")).toBe(true);
+    expect(reports.get("current")?.socketPath).toBe("/current");
   });
 
   it("does not replace a valid report when validation fails", async () => {
