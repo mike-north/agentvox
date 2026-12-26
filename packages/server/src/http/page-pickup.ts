@@ -1,7 +1,8 @@
 /**
  * The laptop pickup boundary. Terminal clients can ring through the surface API. A media
  * offer requires a same-origin browser connection, and the companion sends it after Call.
- * Origin separates browser and terminal entry points. It is not process authentication.
+ * Origin separates browser and terminal entry points. It is not process authentication; other
+ * accounts are kept off the port by `peer-owner.ts`.
  */
 import type { IncomingMessage } from "node:http";
 import type { RejectedEnvelope } from "@agtvox/contracts";

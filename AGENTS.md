@@ -172,11 +172,15 @@ these invariants serve. Weigh a change against them; only the maintainer changes
 
 - **Loopback only.** The bridge listens on `127.0.0.1` and on its private socket
   `~/.agentvox/run/<port>.sock` (a `0700` directory it refuses to use if it is not the user's
-  and private), and rejects requests whose `Host` is not a loopback name. Remote access goes only
-  through the sealed S3 mailbox.
+  and private), and rejects requests whose `Host` is not a loopback name. On macOS and Linux the TCP
+  port serves only connections the operating system says the bridge's own user holds
+  (`http/peer-owner.ts`), and refuses one it cannot identify. This separates accounts, not programs
+  of one user. Remote access goes only through the sealed S3 mailbox.
 - **Terminal callers use the private socket.** Hooks, the band, `vox` and the MCP server address
   `~/.agentvox/run/<port>.sock`; they do not fall back to TCP. A missing or refused socket is not
-  evidence that an older TCP-only bridge has stopped.
+  evidence that an older TCP-only bridge has stopped. Each checks first, by the rules the bridge
+  binds under, that the state and run directories are the user's own and private, and sends nothing
+  when they are not.
 - **Secrets stay with the bridge host.** The OpenAI key, project id and AWS credentials are held
   by the host running the bridge. A shell agent may run the bridge in a cloud container whose
   secrets supply these settings. Credentials never reach the page, the bucket or a log line.

@@ -133,7 +133,7 @@ export interface EventCatalogue {
   "http.refused": {
     readonly method: string;
     readonly path: string;
-    readonly reason: "host" | "origin" | "body-too-large";
+    readonly reason: "host" | "origin" | "peer" | "body-too-large";
   };
   /** The bridge threw while handling an agent event; the hook was still answered. */
   "router.event-failed": { readonly event: string; readonly error: string };
