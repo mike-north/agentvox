@@ -102,6 +102,8 @@ of date, and `pnpm fix` rewrites it; commit the result with the change that caus
 locally and in CI. The installed aipm CLI has no strict-validation flag, so the script scopes
 `CI=true` to `aipm validate` to make its freshness findings fatal. After changing a plugin config,
 run `pnpm build:plugins` to regenerate the artifacts, then run `pnpm check` again.
+A change to the contracts package's source can make the plugin's bundled contracts and the generated
+block in `bin/vox` stale too; `pnpm generate:contracts` rewrites them.
 
 A PR that changes call behavior also attaches a `pnpm e2e:call` report (Tier A). For a question
 about the voice model itself, `pnpm e2e:call --tier B <scenario>` runs the real model: it costs
