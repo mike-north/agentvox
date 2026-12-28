@@ -236,9 +236,10 @@ describe("shell session CLI", () => {
       .toMatchObject({ code: 2, stdout: "", stderr: expect.stringContaining("--reply-token exceeds 64 characters") as unknown });
   });
 
-  it("lists the full MCP tool set in top-level help", async () => {
+  it("explains the shell-session condition on MCP listen in help", async () => {
     const help = (await run(["--help"])).stdout;
-    expect(help).toContain('run the stdio MCP server for `say`, `listen`, `doctor`, `ring` and `ready`');
+    expect(help).toContain('`listen` is offered only when VOX_SESSION is nonempty');
+    expect((await run(["mcp", "--help"])).stdout).toContain('`listen` is offered only when VOX_SESSION is nonempty');
     expect(help).toContain("voice-shell-session skill");
     expect(help).toContain("npx skills add mike-north/agentvox");
   });
@@ -3057,7 +3058,7 @@ describe("vox node subcommands, reached through a PATH symlink", () => {
     try {
       expect(client.getServerVersion()).toEqual({ name: "vox", version: readPackageVersion() });
       const { tools } = await client.listTools();
-      expect(tools.map((t) => t.name)).toEqual(["say", "listen", "doctor", "ring", "ready"]);
+      expect(tools.map((t) => t.name)).toEqual(["say", "doctor", "ring", "ready"]);
     } finally {
       await client.close();
     }

@@ -52,6 +52,9 @@ up to one second for a request, and output has up to two seconds to flush.
 before a session switch no longer works after it. `VOX_SESSION` supplies the session ID to listen, say,
 and end, or each command accepts `--session`.
 
+For an MCP host, set a nonempty `VOX_SESSION` in the environment of `vox mcp` to offer its
+`listen` tool. Without it, use `vox listen --session <id>` to supply the session ID by hand.
+
 For a cloud container, provide `OPENAI_API_KEY`, `OPENAI_PROJECT_ID`, `VOX_MAILBOX_BUCKET`,
 and `AWS_REGION` through that environment's secrets. AWS credentials use the SDK's default
 chain. Its network policy must allow OpenAI and S3. Share the returned phone link with the human;
