@@ -138,6 +138,7 @@ import { SentenceSplitter, codewordsHeard, containsCodeword, containsTriggerPhra
 import { TranscriptAssembler, type DelegationMark, type RequestCut } from "./turns.js";
 import { DEFAULT_REPLY_HEARD_WINDOW_MS, type ReplyVerdict, type TrackedReply } from "./reply-tracker.js";
 import { firstOffered, MAX_HELD_SAYS, ReplyOutbox, type HeldSayFate, type OutboxReply, type ReofferReason } from "./reply-outbox.js";
+import { frameReply } from "./reply-framing.js";
 export { MAX_HELD_SAYS, type HeldSayFate } from "./reply-outbox.js";
 import { MICROPHONE_LOST_NOTE } from "./microphone-notes.js";
 import {
@@ -146,10 +147,6 @@ import {
   MAX_TOOL_NAME_CHARS,
   permissionPhraseInstructions,
   permissionQuestionInstructions,
-  cutReplyCommentary,
-  droppedReplyCommentary,
-  reofferedReplyCommentary,
-  staleReplyCommentary,
   reportedText,
   untrustedText,
   voiceUser,
@@ -2583,7 +2580,7 @@ export class DelegationRouter {
     const stale = newer.length > 0;
     const saidSince = newer.map((r) => this.#requestWords.get(r.id) ?? "").join(" ");
     const agent = this.#phrases.name;
-    const content = stale ? staleReplyCommentary(text, saidSince, this.#user(), agent) : text;
+    const content = frameReply({ text, saidSince, askedWith, user: this.#user(), agent, stale, offer: "first" });
     // Before the reply goes, the older reply for this request is settled by it: replaced if the
     // model never began it or is saying it now, voiced if it began and stopped. That holds even
     // when the voice then refuses this reply. A cut reply's re-offer is left pending.
@@ -2700,16 +2697,7 @@ export class DelegationRouter {
     const stale = reply.staleSince !== null;
     // What the user said that the reply may not account for: before it was written, when stale.
     const saidSince = reply.staleSince !== null ? staleQuote(reply.staleSince, sinceTurns) : sinceTurns.join(" ");
-    // A cut reply is told as cut even when stale: as stale alone, the model takes it as said.
-    const content = afterDrop
-      ? droppedReplyCommentary(reply.text, reply.askedWith, saidSince, this.#user(), reply.agent)
-      : cut
-      ? cutReplyCommentary(reply.text, saidSince, this.#user(), reply.agent)
-      : reason === "refused" && !stale && saidSince === ""
-      ? reply.text
-      : stale || reason === "refused"
-        ? staleReplyCommentary(reply.text, saidSince, this.#user(), reply.agent)
-        : reofferedReplyCommentary(reply.text, saidSince, this.#user(), reply.agent);
+    const content = frameReply({ text: reply.text, askedWith: reply.askedWith, saidSince, user: this.#user(), agent: reply.agent, stale, offer: reason });
     const append: { id: string | null } = { id: null };
     if (!this.#voice({ kind: "commentary", delegationId: this.#keyFor(reply.requestId), content }, "reply-reoffer", (id) => {
       append.id = id;
