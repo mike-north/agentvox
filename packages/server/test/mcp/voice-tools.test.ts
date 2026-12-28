@@ -179,7 +179,7 @@ describe("vox MCP server", () => {
 
     expect(client.getServerVersion()).toEqual({ name: "vox", version: readPackageVersion() });
     const { tools } = await client.listTools();
-    expect(tools.map((t) => t.name)).toEqual(["say", "listen", "doctor", "ring", "ready"]);
+    expect(tools.map((t) => t.name)).toEqual(["say", "doctor", "ring", "ready"]);
     const say = tools.find((t) => t.name === "say");
     expect(say?.description).toContain(
       "as short as you can while giving them what they need to understand and decide, at most six sentences",
@@ -192,6 +192,15 @@ describe("vox MCP server", () => {
     const schema = JSON.stringify(say?.inputSchema);
     expect(schema).toContain('"maxLength":900');
     expect(client.getServerCapabilities()?.experimental).toBeUndefined();
+  });
+
+  it.each([
+    ["absent", {}, ["say", "doctor", "ring", "ready"]],
+    ["empty", { VOX_SESSION: "" }, ["say", "doctor", "ring", "ready"]],
+    ["set", { VOX_SESSION: "10000000-0000-4000-8000-000000000001" }, ["say", "listen", "doctor", "ring", "ready"]],
+  ])("offers listen only for a shell session (VOX_SESSION %s)", async (_case, sessionEnv, expected) => {
+    const client = await connectHost({ VOX_PORT: "47999", ...sessionEnv });
+    expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual(expected);
   });
 
   it("bug: say advertises the Claude reply token as a requirement for shell replies", async () => {
@@ -209,7 +218,7 @@ describe("vox MCP server", () => {
     const claimId = randomUUID();
     const deliveryId = randomUUID();
     const bridge = await withBridge(200, { outcome: "request", deliveryId, expiresAt: Date.now() + 10_000, request: { id: "r1", exchange: [{ speaker: "voice", text: "Context" }, { speaker: "user", text: "Please help" }] } });
-    const client = await connectHost({ VOX_PORT: String(bridge.port) });
+    const client = await connectHost({ VOX_PORT: String(bridge.port), VOX_SESSION: id });
     const result = await client.callTool({ name: "listen", arguments: { session: id, timeout: 0, claimId } });
     expect(textOf(result)).toBe("Request: r1\nVoice model: Context\nUser: Please help");
     expect(bridge.requests).toContainEqual({ method: "POST", url: "/api/tools/listen", body: { sessionId: id, timeout: 0, claimId } });
@@ -220,7 +229,7 @@ describe("vox MCP server", () => {
   it("listen says when a request carries on an earlier one", async () => {
     const bridge = await withBridge(200, { outcome: "request", deliveryId: randomUUID(), expiresAt: Date.now() + 10_000,
       request: { id: "r2", exchange: [{ speaker: "user", text: "from yesterday" }], continues: { requestId: "r1", earlierWords: "Delete the draft", words: "from yesterday" } } });
-    const client = await connectHost({ VOX_PORT: String(bridge.port) });
+    const client = await connectHost({ VOX_PORT: String(bridge.port), VOX_SESSION: randomUUID() });
     const result = await client.callTool({ name: "listen", arguments: { session: randomUUID(), timeout: 0 } });
     expect(textOf(result)).toMatch(/^Request: r2\nUser: from yesterday\nNote: The words "from yesterday" carry on the user's earlier request r1 \("Delete the draft"\), /u);
     expect(result.structuredContent).toMatchObject({ request: { continues: { requestId: "r1", words: "from yesterday" } } });
@@ -253,12 +262,12 @@ describe("vox MCP server", () => {
   it("listen reports timeout and a wrong session distinctly", async () => {
     const id = "10000000-0000-4000-8000-000000000001";
     const timedOut = await withBridge(200, { outcome: "timeout" });
-    const first = await connectHost({ VOX_PORT: String(timedOut.port) });
+    const first = await connectHost({ VOX_PORT: String(timedOut.port), VOX_SESSION: id });
     const timeout = await first.callTool({ name: "listen", arguments: { session: id, timeout: 0 } });
     expect(textOf(timeout)).toBe("Timed out waiting for a spoken request.");
     expect(timeout.structuredContent).toEqual({ outcome: "timeout" });
     const wrong = await withBridge(409, { outcome: "wrong-session" });
-    const second = await connectHost({ VOX_PORT: String(wrong.port) });
+    const second = await connectHost({ VOX_PORT: String(wrong.port), VOX_SESSION: id });
     const result = await second.callTool({ name: "listen", arguments: { session: id, timeout: 0 } });
     expect(result.isError).toBe(true);
     expect(textOf(result)).toBe("wrong or ended shell session");
@@ -818,7 +827,7 @@ describe("vox MCP server with an invalid VOX_PORT", () => {
   it("still lists its tools, so the host can start it and the tools can explain", async () => {
     const client = await connectHost({ VOX_PORT: "abc", VOX_TEST_DEFAULT_PORT_BLOCKED: "1" });
     const { tools } = await client.listTools();
-    expect(tools.map((t) => t.name)).toEqual(["say", "listen", "doctor", "ring", "ready"]);
+    expect(tools.map((t) => t.name)).toEqual(["say", "doctor", "ring", "ready"]);
   });
 });
 

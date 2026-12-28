@@ -130,7 +130,8 @@ advertise receipt support in the private listen request. Older clients continue 
 ordinary requests while notices wait for a listener that supports their receipts.
 
 Both commands and `session end` accept `VOX_SESSION` as the default session ID. MCP `listen` and
-`say` share validation and outcomes with the CLI. MCP listen returns structured outcomes as well
+`say` share validation and outcomes with the CLI. MCP `listen` is offered only when `vox mcp`
+starts with a nonempty `VOX_SESSION`; a host without it uses `vox listen --session <id>`. MCP listen returns structured outcomes as well
 as text. The default wait is 45 seconds. For a longer wait, set the MCP host timeout above the
 requested wait plus seven seconds. MCP cancellation and stdin EOF cancel pending bridge waits.
 `doctor` shows the shell session ID, waiting state and queue count. Shell mode cannot interrupt the

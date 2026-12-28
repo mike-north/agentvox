@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Stdio MCP server `vox` (run as `vox mcp`), exposing `say`, `listen`, `ring`, `doctor` and
- * `ready` through the bridge's private socket.
+ * `ready` through the bridge's private socket. Listen is offered only to shell sessions.
  *
  * Say reports an unavailable bridge as an unspoken reply. Listen and doctor report a missing
  * bridge as an error. This stdio server declares no channel and pushes nothing to its host.
@@ -178,7 +178,7 @@ export function createVoiceToolsServer(
       callBridge("say", { text, ...optional({ requestId, session, replyToken }) }, target, fetchImpl),
   );
 
-  server.registerTool(
+  if (target.shellSessionId !== undefined && target.shellSessionId !== "") server.registerTool(
     "listen",
     {
       title: "Wait for a spoken request or reply notice",

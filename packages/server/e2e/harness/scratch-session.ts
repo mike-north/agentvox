@@ -385,8 +385,10 @@ export function trustSelectionIsYes(screen: string): boolean {
 export type SayPath = "mcp" | "cli";
 
 /**
- * The MCP tool with which a shell session waits for spoken requests. `vox mcp` registers it for
- * every session, but Claude Code receives requests as messages, so a scratch session never needs it.
+ * The MCP tool with which a shell session waits for spoken requests. `vox mcp` registers it only
+ * when `VOX_SESSION` is set, so a scratch session on the current checkout never sees it; the denial
+ * still covers a `--checkout` build from before that gate. Claude Code receives requests as
+ * messages, so a scratch session never needs it.
  * Denied rather than left to prompt: a prompt nobody answers holds the call's replies back for as
  * long as the permission is held.
  *

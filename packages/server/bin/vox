@@ -117,7 +117,8 @@ usage() {
   vox ring                   ring the companion page for the invoking session
   vox ready                  get a call ready for this Claude Code session, without starting it
   vox stop [--hang-up]       stop the running bridge (refuses while a call is up)
-  vox mcp                    run the stdio MCP server for `say`, `listen`, `doctor`, `ring` and `ready`
+  vox mcp                    run the stdio MCP server for `say`, `doctor`, `ring` and `ready`
+                             `listen` is offered only when VOX_SESSION is nonempty
   vox --version              print the version
 
 Run `vox say --help`, `vox start --help`, `vox probe --help`, `vox link --help`,
@@ -171,7 +172,8 @@ Environment: VOX_PORT (default 7331), CLAUDE_CODE_SESSION_ID (set by Claude Code
 # Registration help is available without starting Node or the stdio MCP server.
 mcp_usage() {
   printf '%s\n' 'Usage:
-  vox mcp                    run the stdio MCP server for `say`, `listen`, `doctor`, `ring` and `ready`
+  vox mcp                    run the stdio MCP server for `say`, `doctor`, `ring` and `ready`
+                             `listen` is offered only when VOX_SESSION is nonempty
 
 Claude Code starts this server itself; you register it once:
   claude mcp add -s user vox -- vox mcp
