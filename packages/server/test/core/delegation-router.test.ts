@@ -169,7 +169,7 @@ function inFlightIds(h: Harness): string[] {
 }
 
 function harness(
-  opts: { correlateAppends?: boolean; onStandbyNote?: () => void; onStatusChanged?: () => void; now?: (current: number) => number; useFakeClock?: boolean; logTranscript?: boolean; briefTerminalWork?: boolean; sink?: EventSink; pickCodeword?: (avoid: ReadonlySet<string>) => string; onSendVoice?: (h: Harness) => void; setTimer?: ScheduleTimer } = {},
+  opts: { correlateAppends?: boolean; onReplyKept?: (h: Harness) => void; onStandbyNote?: () => void; onStandbyNoteSettled?: (h: Harness, id: string) => void; onStatusChanged?: () => void; now?: (current: number) => number; useFakeClock?: boolean; logTranscript?: boolean; briefTerminalWork?: boolean; sink?: EventSink; pickCodeword?: (avoid: ReadonlySet<string>) => string; onSendVoice?: (h: Harness) => void; setTimer?: ScheduleTimer } = {},
 ): Harness {
   heldDecisions.clear();
   const h: Harness = {
@@ -253,9 +253,11 @@ function harness(
     },
     replyKept: (text) => {
       h.kept.push(text);
+      opts.onReplyKept?.(h);
     },
-    onStandbyNoteSettled: (_id, outcome, reply) => {
+    onStandbyNoteSettled: (id, outcome, reply) => {
       if (outcome !== "voiced" && reply !== undefined) h.reported.push({ via: "cue", outcome, text: reply.text });
+      opts.onStandbyNoteSettled?.(h, id);
     },
     onRefusedReplyUnheard: (reply, outcome) => {
       h.reported.push({ via: "refusal", outcome, text: reply.text });
@@ -4407,6 +4409,62 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
         expect(h.reported).toHaveLength(1);
       });
 
+      it("reports a standby rejection once when its settlement starts a call that refuses recovery", () => {
+        const settled = vi.fn((h: Harness) => {
+          h.router.onVoiceEnded({ dropped: true });
+          h.router.onVoiceStarted(h.nowMs + 30_000, null);
+          h.voiceUp = false;
+          h.router.onVoiceReady();
+        });
+        const h = harness({ correlateAppends: true, onStandbyNoteSettled: settled });
+        h.router.onVoiceStandby(true);
+        expect(h.router.acceptSay(REPLY)).toBe("sent");
+
+        h.router.onVoiceAppendSettled("vc_1", REJECTED);
+
+        expect(settled).toHaveBeenCalledTimes(1);
+        expect(h.kept).toEqual([REPLY]);
+        expect(h.reported).toEqual([{ via: "cue", outcome: "append-rejected", text: REPLY }]);
+      });
+
+      it("clears drop recovery when settling a cued reply synchronously ends the call again", () => {
+        const settled = vi.fn((h: Harness) => { h.router.onVoiceEnded({ dropped: false }); });
+        const h = harness({ correlateAppends: true, onStandbyNoteSettled: settled });
+        h.router.onVoiceStandby(true);
+        expect(h.router.acceptSay(REPLY)).toBe("sent");
+
+        h.router.onVoiceEnded({ dropped: true });
+        h.voice.length = 0;
+        h.router.onVoiceStarted(h.nowMs + 30_000, null);
+        h.router.onVoiceReady();
+
+        expect(settled).toHaveBeenCalledTimes(1);
+        expect(h.kept).toEqual([]);
+        expect(h.voice.filter((v) => v.kind === "commentary")).toEqual([]);
+      });
+
+      it("keeps the first cued reply when settling it during drop rejects the second", () => {
+        const second = "The deployment passed.";
+        const h = harness({
+          correlateAppends: true,
+          onStandbyNoteSettled: (current, id) => {
+            if (id === "vc_1") current.router.onVoiceAppendSettled("vc_2", REJECTED);
+          },
+        });
+        h.router.onVoiceStandby(true);
+        expect(h.router.speakHeldShellReply("request-a", REPLY)).toMatchObject({ appendId: "vc_1" });
+        h.nowMs += 1;
+        expect(h.router.speakHeldShellReply("request-b", second)).toMatchObject({ appendId: "vc_2" });
+
+        h.router.onVoiceEnded({ dropped: true });
+
+        expect(h.reported).toEqual([
+          { via: "cue", outcome: "not-heard", text: REPLY },
+          { via: "cue", outcome: "append-rejected", text: second },
+        ]);
+        expect(h.kept).toEqual([REPLY]);
+      });
+
       it("keeps it for the next call when the call drops on its second offer, then reports it once if that fails", () => {
         const h = refusedOnce();
         h.router.onVoiceEnded({ dropped: true });
@@ -5694,6 +5752,63 @@ describe("queued spoken requests (the Q2 answer: queue)", () => {
         callAgain(h);
         expect(commentary(h)).toEqual([]);
         expect(kinds(h, "request.reply-released").map((e) => [e.ids?.request, e.data])).toEqual([["d_a", { why: "newer-reply" }]]);
+      });
+
+      it("sends an admitted shell reply when releasing the kept reply installs a permission", async () => {
+        const h = harness({
+          correlateAppends: true,
+          sink: (event) => {
+            if (event.kind === "request.reply-released") h.router.onAgentEvent(permissionEvent("p-release", []));
+          },
+        });
+        await aTakenUp(h);
+        expect(h.router.acceptSay(REPLY)).toBe("sent");
+        h.router.onVoiceEnded({ dropped: true });
+        expect(h.kept).toEqual([REPLY]);
+        h.nowMs += 60_000;
+        h.router.onVoiceStarted(h.nowMs, null);
+
+        const second = "The docs are updated.";
+        const receipt = h.router.speakHeldShellReply("request-b", second);
+        expect(receipt).toEqual({ appendId: `vc_${String(h.voice.length)}`, askedWith: "" });
+        expect(commentary(h).filter((content) => content === second)).toEqual([second]);
+        h.router.onAgentEvent({ kind: "permission.withdrawn", id: "p-release" });
+        h.router.onVoiceReady();
+        expect(commentary(h).filter((content) => content === second)).toEqual([second]);
+      });
+
+      it("settles a held reply during a nested call end before the next call consumes it", async () => {
+        const settled = vi.fn();
+        const h = harness({
+          onReplyKept: (current) => {
+            current.router.onVoiceEnded({ dropped: false });
+            expect(settled).toHaveBeenCalledExactlyOnceWith({ kind: "kept" });
+            callAgain(current);
+          },
+        });
+        await aTakenUp(h);
+        h.router.onAgentEvent(permissionEvent("p-held", []));
+        expect(h.router.acceptSay(REPLY, settled)).toBe("held-for-permission");
+        h.router.onVoiceEnded({ dropped: true });
+        expect(commentary(h).some((content) => content.endsWith(REPLY))).toBe(true);
+        expect(settled).toHaveBeenCalledExactlyOnceWith({ kind: "kept" });
+      });
+
+      it("reads the held reply's request words after a supersession event rebinds the router", async () => {
+        const h = harness({
+          sink: (event) => {
+            if (event.kind === "request.reply-superseded") h.router.onSessionBound(anotherSession(h));
+          },
+        });
+        await aTakenUp(h);
+        expect(h.router.acceptSay(REPLY)).toBe("sent");
+        h.router.onAgentEvent(permissionEvent("p-held", []));
+        replyWindowRunsOut(h);
+        const latest = "The docs are updated.";
+        expect(h.router.acceptSay(latest)).toBe("held-for-permission");
+        expect(kinds(h, "request.reply-superseded")).toHaveLength(1);
+        dropThenCallAgain(h);
+        expect(commentary(h).find((content) => content.endsWith(latest))).toMatch(/^Before the call dropped, Claude answered the user's request,/u);
       });
 
       it("offers nothing when the next call has a newer reply before it is ready", async () => {
